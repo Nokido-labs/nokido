@@ -446,7 +446,7 @@
  },
  "dernier": {
   "ci_runs": {},
-  "date": "2026-12-07",
+  "date": "2026-12-08",
   "etoiles": 1,
   "manques": {
    "trafic": "pas de jeton STATS_TOKEN : trafic NON mesure"
@@ -459,9 +459,9 @@
    "sha": "0690e3a84"
   },
   "pypi_30j": {
-   "netcfg-agent": 91,
+   "netcfg-agent": 92,
    "netcfg-agent-mcp": 112,
-   "nokido-agent": 361
+   "nokido-agent": 356
   },
   "pypi_jours": {
    "netcfg-agent": {
@@ -589,7 +589,8 @@
     "2026-12-01": 1,
     "2026-12-02": 1,
     "2026-12-03": 4,
-    "2026-12-06": 3
+    "2026-12-06": 3,
+    "2026-12-07": 1
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 94,
@@ -704,7 +705,7 @@
   },
   "releases": {
    "n": 12,
-   "total": 439
+   "total": 472
   },
   "runs_ci": {}
  },
@@ -1273,6 +1274,11 @@
     "netcfg-agent": 3,
     "netcfg-agent-mcp": 5,
     "nokido-agent": 13
+   }
+  },
+  "2026-12-07": {
+   "pypi_robots": {
+    "netcfg-agent": 1
    }
   }
  }
