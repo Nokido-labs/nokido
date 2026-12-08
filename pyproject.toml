@@ -91,7 +91,7 @@ llm = [
 
 # Clients cloud spécifiques (au-delà de litellm)
 cloud = [
-    "anthropic>=0.30.0",
+    "anthropic>=2.0.0",  # 1re version qui envoie anthropic-version 2026-10-21
     "groq>=0.4.0",
     "cohere>=5.0.0",
     "mistralai>=1.0.0",

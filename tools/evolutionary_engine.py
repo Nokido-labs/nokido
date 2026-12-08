@@ -802,10 +802,12 @@ class MultiLLMBridge:
 
         messages = [{"role": "user", "content": user_content}]
 
+        # API 2026-10-21 : `temperature`/`top_p`/`top_k` rendent un 400 sur tous les modeles -> la
+        # temperature adaptative ne part plus vers Claude (echantillonnage par defaut). Elle sert
+        # encore au repli Ollama ci-dessus et aux voies LiteLLM. Decision owner 2026-12-08.
         payload: dict = {
             "model": "claude-sonnet-4-6",
             "max_tokens": 4096,
-            "temperature": temperature,
             "messages": messages,
         }
         if inject_tools:
@@ -824,7 +826,7 @@ class MultiLLMBridge:
                         data=json.dumps(payload).encode(),
                         headers={
                             "x-api-key": key,
-                            "anthropic-version": "2023-06-01",
+                            "anthropic-version": "2026-10-21",
                             "content-type": "application/json",
                         },
                     )
