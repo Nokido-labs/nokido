@@ -245,7 +245,22 @@ def verifier_pure_tests_ajoutes(br: str, sha_cible: str) -> dict:
         }
 
     ajoutes = [ligne.strip().replace("\\", "/") for ligne in r_diff.stdout.splitlines() if ligne.strip()]
-    ajoutes_nr = [f for f in ajoutes if f.startswith("tests/nr/") and f.endswith(".py")]
+    # 15/11 : seuls les fichiers de TEST sont reclames ; un helper (tests/nr/_budget_timeout.py) n'a rien a jouer et
+    # bloquait le push. NR test_garde_pure_tests_push_nr::test_helper_sans_test_n_est_pas_reclame_mais_le_nr_si.
+    ajoutes_nr = [f for f in ajoutes if f.startswith("tests/nr/") and f.endswith(".py")
+                  and f.rsplit("/", 1)[-1].startswith("test_")]
+
+    # 09/12 : aucun test NR ajoute = rien a confronter a PURE_TESTS. Exiger tools/ci_local.py quand meme
+    # bloquait le push du depot PARENT (« path 'tools/ci_local.py' does not exist in 'alpha' » -> ILLISIBLE,
+    # rc=6, cmd-454a503c661e) : ce fichier vit dans le sous-module Nokido, pas dans le parent.
+    if not ajoutes_nr:
+        return {
+            "etat": "OK",
+            "ajoutes": [],
+            "manquants": [],
+            "pure_tests": [],
+            "motif": "aucun tests/nr/test_*.py ajoute : PURE_TESTS non requis",
+        }
 
     # 3. Charger PURE_TESTS au sha_cible via AST
     pure_tests, err = _charger_pure_tests_sha(sha_cible)
@@ -259,7 +274,15 @@ def verifier_pure_tests_ajoutes(br: str, sha_cible: str) -> dict:
         }
 
     pure_set = {f.replace("\\", "/") for f in pure_tests}
-    manquants = [f for f in ajoutes_nr if f not in pure_set]
+    # 08/12 (owner « Solder la garde », NR test_impur_declare_avec_raison_au_poste_requis_n_est_pas_manquant) : un NR
+    # IMPUR (vraie base RAG, Docker, port, LLM) ne peut jamais entrer dans PURE_TESTS ; declare ET motive au registre
+    # des ecarts de la suite portable (config/suite_pure_poste_requis.txt, lu au MEME sha), il est nomme, jamais tu.
+    poste, err_poste = _charger_poste_requis_sha(sha_cible)
+    if err_poste:
+        return {"etat": "ILLISIBLE", "ajoutes": ajoutes_nr, "manquants": [], "pure_tests": pure_tests,
+                "poste_requis": {}, "motif": err_poste}
+    manquants = [f for f in ajoutes_nr if f not in pure_set and f not in poste]
+    poste_vus = {f: poste[f] for f in ajoutes_nr if f not in pure_set and f in poste}
 
     if manquants:
         return {
@@ -267,7 +290,8 @@ def verifier_pure_tests_ajoutes(br: str, sha_cible: str) -> dict:
             "ajoutes": ajoutes_nr,
             "manquants": manquants,
             "pure_tests": pure_tests,
-            "motif": "%d fichier(s) tests/nr/*.py ajoute(s) non declare(s) dans PURE_TESTS : %s"
+            "poste_requis": poste_vus,
+            "motif": "%d fichier(s) tests/nr/*.py ajoute(s) non declare(s) dans PURE_TESTS ni au poste requis : %s"
                      % (len(manquants), ", ".join(manquants)),
         }
 
@@ -276,8 +300,33 @@ def verifier_pure_tests_ajoutes(br: str, sha_cible: str) -> dict:
         "ajoutes": ajoutes_nr,
         "manquants": [],
         "pure_tests": pure_tests,
+        "poste_requis": poste_vus,
         "motif": None,
     }
+
+
+def _charger_poste_requis_sha(sha: str) -> tuple[dict, str | None]:
+    """{tests/nr/<f>.py: raison} lu au sha dans config/suite_pure_poste_requis.txt par le lecteur de la suite portable
+    (`lire_poste_requis`, un seul parseur). Fichier absent au sha = aucun ecart (personne n'est dispense) ; ecart SANS
+    raison = erreur (ILLISIBLE, bloque)."""
+    import tempfile
+    r = git("show", "%s:config/suite_pure_poste_requis.txt" % sha)
+    if r.returncode != 0:
+        return {}, None
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from forge_suite_pure_portable import lire_poste_requis
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "suite_pure_poste_requis.txt"
+        p.write_text(r.stdout, encoding="utf-8")
+        try:
+            brut = lire_poste_requis(p)
+        except SystemExit as e:
+            return {}, "registre des ecarts illisible (ecart sans raison) : %s" % e
+    out = {}
+    for test, raison in brut.items():
+        t = test.replace("\\", "/")
+        out[t if "/" in t else "tests/nr/" + t] = raison
+    return out, None
 
 
 def rejouer_selection_pure(sha_cible: str, tests_a_rejouer: list[str] | None = None) -> tuple[int, str]:

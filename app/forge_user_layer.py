@@ -129,9 +129,10 @@ def _enc_secret(plain: str) -> bytes:
     try:
         from nokido_agent.app.forge_encrypt import encrypt_text
         return encrypt_text(plain)
-    except Exception:
-        # Fallback: stocke en clair marqué (mono-user dev) — à éviter en prod.
-        return ("PLAIN:" + plain).encode("utf-8")
+    except Exception as e:
+        # Fail-closed (08/12, audit du partage owner) : jamais de secret stocke en clair quand le
+        # chiffrement est indisponible. La lecture des anciens blobs PLAIN: reste possible (_dec_secret).
+        raise RuntimeError("chiffrement indisponible : secret NON stocke (fail-closed)") from e
 
 
 def _dec_secret(blob: bytes | None) -> Optional[str]:

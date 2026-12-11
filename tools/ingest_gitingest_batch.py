@@ -94,13 +94,9 @@ def main():
         total += inserted
         print(f"  [OK] {repo}: {len(chunks)} chunks, {inserted} new ({time.time() - t0:.1f}s)")
 
-    # Rebuild FTS
-    try:
-        con.execute("INSERT INTO rag_fts(rag_fts) VALUES('rebuild')")
-        con.commit()
-        print("[OK] FTS rebuilt")
-    except Exception as e:
-        print(f"[WARN] FTS: {e}")
+    # rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) ;
+    # le rebuild manuel est sans objet apres la migration (le trigger rag_fts_ai
+    # indexe chaque INSERT dans rag_chunks).
 
     con.close()
     print(f"[batch] DONE — {total} chunks, {len(files)} repos, {time.time() - t0:.1f}s")

@@ -86,10 +86,12 @@ def test_perimee_apres_pid_mort_refusee(banc):
     racine, db, _db = banc
     zombie = _prendre(db, _db)
     c = sqlite3.connect(db)
-    c.execute("UPDATE tasks SET exec_pid=999999, exec_cree='x' WHERE id=?", (T1,))
+    # 10/12 : depuis c16368364 (balayeur unique, 19/11) une progression fraiche protege l'executeur ; le pid mort ne
+    # requalifie qu'une progression perimee -> on la perime ici (invariant inchange : pid mort => reprise sans tentative).
+    c.execute("UPDATE tasks SET exec_pid=999999, exec_cree='x', progress_at='2020-01-01T00:00:00' WHERE id=?", (T1,))
     c.commit()
     c.close()
-    out = E.requalifier_orphelines("CLAUDE_HEADLESS", vivacite=lambda pid, cree: False)
+    out =E.requalifier_orphelines("CLAUDE_HEADLESS", vivacite=lambda pid, cree: False)
     assert out["requalifiees"] == [T1]
     courante = _prendre(db, _db)
     assert courante != zombie
@@ -102,7 +104,8 @@ def test_pid_mort_ne_consomme_pas_le_quota_de_reprises(banc):
     for _ in range(E._LEASE_MAX_ATTEMPTS + 2):
         _prendre(db, _db)
         c = sqlite3.connect(db)
-        c.execute("UPDATE tasks SET exec_pid=999999, exec_cree='x' WHERE id=?", (T1,))
+        # 10/12 : progression perimee requise depuis c16368364 (voir test precedent).
+        c.execute("UPDATE tasks SET exec_pid=999999, exec_cree='x', progress_at='2020-01-01T00:00:00' WHERE id=?", (T1,))
         c.commit()
         c.close()
         E.requalifier_orphelines("CLAUDE_HEADLESS", vivacite=lambda pid, cree: False)

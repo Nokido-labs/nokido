@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille V3 « Mémoire agentique / compaction / RAG long contexte » (2026-09-23)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Contrat : PATTERNS → NOKIDO_EXISTING → EVIDENCE → GAPS → MINIMAL_EXPERIMENT → NR → DECISION. Pipeline B.
 Interroge V1 (agents longs : état hors contexte) et V2 (grader d'issue).
 

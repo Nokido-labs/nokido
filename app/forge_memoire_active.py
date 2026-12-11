@@ -682,6 +682,26 @@ def _proprioceptive(limit: int = 4):
     note = None
     if age_s > 1800:
         note = "bilan vieux de %.0f min - l'organe de diagnostic bat-il ?" % (age_s / 60)
+    # Anergie / etat CASSE des pipelines officiels (contexte commun toutes surfaces, owner 23/11).
+    # Uniquement lorsque le journal de vitalite est present ou explicitement pointe (evite le bruit sur fixture vide).
+    if len(entrees) < limit:
+        try:
+            try:
+                from nokido_agent.app.forge_pipelines_gate import (  # noqa: PLC0415
+                    chemin_vitalite_pipelines as _cvp,
+                    ligne_anergie_pipelines as _lap,
+                )
+            except ImportError:
+                from app.forge_pipelines_gate import (  # noqa: PLC0415
+                    chemin_vitalite_pipelines as _cvp,
+                    ligne_anergie_pipelines as _lap,
+                )
+            if os.environ.get("NOKIDO_PIPELINES_VITALITE") or _cvp().exists():
+                ligne_p = _lap()
+                if ligne_p:
+                    entrees.append(_entree(ligne_p[:220], "pipelines_officiels", age_s=0.0))
+        except Exception:  # noqa: BLE001 - proprioception tolerante
+            __import__("logging").getLogger(__name__).debug("vitalite pipelines illisible", exc_info=True)
     return entrees, note
 
 

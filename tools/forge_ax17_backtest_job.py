@@ -21,7 +21,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT))
-OUT = ROOT / "sandbox" / "ax17_backtest_result.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees(), repli sur la racine du code
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    def _racine_donnees():
+        return ROOT
+OUT = _racine_donnees() / "sandbox" / "ax17_backtest_result.json"
 
 
 def main() -> int:

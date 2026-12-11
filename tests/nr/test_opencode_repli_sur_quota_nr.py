@@ -72,7 +72,9 @@ def _deleguer(tmp_path, monkeypatch, repli=True, erreur=QUOTA):
     monkeypatch.setattr(T, "_lire_cle_fournisseur", lambda nom: "cle_fabriquee")
     monkeypatch.setattr(T, "_battement_delegation", lambda agent, tid: __import__("contextlib").nullcontext())
     clos = []
-    monkeypatch.setattr(T, "_clore_delegation", lambda task_id, token, ok, detail, intent=None: clos.append((ok, detail)))
+    monkeypatch.setattr(T, "_clore_delegation",
+                        lambda task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None:
+                        clos.append((ok, detail)))
     T._delegate_to_opencode({"id": "job_repli_01", "agent": "OPENCODE_NEMOTRON",
                              "description": "Consigne de test assez longue pour etre extraite."}, "jx")
     return clos

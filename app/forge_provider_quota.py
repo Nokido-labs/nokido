@@ -84,16 +84,37 @@ def usage_this_month(provider: str) -> dict:
                 "FROM token_usage WHERE provider=? AND ts >= ?",
                 (provider, _month_start_iso()),
             ).fetchone()
+            # Gain n°6 : un cout INCONNU (usage absent -> ESTIMATED) ne se somme pas
+            # aux jetons MESURES. `tokens_total` reste inchange (garde-fou quota
+            # prudent) ; la part mesuree et la part estimee sont exposees a part.
+            # Requete ISOLEE : une base non migree (measurement_kind ajoutee par ALTER dans forge_token_monitor)
+            # leverait OperationalError, que le bloc exterieur convertit en ZEROS = quotas desarmes en silence.
+            # Ici l'echec rend None (ILLISIBLE), jamais 0 ; les compteurs historiques restent justes.
+            # NR tests/nr/test_quota_colonne_absente_pas_de_zero_nr.py.
+            try:
+                mes = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN measurement_kind='ESTIMATED' THEN 0 "
+                    "ELSE COALESCE(prompt_tokens,0)+COALESCE(completion_tokens,0) END),0), "
+                    "COALESCE(SUM(CASE WHEN measurement_kind='ESTIMATED' "
+                    "THEN COALESCE(prompt_tokens,0)+COALESCE(completion_tokens,0) ELSE 0 END),0) "
+                    "FROM token_usage WHERE provider=? AND ts >= ?",
+                    (provider, _month_start_iso()),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                mes = (None, None)
             return {
                 "calls": row[0] if row else 0,
                 "tokens_in": row[1] if row else 0,
                 "tokens_out": row[2] if row else 0,
                 "tokens_total": (row[1] + row[2]) if row else 0,
+                "tokens_measured": mes[0] if mes else None,
+                "tokens_estimated": mes[1] if mes else None,
                 "cost_usd": row[3] if row else 0.0,
             }
     except sqlite3.OperationalError:
         # Table token_usage pas encore creee
-        return {"calls": 0, "tokens_in": 0, "tokens_out": 0, "tokens_total": 0, "cost_usd": 0.0}
+        return {"calls": 0, "tokens_in": 0, "tokens_out": 0, "tokens_total": 0,
+                "tokens_measured": None, "tokens_estimated": None, "cost_usd": 0.0}
 
 
 def usage_today(provider: str) -> dict:
@@ -119,17 +140,17 @@ def quota_status(provider: str) -> dict:
     try:
         from nokido_agent.app.forge_provider_specs import get_spec, monthly_quota, is_free
     except ImportError:
-        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "reason": "no specs module"}
+        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "etat": "INCONNU", "reason": "no specs module"}
 
     spec = get_spec(provider)
     if not spec:
-        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "reason": "unknown provider"}
+        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "etat": "INCONNU", "reason": "unknown provider"}
     if is_free(provider) and "monthly_calls" not in spec:
-        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "reason": "free unlimited"}
+        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "etat": "DISPONIBLE", "reason": "free unlimited"}
 
     quotas = monthly_quota(provider)
     if not quotas:
-        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "reason": "no quota set"}
+        return {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "etat": "INCONNU", "reason": "no quota set"}
 
     usage = usage_this_month(provider)
     pct_calls = (usage["calls"] / quotas["monthly_calls"]) if quotas.get("monthly_calls") else 0.0
@@ -154,6 +175,7 @@ def quota_status(provider: str) -> dict:
 
     return {
         "ok": status_ok,
+        "etat": "DISPONIBLE" if status_ok else "EPUISE",
         "pct_calls": pct_calls,
         "pct_tokens": pct_tokens,
         "pct_daily": pct_daily,
@@ -170,7 +192,7 @@ def quota_status(provider: str) -> dict:
 
 def check_quota(provider: str) -> bool:
     """True si appel autorise (quota pas epuise)."""
-    return quota_status(provider).get("ok", True)  # donnee quota absente → autorise
+    return quota_status(provider).get("ok", True)  # bool compat ; l'INCONNU se lit via etat_quota()
 
 
 def should_skip(provider: str, threshold: float = 1.0) -> bool:
@@ -179,7 +201,35 @@ def should_skip(provider: str, threshold: float = 1.0) -> bool:
     Usage cascade router :
       if quota.should_skip(provider): continue  # passe au suivant
     """
-    return quota_status(provider).get("pct_max", 0.0) >= threshold  # pas de donnee quota → non-epuise
+    r = lecteur_capacite(provider)
+    if r["source"] == "observee":
+        return r["etat"] == "EPUISE"
+    return r["pct_max"] >= threshold  # bool : INCONNU = non prouve epuise ; distinguer via etat_quota()
+
+
+def lecteur_capacite(provider: str) -> dict:
+    """UN SEUL lecteur : capacite_observee FRAICHE d'abord, sinon usage compte. PERIMEE/INCONNU nommes (`capacite`)."""
+    cap_etat = "INCONNU"
+    try:
+        from nokido_agent.app.forge_quota_tracker import capacite_observee
+        cap = capacite_observee(provider)
+        cap_etat = cap.get("etat", "INCONNU")
+        if cap_etat == "FRAICHE":
+            restants = [c["valeur"] for k, c in (cap.get("compteurs") or {}).items()
+                        if k.startswith("restant_") and c.get("etat") == "CONNU"]
+            if restants:
+                return {"etat": "EPUISE" if min(restants) <= 0 else "DISPONIBLE",
+                        "source": "observee", "capacite": cap_etat, "pct_max": 0.0}
+    except Exception:
+        __import__("logging").getLogger(__name__).debug("capacite_observee ILLISIBLE %s", provider, exc_info=True)
+    st = quota_status(provider)
+    return {"etat": st.get("etat", "INCONNU"), "source": "comptee", "capacite": cap_etat,
+            "pct_max": st.get("pct_max", 0.0)}
+
+
+def etat_quota(provider: str) -> str:
+    """DISPONIBLE / EPUISE / INCONNU : pas de donnee quota n'est PAS disponible."""
+    return lecteur_capacite(provider)["etat"]
 
 
 def filter_chain(chain: list[str], threshold: float = 1.0) -> list[str]:

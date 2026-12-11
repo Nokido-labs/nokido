@@ -51,10 +51,14 @@ def lire_jeton(jeton: str, secret: bytes, now: Optional[float] = None) -> Option
 
 
 def emettre_jeton_job(job_id: str, identite: str, ttl: float, secret: bytes,
-                      now: Optional[float] = None) -> str:
+                      now: Optional[float] = None,
+                      portees: Optional[Iterable[str]] = None) -> str:
     now = time.time() if now is None else now
-    return _signer({"typ": "job", "job_id": job_id, "ident": identite,
-                    "iat": now, "exp": now + ttl}, secret)
+    charge: Dict[str, Any] = {"typ": "job", "job_id": job_id, "ident": identite,
+                              "iat": now, "exp": now + ttl}
+    if portees is not None:
+        charge["scopes"] = list(portees)
+    return _signer(charge, secret)
 
 
 def emettre_jeton_lie(sujet: str, ring: int, scopes: Iterable[str], jkt: str, ttl: float,
@@ -104,7 +108,10 @@ def echanger(grant_type, subject_token, subject_token_type, job_id_appelant, aud
             return r
         base["aurait_refuse"] = "invalid_target"
     demandees = [s for s in (scope or "").split() if s]
-    if not demandees or (pol and not set(demandees) <= set(pol["scopes"])):
+    portees_sujet = set(sub["scopes"]) if isinstance(sub.get("scopes"), list) else None
+    hors_pol = bool(pol and not set(demandees) <= set(pol["scopes"]))
+    hors_sujet = bool(portees_sujet is not None and not set(demandees) <= portees_sujet)
+    if not demandees or hors_pol or hors_sujet:
         r = _decision(mode, "invalid_scope", "portee hors politique", base)
         if not r["ok"] or mode != "observation":
             return r
@@ -136,6 +143,17 @@ def _variable_partagee():
 
 
 PORTEES_REQUETE = _variable_partagee()
+
+
+def refus_portee(portee: str):
+    """RFC 6750 §3.1 : 'insufficient_scope' si la requete en cours est authentifiee par un jeton ECHANGE qui ne porte pas
+    `portee` ; None sinon. Sans jeton echange (Bearer statique), None : chemin d'avant, cloisonnement progressif (owner
+    24/11). Pour les routes HTTP hors outil MCP (ex. /api/resource/request -> `resource:request`).
+    NR tests/nr/test_portee_resource_request_rfc_nr.py."""
+    portees = PORTEES_REQUETE.get()
+    if portees is None:
+        return None
+    return None if portee in portees else "insufficient_scope"
 
 
 def portee_requise(name: str, args) -> str:

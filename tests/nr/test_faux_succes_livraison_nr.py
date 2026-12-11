@@ -49,11 +49,27 @@ def executeur():
 
 @pytest.fixture(scope="module")
 def guet(executeur):
+    # Alias RENDU en fin de module (NR test_faux_succes_livraison_sans_pollution_nr, 14/11) :
+    # laisse en place, il faisait importer cette copie a tout fichier suivant du bloc pur
+    # (4 KeyError dans test_nokido_headless_facade_nr, invisibles en execution isolee).
     tools = str(RACINE / "tools")
-    if tools not in sys.path:
+    ajout_path = tools not in sys.path
+    if ajout_path:
         sys.path.insert(0, tools)
+    absent = object()
+    precedent = sys.modules.get("forge_task_executor", absent)
     sys.modules["forge_task_executor"] = executeur   # repli checkout de `_livraison` : les vraies fonctions
-    return _charger("faux_succes_guet_nr", RACINE / "tools" / "forge_job_watch_cli.py")
+    try:
+        yield _charger("faux_succes_guet_nr", RACINE / "tools" / "forge_job_watch_cli.py")
+    finally:
+        if precedent is absent:
+            sys.modules.pop("forge_task_executor", None)
+        else:
+            sys.modules["forge_task_executor"] = precedent
+        for nom in ("faux_succes_guet_nr", "faux_succes_executeur_nr"):
+            sys.modules.pop(nom, None)
+        if ajout_path and tools in sys.path:
+            sys.path.remove(tools)
 
 
 # --- cas 1 : FAILURE ne s'affiche jamais SUCCESS -------------------------------------------------------------

@@ -98,6 +98,9 @@ def etage_prothese() -> dict:
     stats = d.get("stats") or {}
     if stats.get("daemon_up") is True:
         return {"etat": "OK", "age_s": int(age), "health": d.get("health")}
+    if stats.get("sonde") == "ILLISIBLE":  # 08/12 : le keeper n'a pas pu voir, ce n'est pas un KO
+        return {"etat": "INDETERMINE", "age_s": int(age), "health": d.get("health"),
+                "raison": "sonde ILLISIBLE (%s)" % (stats.get("sonde_cause") or "cause inconnue")}
     return {"etat": "KO", "age_s": int(age), "health": d.get("health"),
             "echecs": stats.get("consecutive_failures"),
             "raison": str(stats.get("error"))[:160]}

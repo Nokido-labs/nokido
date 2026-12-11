@@ -59,42 +59,95 @@ def identites_privees(chemin: Path | None = None) -> list[re.Pattern]:
             if l.strip() and not l.lstrip().startswith("#")]
 
 
-def sujets_prives(chemin: Path | None = None) -> dict:
-    """Lit `chemin <glob>`, `mot <expression>`, `caviarder <glob>` et `retirer <expression>`.
+def _lire_liste_sujets(chemin: Path | None = None) -> tuple[dict, dict]:
+    """Lit `config/sujets_prives.txt` une fois et rend `(publication, exposition)`.
 
-    `chemin` : le fichier ne part pas. `mot` : sa presence dans l'arbre a publier refuse la publication. `caviarder` : document
-    genere nettoye a l'assemblage, par `mot` et `retirer`. `retirer` : ne vaut que dans ces fichiers, jamais un refus.
-    Absente (dist, wheel installee) : tout est vide, sans erreur. Une ligne invalide va dans `erreurs` au lieu de lever :
-    un push prive ne doit pas casser pour une coquille, mais le promoteur refuse de publier tant qu'il y en a une.
+    Syntaxe acceptee :
+    - `chemin <glob>`, `mot <expression>`, `caviarder <glob>`, `retirer <expression>` : publication seule.
+    - `exposition chemin <glob>`, `exposition mot <expression>` : exposition ET publication (un secret
+      d'exposition est a fortiori non publiable).
     """
-    sortie = {"chemins": [], "mots": [], "caviarder": [], "retirer": [], "erreurs": []}
+    pub = {"chemins": [], "mots": [], "caviarder": [], "retirer": [], "erreurs": []}
+    exp = {"chemins": [], "mots": [], "erreurs": []}
     try:
         lignes = Path(chemin or SUJETS_PRIVES).read_text(encoding="utf-8").splitlines()
-    except OSError:  # muet-ok : absent hors du depot source = aucun sujet a proteger ; le promoteur refuse une liste vide
-        return sortie
+    except FileNotFoundError:  # muet-ok : absent hors du depot source = aucun sujet a proteger ; le promoteur refuse une liste vide
+        return pub, exp
+    except OSError as exc:
+        exp["erreurs"].append("liste illisible (%s)" % type(exc).__name__)
+        return pub, exp
     except UnicodeDecodeError:
-        sortie["erreurs"].append("liste non UTF-8")
-        return sortie
+        pub["erreurs"].append("liste non UTF-8")
+        exp["erreurs"].append("liste non UTF-8")
+        return pub, exp
     for numero, brute in enumerate(lignes, 1):
         ligne = brute.strip()
         if not ligne or ligne.startswith("#"):
             continue
         genre, _, valeur = ligne.partition(" ")
         valeur = valeur.strip()
-        if genre == "chemin" and valeur:
-            sortie["chemins"].append(valeur)
+        if genre == "exposition":
+            sous_genre, _, sous_val = valeur.partition(" ")
+            sous_val = sous_val.strip()
+            if sous_genre == "chemin" and sous_val:
+                pub["chemins"].append(sous_val)
+                exp["chemins"].append(sous_val)
+            elif sous_genre == "mot" and sous_val:
+                try:
+                    re.compile(sous_val)
+                except re.error:
+                    err = "ligne %d : expression invalide" % numero
+                    pub["erreurs"].append(err)
+                    exp["erreurs"].append(err)
+                    continue
+                pub["mots"].append(sous_val)
+                exp["mots"].append(sous_val)
+            else:
+                err = "ligne %d : entree invalide" % numero
+                pub["erreurs"].append(err)
+                exp["erreurs"].append(err)
+        elif genre == "chemin" and valeur:
+            pub["chemins"].append(valeur)
         elif genre == "caviarder" and valeur:
-            sortie["caviarder"].append(valeur)
+            pub["caviarder"].append(valeur)
         elif genre in ("mot", "retirer") and valeur:
             try:
                 re.compile(valeur)
             except re.error:
-                sortie["erreurs"].append("ligne %d : expression invalide" % numero)
+                err = "ligne %d : expression invalide" % numero
+                pub["erreurs"].append(err)
+                exp["erreurs"].append(err)
                 continue
-            sortie["mots" if genre == "mot" else "retirer"].append(valeur)
+            pub["mots" if genre == "mot" else "retirer"].append(valeur)
         else:
-            sortie["erreurs"].append("ligne %d : entree invalide" % numero)
-    return sortie
+            err = "ligne %d : entree invalide" % numero
+            pub["erreurs"].append(err)
+            exp["erreurs"].append(err)
+    return pub, exp
+
+
+def sujets_prives(chemin: Path | None = None) -> dict:
+    """Lit `chemin <glob>`, `mot <expression>`, `caviarder <glob>`, `retirer <expression>` ainsi que
+    `exposition chemin <glob>` et `exposition mot <expression>` (comptes aussi en publication).
+
+    `chemin` : le fichier ne part pas. `mot` : sa presence dans l'arbre a publier refuse la publication. `caviarder` : document
+    genere nettoye a l'assemblage, par `mot` et `retirer`. `retirer` : ne vaut que dans ces fichiers, jamais un refus.
+    Absente (dist, wheel installee) : tout est vide, sans erreur. Une ligne invalide va dans `erreurs` au lieu de lever :
+    un push prive ne doit pas casser pour une coquille, mais le promoteur refuse de publier tant qu'il y en a une.
+    """
+    pub, _ = _lire_liste_sujets(chemin)
+    return pub
+
+
+def sujets_exposition(chemin: Path | None = None) -> dict:
+    """Lit les seules lignes `exposition chemin <glob>` et `exposition mot <expression>`.
+
+    `config/sujets_prives.txt` reste un verrou de PUBLICATION par defaut (choix owner 24/11) : seules les lignes
+    prefixees `exposition ` bloquent l'exposition aux agents, pairs et outils distants. Toute ligne invalide ou
+    erreur de lecture va dans `erreurs` pour permettre un refus fail-closed.
+    """
+    _, exp = _lire_liste_sujets(chemin)
+    return exp
 # Verrou WinDivert v2 : le gate y écrit son PID pendant un push autorisé
 # (gate-as-executor) -> forge_git_egress_lock autorise SES git/ssh enfants.
 ALLOW_PIDFILE = Path(os.environ.get("LAFORGE_EGRESS_ALLOW_PIDFILE", r"C:\tmp\forge_git_egress.allow"))

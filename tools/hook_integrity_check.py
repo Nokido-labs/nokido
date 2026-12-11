@@ -33,6 +33,95 @@ from pathlib import Path
 _TOKEN_RE = re.compile(r'"([^"]+)"|(\S+)')
 _CHECKABLE_EXT = (".py", ".exe", ".ps1", ".bat", ".cmd")
 
+# 25/11 nuit (morphologie cible, proposition 2 ; NR test_hook_integrity_ecarts_schema_nr) : rubrique `écarts_schema`.
+# Le keeper Docker est reste mort 38 h sans que le demarrage de session ne le dise. Lecture de services.toml par
+# tomllib ICI (et non forge_nervous_map._services_declares) : ce hook tourne au SessionStart sous 5 s et n'importe
+# aucun module app/. Le contrat est celui DECLARE (objectif « hb<N », puis heartbeat_max_s, puis le tier du
+# superviseur, supervisor.ts HEARTBEAT_TIERS.stale_restart_s) : aucun seuil n'est invente ici.
+_RACINE_DEPOT = Path(__file__).resolve().parent.parent
+_SERVICES_TOML = _RACINE_DEPOT / "proxy_deno" / "core" / "services.toml"
+_TIER_S = {"fast": 90, "normal": 600, "slow": 3600}
+_CYCLES_ECART = 3
+_RE_HB = re.compile(r"\bhb\s*<\s*(\d+)")
+
+
+def _contrat_pouls_s(spec: dict):
+    m = _RE_HB.search(str(spec.get("objectif") or ""))
+    if m:
+        return int(m.group(1))
+    if isinstance(spec.get("heartbeat_max_s"), (int, float)) and spec["heartbeat_max_s"] > 0:
+        return int(spec["heartbeat_max_s"])
+    return _TIER_S.get(str(spec.get("heartbeat_tier") or "normal"))
+
+
+def _ecarts_schema(toml_path=None, racine=None, maintenant=None) -> dict:
+    """Delta M pouls : {ecarts:[{service, attendu_s, age_s, severite}], incertains, politique, illisible}.
+    Ecart = pouls DECLARE perime au-dela de 3 cycles du contrat d'un service qui DOIT etre eveille (essential ou
+    intention declaree, regle de boot du superviseur) ; un service qui peut dormir au pouls perime est INCERTAIN.
+    disabled -> politique (DISABLED_BY_POLICY, pas une panne) ; pouls absent d'un service qui peut dormir ou
+    contrat inconnu -> incertains (INCERTAIN, jamais NON) ; services.toml illisible -> illisible (jamais « 0 ecart »)."""
+    import time as _t
+    toml_path = Path(toml_path or _SERVICES_TOML)
+    racine = Path(racine or _RACINE_DEPOT)
+    t = _t.time() if maintenant is None else float(maintenant)
+    out = {"ecarts": [], "incertains": [], "politique": [], "illisible": None}
+    try:
+        import tomllib
+        services = tomllib.loads(toml_path.read_text(encoding="utf-8")).get("service") or []
+    except Exception as e:  # noqa: BLE001 — dit : ILLISIBLE, pas « aucun ecart »
+        out["illisible"] = "%s: %s" % (type(e).__name__, str(e)[:120])
+        return out
+    for spec in services:
+        nom, hb = spec.get("name"), spec.get("heartbeat")
+        if not nom or not hb:
+            continue
+        if spec.get("disabled") is True:
+            out["politique"].append(nom)
+            continue
+        # « doit etre eveille » = la regle de boot du superviseur (supervisor_repos.planDeBoot, owner 23/11) :
+        # essential ou intention declaree. neverSleep concerne le delestage RAM, PAS le repos (NR
+        # supervisor_repos_test « sans intention il dort ») : il ne rend pas un service vital ici.
+        vital = spec.get("essential") is True or bool(str(spec.get("intention") or "").strip())
+        contrat = _contrat_pouls_s(spec)
+        try:
+            age = t - (racine / hb).stat().st_mtime
+        except FileNotFoundError:
+            if vital and contrat:
+                out["ecarts"].append({"service": nom, "attendu_s": contrat, "age_s": None, "severite": "critical"})
+            else:
+                out["incertains"].append(nom)
+            continue
+        except OSError:
+            out["incertains"].append(nom)
+            continue
+        if not contrat:
+            out["incertains"].append(nom)
+            continue
+        if age > _CYCLES_ECART * contrat:
+            # 25/11 nuit (mesure + journal laforge-master) : 48 services « naissent sleeping SANS intention » au
+            # demarrage du superviseur ; un pouls perime d'un service qui PEUT dormir est un repos, pas une panne
+            # (STALE != DEAD). Seul un service qui DOIT etre eveille (essential / intention) endormi est un ecart.
+            if vital:
+                out["ecarts"].append({"service": nom, "attendu_s": contrat, "age_s": int(age), "severite": "critical"})
+            else:
+                out["incertains"].append(nom)
+    return out
+
+
+def _lignes_ecarts_schema(r: dict) -> list:
+    if r.get("illisible"):
+        return ["[hook-integrity] écarts_schema ILLISIBLE (services.toml : %s) -- pas pu regarder != aucun ecart"
+                % r["illisible"]]
+    lignes = ["[hook-integrity] écarts_schema : %d ecart(s) de pouls (> %d cycles du contrat declare), "
+              "%d INCERTAIN, %d DISABLED_BY_POLICY" % (len(r["ecarts"]), _CYCLES_ECART, len(r["incertains"]),
+                                                     len(r["politique"]))]
+    for e in r["ecarts"]:
+        lignes.append("  %-8s %s : pouls %s (contrat hb<%ss)" % (
+            e["severite"], e["service"], "ABSENT" if e["age_s"] is None else "age %ss" % e["age_s"], e["attendu_s"]))
+    if r["incertains"]:
+        lignes.append("  INCERTAIN (peut dormir ou contrat inconnu) : %s" % ", ".join(r["incertains"]))
+    return lignes
+
 
 def _iter_hook_commands(settings):
     for _event, entries in (settings.get("hooks") or {}).items():
@@ -84,12 +173,31 @@ def _check_target(path_str):
     return "ok", "present + compile"
 
 
+# G4 (audit Option 4, NR test_hook_integrity_perimetre_owner_nr) : un ABSENT ne se conclut que sur un perimetre lu en
+# ENTIER. Positionne par main() ; True par defaut pour les appels directs.
+_PERIMETRE_COMPLET = True
+
+
+def _home_owner() -> Path:
+    """Profil de l'OWNER, derive du chemin du depot (C:/Users/<owner>/...). Sous le compte bac a sable, Path.home()
+    designe un autre profil : on y lisait un settings utilisateur qui n'est pas celui de l'owner (job_5f1d46b28265)."""
+    for p in Path(__file__).resolve().parents:
+        if p.parent.name.lower() == "users":
+            return p
+    return Path.home()
+
+
+def _perimetre_complet(inv) -> bool:
+    """Vrai si chaque settings du perimetre a ete LU ou est reellement absent ; un illisible rend le perimetre incomplet."""
+    return all(e in ("lu", "absent") for _, e in inv)
+
+
 def _settings_files(cli_paths):
     if cli_paths:
         return [Path(x) for x in cli_paths]
     proj = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     return [
-        Path.home() / ".claude" / "settings.json",
+        _home_owner() / ".claude" / "settings.json",
         Path(proj) / ".claude" / "settings.json",
         Path(proj) / ".claude" / "settings.local.json",
     ]
@@ -196,7 +304,9 @@ def _ecarts_au_reference(rows, ref):
         cle = (att.get("event", ""), att.get("script", ""))
         libelle = "%s -> %s" % cle
         if cle not in reels:
-            ecarts.append(("ABSENT", libelle, att.get("matcher", ""), "(non cable)"))
+            # pas pu regarder != non cable : sur un perimetre incomplet, ABSENT n'est pas prouve
+            ecarts.append(("ABSENT" if _PERIMETRE_COMPLET else "ILLISIBLE", libelle, att.get("matcher", ""),
+                           "(non cable)" if _PERIMETRE_COMPLET else "(perimetre incomplet : un settings illisible)"))
         elif reels[cle] != att.get("matcher", ""):
             ecarts.append(("DERIVE", libelle, att.get("matcher", ""), reels[cle]))
     return ecarts
@@ -294,6 +404,33 @@ def _recouvrements(rows):
     return sorted(out, key=lambda x: (x[0][0], x[0][1]))
 
 
+# Outils que les REGLES d'un garde visent (nom court) : chaque prefixe MCP route vers ce garde doit les router
+# TOUS. 15/11 : les regles « task » et « hub » de hook_capability_gate (8-9/11) n'ont jamais tire sur la surface
+# OAuth, son matcher ne routait que run|governed_edit. Verrouille par tests/nr/test_hook_integrity_outils_vises_routes_nr.py.
+_OUTILS_VISES = {"hook_capability_gate.py": ("run", "governed_edit", "hub", "task")}
+
+
+def _outils_non_routes(rows):
+    """Noms complets mcp__<serveur>__<outil> vises par un garde mais qu'AUCUN de ses matchers PreToolUse ne route."""
+    manquants = []
+    for garde, outils in _OUTILS_VISES.items():
+        matchers = [r.get("matcher", "") for r in rows
+                    if r.get("event") == "PreToolUse" and Path(str(r.get("cible", ""))).name == garde]
+        prefixes = sorted({p for m in matchers for p in re.findall(r"mcp__([A-Za-z0-9_-]+?)__", m or "")})
+        for prefixe in prefixes:
+            for outil in outils:
+                nom = "mcp__%s__%s" % (prefixe, outil)
+                routes = False
+                for m in matchers:
+                    try:
+                        routes = routes or re.fullmatch(m or ".*", nom) is not None
+                    except re.error:  # muet-ok : matcher invalide = ne route rien, DIT par le manquant
+                        continue
+                if not routes:
+                    manquants.append(nom)
+    return manquants
+
+
 def run_check(cli_paths=None):
     # Dedup par CABLAGE (fichier, event, matcher, cible) et non par cible : un meme
     # script peut etre cable plusieurs fois avec des matchers DIFFERENTS, et n'en
@@ -332,6 +469,65 @@ def run_check(cli_paths=None):
     return rows
 
 
+_TASKS_DB = _RACINE_DEPOT / "sandbox" / "tasks.db"
+_ETATS_OUVERTS = ("pending", "assigned", "claimed", "running")
+
+
+def _marqueur_diagnostic(problemes) -> str:
+    import hashlib
+    cles = sorted("%s|%s" % (p.get("etat"), p.get("cible")) for p in problemes)
+    return "[HOOK_INTEGRITY:%s]" % hashlib.sha256("\n".join(cles).encode("utf-8")).hexdigest()[:12]
+
+
+def _appel_hub_defaut(outil, arguments):
+    """Voie officielle : client hub existant (jeton du coffre), comme hub_call.py -> tool `task` action `assign`."""
+    sys.path.insert(0, str(_RACINE_DEPOT / "nokido_agent"))
+    from app.forge_mpc_executor import _hub_call
+    return _hub_call(outil, arguments)
+
+
+def _tache_deja_ouverte(marqueur, tasks_db):
+    """-> id|None ; leve si la file n'est pas lisible (pas de conclusion « aucun doublon » sans avoir regarde)."""
+    import sqlite3
+    conn = sqlite3.connect("file:%s?mode=ro" % Path(tasks_db).as_posix(), uri=True, timeout=3)
+    try:
+        r = conn.execute("SELECT id FROM tasks WHERE description LIKE ? AND status IN (%s) LIMIT 1"
+                         % ",".join("?" * len(_ETATS_OUVERTS)),
+                         ("%" + marqueur + "%",) + _ETATS_OUVERTS).fetchone()
+    finally:
+        conn.close()
+    return str(r[0]) if r else None
+
+
+def _ouvrir_tache_diagnostic(problemes, appel_hub=None, tasks_db=None, agent="CLAUDE") -> dict:
+    """Ouvre UNE tache de diagnostic dans la file LUE par l'executeur (tasks.db/tasks) via `hub task assign`.
+    Jamais d'ecriture SQL directe ni la creation du bus agent_tasks (table sans consommateur).
+    Idempotent (marqueur = hash des cibles ; tache ouverte existante -> rien de nouveau).
+    Fail-closed DIT : file illisible ou hub en refus -> etat ILLISIBLE/REFUS, jamais « ouverte » ni silence."""
+    if not problemes:
+        return {"etat": "RIEN", "detail": "aucun probleme"}
+    marqueur = _marqueur_diagnostic(problemes)
+    try:
+        existante = _tache_deja_ouverte(marqueur, tasks_db or _TASKS_DB)
+    except Exception as e:  # noqa: BLE001 — dit
+        return {"etat": "ILLISIBLE", "detail": "file des taches illisible (%s: %s) : dedoublonnage impossible, "
+                "aucune tache ouverte" % (type(e).__name__, str(e)[:100])}
+    if existante:
+        return {"etat": "DEJA_OUVERTE", "task_id": existante, "marqueur": marqueur}
+    lignes = ["  %s %s -- %s" % (str(p.get("etat")).upper(), p.get("cible"), p.get("detail")) for p in problemes]
+    desc = ("%s Diagnostiquer le filet de hooks troué (hook_integrity_check) :\n%s\n"
+            "Reparer ou signaler a l'owner ; ne rien conclure d'un hook illisible." % (marqueur, "\n".join(lignes)))
+    try:
+        brut = (appel_hub or _appel_hub_defaut)("task", {"action": "assign", "agent": agent,
+                                                          "intent": "task_assign", "task": desc})
+        d = json.loads(brut) if isinstance(brut, str) else brut
+    except Exception as e:  # noqa: BLE001 — dit
+        return {"etat": "REFUS", "detail": "hub injoignable ou reponse illisible (%s: %s)" % (type(e).__name__, str(e)[:100])}
+    if not isinstance(d, dict) or not d.get("ok") or not d.get("task_id"):
+        return {"etat": "REFUS", "detail": "assign refuse: %s" % str(brut)[:120]}
+    return {"etat": "OUVERTE", "task_id": str(d["task_id"]), "marqueur": marqueur}
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -343,11 +539,16 @@ def main(argv=None):
     ap.add_argument("--detail", action="store_true",
                     help="tout le detail (ecarts, orphelins, recouvrements, dormants) ; par defaut UNE "
                          "ligne au demarrage quand rien n'est mort ni illisible (owner 4/11 : contexte)")
+    ap.add_argument("--ouvrir-tache", action="store_true",
+                    help="si filet troue : ouvre une tache de diagnostic via `hub task assign` (idempotent)")
     args = ap.parse_args(argv)
 
     rows = run_check(args.settings)
     morts = [r for r in rows if r["etat"] == "mort"]
     illisibles = [r for r in rows if r["etat"] == "illisible"]
+    if args.ouvrir_tache and (morts or illisibles) and not args.json:
+        t = _ouvrir_tache_diagnostic(morts + illisibles)
+        print("[hook-integrity] tache de diagnostic : %s %s" % (t["etat"], t.get("task_id") or t.get("detail", "")))
 
     if args.json:
         # `ok` ne bascule PAS sur les doublons : on observe avant d'enforcer.
@@ -380,6 +581,8 @@ def main(argv=None):
     sys.stdout = _detail
     inv = _inventaire_settings(args.settings)
     n_lus = sum(1 for _, e in inv if e == "lu")
+    global _PERIMETRE_COMPLET
+    _PERIMETRE_COMPLET = _perimetre_complet(inv)
     for chemin, etat in inv:
         if etat.startswith("illisible"):
             print("[hook-integrity] settings %s -- %s (pas pu regarder != pas de hooks)"
@@ -402,6 +605,12 @@ def main(argv=None):
         for s, m in paires:
             print("    %s  matcher=%s" % (s, m or "*"))
     dormants = _dormants(rows)
+    try:
+        _schema = _ecarts_schema()
+    except Exception as _e:  # noqa: BLE001 — dit, jamais avale : la rubrique ne peut pas casser le demarrage
+        _schema = {"ecarts": [], "incertains": [], "politique": [], "illisible": type(_e).__name__}
+    for _l in _lignes_ecarts_schema(_schema):
+        print(_l)
     if morts or illisibles:
         print("[hook-integrity] ⚠️ FILET DE HOOKS TROUE — prompts de permission "
               "DESACTIVES, ces gardes sont l'unique filet :")
@@ -439,6 +648,11 @@ def main(argv=None):
             suff = "" if d["compile"] == "ok" else " [%s]" % d["compile"]
             print("  DORMANT   %s%s" % (d["garde"], suff))
     sys.stdout = _vrai_stdout
+    non_routes = _outils_non_routes(rows)
+    if non_routes:
+        # Alerte REELLE, toujours visible (owner 4/11 : une ligne si tout va bien, le detail en cas d'alerte).
+        print("[hook-integrity] ⚠️ REGLES MUETTES : outils vises par un garde mais NON routes par son matcher : %s"
+              " -- geste owner : les ajouter au matcher (settings.json)" % ", ".join(non_routes))
     if args.detail or morts or illisibles or ref is None:
         sys.stdout.write(_detail.getvalue())
         return 0

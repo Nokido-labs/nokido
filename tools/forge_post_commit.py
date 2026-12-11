@@ -191,6 +191,37 @@ def get_changed_files(commit: str = "HEAD") -> list[Path]:
 _DOCTRINE = {"RULES_SHARED.md", "CLAUDE.md", "COGNITION.md", "DOCTRINE.md"}
 
 
+def _jeton_sujet() -> str:
+    """Jeton de sujet du job par l'accesseur UNIQUE (classe INJECTE, 1e706fc2505e) :
+    jamais `os.environ` en direct, que le cliquet secrets-hors-coffre refuse."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from nokido_agent.app.forge_agent_credential import jeton_sujet_du_job
+    except ImportError:
+        from app.forge_agent_credential import jeton_sujet_du_job
+    return jeton_sujet_du_job()
+
+
+def _injecter_jeton_sujet() -> None:
+    """Lanceur hote (lot 2b) : injecte NOKIDO_JOB_SUBJECT_TOKEN pour POST_COMMIT avant les appels hub."""
+    if _jeton_sujet():
+        return
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        try:
+            from nokido_agent.app.forge_oauth_route import preparer_env_jeton_sujet
+        except ImportError:
+            from app.forge_oauth_route import preparer_env_jeton_sujet
+        preparer_env_jeton_sujet("POST_COMMIT", portees=["rag:index"], ttl=300)
+    except Exception as exc:  # noqa: BLE001 - contexte sans secret HMAC (ex. bac) : dit sur stderr sans casser
+        print(
+            f"[post_commit] jeton sujet POST_COMMIT non emis ({type(exc).__name__}): {exc}",
+            file=sys.stderr,
+        )
+
+
 def _hub_token() -> str:
     """Jeton du hub : environnement d'abord, COFFRE ensuite.
 
@@ -200,6 +231,8 @@ def _hub_token() -> str:
     supposer l'environnement, comme le veut la regle sur les secrets de service.
     Il ne transite jamais par une ligne de commande.
     """
+    if _jeton_sujet():
+        return ""
     # LE COFFRE D'ABORD, l'environnement en repli — et pas l'inverse.
     # Mesure 24-07 : la variable d'environnement portait un jeton de 64 caracteres
     # que le hub REFUSE (401), alors que le coffre en contient un de 412 qui est le
@@ -251,20 +284,8 @@ def _params_source(rel: str) -> tuple:
     return (rel, bas, bas[:-1] + chr(ord(bas[-1]) + 1))
 
 
-def _purger_fts(con, anciens) -> int:
-    """Purge `rag_fts` SANS le balayer. `chunk_id` et `source` y sont UNINDEXED : la
-    seule voie indexee est MATCH sur `text`. On restreint par une phrase du texte,
-    l'id sert de filtre EXACT. Sans mot exploitable, la ligne reste orpheline — et on
-    le DIT : `purge_rag_fts_fantomes()` (sommeil NREM3) la reprend, et la recherche
-    lexicale ne la sert pas d'ici la (elle joint `rag_chunks`).
-    Source unique : `forge_db_path.purger_fts` (l'audit du corps en avait besoin aussi,
-    2026-09-27) ; ici on ne garde que la voix du journal."""
-    from nokido_agent.app.forge_db_path import purger_fts
-
-    n, laissees = purger_fts(con, anciens)
-    for cid in laissees:
-        log.warning(f"FTS: {cid} sans mot exploitable -> ligne laissee a purge_rag_fts_fantomes")
-    return n
+# rag_fts : purge manuelle retiree — indexe par les triggers
+# (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
 
 
 # LIVENESS DU HOOK (option 1, validee par l'owner le 2026-09-23). Le rejeu de 24f6b1c5e
@@ -334,18 +355,10 @@ def _index_doctrine(path: Path, rel: str, text: str, dry_run: bool) -> bool:
             # classement. Reindexer un fichier REMPLACE sa representation.
             # DELETE et INSERT partagent la meme transaction (commit unique en sortie) :
             # un echec en cours de route ne laisse pas la doctrine amputee.
-            anciens = con.execute(
-                "SELECT id, text FROM rag_chunks WHERE " + _WHERE_SOURCE,
-                _params_source(rel)).fetchall()
             purged = con.execute(
                 "DELETE FROM rag_chunks WHERE " + _WHERE_SOURCE, _params_source(rel)
             ).rowcount
-            # La table FTS ne suit AUCUN trigger : sans cette purge, le lexical
-            # continuerait de servir l'ancienne doctrine apres reindexation.
-            try:
-                _purger_fts(con, anciens)
-            except sqlite3.OperationalError as _e:
-                log.warning(f"DOCTRINE purge FTS {rel}: {_e}")
+            # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
             for i, c in enumerate(chunks):
                 body = c if isinstance(c, str) else (c.get("text") or str(c))
                 if not body.strip():
@@ -356,19 +369,7 @@ def _index_doctrine(path: Path, rel: str, text: str, dry_run: bool) -> bool:
                     "INSERT OR REPLACE INTO rag_chunks (id, source, text, domain) VALUES (?,?,?,?)",
                     (cid, src, body, "doctrine"),
                 )
-                # INDEXATION LEXICALE — elle manquait purement et simplement.
-                # Mesure 2026-07-25 : 121 chunks de doctrine en base, **0 dans
-                # rag_fts**. La doctrine n'etait donc servie QUE par le canal dense ;
-                # une recherche par mot exact (« __FORGE_COLOR__ », « ZONE_MORTE »)
-                # ne la trouvait jamais. Or c'est le lexical qui doit primer : il est
-                # exact, il ne depend d'aucun embedder, et il repond meme quand la
-                # vectorisation est en retard.
-                try:
-                    con.execute(
-                        "INSERT INTO rag_fts (chunk_id, text, source, domain)"
-                        " VALUES (?,?,?,?)", (cid, body, src, "doctrine"))
-                except sqlite3.OperationalError as _e:
-                    log.warning(f"DOCTRINE FTS {src}: {_e}")
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
                 n += 1
             con.commit()
             # VECTORISER dans la foulee. La purge ci-dessus repart d'ids neufs, donc
@@ -427,6 +428,22 @@ def vectorise_file(path: Path, dry_run: bool = False, use_hub: bool = True) -> s
     if path.name in _DOCTRINE:
         return "direct" if _index_doctrine(path, rel, text, dry_run) else "fail"
 
+    # 06/12 (decision owner « fiches + vecteurs sur H: » ; NR test_fiches_veille_index_h_nr) : une fiche de veille
+    # promue va dans l'index de veille H: (lexical + dense, supersession de sa version precedente), JAMAIS dans V: ou
+    # le domain mcp_result la classait tool-output = REFUSED_BY_POLICY (aucune fiche trouvable en dense, job_72e66a7bb97b).
+    if rel.startswith("docs/veilles/fiche_") and rel.endswith(".md"):
+        if dry_run:
+            log.info(f"[DRY] fiche de veille -> index H: {rel}")
+            return "ok"
+        try:
+            from nokido_agent.tools.forge_veille_index_e import indexer_fiche
+            r = indexer_fiche(path.name, text, commit=_get_commit_sha())
+        except Exception as e:  # noqa: BLE001 - echec DIT, jamais de repli silencieux vers V:
+            log.warning(f"FICHE H: FAIL {rel}: {type(e).__name__}: {e}")
+            return "fail"
+        log.info(f"FICHE H: {rel} -> {r}")
+        return "direct" if r.get("etat") in ("INDEXEE", "DEJA_INDEXEE") else "fail"
+
     if dry_run:
         log.info(f"[DRY] vectorise {rel} ({len(text)} chars) domain={domain}")
         return "ok"
@@ -439,45 +456,59 @@ def vectorise_file(path: Path, dry_run: bool = False, use_hub: bool = True) -> s
     # Envoyer au hub MCP via HTTP
     task_id = rel.replace("/", "_").replace(".", "_")
     sha = _get_commit_sha()
-    token = _hub_token()
+    sujet_present = bool(_jeton_sujet())
+    hub_client = None
+    token = ""
+    if sujet_present:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from nokido_agent.app.forge_hub_client import HubClient
+        hub_client = HubClient(agent="POST_COMMIT", timeout=10.0)
+    else:
+        token = _hub_token()
     # Chunking : tranches de 2000 chars avec recouvrement 200
     chunks = []
     for i in range(0, len(text), 1800):
         chunks.append(text[i : i + 2000])
     ok_count = 0
     for ci, chunk in enumerate(chunks[:5]):  # max 5 chunks par fichier
-        body = json.dumps(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {
-                    "name": "rag",
-                    "arguments": {
-                        "action": "index",
-                        "task_id": f"git_{task_id}_p{ci}",
-                        "result": (
-                            "FILE: " + rel + " (part " + str(ci) + ")\n"
-                            "COMMIT: " + sha + "\n"
-                            "DOMAIN: " + domain + "\n\n" + chunk
-                        ),
-                    },
-                },
-            }
-        ).encode()
+        rag_args = {
+            "action": "index",
+            "task_id": f"git_{task_id}_p{ci}",
+            "result": (
+                "FILE: " + rel + " (part " + str(ci) + ")\n"
+                "COMMIT: " + sha + "\n"
+                "DOMAIN: " + domain + "\n\n" + chunk
+            ),
+        }
         try:
-            req = urllib.request.Request(
-                "http://127.0.0.1:8766/mcp",
-                data=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {token}",
-                    "X-Agent-Name": "POST_COMMIT",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=10) as r:
-                raw = r.read()
+            if hub_client is not None:
+                rep = hub_client.appel_outil("rag", rag_args, timeout=10.0)
+                if rep is None:
+                    log.warning(f"RAG FAIL {rel} part {ci}: {hub_client.derniere_erreur or 'echange refuse'}")
+                    break
+                raw = json.dumps(rep).encode()
+            else:
+                body = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "rag", "arguments": rag_args},
+                    }
+                ).encode()
+                req = urllib.request.Request(
+                    "http://127.0.0.1:8766/mcp",
+                    data=body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {token}",
+                        "X-Agent-Name": "POST_COMMIT",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    raw = r.read()
             # 200 avec un corps d'erreur = refus : le detecter, sinon on martele.
             if reponse_refusee(raw):
                 log.warning(f"RAG DENY {rel} part {ci}: hub refuse (ring)")
@@ -521,6 +552,28 @@ def _get_commit_msg() -> str:
         cwd=str(ROOT),
     )
     return r.stdout.strip()[:200]
+
+
+GARDE_RED_JOURNAL = ROOT / "sandbox" / "garde_red_commits.jsonl"
+
+
+def _garde_red(sha: str, sujet: str, corps: str, journal: Path = GARDE_RED_JOURNAL) -> dict | None:
+    """Garde RED NON bloquant (choix owner 14/11) : un fix/feat qui ne cite pas son RED vu est SIGNALE ; chaque
+    correctif est journalise (cite ou non) pour mesurer le bruit du garde avant tout passage en bloquant. Regle
+    unique : forge_kpi_methode.red_cite. Hors correctif : rien."""
+    if str(ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(ROOT / "tools"))
+    from forge_kpi_methode import red_cite
+
+    v = red_cite(sujet, corps)
+    if not v["correctif"]:
+        return None
+    r = {"sha": sha, "correctif": True, "red_cite": v["red_cite"], "signale": not v["red_cite"]}
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    with journal.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({**r, "sujet": sujet[:160], "ts": time.strftime("%Y-%m-%dT%H:%M:%S")},
+                           ensure_ascii=False) + "\n")
+    return r
 
 
 # ── 3. Mettre à jour les SKILL.md pour les IAs ───────────────────────────────
@@ -703,6 +756,7 @@ def main():
     parser.add_argument("--readme-stats", action="store_true",
                         help="Recompter les chunks pour README (DEUX balayages de la base)")
     args = parser.parse_args()
+    _injecter_jeton_sujet()
 
     sha = _get_commit_sha()
     msg = _get_commit_msg()
@@ -727,6 +781,20 @@ def main():
                          len(_q["expires"]), _q.get("git"))
         except Exception as _e:  # noqa: BLE001 - non bloquant, mais DIT
             log.warning("quarantaine pairs : entretien en echec (%s: %s)", type(_e).__name__, _e)
+
+    # 0.5 GARDE RED (owner 14/11, seuils de methode non atteints : 9 % des correctifs citent leur RED) : NON
+    # bloquant, avant le retour « aucun fichier eligible ». Signale et journalise ; jamais il n'emporte le commit.
+    if not args.dry_run:
+        try:
+            _corps = subprocess.run(["git", "log", "-1", "--pretty=%b"], capture_output=True, text=True,
+                                    errors="replace", encoding="utf-8", cwd=str(ROOT)).stdout
+            _g = _garde_red(sha, msg, _corps)
+            if _g and _g["signale"]:
+                log.warning("[garde-red] %s : correctif sans RED vu cite (« vu rouge » ou « RED <sha> ») -- "
+                            "signal non bloquant, journal %s", sha, GARDE_RED_JOURNAL.name)
+                print("[gate][red][warn] %s : correctif sans RED vu cite (non bloquant)" % sha)
+        except Exception as _e:  # noqa: BLE001 - non bloquant, mais DIT
+            log.warning("garde RED : echec (%s: %s)", type(_e).__name__, _e)
 
     # 1. Fichiers modifiés
     changed = get_changed_files(args.commit)

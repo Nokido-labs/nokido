@@ -138,6 +138,50 @@ def _markdown(m: dict) -> str:
     return "\n".join(out)
 
 
+_TEST_REF_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])(tests[/\\][^\s\"'`(),;:]+?\.py)")
+_AMBIGUOUS_TOKENS = ("*", "?", "...", "<", "{", "[")
+
+
+def chemins_test_cites_manquants(documents, root: Path | None = None) -> dict:
+    """Extrait les chemins tests/...py cites dans `documents` et verifie leur presence sur disque."""
+    base = Path(root) if root is not None else ROOT
+    seen: dict[str, tuple[str, str]] = {}
+
+    for doc in documents:
+        if isinstance(doc, Path):
+            source = str(doc)
+            text = doc.read_text(encoding="utf-8", errors="replace") if doc.exists() else ""
+        else:
+            source = "<roadmap>"
+            text = str(doc)
+
+        for match in _TEST_REF_RE.finditer(text):
+            norm = match.group(1).replace("\\", "/")
+            if norm in seen:
+                continue
+            if any(tok in norm for tok in _AMBIGUOUS_TOKENS):
+                statut = "INCERTAIN"
+            elif (base / norm).exists():
+                statut = "OK"
+            else:
+                statut = "MANQUANT"
+            seen[norm] = (statut, source)
+
+    ok = sorted(k for k, (st, _) in seen.items() if st == "OK")
+    manquant = sorted(k for k, (st, _) in seen.items() if st == "MANQUANT")
+    incertain = sorted(k for k, (st, _) in seen.items() if st == "INCERTAIN")
+    details = [
+        {"chemin": k, "statut": seen[k][0], "source": seen[k][1]}
+        for k in sorted(seen)
+    ]
+    return {
+        "ok": ok,
+        "manquant": manquant,
+        "incertain": incertain,
+        "details": details,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Matrice de couverture couche x classe d'entree hostile")
     ap.add_argument("--json", action="store_true")

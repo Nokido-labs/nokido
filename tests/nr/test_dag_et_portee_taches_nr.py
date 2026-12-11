@@ -56,8 +56,10 @@ def _isole(tmp_path, monkeypatch):
 def base(tmp_path, monkeypatch):
     chemin = tmp_path / "tasks.db"
     c = sqlite3.connect(chemin)
+    # 30/11 : schema aligne sur tasks.db reel -- `_fetch_batch` trie par bail (`lease_until`, _TRI_FILE) ; sans la
+    # colonne, ce NR etait rouge sur alpha (« no such column: lease_until ») pour une raison etrangere a son objet.
     c.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, description TEXT, agent TEXT, status TEXT, result TEXT,"
-              " created_at TEXT, updated_at TEXT, job_id TEXT)")
+              " created_at TEXT, updated_at TEXT, job_id TEXT, lease_until TEXT)")
     c.commit()
     c.close()
     monkeypatch.setattr(E, "_db", lambda: sqlite3.connect(chemin))

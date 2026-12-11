@@ -315,9 +315,25 @@ class PlaywrightBrowser:
             return False
 
     async def screenshot(self, path: str | Path, full_page: bool = True) -> str:
+        """Capture ; si la PLEINE page echoue, repli sur la zone visible.
+
+        Paye le 08/12 : /reports/ jugee FAIL par la campagne UI sur « Page.captureScreenshot :
+        Unable to capture screenshot » alors que le service repondait -- l'echec etait celui de
+        l'INSTRUMENT (page trop haute pour une capture pleine), pas celui de la page. Le repli est
+        journalise et lisible (`derniere_capture`) : jamais un repli muet."""
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        await self._page.screenshot(path=str(p), full_page=full_page)
+        try:
+            await self._page.screenshot(path=str(p), full_page=full_page)
+            self.derniere_capture = "pleine_page" if full_page else "zone_visible"
+        except Exception as e:  # noqa: BLE001 -- repli DIT, puis echec propage si le repli echoue aussi
+            if not full_page:
+                raise
+            import logging
+            logging.getLogger(__name__).warning(
+                "capture pleine page impossible (%s) : repli zone visible pour %s", str(e)[:120], p.name)
+            await self._page.screenshot(path=str(p), full_page=False)
+            self.derniere_capture = "zone_visible_repli"
         return str(p)
 
     async def dom_text(self) -> str:

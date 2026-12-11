@@ -6,7 +6,7 @@ ecrit/re-affirme son propre bloc serveur dans la config de chaque surface IA :
 
   Claude Code   .mcp.json                         HTTP Bearer  -> CLAUDE
   Copilot       .github/mcp.json                  HTTP Bearer  -> COPILOT
-  Gemini CLI    ~/.gemini/settings.json           HTTP Bearer  -> GEMINI
+  (Gemini CLI retire le 14/11 : client mort, ~/.gemini/settings.json n'est plus une cible)
   Cline         globalStorage/.../cline_mcp...     stdio bridge -> CLINE_PLAN/ACT
   RooCode       globalStorage/.../mcp_settings     stdio bridge -> ROO_PLAN/ACT
   Sixth         globalStorage/.../sixth-mcp...     stdio bridge -> SIXTH
@@ -78,7 +78,8 @@ IDENTITIES = ROOT / "config" / "agent_identities.json"
 CLIENTS: dict[str, dict] = {
     "claude-code": {"path": ROOT.parent / ".mcp.json", "transport": "http", "agent": "CLAUDE"},
     "copilot": {"path": ROOT.parent / ".github" / "mcp.json", "transport": "http", "agent": "COPILOT"},
-    "gemini-cli": {"path": OWNER_HOME / ".gemini" / "settings.json", "transport": "http", "agent": "GEMINI"},
+    # gemini-cli RETIRE (choix owner 14/11) : client mort le 04/07 ; AGY lit ~/.gemini/antigravity-cli/ et
+    # ~/.gemini/config/mcp_config.json, jamais ~/.gemini/settings.json (constat_demon_gemini_..._20261024).
     "cline": {
         "path": GS / "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json",
         "transport": "stdio", "servers": {"Nokido_Plan": "CLINE_PLAN", "Nokido_Act": "CLINE_ACT"},

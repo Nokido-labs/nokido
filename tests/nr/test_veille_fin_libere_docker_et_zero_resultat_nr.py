@@ -73,7 +73,9 @@ def _chaine(tmp_path, monkeypatch):
     c.commit()
     c.close()
     relaches = []
-    monkeypatch.setattr(W, "_relacher_docker", lambda cid: relaches.append(cid))
+    # Contrat de _relacher_docker : dict = relache faite, None = ECHEC (rejoue par l'executeur depuis 71014c814).
+    # Un faux qui rendait None simulait un echec -> double relache (NR rouge 02/12, faux perime, pas le code).
+    monkeypatch.setattr(W, "_relacher_docker", lambda cid: relaches.append(cid) or {"released": True})
     return ex, base, relaches
 
 

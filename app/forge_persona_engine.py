@@ -142,6 +142,22 @@ class PersonaEngine:
             )
         return ""
 
+    def dynamic_tail(self, max_lessons=3):
+        """Volets VARIABLES de la persona (lecons, pression de cout, humeur), a poser en fin du dernier tour
+        utilisateur, apres le dernier point d'arret du cache. Fail-open : chaine vide."""
+        out = ""
+        try:
+            ex = self._pull_dialogue_exemplars(max_lessons)
+            if ex:
+                out += _scrub_host_paths(ex)
+        except Exception:  # noqa: BLE001
+            __import__("logging").getLogger(__name__).debug("dynamic_tail lecons", exc_info=True)
+        try:
+            out += self._token_budget_directive() + self._mood_directive()
+        except Exception:  # noqa: BLE001
+            __import__("logging").getLogger(__name__).debug("dynamic_tail directives", exc_info=True)
+        return out
+
     def build_system_prompt(
         self,
         persona_name="laforge",
@@ -152,8 +168,12 @@ class PersonaEngine:
         role_overlay="",
         pull_lessons=True,
         max_lessons=3,
+        dynamic=True,
     ):
         """Construit le system prompt d'une persona.
+
+        `dynamic=False` : systeme FIGE pour le cache (ni lecons, ni pression de cout, ni humeur) ; ces volets
+        se prennent par `dynamic_tail()` et partent en fin du dernier tour utilisateur.
 
         AXE 8 — la persona « nokido » (canonical: true) est la VOIX du système :
         elle est préfixée du marqueur idempotent [LAFORGE_PERSONA], englobe le
@@ -178,6 +198,7 @@ class PersonaEngine:
                     role_overlay=role_overlay,
                     pull_lessons=pull_lessons,
                     max_lessons=max_lessons,
+                    dynamic=dynamic,
                 )
             return "Tu es un agent Nokido."
 
@@ -192,7 +213,7 @@ class PersonaEngine:
         if role_overlay:
             prompt += f"\nRÔLE SPÉCIALISÉ:\n{role_overlay}\n"
 
-        if pull_lessons:
+        if dynamic and pull_lessons:
             try:
                 exemplars = self._pull_dialogue_exemplars(max_lessons)
                 if exemplars:
@@ -209,10 +230,11 @@ class PersonaEngine:
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_persona_engine.py', 208, exc_info=True)
 
         # Gestion intelligente des tokens — directive dynamique selon pression budget.
-        prompt += self._token_budget_directive()
+        if dynamic:
+            prompt += self._token_budget_directive()
 
-        # Conditionnement voix par succès/échec du dialogue (état endocrinien).
-        prompt += self._mood_directive()
+            # Conditionnement voix par succès/échec du dialogue (état endocrinien).
+            prompt += self._mood_directive()
 
         # (plus d'instruction de secours : voir le commentaire en tete de la fonction)
 
@@ -306,7 +328,7 @@ def _scrub_host_paths(text: str) -> str:
     return re.sub(pattern, _repl, text or "")
 
 
-def nokido_system(role_overlay="", *, ring=1, turn=0, session_id="", pull_lessons=True):
+def nokido_system(role_overlay="", *, ring=1, turn=0, session_id="", pull_lessons=True, dynamic=True):
     """Voix canonique Nokido prête à injecter. Point d'entrée unique pour
     forge_llm_router / forge_agent_proxy / forge_agents (PR-3/4)."""
     return get_persona_engine().build_system_prompt(
@@ -316,6 +338,7 @@ def nokido_system(role_overlay="", *, ring=1, turn=0, session_id="", pull_lesson
         turn=turn,
         session_id=session_id,
         pull_lessons=pull_lessons,
+        dynamic=dynamic,
     )
 
 

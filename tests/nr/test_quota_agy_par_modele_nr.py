@@ -54,13 +54,14 @@ def test_point1_source_unique_table_et_tache_M_ne_part_jamais_sur_opus():
     """Point 1 : forge_palier_effort.resoudre reste la SEULE source du modele.
     Une tache M ne part JAMAIS sur Opus si la table dit flash."""
     maintenant = time.time()
-    # Par defaut la table dit gemini-3.8-flash-low pour taille M
+    # 16/11 (`agy models` relu par l'owner, doc models.md) : M = gemini-4-hydrogen-low (code courant, tous plans)
     m = te._modele_agy("taille: M", maintenant=maintenant)
-    assert m == "gemini-3.8-flash-low"
+    assert m == "gemini-4-hydrogen-low"
     assert "opus" not in (m or "").lower()
 
-    # Si flash est epuise, la table declare son repli vers claude-sonnet-5-5-low, toujours pas Opus
-    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-3.8-flash-low")
+    # Hydrogen epuise -> repli declare : claude-sonnet-5-5-low, jamais Opus. 02/12 (797137820) : gemini-3.8-flash-low,
+    # plus servi par AGY, n'est plus le 1er repli.
+    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-hydrogen-low")
     m_repli = te._modele_agy("taille: M", maintenant=maintenant)
     assert m_repli == "claude-sonnet-5-5-low"
     assert "opus" not in (m_repli or "").lower()
@@ -72,6 +73,7 @@ def test_point1_source_unique_table_et_tache_M_ne_part_jamais_sur_opus():
 def test_point1_repli_epuise_rend_none_ou_modelehorsquota():
     """Point 1 suite : Tous replis epuises -> _modele_agy rend None (qui met en pending sans reaffectation)."""
     maintenant = time.time()
+    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-hydrogen-low")
     te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-3.8-flash-low")
     te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="claude-sonnet-5-5-low")
     assert te._modele_agy("taille: M", maintenant=maintenant) is None
@@ -138,13 +140,14 @@ def test_point5_fetch_agy_models_quota_valeur_corrompue_rend_illisible():
     sb = qt.ROOT / "sandbox"
     f_indispo = sb / "surfaces_indisponibles.json"
     f_indispo.write_text(json.dumps({
-        "AGY:GEMINI-3.8-FLASH-LOW": {"jusqu_a": "pas_un_float"},
+        "AGY:GEMINI-4-HYDROGEN-LOW": {"jusqu_a": "pas_un_float"},
         "AGY:CLAUDE-SONNET-5-5-LOW": {"jusqu_a": time.time() + 3600, "motif": "quota"}
     }), encoding="utf-8")
 
     q = qt.get_quota("agy")
     models = q.get("models", {})
-    assert models["gemini-3.8-flash-low"]["status"] == "illisible"
+    # 02/12 : exemple remplace (gemini-3.8-flash-low retire de la table, 797137820) ; le contrat est inchange
+    assert models["gemini-4-hydrogen-low"]["status"] == "illisible"
     assert models["claude-sonnet-5-5-low"]["status"] == "quota_reached"
     # Les modeles suivis proviennent bien de la table
     table_models = set(qt._modeles_suivis_agy())
@@ -162,8 +165,8 @@ def test_point6_taille_L_inconnu_ne_prend_pas_la_grosse_tache_sans_panne():
     assert te._modele_agy("taille: L", maintenant=maintenant) is None
     assert te.surface_est_indisponible("AGY", maintenant) is None
     assert te.surface_est_indisponible("gemini-3.8-flash-medium", maintenant) is None
-    # S et M inchanges
-    assert te._modele_agy("taille: M", maintenant=maintenant) == "gemini-3.8-flash-low"
+    # S et M : Gemini 4 Hydrogen (16/11), jamais mis en attente par l'etat inconnu de L
+    assert te._modele_agy("taille: M", maintenant=maintenant) == "gemini-4-hydrogen-low"
 
 
 def test_point6_taille_L_illisible_ne_prend_pas_la_grosse_tache():
@@ -175,38 +178,39 @@ def test_point6_taille_L_illisible_ne_prend_pas_la_grosse_tache():
 
 def test_point6_taille_L_ok_prouve_prend_la_grosse_tache():
     maintenant = time.time()
-    _ecrire_registre(json.dumps({"AGY:GEMINI-3.8-FLASH-MEDIUM": {"status": "ok", "marque": maintenant, "jusqu_a": 0}}))
-    assert te._modele_agy("taille: L", maintenant=maintenant) == "gemini-3.8-flash-medium"
+    # 16/11 choix owner : L = gemini-4-hydrogen-high (NR test_agy_L_hydrogen_preuve_famille_nr)
+    _ecrire_registre(json.dumps({"AGY:GEMINI-4-HYDROGEN-HIGH": {"status": "ok", "marque": maintenant, "jusqu_a": 0}}))
+    assert te._modele_agy("taille: L", maintenant=maintenant) == "gemini-4-hydrogen-high"
 
 
 # ---- etat sain `ok` : ecrivain, expiration, preuve S/M, attente L explicite ----
 def test_ok_ecrit_par_le_meme_registre_et_L_part():
     maintenant = time.time()
     assert te._modele_agy("taille: L", maintenant=maintenant) is None
-    assert te._noter_succes_agy("gemini-3.8-flash-medium") is True
-    e = te._lire_indispo()["AGY:GEMINI-3.8-FLASH-MEDIUM"]
+    assert te._noter_succes_agy("gemini-4-hydrogen-high") is True
+    e = te._lire_indispo()["AGY:GEMINI-4-HYDROGEN-HIGH"]
     assert e["status"] == "ok" and e["marque"] > 0
-    assert te._modele_agy("taille: L", maintenant=maintenant) == "gemini-3.8-flash-medium"
-    assert qt._fetch_agy_models_quota()["gemini-3.8-flash-medium"]["status"] == "ok"
+    assert te._modele_agy("taille: L", maintenant=maintenant) == "gemini-4-hydrogen-high"
+    assert qt._fetch_agy_models_quota()["gemini-4-hydrogen-high"]["status"] == "ok"
 
 
 def test_ok_expire_puis_inconnu(monkeypatch):
-    te._noter_succes_agy("gemini-3.8-flash-medium")
+    te._noter_succes_agy("gemini-4-hydrogen-high")
     monkeypatch.setenv("LAFORGE_AGY_OK_TTL_S", "0")
-    assert qt._fetch_agy_models_quota()["gemini-3.8-flash-medium"]["status"] == "inconnu"
+    assert qt._fetch_agy_models_quota()["gemini-4-hydrogen-high"]["status"] == "inconnu"
     assert te._modele_agy("taille: L") is None
 
 
 def test_ok_sans_horodatage_n_est_pas_une_preuve():
-    _ecrire_registre(json.dumps({"AGY:GEMINI-3.8-FLASH-MEDIUM": {"status": "ok", "jusqu_a": 0}}))
-    assert qt._fetch_agy_models_quota()["gemini-3.8-flash-medium"]["status"] == "inconnu"
+    _ecrire_registre(json.dumps({"AGY:GEMINI-4-HYDROGEN-HIGH": {"status": "ok", "jusqu_a": 0}}))
+    assert qt._fetch_agy_models_quota()["gemini-4-hydrogen-high"]["status"] == "inconnu"
 
 
 def test_succes_S_ou_M_vaut_ok_et_quota_ulterieur_l_emporte():
-    te._noter_succes_agy("gemini-3.8-flash-low")  # modele de M
-    assert qt._fetch_agy_models_quota()["gemini-3.8-flash-low"]["status"] == "ok"
-    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-3.8-flash-low")
-    assert qt._fetch_agy_models_quota()["gemini-3.8-flash-low"]["status"] == "quota_reached"
+    te._noter_succes_agy("gemini-4-hydrogen-low")  # modele de M (16/11)
+    assert qt._fetch_agy_models_quota()["gemini-4-hydrogen-low"]["status"] == "ok"
+    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-hydrogen-low")
+    assert qt._fetch_agy_models_quota()["gemini-4-hydrogen-low"]["status"] == "quota_reached"
 
 
 def test_succes_sans_modele_ne_note_rien():

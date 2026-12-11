@@ -45,6 +45,11 @@ TAILWIND_CDN = "https://cdn.tailwindcss.com"  # dev only
 #     doivent devenir des Alpine.data() ; ou
 #   * 'unsafe-eval' dans script-src — une ligne, et un affaiblissement de la CSP qui
 #     se defend devant quelqu'un, pas en passant.
+#
+# CHOIX TRANCHE (owner, N9 2026-11-23) : /static/alpine.min.js EST DESORMAIS la build CSP
+# (@alpinejs/csp 3.14.8) ; la CSP reste sans 'unsafe-eval'. Rebrancher ce layout reste
+# possible, mais `toast()` / `modal()` doivent d'abord passer en Alpine.data() : leurs
+# `x-data="{ ... }"` et `@click="open=false"` sont des EXPRESSIONS, refusees par cette build.
 
 
 def nonce() -> str:
@@ -55,12 +60,13 @@ def nonce() -> str:
 def htmx_head(title: str, csp_nonce: str | None = None) -> str:
     n = csp_nonce or nonce()
     return f"""<!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <title>{title}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="csp-nonce" content="{n}">
+<link rel="icon" type="image/svg+xml" href="/static/nokido-favicon.svg">
 <script src="/static/htmx.min.js" defer></script>
 <script data-retire-le="2026-08-29" data-motif="csp-eval" type="text/plain"
         data-src="/static/alpine.min.js"></script>
@@ -71,7 +77,7 @@ def htmx_head(title: str, csp_nonce: str | None = None) -> str:
 .htmx-indicator {{ display: none; }}
 .htmx-request .htmx-indicator {{ display: inline-block; }}
 .htmx-request.htmx-indicator {{ display: inline-block; }}
-.spinner {{ display: inline-block; width: 1em; height: 1em; border: 2px solid #999;
+.spinner {{ display: inline-block; width: 1em; height: 1em; border: 2px solid var(--text-dim);
   border-top-color: transparent; border-radius: 50%; animation: spin 0.6s linear infinite; }}
 @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
 </style>
@@ -80,12 +86,11 @@ def htmx_head(title: str, csp_nonce: str | None = None) -> str:
 
 
 def htmx_layout(title: str, body: str, csp_nonce: str | None = None) -> str:
-    """Page complete HTMX + Alpine + Tailwind. Body = HTML string."""
+    """Page complete HTMX + style :8766 (nokido.css). Body = HTML string."""
     n = csp_nonce or nonce()
     return f"""{htmx_head(title, n)}
-<body class="bg-gray-100 text-gray-900 font-sans" hx-headers='{{"X-CSRF-Nonce":"{n}"}}'>
-<div id="toast-container" class="fixed top-4 right-4 z-50 space-y-2"
-     x-data="{{ toasts: [] }}" x-init="$watch('toasts', v=>{{}})"></div>
+<body class="nk-body" hx-headers='{{"X-CSRF-Nonce":"{n}"}}'>
+<div id="toast-container" class="laforge-toast-stack"></div>
 {body}
 </body>
 </html>"""
@@ -97,20 +102,10 @@ def htmx_partial(html: str) -> str:
 
 
 def htmx_alert(message: str, kind: str = "info") -> str:
-    """Toast notification. kind : info | success | warning | error."""
-    color_map = {
-        "info": "bg-blue-100 text-blue-800 border-blue-300",
-        "success": "bg-green-100 text-green-800 border-green-300",
-        "warning": "bg-yellow-100 text-yellow-800 border-yellow-300",
-        "error": "bg-red-100 text-red-800 border-red-300",
-    }
-    cls = color_map.get(kind, color_map["info"])
+    """Notification :8766. kind : info | success | warning | error."""
+    kind_cls = kind if kind in ("info", "success", "warning", "error") else "info"
     safe_msg = (message or "").replace("<", "&lt;").replace(">", "&gt;")
-    return f"""<div class="px-4 py-2 border-l-4 rounded shadow {cls}"
-                   x-data="{{ show: true }}" x-show="show" x-cloak
-                   x-init="setTimeout(()=>show=false, 5000)">
-{safe_msg}
-</div>"""
+    return f'<div class="nk-alert nk-alert--{kind_cls}">{safe_msg}</div>'
 
 
 def htmx_modal(title: str, body: str, modal_id: str = "modal") -> str:
@@ -122,11 +117,11 @@ def htmx_modal(title: str, body: str, modal_id: str = "modal") -> str:
     return f"""<div id="{modal_id}" class="fixed inset-0 z-40 flex items-center justify-center bg-black/50"
                     x-data="{{ open: true }}" x-show="open" x-cloak
                     @keydown.escape.window="open=false">
-  <div class="bg-white rounded-lg shadow-xl max-w-2xl w-full mx-4 p-6"
+  <div class="laforge-card max-w-2xl w-full mx-4 p-6"
        @click.outside="open=false">
     <div class="flex justify-between items-center mb-4">
       <h2 class="text-lg font-semibold">{safe_title}</h2>
-      <button class="text-gray-400 hover:text-gray-600" @click="open=false">×</button>
+      <button class="lf-btn lf-btn--ghost lf-btn--sm" @click="open=false">×</button>
     </div>
     <div class="text-sm">{body}</div>
   </div>
@@ -139,7 +134,7 @@ def htmx_button(
     hx_post: str | None = None,
     target: str = "#main",
     swap: str = "innerHTML",
-    cls: str = "px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700",
+    cls: str = "lf-btn lf-btn--primary lf-btn--sm",
     testid: str = "",
 ) -> str:
     """Button HTMX with hx-get or hx-post."""
@@ -158,26 +153,29 @@ def htmx_button(
 
 
 def htmx_table(headers: list[str], rows: list[list[str]], cls: str = "") -> str:
-    """Simple table generator. Each cell HTML-escaped."""
+    """Simple table generator (:8766 dense style). Each cell HTML-escaped."""
 
     def esc(s):
         return (str(s) if s is not None else "").replace("<", "&lt;").replace(">", "&gt;")
 
-    head_html = "".join(f"<th class='px-3 py-2 text-left font-semibold border-b'>{esc(h)}</th>" for h in headers)
+    head_html = "".join(f"<th>{esc(h)}</th>" for h in headers)
     rows_html = ""
     for row in rows:
-        cells = "".join(f"<td class='px-3 py-2 border-b'>{esc(c)}</td>" for c in row)
-        rows_html += f"<tr class='hover:bg-gray-50'>{cells}</tr>"
-    return f"""<table class="min-w-full bg-white border {cls}">
-<thead class="bg-gray-100"><tr>{head_html}</tr></thead>
+        cells = "".join(f"<td>{esc(c)}</td>" for c in row)
+        rows_html += f"<tr>{cells}</tr>"
+    table_cls = f"nk-table-dense {cls}".strip()
+    return f"""<div class="laforge-card" style="padding:0;overflow:hidden">
+<table class="{table_cls}">
+<thead><tr>{head_html}</tr></thead>
 <tbody>{rows_html}</tbody>
-</table>"""
+</table>
+</div>"""
 
 
 def htmx_form(
     fields: list[dict], action_url: str, submit_label: str = "Submit", method: str = "post", target: str = "#result"
 ) -> str:
-    """Generate form. fields = [{name, label, type, value, required}, ...]"""
+    """Generate form (:8766 style). fields = [{name, label, type, value, required}, ...]"""
     field_html = ""
     for f in fields:
         name = f.get("name", "")
@@ -185,17 +183,24 @@ def htmx_form(
         ftype = f.get("type", "text")
         value = f.get("value", "")
         required = "required" if f.get("required") else ""
-        field_html += f"""<div class="mb-3">
-<label class="block text-sm font-medium mb-1">{label}</label>
+        field_html += f"""<div class="lf-field" style="margin-bottom:12px">
+<label class="lf-field__label">{label}</label>
 <input type="{ftype}" name="{name}" value="{value}" {required} data-testid="field-{name}"
-       class="w-full px-3 py-2 border rounded focus:ring-2 focus:ring-blue-500">
+       class="laforge-input" style="width:100%">
 </div>"""
     hx_attr = f'hx-{method}="{action_url}"'
     return f"""<form {hx_attr} hx-target="{target}" hx-swap="innerHTML"
-                     class="space-y-3 p-4 bg-white rounded shadow">
+                     class="laforge-card">
 {field_html}
-<button type="submit" data-testid="form-submit" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">
+<button type="submit" data-testid="form-submit" class="lf-btn lf-btn--primary lf-btn--sm">
   {submit_label}
   <span class="htmx-indicator spinner ml-1"></span>
 </button>
 </form>"""
+
+
+def render_ui_playground() -> str:
+    """Page /ui/playground : interface de creation complete (section L), module dedie."""
+    from app.web_hub.ui_playground import render_ui_playground as _rendu
+
+    return _rendu()

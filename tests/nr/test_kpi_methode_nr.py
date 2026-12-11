@@ -31,8 +31,8 @@ def test_suite_incomplete_rend_rouge():
                                         GATES_OK])) == "ROUGE"
 
 
-def test_preuve_verte_sans_gates_apres_elle_rend_rouge():
-    assert K.verdict_journal("\n".join([GATES_OK, PREUVE_VERTE])) == "ROUGE"
+def test_preuve_verte_sans_gates_apres_elle_rend_illisible():
+    assert K.verdict_journal("\n".join([GATES_OK, PREUVE_VERTE])) == "ILLISIBLE"
 
 
 def test_preuve_sans_tous_ses_champs_rend_illisible():
@@ -47,7 +47,7 @@ def test_sans_ligne_de_preuve_rend_illisible():
 def test_le_listing_source_du_journal_n_est_pas_un_verdict():
     """Les journaux recopient du code (`68 |  "tous les gates bloquants passent" ...`) : il ne compte pas."""
     listing = '68 |             "Tous les gates bloquants passent" if rc == 0 else ...'
-    assert K.verdict_journal("\n".join([PREUVE_VERTE, listing])) == "ROUGE"
+    assert K.verdict_journal("\n".join([PREUVE_VERTE, listing])) == "ILLISIBLE"
 
 
 def test_lots_premier_passage():

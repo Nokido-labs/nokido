@@ -94,6 +94,10 @@ def test_read_sans_fenetre_inchange(tmp_path):
     assert _lire(tmp_path) == "\n".join(f"l{i}" for i in range(1, 11))
 
 
-def test_read_fenetre_avec_si_etag(tmp_path):
+def test_read_fenetre_avec_si_etag(tmp_path, monkeypatch):
+    # Avec si_etag, forge_token_cache ecrit son cache sous `sandbox/token_cache` RELATIF AU CWD : sans ce
+    # monkeypatch le test deposait sandbox/token_cache/<h>/567d960594eb00f7.txt dans le worktree, commite par
+    # l'executeur (revue du lot 1B-bis, 19/11). Le cache va dans tmp_path.
+    monkeypatch.setenv("LAFORGE_TOKEN_CACHE_DIR", str(tmp_path / "token_cache"))
     out = _lire(tmp_path, offset=1, limit=2, si_etag="0")
     assert "etag:" in out and "l1" in out

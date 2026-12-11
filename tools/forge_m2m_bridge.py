@@ -261,6 +261,11 @@ def _op_notifier(args: dict, charge: dict) -> tuple:
     # La reprise sur verrou reste a gagner : elle suppose que `write_retry`
     # accepte un chemin, ce qui est un correctif a porter chez elle, pas ici.
     try:
+        from nokido_agent.app.forge_m2m_protocol import estampiller_phase
+        charge_utile = estampiller_phase(charge_utile)
+    except Exception:
+        pass
+    try:
         conn = ddp.open_writer(path=str(bus))
         try:
             conn.execute(

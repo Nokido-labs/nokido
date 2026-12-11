@@ -46,10 +46,16 @@ def _base(avec_fts: bool) -> sqlite3.Connection:
     c.executescript(W.DDL_WATCH)
     c.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, text TEXT, source TEXT, domain TEXT, role_hint TEXT,"
               " author TEXT, ingested_at TEXT, created_at TEXT, embedding BLOB, sequence_id INTEGER, meta TEXT,"
-              " hash TEXT, canonical_id TEXT, embedding_model TEXT)")
-    if avec_fts:
-        c.execute("CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id UNINDEXED, text, source, domain)")
+              " hash TEXT, canonical_id TEXT, embedding_model TEXT, active INTEGER DEFAULT 1)")
     c.commit()
+    if avec_fts:
+        # Monde migre (2026-11-18) : rag_fts a contenu externe + triggers rag_fts_*.
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tools"))
+        import forge_rag_fts_migration as mig
+        c.isolation_level = None
+        etat = mig.appliquer(c)
+        assert etat.get("ok"), etat
     return c
 
 

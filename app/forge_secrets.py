@@ -2,7 +2,7 @@
 app/forge_secrets.py - Nokido v18.5
 ======================================
 Source de vérité unique pour tous les secrets.
-Priorité : coffre machine (DPAPI) > WCM (keyring) > Nokido.env > os.environ
+Priorité : coffre machine (DPAPI) > WCM (keyring) > Nokido.env (réglages seulement) > os.environ
 
 RÈGLE SECURE BY DESIGN :
   Ne jamais lire os.environ directement pour un secret.
@@ -305,6 +305,8 @@ NOMS_RESERVES = frozenset({
     # 2026-09-28 : fichier-cle VeraCrypt du conteneur monte en V: -- il vivait au coffre
     # machine, hors recensement, LISIBLE par les comptes bac a sable (mesure).
     "LAFORGE_VC_KEYFILE_B64",
+    # 2026-12-02 (Lot 3) : cle privee RSA de nokido-agent[bot], scellee cote hote (SYSTEM).
+    "NOKIDO_AGENT_APP_PRIVATE_KEY",
 })
 
 
@@ -444,11 +446,66 @@ def journaliser_lecture_directe(key: str, issue: str) -> None:
     _journaliser_reserve(key, issue, "coffre_direct", mod, organe)
 
 
+def _compter_observations_cloisonnement() -> dict:
+    """Agrege le journal d'observations par (genre x module x compte) pour decider l'activation."""
+    import json as _json
+    import logging
+    comptes: dict = {}
+    illisibles = 0
+    if not _JOURNAL_OBSERVATIONS.exists():
+        return comptes
+    try:
+        from app.forge_coffre_cloisonne import genre_secret, normaliser_genre
+    except Exception:
+        def genre_secret(_k):
+            return "autre"
+
+        def normaliser_genre(_g):
+            return _g if _g in {"identite", "signature_push", "fournisseur", "autre"} else "autre"
+    try:
+        with open(_JOURNAL_OBSERVATIONS, "r", encoding="utf-8") as f:
+            for ligne in f:
+                s = ligne.strip()
+                if not s:
+                    continue
+                try:
+                    rec = _json.loads(s)
+                except ValueError:
+                    illisibles += 1   # compte, dit en fin de lecture
+                    continue
+                g = normaliser_genre(rec.get("genre") or genre_secret(rec.get("cle", "")))
+                mod = rec.get("module") or "?"
+                cpt = rec.get("compte") or "?"
+                par_mod = comptes.setdefault(g, {})
+                par_cpt = par_mod.setdefault(mod, {})
+                par_cpt[cpt] = par_cpt.get(cpt, 0) + 1
+    except OSError as e:
+        # UNKNOWN != NO : un journal illisible ne doit pas se lire « aucune lecture observee ».
+        logging.getLogger("forge.secrets").warning(
+            "journal d'observations illisible (%s) : decompte INCOMPLET", type(e).__name__)
+    if illisibles:
+        logging.getLogger("forge.secrets").warning(
+            "journal d'observations : %d ligne(s) illisible(s) ignoree(s) du decompte", illisibles)
+    return comptes
+
+
+def etat_journal_cloisonnement() -> dict:
+    """Expose le compte des observations par (genre x module x compte) pour decider l'activation."""
+    return {
+        "chemin": str(_JOURNAL_OBSERVATIONS),
+        "par_genre_module_compte": _compter_observations_cloisonnement(),
+        "echecs": _JOURNAL_ECHECS["n"],
+        "derniere_erreur": _JOURNAL_ECHECS["derniere"],
+    }
+
+
 def etat_journal_reserves() -> dict:
     """Ou ecrit le recensement, et s'il a echoue dans CE process."""
     return {
         "chemin": str(_JOURNAL_RESERVES), "noms": sorted(NOMS_RESERVES),
         "echecs": _JOURNAL_ECHECS["n"], "derniere_erreur": _JOURNAL_ECHECS["derniere"],
+        "observations_chemin": str(_JOURNAL_OBSERVATIONS),
+        "par_genre_module_compte": _compter_observations_cloisonnement(),
     }
 
 
@@ -559,12 +616,19 @@ def _vider_observations() -> None:
 
 
 def _wcm(key: str) -> Optional[str]:
-    """Lire depuis Windows Credential Manager."""
+    """Magasin PERSONNEL du compte : Windows Credential Manager (keyring), puis le coffre utilisateur DPAPI portee
+    utilisateur (forge_machine_vault.utilisateur_lire). 08/12 : keyring ABSENT de laforge_py314 (job_53daa7d088e5),
+    cette couche ne servait jamais rien ; choix owner « 1 et 2 ». Coffre utilisateur illisible : LEVE (ILLISIBLE).
+    NR test_coffre_utilisateur_windows_nr."""
     try:
         import keyring as _kr
-        return _kr.get_password(SERVICE, key) or None
-    except Exception:
-        return None
+        v = _kr.get_password(SERVICE, key)
+        if v:
+            return v
+    except Exception:  # muet-ok : keyring absent ou trousseau verrouille -> le coffre utilisateur prend le relais
+        pass
+    from nokido_agent.app import forge_machine_vault as _mv
+    return _mv.utilisateur_lire(key) or None
 
 
 def _machine_vault(key: str) -> Optional[str]:
@@ -657,6 +721,22 @@ OBSERVES_CLOISONNEMENT: list = []   # noms seulement, jamais de valeur
 # 29/10 : trace DURABLE des lectures « aurait_refuse » (la liste en memoire mourait avec le processus) -- nom de cle,
 # compte, script, pid, heure ; JAMAIS la valeur. NR tests/nr/test_coffre_observation_journal_durable_nr.py.
 _JOURNAL_OBSERVATIONS = Path(__file__).resolve().parents[1] / "sandbox" / "logs" / "coffre_cloisonne_observations.jsonl"
+_COFFRE_BLOQUANT = Path(__file__).resolve().parents[1] / "sandbox" / "coffre_bloquant.json"
+
+
+def _lire_interrupteur_bloquant() -> tuple[Optional[set], str]:
+    """Lit sandbox/coffre_bloquant.json a CHAQUE appel. Retourne (genres|None, etat).
+    etat vaut 'absent', 'illisible' ou 'actif'."""
+    if not _COFFRE_BLOQUANT.exists():
+        return None, "absent"
+    try:
+        import json as _json
+        donnees = _json.loads(_COFFRE_BLOQUANT.read_text(encoding="utf-8"))
+        if not isinstance(donnees, dict) or not isinstance(donnees.get("genres"), list):
+            return None, "illisible"
+        return {str(g) for g in donnees["genres"]}, "actif"
+    except Exception:  # noqa: BLE001 -- fichier corrompu/illisible = mode observation
+        return None, "illisible"
 
 
 def _pile_appelants(n: int = 6) -> list:
@@ -679,24 +759,34 @@ def _pile_appelants(n: int = 6) -> list:
         return []
 
 
-def _journaliser_observation(key: str, compte: str, raison: str) -> None:
+def _journaliser_observation(key: str, compte: str, raison: str,
+                             genre: Optional[str] = None,
+                             interrupteur: Optional[str] = None) -> None:
     """Meme patron que `_journaliser_reserve` (etape 2a des noms reserves), pour les IDENTITES `FORGE_TOKEN_*` du
     cloisonnement : premiere lecture par (cle, module) et par process, la liste a traiter AVANT le refus.
     Aucune valeur n'entre ici, par construction. Ne leve jamais ; un echec est COMPTE dans _JOURNAL_ECHECS.
     """
     module, organe = _demandeur()
-    marque = ("observation", key, module, str(_JOURNAL_OBSERVATIONS))
+    marque = ("observation", key, module, str(_JOURNAL_OBSERVATIONS), raison.split(":")[0])
     if marque in _DEJA_JOURNALISE:
         return
     _DEJA_JOURNALISE.add(marque)
     try:
         import json as _json
         import time as _t
-        rec = {"ts": round(_t.time(), 3), "cle": key, "raison": raison, "compte": compte,
+        if genre is None:
+            try:
+                from app.forge_coffre_cloisonne import genre_secret
+                genre = genre_secret(key)
+            except Exception:  # noqa: BLE001
+                genre = "autre"
+        rec = {"ts": round(_t.time(), 3), "cle": key, "genre": genre, "raison": raison, "compte": compte,
                "module": module, "organe": organe, "pid": os.getpid(),
                "script": os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "",
                "aussi_dans_environ": key in os.environ,
                "pile": _pile_appelants()}
+        if interrupteur is not None:
+            rec["interrupteur"] = interrupteur
         _JOURNAL_OBSERVATIONS.parent.mkdir(parents=True, exist_ok=True)
         with open(_JOURNAL_OBSERVATIONS, "a", encoding="utf-8") as f:
             f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
@@ -735,30 +825,179 @@ def _principal_exempte():
     return principal
 
 
+_INTERRUPTEUR_DIT: dict = {}   # dernier etat d'interrupteur deja journalise dans ce process
+
+
 def observer_lecture_cloisonnee(key: str) -> tuple:
-    """OBSERVATION : un compte du bac lit-il une identite ring <= 3 ? Journalise, ne refuse pas.
-    Genre identite = FORGE_TOKEN_* (ring 3 par prudence). Ne leve jamais.
-    Un process PROUVE descendant d'un service de PRINCIPAUX_EXEMPTES (le hub) est exempte (COF-1 tranche 1)."""
+    """OBSERVATION ou BLOCAGE selon sandbox/coffre_bloquant.json (lu a CHAQUE appel).
+    Un process PROUVE descendant d'un service de PRINCIPAUX_EXEMPTES (le hub) est exempte (COF-1 tranche 1).
+    Si l'interrupteur est actif et le genre bloque pour un compte du bac (hors principal exempte),
+    journalise le refus et leve PermissionError (issue BLOQUE).
+    Fail-closed (lot 2b) : si l'interrupteur est actif pour un genre bloque, toute exception
+    inattendue leve PermissionError BLOQUE au lieu de laisser lire."""
+    genres_bloques: Optional[set] = None
+    etat_int: str = "absent"
+    genre: str = "autre"
     try:
-        from app.forge_coffre_cloisonne import decision_lecture
+        import logging as _lg
+        from app.forge_coffre_cloisonne import decision_lecture, genre_secret
         bac = [c for c in os.environ.get("NOKIDO_COMPTES_BAC", "LaForgeSbxOffline,LaForgeSbxOnline").split(",") if c]
-        genre = "identite" if key.startswith("FORGE_TOKEN_") else "autre"
+        genre = genre_secret(key)
+        genres_bloques, etat_int = _lire_interrupteur_bloquant()
         compte = _compte_du_jeton()
-        ok, raison = decision_lecture(compte, genre, 3, bac, "observation")
-        if raison.startswith("aurait_refuse"):
+        if etat_int != "actif":
+            # 02/12 : dit UNE fois par process et par etat (pas a chaque get_secret : l'interrupteur est absent
+            # partout tant que l'owner ne l'a pas pose, le journal aurait ete inonde).
+            if _INTERRUPTEUR_DIT.get("etat") != etat_int:
+                _INTERRUPTEUR_DIT["etat"] = etat_int
+                _log = _lg.getLogger("forge.secrets")
+                if etat_int == "illisible":
+                    _log.warning("interrupteur coffre_bloquant.json illisible (%s) : mode observation",
+                                 _COFFRE_BLOQUANT)
+                else:
+                    _log.info("interrupteur absent (%s) : mode observation", _COFFRE_BLOQUANT)
+            ok, raison = decision_lecture(compte, genre, 3, bac, "observation")
+            if raison.startswith("aurait_refuse"):
+                principal = _principal_exempte()
+                if principal:
+                    ok, raison = decision_lecture(compte, genre, 3, bac, "observation", principal_exempte=principal)
+                    _journaliser_observation(key, compte, raison, genre=genre, interrupteur=etat_int)
+                    return ok, raison
+                OBSERVES_CLOISONNEMENT.append({"cle": key, "raison": raison})
+                del OBSERVES_CLOISONNEMENT[:-500]
+                _journaliser_observation(key, compte, raison, genre=genre, interrupteur=etat_int)
+            elif etat_int == "illisible":
+                _journaliser_observation(key, compte, "interrupteur_illisible", genre=genre, interrupteur="illisible")
+            return ok, raison
+
+        ok, raison = decision_lecture(compte, genre, 3, bac, "enforce", genres_bloques=genres_bloques)
+        if not ok:
             principal = _principal_exempte()
             if principal:
-                # 31/10 : l'exemption laisse une TRACE sous sa propre raison (exempte:<service>), hors de la liste a
-                # traiter : sans elle, « 0 observation du hub » ne distinguait pas « exempte » de « n'a rien lu ».
-                ok, raison = decision_lecture(compte, genre, 3, bac, "observation", principal_exempte=principal)
-                _journaliser_observation(key, compte, raison)
+                ok, raison = decision_lecture(compte, genre, 3, bac, "enforce",
+                                              principal_exempte=principal, genres_bloques=genres_bloques)
+                _journaliser_observation(key, compte, raison, genre=genre, interrupteur="actif")
                 return ok, raison
-            OBSERVES_CLOISONNEMENT.append({"cle": key, "raison": raison})
+            OBSERVES_CLOISONNEMENT.append({"cle": key, "raison": "bloque:" + raison})
             del OBSERVES_CLOISONNEMENT[:-500]
-            _journaliser_observation(key, compte, raison)
+            _journaliser_observation(key, compte, "bloque:" + raison, genre=genre, interrupteur="actif")
+            _noter(key, "BLOQUE", None)
+            raise PermissionError(f"BLOQUE: lecture coffre refusee pour {key!r} (genre={genre}, compte={compte})")
         return ok, raison
-    except Exception:  # noqa: BLE001 -- une observation ne casse jamais la lecture
+    except PermissionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- observation si inactif, fail-closed si interrupteur actif
+        if etat_int != "actif":
+            try:
+                genres_bloques, etat_int = _lire_interrupteur_bloquant()
+            except Exception as e2:  # noqa: BLE001 - interrupteur illisible : etat precedent garde, DIT
+                import logging as _lg_int
+                _lg_int.getLogger("forge.secrets").warning(
+                    "interrupteur coffre_bloquant illisible (%s) apres erreur de decision : etat %s garde",
+                    type(e2).__name__, etat_int)
+        if etat_int == "actif" and (genres_bloques is None or genre in genres_bloques):
+            _noter(key, "BLOQUE", None)
+            raise PermissionError(
+                f"BLOQUE: lecture coffre refusee (fail-closed, {type(exc).__name__}) "
+                f"pour {key!r} (genre={genre})"
+            ) from exc
         return True, "observation_indisponible"
+
+
+from enum import Enum
+
+
+class EtatMigration(str, Enum):
+    """Etat de migration d'un organe lecteur de secrets."""
+
+    VRAI = "VRAI"
+    FAUX = "FAUX"
+    ILLISIBLE = "ILLISIBLE"
+
+
+ORGANES_MIGRATION_2B = (
+    "POST_COMMIT",
+    "SUPERVISOR_CTL",
+    "CI_REFERENCE",
+    "RSS_WATCHER",
+    "ROADMAP_KEEPER",
+    "MCP_STDIO_BRIDGE",
+    "TASK_EXECUTOR",
+    "SELF_PATCHER",
+)
+
+
+def _decoder_charge_sujet(jeton: str) -> Optional[dict]:
+    """Decode la charge utile (sans secret) d'un jeton de sujet `<b64>.<sig>` ; None si illisible."""
+    try:
+        import base64
+        import json as _json
+        if not isinstance(jeton, str) or "." not in jeton:
+            return None
+        corps = jeton.split(".", 1)[0]
+        pad = "=" * (-len(corps) % 4)
+        donnees = _json.loads(base64.urlsafe_b64decode(corps + pad).decode("utf-8"))
+        return donnees if isinstance(donnees, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def etat_migration_lecteurs(env: Optional[dict] = None,
+                            jetons_par_organe: Optional[dict] = None) -> dict:
+    """Indique par organe de l'audit §2.2 A s'il a un jeton injecte (EtatMigration: VRAI | FAUX | ILLISIBLE).
+
+    Sert a decider l'activation de sandbox/coffre_bloquant.json sans toucher aux cles en transition.
+    """
+    import time as _time
+    maintenant = _time.time()
+    if jetons_par_organe is not None:
+        etat: dict = {org: EtatMigration.FAUX for org in ORGANES_MIGRATION_2B}
+        for org in ORGANES_MIGRATION_2B:
+            brut = jetons_par_organe.get(org)
+            if not brut:
+                etat[org] = EtatMigration.FAUX
+                continue
+            charge = _decoder_charge_sujet(brut)
+            if not charge or charge.get("ident") != org or "exp" not in charge:
+                etat[org] = EtatMigration.ILLISIBLE
+                continue
+            try:
+                etat[org] = (
+                    EtatMigration.VRAI if float(charge["exp"]) > maintenant else EtatMigration.FAUX
+                )
+            except (TypeError, ValueError):
+                etat[org] = EtatMigration.ILLISIBLE
+        return etat
+
+    # Un process ne voit que SON jeton : organe non observe = ILLISIBLE, jamais FAUX (UNKNOWN != NO).
+    etat = {org: EtatMigration.ILLISIBLE for org in ORGANES_MIGRATION_2B}
+    env_map = os.environ if env is None else env
+    brut_env = env_map.get("NOKIDO_JOB_SUBJECT_TOKEN", "")
+    if brut_env:
+        charge = _decoder_charge_sujet(brut_env)
+        if charge and "ident" in charge and "exp" in charge:
+            org = str(charge["ident"]).strip().upper()
+            if org in etat:
+                try:
+                    etat[org] = (
+                        EtatMigration.VRAI if float(charge["exp"]) > maintenant else EtatMigration.FAUX
+                    )
+                except (TypeError, ValueError):
+                    etat[org] = EtatMigration.ILLISIBLE
+    try:
+        from nokido_agent.app import forge_agent_credential as _ac
+        etats_ac = _ac.etat()
+        for org in ORGANES_MIGRATION_2B:
+            mode = (etats_ac.get(org) or {}).get("mode", "")
+            if mode in ("INJECTE", "COURT", "SUJET_INJECTE") and etat[org] != EtatMigration.VRAI:
+                etat[org] = EtatMigration.VRAI
+    except Exception as exc:  # noqa: BLE001
+        import logging as _lg
+        _lg.getLogger(__name__).warning(
+            "[forge_secrets] etat_migration_lecteurs: repli forge_agent_credential indisponible (%s)",
+            type(exc).__name__,
+        )
+    return etat
 
 
 def migrer_cli(argv, noms=None) -> int:
@@ -774,6 +1013,18 @@ def migrer_cli(argv, noms=None) -> int:
     for d in plan["deplacements"]:
         print("a deplacer : %s (ring %s) -> %s" % (d["nom"], d["ring"], d["vers"]))
     return 0
+
+
+class PolicyDisabledError(RuntimeError):
+    """Secret ou fournisseur refuse par politique owner (DISABLED_BY_POLICY)."""
+
+
+def _environ_ferme_pour(key: str) -> bool:
+    """Vrai si l'environnement NE DOIT PAS servir `key` : nom reserve ferme (hors transition) et
+    LAFORGE_ENVIRON_RESERVE_MODE different de « observe » (relu a chaque appel, fail-closed)."""
+    if key not in NOMS_RESERVES or key in RESERVES_EN_TRANSITION:
+        return False
+    return os.environ.get("LAFORGE_ENVIRON_RESERVE_MODE", "ferme").lower().strip() != "observe"
 
 
 def get_secret(key: str, required: bool = False) -> Optional[str]:
@@ -795,16 +1046,34 @@ def get_secret(key: str, required: bool = False) -> Optional[str]:
     Returns:
         Valeur du secret ou None
     """
+    if key in ("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_ORG"):
+        try:
+            from nokido_agent.app.forge_cli_harness import api_claude_interdite
+
+            _interdite = api_claude_interdite()
+        except Exception:
+            _interdite = True
+        if _interdite:
+            raise PolicyDisabledError(
+                f"DISABLED_BY_POLICY: {key!r} interdite par politique owner (api_claude_interdite)"
+            )
+    try:
+        observer_lecture_cloisonnee(key)
+    except PermissionError as _e_bloc:
+        # 10/12 (NR test_coffre_genres_interrupteur_nr, rejeu ca2ec3fcf) : le BLOCAGE n'est pas un echec
+        # d'observateur. Avale ici, le PermissionError « BLOQUE: » de l'interrupteur actif laissait lire le
+        # secret (fail-open). Seul un refus de l'interrupteur remonte ; tout autre echec reste non bloquant.
+        if str(_e_bloc).startswith("BLOQUE"):
+            raise
+        import logging
+        logging.getLogger("forge.secrets").warning("observateur de lecture en echec (%s)", type(_e_bloc).__name__)
+    except Exception as _e_obs:  # noqa: BLE001 - un observateur ne casse jamais la lecture (NR suite4 B)
+        import logging
+        logging.getLogger("forge.secrets").warning("observateur de lecture en echec (%s)", type(_e_obs).__name__)
     # 0. Coffre de TEST isole : sous pytest seulement (cf. _coffre_test) ; jamais memorise.
     _v_test = _coffre_test(key)
     if _v_test:
         return _v_test
-    try:                                 # OBSERVATION seulement (suite 3), ne refuse rien
-        observer_lecture_cloisonnee(key)
-    except Exception as _e:  # noqa: BLE001 -- l'observation ne casse JAMAIS une lecture de secret
-        import logging as _lg
-        _lg.getLogger("forge.secrets").warning(
-            "observation de lecture indisponible (%s) : lecture inchangee", type(_e).__name__)
     if key in _BASCULES_DE_POLITIQUE:
         # Relue a CHAQUE appel, jamais memorisee : c'est ce qui permet au garde
         # de se refermer quand l'operateur retire l'autorisation.
@@ -820,7 +1089,7 @@ def get_secret(key: str, required: bool = False) -> Optional[str]:
                 return _v
         _noter(key, "ABSENT", None)
         if required:
-            raise ValueError(f"Secret requis introuvable: {key}")
+            raise ValueError(_message_introuvable(key))
         return None
 
     if key in _cache:
@@ -839,7 +1108,7 @@ def get_secret(key: str, required: bool = False) -> Optional[str]:
         # demarrage, un service lance avec un env enrichi. Le relire coute un
         # acces dict -- on ne fige jamais une absence contre lui.
         _tardif = os.environ.get(key)
-        if _tardif:
+        if _tardif and not _environ_ferme_pour(key):
             _cache_miss.discard(key)
             _MISS_TS.pop(key, None)
             return _memoriser(key, _tardif, "environ")
@@ -850,7 +1119,7 @@ def get_secret(key: str, required: bool = False) -> Optional[str]:
         else:
             _noter(key, "ABSENT", None)
             if required:
-                raise ValueError(f"Secret requis introuvable: {key}")
+                raise ValueError(_message_introuvable(key))
             return None
 
     _illisibles: list = []
@@ -885,15 +1154,44 @@ def get_secret(key: str, required: bool = False) -> Optional[str]:
         return _memoriser(key, val, "wcm")
 
     # 3. .env
+    # Fermeture de Nokido.env pour les SECRETS (decision owner du 2026-11-13, apres mesure : aucun
+    # vrai secret n'en dependait). Un REGLAGE reste servi par le fichier. Interrupteur lu a CHAQUE
+    # (nom sans « SECRET » : la regle golden laforge-cloud-secret-from-env juge un NOM de variable,
+    # et prenait ce reglage pour un secret lu dans l'environnement -- pre-vol du 13/11)
+    # appel : LAFORGE_DOTENV_MODE = ferme (defaut, et toute valeur inconnue) | observe (sert
+    # encore la valeur du fichier et journalise le NOM), pour revenir en arriere sans redeploiement.
+    _secret = est_un_secret(key)
+    _mode_dotenv = os.environ.get("LAFORGE_DOTENV_MODE", "ferme").lower().strip()
+    _dotenv_existant = False
     if not _ferme:
-        val, _ill = _sonder("dotenv", key)
-        if _ill:
-            _illisibles.append("dotenv")
-        elif val:
-            return _memoriser(key, val, "dotenv")
+        if not _secret or _mode_dotenv == "observe":
+            val, _ill = _sonder("dotenv", key)
+            if _ill:
+                _illisibles.append("dotenv")
+            elif val:
+                if _secret and _mode_dotenv == "observe":
+                    _journaliser_observation(key, _compte_du_jeton(), "dotenv_observe")
+                return _memoriser(key, val, "dotenv")
+        else:
+            # Nom SECRET, dotenv ferme : on ne retient QUE l'existence d'une copie dans le fichier
+            # (pour le message d'erreur) ; la valeur n'est ni gardee ni servie.
+            _copie, _ill_copie = _sonder("dotenv", key)
+            _dotenv_existant = bool(_copie) and not _ill_copie
+            del _copie
 
     # 4. os.environ — dernier recours avec warning
+    # 09/12 (critique externe collee par l'owner, VERIFIEE) : pour un nom reserve FERME, le coffre
+    # machine et Nokido.env etaient fermes mais l'environnement servait encore -- le scellement se
+    # contournait par l'env d'un process. Mesure avant fermeture (job_4f07210120ad, journal
+    # sandbox/secrets_reserves_lectures.jsonl depuis le 28/09) : AUCUNE lecture servie par environ.
+    # Interrupteur lu a CHAQUE appel : LAFORGE_ENVIRON_RESERVE_MODE = ferme (defaut, toute valeur
+    # inconnue) | observe (sert encore, journalise le NOM) -- retour arriere sans redeploiement.
     val = os.environ.get(key)
+    if val and _ferme and _environ_ferme_pour(key):
+        _journaliser_observation(key, _compte_du_jeton(), "environ_refuse")
+        val = None
+    elif val and _ferme:
+        _journaliser_observation(key, _compte_du_jeton(), "environ_observe")
     if val:
         import logging
         logging.getLogger("forge.secrets").warning(
@@ -932,16 +1230,39 @@ def get_secret(key: str, required: bool = False) -> Optional[str]:
     _MISS_TS[key] = _t_miss.monotonic()
     _noter(key, "ABSENT", None)
     if required:
+        if _dotenv_existant:
+            raise ValueError(
+                f"Secret requis introuvable: {key!r} (présent dans Nokido.env, non servi : le migrer au coffre)\n"
+                f"  → Ajouter dans WCM: python app/forge_secrets.py --set {key}\n"
+                f"  → Nokido.env ne reçoit pas de secret (réglages seulement) : poser {key} au coffre."
+            )
         raise ValueError(
             f"Secret requis introuvable: {key!r}\n"
             f"  → Ajouter dans WCM: python app/forge_secrets.py --set {key}\n"
-            f"  → Ou dans Nokido.env: {key}=votre_valeur"
+            f"  → Nokido.env ne reçoit pas de secret (réglages seulement) : poser {key} au coffre."
         )
     return None
 
 
 _MARQUES_SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE",
                    "AUTH", "COOKIE", "SESSION")
+
+
+def _message_introuvable(key: str) -> str:
+    """Message d'un secret requis introuvable. Dit si Nokido.env en porte une copie non servie,
+    y compris quand l'absence vient du cache (un premier appel facultatif ne doit pas faire
+    perdre l'indication a l'appel requis suivant). La valeur n'est ni gardee ni affichee."""
+    base = f"Secret requis introuvable: {key}"
+    try:
+        if est_un_secret(key):
+            _copie, _ill = _sonder("dotenv", key)
+            presente = bool(_copie) and not _ill
+            del _copie
+            if presente:
+                return base + " (présent dans Nokido.env, non servi : le migrer au coffre)"
+    except Exception:  # noqa: BLE001  # muet-ok : un message d'erreur ne leve jamais a son tour
+        pass
+    return base
 
 
 def est_un_secret(nom: str) -> bool:
@@ -1067,6 +1388,19 @@ def require(*keys: str) -> dict[str, str]:
     return {k: get_secret(k, required=True) for k in keys}
 
 
+def _etat_dotenv(nom: str, mode: str | None = None) -> tuple:
+    """Etat d'un nom present SEULEMENT dans Nokido.env, selon la MEME regle que get_secret (`_ferme`, puis
+    `not _secret or _mode_dotenv == "observe"`) : jamais servi s'il est reserve ferme ; servi s'il n'est pas classe
+    secret, ou en mode observe. Revue du 13/11 : diagnostic() disait NON_SERVI en mode observe pour une valeur que
+    get_secret servait, et TROUVE pour un nom reserve ferme qu'il ne servait pas. Mode lu a chaque appel ; toute
+    valeur inconnue vaut ferme."""
+    mode = (os.environ.get("LAFORGE_DOTENV_MODE", "ferme") if mode is None else mode).lower().strip()
+    ferme = nom in NOMS_RESERVES and nom not in RESERVES_EN_TRANSITION
+    if ferme or (est_un_secret(nom) and mode != "observe"):
+        return "NON_SERVI", "dotenv"
+    return "TROUVE", "dotenv"
+
+
 def diagnostic(scan: bool = False) -> dict:
     """État complet des secrets connus."""
     try:
@@ -1108,7 +1442,7 @@ def diagnostic(scan: bool = False) -> dict:
         elif nom in in_wcm:
             etat, src = "TROUVE", "wcm"
         elif nom in in_env:
-            etat, src = "TROUVE", "dotenv"
+            etat, src = _etat_dotenv(nom)
         else:
             etat, src = "ABSENT", None
         o = _OBSERVE.get(nom)

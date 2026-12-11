@@ -16,7 +16,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 DATA_PATH = ROOT / "shadow_mutation" / "rag_index" / "router_decisions.jsonl"
-STATE_PATH = ROOT / "sandbox" / "dt_last_retrain.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees(), repli sur la racine du code
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    def _racine_donnees():
+        return ROOT
+STATE_PATH = _racine_donnees() / "sandbox" / "dt_last_retrain.json"
 MIN_NEW_SAMPLES = 50
 MIN_ACCURACY = 0.85
 

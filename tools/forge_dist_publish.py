@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import re
@@ -223,10 +224,12 @@ def run(cmd, cwd=None, check=True, capture=False, env=None):
                        capture_output=capture, text=True, encoding="utf-8",
                        errors="replace")
     if check and r.returncode != 0:
-        if capture:
-            sys.stderr.write(_sans_secret((r.stdout or "") + (r.stderr or "")))
-        raise SystemExit("command failed (%d): %s"
-                         % (r.returncode, _sans_secret(' '.join(cmd))))
+        err = _sans_secret((r.stderr or "") if capture else "")[-800:].strip()
+        if err:
+            sys.stderr.write(err + "\n")
+        raise SystemExit("command failed (%d): %s%s"
+                         % (r.returncode, _sans_secret(' '.join(cmd)),
+                            (" | stderr: " + err) if err else ""))
     return r
 
 
@@ -555,7 +558,11 @@ def _generiser_chemins_owner(dist: Path) -> None:
 WORKFLOWS_DIST = (".github/workflows/release.yml", ".github/workflows/installation-complete.yml",
                   ".github/workflows/stats-publiques.yml", ".github/workflows/miroirs-publics.yml",
                   # suite pure sur runner heberge du depot public (P1 14/10) : observation, aucun secret
-                  ".github/workflows/suite-pure.yml")
+                  ".github/workflows/suite-pure.yml",
+                  # CLA (owner 02/12) : les PR externes arrivent sur le PUBLIC, qui n'avait aucun controle ICLA
+                  # (modele AGPLv3 + commercial). Signatures sur la branche `cla-signatures`, que push_remotes
+                  # ne touche pas (HEAD:main + tag seulement).
+                  ".github/workflows/cla.yml")
 
 
 def _embarquer_workflows_dist(rev: str, dist: Path) -> None:
@@ -733,7 +740,7 @@ def _scanner_secrets(dist: Path) -> None:
     profil = (_eg.load_manifest().get("profiles") or {}).get("public")
     if not profil:
         raise RuntimeError("profil « public » absent du manifeste — publication refusee")
-    rouges, jaunes, lus = [], 0, 0
+    rouges, jaunes, lus, relus_remplaces = [], 0, 0, 0
     for racine, dossiers, fichiers in os.walk(dist):
         if ".git" in dossiers:
             dossiers.remove(".git")
@@ -743,7 +750,15 @@ def _scanner_secrets(dist: Path) -> None:
                 continue
             try:
                 txt = ap.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):  # muet-ok : non-texte, hors portee d'un scan de texte
+            except UnicodeDecodeError:
+                # Non UTF-8 (latin-1...) : un secret y reste un secret. Relu et
+                # scanne pareil, jamais saute en silence ; compte dans [secrets].
+                try:
+                    txt = ap.read_text(encoding="utf-8", errors="replace")
+                except OSError:  # muet-ok : illisible, hors portee
+                    continue
+                relus_remplaces += 1
+            except OSError:  # muet-ok : illisible, hors portee d'un scan de texte
                 continue
             rel = ap.relative_to(dist).as_posix()
             lus += 1
@@ -753,12 +768,13 @@ def _scanner_secrets(dist: Path) -> None:
             elif pire == _eg.pg.Severity.YELLOW:
                 jaunes += 1
     print(f"[secrets] {lus} fichier(s) texte scannes : {len(rouges)} ROUGE(s), "
-          f"{jaunes} jaune(s) (entropie / hote, non bloquants)")
+          f"{jaunes} jaune(s) (entropie / hote, non bloquants), "
+          f"{relus_remplaces} non-UTF-8 relu(s) avec remplacement")
     if rouges:
         raise RuntimeError("secret(s) dans le dist, publication refusee : %s" % rouges[:15])
 
 
-def sync_snapshot(branch: str, dist: Path) -> None:
+def sync_snapshot(branch: str, dist: Path, *, changelog_source: Path | None = None) -> None:
     """Replace dist working tree with the curated beta snapshot (export-ignore
     PUIS blocked_paths du profil public -- le push dist contourne le gate egress)."""
     for entry in dist.iterdir():
@@ -780,6 +796,11 @@ def sync_snapshot(branch: str, dist: Path) -> None:
     with tarfile.open(tar_tmp) as t:
         t.extractall(dist, filter="data")
     tar_tmp.unlink()
+    # Si un CHANGELOG régénéré (D4) a été produit avant le snapshot, on l'injecte
+    # AVANT la politique publique et les gardes (généralisation, identité, secrets)
+    # pour qu'il passe sous TOUS les gardes comme le reste de l'arbre.
+    if changelog_source is not None and Path(changelog_source).is_file():
+        shutil.copy2(changelog_source, dist / "CHANGELOG.md")
     # AVANT la politique publique : le workflow embarque se juge comme tout
     # autre fichier (chemins bloques, cap de taille).
     _embarquer_workflows_dist(branch, dist)
@@ -1043,7 +1064,474 @@ def write_dist_manifest(chemin, *, depot_source, source_sha, version, dist_commi
     return dest
 
 
-def commit_version(dist: Path, version: str, source_sha: str | None = None) -> bool:
+SOURCES_REL = Path("distribution") / "SOURCES.md"
+_RE_SOURCE_SHA = re.compile(r"(?<=source\s)[0-9a-f]{40}")
+_RE_SOURCES_LIGNE = re.compile(r"^\|\s*([^|\s]+)\s*\|\s*([0-9a-f]{40})\s*\|\s*([^|]+?)\s*\|$")
+_SOURCES_ENTETE = (
+    "# Sources de distribution (provenance)\n\n"
+    "Table de correspondance entre chaque tag public (`Nokido-labs/nokido`) et le SHA\n"
+    "du dépôt privé de développement (voir `MIRROR.md`). Mise à jour automatiquement\n"
+    "par `tools/forge_dist_publish.py` à chaque snapshot.\n\n"
+    "| Tag | SHA source privé | Date |\n"
+    "|---|---|---|\n"
+)
+
+NOTE_PROVENANCE_CHANGELOG = "les SHA cités sont ceux du dépôt privé de développement (MIRROR.md)"
+_RE_CHANGELOG_SECTION = re.compile(r"<!--\s*changelog:\s*([0-9a-f]{4,40})\.\.([0-9a-f]{4,40})\s*-->")
+_RE_CHANGELOG_ENTREE = re.compile(r"^\s*-\s+\S", re.MULTILINE)
+
+VERIFICATIONS_AUXILIAIRES = (
+    ("llms_txt", "tools/forge_llms_txt.py"),
+    ("docs_index", "tools/forge_docs_index.py"),
+)
+
+
+def _message_snapshot(version: str, source_sha: str | None = None) -> str:
+    """Message canonique du commit de snapshot dist — source unique de vérité pour D3."""
+    return (
+        f"v{version} — Nokido distribution snapshot\n\n"
+        f"Curated snapshot of source {source_sha or 'INCONNU'} "
+        f"(export-ignore applied). Heavy assets (source tarball, int8 RAG "
+        f"Knowledge Pack) are attached to the Release for tag v{version}."
+    )
+
+
+def extraire_sha_message(message: str) -> str | None:
+    """D3 : extrait le SHA source (40 hex) du message « Curated snapshot of source <sha> »."""
+    m = _RE_SOURCE_SHA.search(message or "")
+    return m.group(0) if m else None
+
+
+def _lignes_sources(texte: str) -> list[tuple[str, str, str]]:
+    """Lit les lignes de données (tag, sha, date) d'une table `distribution/SOURCES.md`."""
+    lignes: list[tuple[str, str, str]] = []
+    for raw in (texte or "").splitlines():
+        m = _RE_SOURCES_LIGNE.match(raw.strip())
+        if m:
+            lignes.append((m.group(1), m.group(2), m.group(3).strip()))
+    return lignes
+
+
+def mettre_a_jour_sources(
+    dist: Path,
+    version: str,
+    source_sha: str | None = None,
+    *,
+    message: str | None = None,
+    date_iso: str | None = None,
+    sources_rel: Path = SOURCES_REL,
+) -> Path:
+    """D3 : écrit ou met à jour `distribution/SOURCES.md` dans `dist` (exporté dans le dist).
+
+    - Extrait le SHA depuis « Curated snapshot of source <sha> » (regex `(?<=source\\s)[0-9a-f]{40}`).
+    - Préserve l'historique des tags déjà présents dans `HEAD:distribution/SOURCES.md` du clone dist.
+    - Garantit l'unicité des tags :
+      * même tag avec un SHA différent -> refus nommé (`SystemExit`) ;
+      * même tag avec le même SHA -> idempotent (conserve la ligne et sa date d'origine,
+        permettant la relance `--push` après un dry-run) ;
+      * nouveau tag -> ajoute `| <tag> | <sha> | <date ISO> |`.
+    - Refuse (`SystemExit`) si le SHA source (40 hex) est absent du message.
+    """
+    tag = version if str(version).startswith("v") else f"v{version}"
+    msg = message if message is not None else _message_snapshot(tag.lstrip("v"), source_sha)
+    sha = extraire_sha_message(msg)
+    if not sha:
+        raise SystemExit(
+            f"[sources] REFUS : SHA source introuvable (40 hex) dans le message de snapshot pour {tag}"
+        )
+
+    dist_path = Path(dist)
+    cible = dist_path / sources_rel
+    ordre_tags: list[str] = []
+    par_tag: dict[str, tuple[str, str]] = {}
+
+    def _absorber(texte: str, origine: str) -> None:
+        for t, s, d in _lignes_sources(texte):
+            if t in par_tag:
+                if par_tag[t][0] != s:
+                    raise SystemExit(
+                        f"[sources] REFUS : conflit de provenance pour le tag {t} "
+                        f"dans {origine} ({par_tag[t][0][:12]} != {s[:12]})."
+                    )
+                continue
+            par_tag[t] = (s, d)
+            ordre_tags.append(t)
+
+    # Récupère les entrées précédentes depuis HEAD du dépôt dist (car sync_snapshot efface le working tree)
+    if (dist_path / ".git").exists():
+        r = run([*_GIT_DIST, "show", f"HEAD:{sources_rel.as_posix()}"],
+                cwd=dist_path, capture=True, check=False)
+        if r.returncode == 0 and r.stdout:
+            _absorber(r.stdout, f"HEAD:{sources_rel.as_posix()}")
+
+    if cible.is_file():
+        _absorber(cible.read_text(encoding="utf-8", errors="replace"), str(cible))
+
+    if tag in par_tag:
+        sha_existant, date_existante = par_tag[tag]
+        if sha_existant != sha:
+            raise SystemExit(
+                f"[sources] REFUS : le tag {tag} existe déjà dans {cible} "
+                f"avec un autre SHA ({sha_existant[:12]} != {sha[:12]} ; unicité du tag violée)."
+            )
+        corps = _SOURCES_ENTETE + "".join(
+            f"| {t} | {par_tag[t][0]} | {par_tag[t][1]} |\n" for t in ordre_tags
+        )
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        cible.write_text(corps, encoding="utf-8")
+        print(f"[sources] {cible} inchangé (idempotent) : {tag} -> {sha[:12]} ({date_existante})")
+        return cible
+
+    date_str = date_iso or _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    par_tag[tag] = (sha, date_str)
+    ordre_tags.append(tag)
+    corps = _SOURCES_ENTETE + "".join(
+        f"| {t} | {par_tag[t][0]} | {par_tag[t][1]} |\n" for t in ordre_tags
+    )
+    cible.parent.mkdir(parents=True, exist_ok=True)
+    cible.write_text(corps, encoding="utf-8")
+    print(f"[sources] {cible} mis à jour : {tag} -> {sha[:12]} ({date_str})")
+    return cible
+
+
+def _assurer_entete_changelog(
+    chemin: Path,
+    *,
+    repli_tmp: Path | None = None,
+) -> tuple[Path, str]:
+    """Préfixe `CHANGELOG.md` avec la ligne de provenance des SHA (MIRROR.md) si absente."""
+    texte = chemin.read_text(encoding="utf-8")
+    if NOTE_PROVENANCE_CHANGELOG in texte:
+        return chemin, texte
+    ligne = f"> Note : {NOTE_PROVENANCE_CHANGELOG}."
+    lignes = texte.splitlines(keepends=True)
+    if lignes and lignes[0].startswith("# "):
+        idx = 1
+        while idx < len(lignes) and not lignes[idx].strip():
+            idx += 1
+        neuf = "".join(lignes[:1]) + "\n" + ligne + "\n\n" + "".join(lignes[idx:])
+    else:
+        neuf = ligne + "\n\n" + texte
+    try:
+        chemin.write_text(neuf, encoding="utf-8")
+        return chemin, neuf
+    except OSError:
+        if repli_tmp is None:
+            raise
+        repli_tmp.parent.mkdir(parents=True, exist_ok=True)
+        repli_tmp.write_text(neuf, encoding="utf-8")
+        return repli_tmp, neuf
+
+
+def _charger_module_outil(nom: str, chemin: Path):
+    """Charge un outil sibling `tools/<nom>.py` sans dépendre du sys.path courant."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(nom, chemin)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"[pipeline] REFUS : impossible de charger {chemin}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _commits_depuis_racine_changelog(mod, jusqua: str, racine: Path):
+    """Lit les commits depuis la racine du dépôt quand aucun `origin/<branche>` ni marqueur n'existe."""
+    sortie = mod.git("log", "--no-merges", "--reverse", "--format=%h%x1f%s", jusqua, racine=racine)
+    if sortie is None:
+        return None
+    out = []
+    for ligne in sortie.splitlines():
+        if "\x1f" in ligne:
+            sha, sujet = ligne.split("\x1f", 1)
+            if not mod.est_commit_de_changelog(sujet):
+                out.append((sha, sujet))
+    return out
+
+
+def regenerer_et_verifier_changelog(
+    version: str,
+    source_sha: str,
+    *,
+    racine: Path = ROOT,
+    changelog_path: Path | None = None,
+    depuis: str | None = None,
+    script: Path | None = None,
+) -> Path:
+    """D4 : régénère `CHANGELOG.md` via `tools/forge_changelog.py` AVANT le snapshot.
+
+    - Utilise les primitives de `tools/forge_changelog.py` sur `racine` (sans modifier l'outil).
+    - Garantit la ligne d'en-tête « les SHA cités sont ceux du dépôt privé de développement (MIRROR.md) ».
+    - Refuse nommément (`SystemExit`) si le CHANGELOG résultant ne contient aucune entrée pour la version.
+    """
+    racine = Path(racine)
+    gen = Path(script) if script is not None else (racine / "tools" / "forge_changelog.py")
+    if not gen.is_file():
+        raise SystemExit(
+            f"[changelog] REFUS : générateur introuvable pour v{version} : {gen}"
+        )
+    mod = _charger_module_outil("forge_changelog", gen)
+    cible = Path(changelog_path) if changelog_path is not None else (racine / "CHANGELOG.md")
+    repli_tmp = (TMP / f"CHANGELOG_v{version}.md") if changelog_path is None else None
+    texte_existant = cible.read_text(encoding="utf-8") if cible.is_file() else ""
+    branche = mod._branche(racine=racine)
+
+    depuis_resolu = depuis
+    depuis_racine = False
+    if not depuis_resolu:
+        candidat = f"origin/{branche}"
+        if mod.git("rev-parse", "--verify", candidat, racine=racine) is not None:
+            depuis_resolu = candidat
+        else:
+            fin_existante = mod.derniere_fin(texte_existant)
+            if (
+                fin_existante
+                and mod.git("rev-parse", "--verify", f"{fin_existante}^{{commit}}", racine=racine) is not None
+            ):
+                depuis_resolu = fin_existante
+            else:
+                depuis_racine = True
+
+    if depuis_racine:
+        liste = _commits_depuis_racine_changelog(mod, source_sha, racine)
+    else:
+        liste = mod.commits(depuis_resolu, source_sha, racine=racine)
+    if liste is None:
+        raise SystemExit(
+            f"[changelog] REFUS : git illisible pour v{version} ({depuis_resolu or 'ROOT'}..{source_sha})"
+        )
+
+    if liste:
+        if depuis_racine:
+            racines = (
+                mod.git("rev-list", "--max-parents=0", "--abbrev-commit", source_sha, racine=racine) or ""
+            ).splitlines()
+            debut = racines[0].strip() if racines else liste[0][0]
+        else:
+            debut = (mod.git("rev-parse", "--short", depuis_resolu, racine=racine) or depuis_resolu).strip()
+        fin = (mod.git("rev-parse", "--short", source_sha, racine=racine) or source_sha[:9]).strip()
+        section = mod.rendre_section(liste, debut, fin, branche, _dt.date.today().isoformat())
+        nouveau, _ecrit = mod.inserer(texte_existant, section)
+        try:
+            cible.parent.mkdir(parents=True, exist_ok=True)
+            cible.write_text(nouveau, encoding="utf-8")
+        except OSError as exc:
+            if repli_tmp is None:
+                raise SystemExit(
+                    f"[changelog] REFUS : écriture impossible pour v{version} dans {cible} ({exc})"
+                )
+            repli_tmp.parent.mkdir(parents=True, exist_ok=True)
+            repli_tmp.write_text(nouveau, encoding="utf-8")
+            cible = repli_tmp
+
+    if not cible.is_file():
+        raise SystemExit(
+            f"[changelog] REFUS : version v{version} sans entrée dans {cible} (fichier absent)."
+        )
+    cible, texte = _assurer_entete_changelog(cible, repli_tmp=repli_tmp)
+    sections = list(_RE_CHANGELOG_SECTION.finditer(texte))
+    if not sections:
+        if not _RE_CHANGELOG_ENTREE.search(texte):
+            raise SystemExit(
+                f"[changelog] REFUS : version v{version} sans entrée dans {cible} "
+                f"(aucune entrée pour {source_sha[:12]})."
+            )
+    else:
+        debut_top = sections[0].start()
+        fin_top = sections[1].start() if len(sections) > 1 else len(texte)
+        bloc_top = texte[debut_top:fin_top]
+        if not _RE_CHANGELOG_ENTREE.search(bloc_top):
+            raise SystemExit(
+                f"[changelog] REFUS : version v{version} sans entrée dans sa section "
+                f"de tête ({cible})."
+            )
+    print(f"[changelog] v{version} régénéré et vérifié ({cible})")
+    return cible
+
+
+def verifier_fraicheur_auxiliaire(
+    racine: Path = ROOT,
+    *,
+    scripts=VERIFICATIONS_AUXILIAIRES,
+) -> dict[str, str]:
+    """Lance `--check` sur `forge_llms_txt.py` et `forge_docs_index.py` s'ils existent.
+
+    - Script absent : loggue `script <nom> absent, contrôle sauté` et renvoie `SAUTE`.
+    - Script présent et rc == 0 : renvoie `OK`.
+    - Script présent et rc != 0 : refus nommé (`SystemExit`).
+    """
+    racine = Path(racine)
+    resultats: dict[str, str] = {}
+    for cle, rel in scripts:
+        chemin = racine / rel
+        if not chemin.is_file():
+            print(f"[fraicheur] script {chemin.name} absent, contrôle sauté")
+            resultats[cle] = "SAUTE"
+            continue
+        r = subprocess.run(
+            [sys.executable, str(chemin), "--check"],
+            cwd=str(racine),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        if r.returncode != 0:
+            detail = (r.stdout or r.stderr or "").strip()
+            raise SystemExit(
+                f"[fraicheur] REFUS : {chemin.name} --check a échoué (rc={r.returncode})"
+                + (f"\n{detail}" if detail else "")
+            )
+        print(f"[fraicheur] {chemin.name} --check : OK")
+        resultats[cle] = "OK"
+    return resultats
+
+
+_RE_REVU_LE = re.compile(r"<!--\s*revu-le:\s*(\d{4}-\d{2}-\d{2})\s*-->")
+SEUIL_REVUE_JOURS = 60
+_WIKI_PAGES_GENEREES = frozenset({"20-Modules-Reference.md", "20-Modules-Reference.fr.md"})
+
+
+def _separer_frontmatter(texte: str):
+    """Sépare (lignes_fm, corps, ouverture, fermeture) d'une page à frontmatter YAML, ou None."""
+    if not texte:
+        return None
+    lignes = texte.splitlines(keepends=True)
+    if not lignes or lignes[0].strip() != "---":
+        return None
+    fin = next((i for i in range(1, len(lignes)) if lignes[i].strip() == "---"), None)
+    if fin is None:
+        return None
+    return lignes[1:fin], "".join(lignes[fin + 1:]), lignes[0], lignes[fin]
+
+
+def empreinte_contenu_wiki(texte: str) -> str:
+    """A7 : empreinte SHA-256 (16 hex) du CORPS d'une page wiki (frontmatter exclu), idempotente."""
+    sep = _separer_frontmatter(texte or "")
+    corps = sep[1] if sep is not None else (texte or "")
+    normalise = corps.replace("\r\n", "\n").lstrip("\n")
+    return hashlib.sha256(normalise.encode("utf-8")).hexdigest()[:16]
+
+
+def statut_wiki_depuis_revu_le(
+    texte: str,
+    *,
+    aujourd_hui: _dt.date | None = None,
+    seuil_jours: int = SEUIL_REVUE_JOURS,
+) -> str:
+    """A7 : déduit le `status` OKF (`stable` | `deprecated` | `draft`) depuis `<!-- revu-le: AAAA-MM-JJ -->`."""
+    m = _RE_REVU_LE.search(texte or "")
+    if not m:
+        return "draft"
+    try:
+        date_revue = _dt.date.fromisoformat(m.group(1))
+    except ValueError:
+        return "draft"
+    ref = aujourd_hui if aujourd_hui is not None else _dt.date.today()
+    age = (ref - date_revue).days
+    return "stable" if age <= seuil_jours else "deprecated"
+
+
+def actualiser_frontmatter_page_wiki(
+    texte: str,
+    *,
+    aujourd_hui: _dt.date | None = None,
+    seuil_jours: int = SEUIL_REVUE_JOURS,
+    sha: str | None = None,
+) -> tuple[str, dict]:
+    """A7 : recalcule `empreinte` (SHA du corps) et `status` (depuis `revu-le`) d'une page wiki."""
+    sep = _separer_frontmatter(texte)
+    if sep is None:
+        return texte, {"modifie": False, "raison": "sans_frontmatter"}
+    lignes_fm, corps, ouverture, fermeture = sep
+    emp = empreinte_contenu_wiki(texte)
+    st = statut_wiki_depuis_revu_le(texte, aujourd_hui=aujourd_hui, seuil_jours=seuil_jours)
+    vu_status = False
+    vu_empreinte = False
+    nouvelles: list[str] = []
+    for ligne in lignes_fm:
+        eol = "\r\n" if ligne.endswith("\r\n") else "\n"
+        corps_l = ligne.rstrip("\r\n")
+        if corps_l.lstrip() == corps_l and ":" in corps_l:
+            cle, _, _val = corps_l.partition(":")
+            cle_n = cle.strip()
+            if cle_n == "status":
+                nouvelles.append(f"status: {st}{eol}")
+                vu_status = True
+                continue
+            if cle_n == "empreinte":
+                nouvelles.append(f"empreinte: {emp}{eol}")
+                vu_empreinte = True
+                continue
+            if cle_n == "generated" and sha and "forge_wiki_modules@INCONNU" in corps_l:
+                nouvelles.append(
+                    corps_l.replace("forge_wiki_modules@INCONNU", f"forge_wiki_modules@{sha}") + eol
+                )
+                continue
+        nouvelles.append(ligne)
+    if not vu_status:
+        nouvelles.append(f"status: {st}\n")
+    if not vu_empreinte:
+        nouvelles.append(f"empreinte: {emp}\n")
+    neuf = ouverture + "".join(nouvelles) + fermeture + corps
+    return neuf, {"modifie": neuf != texte, "status": st, "empreinte": emp}
+
+
+def actualiser_frontmatter_wiki(
+    dossier: Path,
+    *,
+    apply: bool = True,
+    aujourd_hui: _dt.date | None = None,
+    seuil_jours: int = SEUIL_REVUE_JOURS,
+    sha: str | None = None,
+) -> dict:
+    """A7 : met à jour `empreinte` et `status` (depuis `revu-le`) sur toutes les pages du wiki."""
+    cible = Path(dossier)
+    res = {
+        "total": 0,
+        "modifiees": 0,
+        "inchangees": 0,
+        "sans_frontmatter": 0,
+        "par_statut": {"stable": 0, "draft": 0, "deprecated": 0},
+    }
+    if not cible.is_dir():
+        return res
+    for page in sorted(cible.glob("*.md")):
+        if page.name in _WIKI_PAGES_GENEREES:
+            continue
+        res["total"] += 1
+        texte = page.read_text(encoding="utf-8", errors="replace")
+        neuf, info = actualiser_frontmatter_page_wiki(
+            texte, aujourd_hui=aujourd_hui, seuil_jours=seuil_jours, sha=sha
+        )
+        if info.get("raison") == "sans_frontmatter":
+            res["sans_frontmatter"] += 1
+            continue
+        st = info.get("status", "draft")
+        res["par_statut"][st] = res["par_statut"].get(st, 0) + 1
+        if info.get("modifie"):
+            res["modifiees"] += 1
+            if apply:
+                page.write_text(neuf, encoding="utf-8")
+        else:
+            res["inchangees"] += 1
+    return res
+
+
+def _actualiser_frontmatter_wiki_dist(dist: Path, source_sha: str | None = None) -> dict:
+    """A7 : recalcule les empreintes réelles et le statut (`revu-le`) du frontmatter wiki
+    dans le snapshot dist sans modifier `tools/forge_wiki_modules.py`."""
+    wiki_dir = Path(dist) / "docs" / "wiki"
+    if not wiki_dir.is_dir():
+        return {"total": 0, "modifiees": 0, "inchangees": 0, "sans_frontmatter": 0}
+    res = actualiser_frontmatter_wiki(wiki_dir, apply=True, sha=source_sha)
+    print(f"[wiki-frontmatter] dist : {res['modifiees']}/{res['total']} page(s) actualisée(s) "
+          f"(statuts={res.get('par_statut')})")
+    return res
+
+
+def commit_version(dist: Path, version: str, source_sha: str | None = None,
+                   *, interim: bool = False) -> bool:
     """Stage all + commit vX.Y.Z. Idempotent : skip if no changes."""
     # `--force` : la source suit certains fichiers MALGRE son .gitignore (census
     # organ_map_full.json, 10 outils tools/_*). `add -A` seul les ecartait EN
@@ -1062,12 +1550,89 @@ def commit_version(dist: Path, version: str, source_sha: str | None = None) -> b
     # Le message NOMME la source. Il disait « the beta development tip » — une
     # cible mouvante, donc un commit dist qui ne disait pas de quoi il etait la
     # photographie.
-    msg = (f"v{version} — Nokido distribution snapshot\n\n"
-           f"Curated snapshot of source {source_sha or 'INCONNU'} "
-           f"(export-ignore applied). Heavy assets (source tarball, int8 RAG "
-           f"Knowledge Pack) are attached to the Release for tag v{version}.")
+    if interim:
+        msg = (f"{source_sha or 'INCONNU'} interim\n\n"
+               f"Interim snapshot of source {source_sha or 'INCONNU'} "
+               f"(no release, no tag).")
+    else:
+        msg = _message_snapshot(version, source_sha)
     run([*_GIT_DIST, "commit", "-m", msg], cwd=dist, env=env)
     return True
+
+
+_REF_INTERIM = "refs/heads/next"
+
+
+def _ref_existe(dist: Path, ref: str) -> bool:
+    """La ref designe-t-elle un commit dans le depot dist ?"""
+    return run([*_GIT_DIST, "rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+               cwd=dist, check=False, capture=True).returncode == 0
+
+
+def _preparer_branche_next(dist: Path, remotes: dict) -> str:
+    """Se place sur la branche locale `next` du dist. Idempotent : une `next`
+    locale existante n'est JAMAIS reinitialisee. Sinon : depuis `next` distant
+    s'il existe, sinon depuis la pointe de `main` (premier diff = depuis la
+    derniere release). Rend l'origine retenue."""
+    if _ref_existe(dist, _REF_INTERIM):
+        run([*_GIT_DIST, "checkout", "-f", "next"], cwd=dist)
+        return "next (locale existante)"
+    for name in remotes:
+        if _ref_existe(dist, f"refs/remotes/{name}/next"):
+            run([*_GIT_DIST, "checkout", "-f", "-B", "next", f"{name}/next"], cwd=dist)
+            return f"{name}/next"
+    if not _ref_existe(dist, "refs/heads/main"):
+        raise SystemExit("[interim] REFUS : ni `next` ni `main` dans le dist, rien d'ou partir.")
+    run([*_GIT_DIST, "checkout", "-f", "-B", "next", "main"], cwd=dist)
+    return "main"
+
+
+def _push_next(dist: Path, remotes: dict) -> None:
+    """Pousse `refs/heads/next` et RIEN d'autre (jamais main, tag, asset, Codeberg)."""
+    from forge_publication_gate import porte_publique
+    _ok, _motif = porte_publique()
+    if not _ok:
+        raise SystemExit(_motif)
+    url = remotes.get("github")
+    if not url:
+        raise SystemExit("[interim] REFUS : pas de remote github pour pousser next.")
+    refspec = f"{_REF_INTERIM}:{_REF_INTERIM}"
+    if refspec.split(":")[0] != "refs/heads/next" or refspec.split(":")[1] != "refs/heads/next":
+        raise SystemExit("[interim] REFUS : seul refs/heads/next peut partir.")
+    r = run([*_GIT_DIST, *_GIT_AUTH, "push", "github", refspec], cwd=dist,
+            check=False, capture=True, env=_env_git())
+    if r.returncode != 0:
+        raise SystemExit("[interim] push next ECHEC rc=%d : %s" % (
+            r.returncode, _sans_secret((r.stderr or r.stdout or "").strip())[:300]))
+    print("[interim] next poussee sur github")
+
+
+def _placer_sur_main(dist: Path) -> None:
+    """Voie release : se place explicitement sur `main` avant le snapshot (apres
+    `--interim` le dist reste sur `next`). Premier `git init` (aucun commit) :
+    rien a faire. Historique sans `main` : refus."""
+    if _ref_existe(dist, "refs/heads/main"):
+        run([*_GIT_DIST, "checkout", "-f", "main"], cwd=dist)
+    elif _ref_existe(dist, "HEAD"):
+        raise SystemExit("[release] REFUS : branche `main` absente du dist alors qu'il a "
+                         "un historique ; impossible de placer le release.")
+
+
+def promouvoir_interim(source_sha: str, dist: Path, remotes: dict, do_push: bool) -> bool:
+    """Voie publique intermediaire : snapshot garde -> commit sur `next`. Ni tag,
+    ni asset, ni release, ni Codeberg. Sans push : n'ecrit que le dist local."""
+    remotes = {k: v for k, v in remotes.items() if k == "github"}
+    ensure_dist_repo(dist, remotes)
+    origine = _preparer_branche_next(dist, remotes)
+    print(f"[interim] branche next depuis {origine}")
+    sync_snapshot(source_sha, dist)
+    _actualiser_frontmatter_wiki_dist(dist, source_sha)
+    _adapter_cartouches(dist)
+    committed = commit_version(dist, "interim", source_sha, interim=True)
+    if do_push:
+        _push_next(dist, remotes)
+    print(f"  done (interim) : committed={committed} pushed={do_push}")
+    return committed
 
 
 def tag_version(dist: Path, version: str) -> bool:
@@ -1086,33 +1651,20 @@ def tag_version(dist: Path, version: str) -> bool:
     return True
 
 
-def push_remotes(dist: Path, remotes: dict, version: str, do_push: bool) -> None:
-    tag = f"v{version}"
-    if do_push:
-        # PORTE FAIL-CLOSED (owner 2026-09-15) : pas de push public sans decision BREVET/IP
-        # enregistree ET double confirmation owner (forge_publication_gate).
-        from forge_publication_gate import porte_publique
-        _ok_gate, _motif_gate = porte_publique()
-        if not _ok_gate:
-            raise SystemExit(_motif_gate)
-    if not do_push:
-        print("\n[push] DRY (no --push). Would push to :")
-        for name in remotes:
-            print(f"  git -C {dist} push {name} HEAD:main && "
-                  f"git -C {dist} push {name} {tag}")
-        return
+def _depot_github_depuis_url(url: str) -> str:
+    """Extrait `owner/repo` d'une URL GitHub (repli sur `DIST_REPO_GITHUB`)."""
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", (url or "").strip())
+    return m.group(1) if m else DIST_REPO_GITHUB
+
+
+def _push_remotes_sans_bot(dist: Path, remotes: dict, tag: str) -> None:
+    """Ancien chemin explicite (`--sans-bot`) : push git direct sous identite owner."""
     local = run([*_GIT_DIST, "rev-parse", "HEAD"], cwd=dist,
                 capture=True).stdout.strip()
     verdicts = []
-    for name, url in remotes.items():  # codeberg first (primary), then github
-        print(f"[push] -> {name}")
+    for name, url in remotes.items():
+        print(f"[push] -> {name} (--sans-bot)")
         _env = _env_git()
-        # Le push DIT pourquoi il echoue. Mesure du 2026-09-20 : lance sans
-        # capture ni rapport, il a echoue en silence, et comme la verification
-        # distante a echoue pour la MEME cause reseau, le verdict ILLISIBLE ne
-        # permettait plus de distinguer « le push a rate » de « je n'ai pas pu
-        # verifier ». Deux causes distinctes derriere un seul mot : c'est ce
-        # qu'on passe la journee a separer ailleurs.
         for _ref in ("HEAD:main", tag):
             _r = run([*_GIT_DIST, *_GIT_AUTH, "push", name, _ref], cwd=dist,
                      check=False, capture=True, env=_env)
@@ -1120,10 +1672,6 @@ def push_remotes(dist: Path, remotes: dict, version: str, do_push: bool) -> None
                 print("  [push] %s %s ECHEC rc=%d : %s"
                       % (name, _ref, _r.returncode,
                          _sans_secret((_r.stderr or _r.stdout or "").strip())[:300]))
-        # Le rc d'un push MENT dans les deux sens (mesure 2026-08-29 : rc=1 sur un
-        # push REUSSI, credential store incapable de persister le jeton). Le verdict
-        # se lit sur le DISTANT, et un push rejete en non-fast-forward passait
-        # jusqu'ici pour un succes faute de le lire.
         sha = _sha_distant(url, "refs/heads/main")
         if sha is None:
             verdicts.append((name, "ILLISIBLE", "ls-remote refuse : publication NON PROUVEE"))
@@ -1137,6 +1685,125 @@ def push_remotes(dist: Path, remotes: dict, version: str, do_push: bool) -> None
         print("    %-10s %-11s %s" % (n, e, d))
     if not any(e == "PUBLIE" for _n, e, _d in verdicts):
         raise SystemExit("[push] ECHEC : aucun remote ne porte le commit local. "
+                         "Un push sans verdict distant se lit comme un succes ; "
+                         "il ne l'est pas.")
+
+
+def push_remotes(
+    dist: Path,
+    remotes: dict,
+    version: str,
+    do_push: bool,
+    *,
+    sans_bot: bool = False,
+) -> None:
+    tag = f"v{version}"
+    if do_push:
+        # PORTE FAIL-CLOSED (owner 2026-09-15) : pas de push public sans decision BREVET/IP
+        # enregistree ET double confirmation owner (forge_publication_gate).
+        from forge_publication_gate import porte_publique
+        _ok_gate, _motif_gate = porte_publique()
+        if not _ok_gate:
+            raise SystemExit(_motif_gate)
+
+    depot_github = _depot_github_depuis_url(remotes.get("github", ""))
+    if not do_push:
+        if sans_bot:
+            print("\n[push] DRY (no --push, --sans-bot). Would push to :")
+            for name in remotes:
+                print(f"  git -C {dist} push {name} HEAD:main && "
+                      f"git -C {dist} push {name} {tag}")
+            return
+        fichiers = run([*_GIT_DIST, "ls-tree", "-r", "--name-only", "HEAD"],
+                       cwd=dist, capture=True).stdout.splitlines()
+        print("\n[push] DRY (no --push). Plan bot publieur (github -> codeberg) :")
+        print(f"  1. github ({depot_github}) : publier_arbre_signe(branche='main', role='publieur', "
+              f"fichiers={len(fichiers)}, lots>=1)")
+        print(f"  2. github ({depot_github}) : creer_ref('refs/tags/{tag}', role='publieur')")
+        print(f"  3. local  ({dist}) : update-ref refs/heads/main -> oid_final (arbre identique prouve)")
+        if "codeberg" in remotes:
+            print(f"  4. codeberg : git push codeberg <oid_final>:refs/heads/main && refs/tags/{tag}")
+        return
+
+    if sans_bot:
+        _push_remotes_sans_bot(dist, remotes, tag)
+        return
+
+    if str(ROOT / "app") not in sys.path:
+        sys.path.insert(0, str(ROOT / "app"))
+    from forge_github_app import GitHubAppError, bot_publier_arbre_via_hub, bot_ref_via_hub
+
+    sha_local = run([*_GIT_DIST, "rev-parse", "HEAD"], cwd=dist,
+                    capture=True).stdout.strip()
+    message = run([*_GIT_DIST, "log", "-1", "--pretty=%B", sha_local],
+                  cwd=dist, capture=True).stdout.strip()
+
+    print(f"[push] -> github ({depot_github}) via nokido-agent[bot] (role=publieur, action hub)")
+    try:
+        res_gh = bot_publier_arbre_via_hub(
+            depot_github,
+            "main",
+            dist,
+            sha_local,
+            message,
+            role="publieur",
+            github_url=remotes.get("github"),
+        )
+        oid_final = res_gh.get("oid_final") or res_gh["oid"]
+        bot_ref_via_hub(depot_github, f"refs/tags/{tag}", oid_final, role="publieur")
+    except GitHubAppError as exc:
+        raise SystemExit(
+            f"[push] ECHEC bot publieur (aucun repli owner ; --sans-bot requis pour l'ancien chemin) : {exc}"
+        ) from exc
+
+    # Aligner le depot dist local sur oid_final apres preuve d'arbre identique
+    cat_res = run([*_GIT_DIST, "cat-file", "-e", f"{oid_final}^{{commit}}"],
+                  cwd=dist, check=False, capture=True)
+    if cat_res.returncode != 0 and "github" in remotes:
+        run([*_GIT_DIST, "fetch", remotes["github"], "refs/heads/main"], cwd=dist)
+    tree_local = run([*_GIT_DIST, "rev-parse", f"{sha_local}^{{tree}}"],
+                     cwd=dist, capture=True).stdout.strip()
+    tree_final = run([*_GIT_DIST, "rev-parse", f"{oid_final}^{{tree}}"],
+                     cwd=dist, capture=True).stdout.strip()
+    if tree_final != tree_local:
+        raise SystemExit(
+            f"[push] ECHEC : arbre oid_final ({tree_final[:12]}) != arbre local ({tree_local[:12]})"
+        )
+    run([*_GIT_DIST, "update-ref", "refs/heads/main", oid_final], cwd=dist)
+    # update-ref : etiquette LEGERE deterministe (un `tag -f` peut devenir
+    # annote/signe selon la config git et pointer un objet tag != oid_final).
+    run([*_GIT_DIST, "update-ref", f"refs/tags/{tag}", oid_final], cwd=dist)
+
+    verdicts = []
+    if res_gh.get("verdict"):
+        verdicts.append(("github", "PUBLIE", f"{oid_final[:12]} (lots={res_gh.get('lots')})"))
+    else:
+        verdicts.append(("github", "NON PUBLIE", f"arbre != local ({oid_final[:12]})"))
+
+    if "codeberg" in remotes:
+        print(f"[push] -> codeberg ({oid_final[:12]})")
+        _env = _env_git()
+        for _ref in (f"{oid_final}:refs/heads/main", f"refs/tags/{tag}"):
+            _r = run([*_GIT_DIST, *_GIT_AUTH, "push", "codeberg", _ref], cwd=dist,
+                     check=False, capture=True, env=_env)
+            if _r.returncode != 0:
+                print("  [push] codeberg %s ECHEC rc=%d : %s"
+                      % (_ref, _r.returncode,
+                         _sans_secret((_r.stderr or _r.stdout or "").strip())[:300]))
+        sha_cb = _sha_distant(remotes["codeberg"], "refs/heads/main")
+        if sha_cb is None:
+            verdicts.append(("codeberg", "ILLISIBLE", "ls-remote refuse : publication NON PROUVEE"))
+        elif sha_cb == oid_final:
+            verdicts.append(("codeberg", "PUBLIE", sha_cb[:12]))
+        else:
+            verdicts.append(("codeberg", "NON PUBLIE",
+                             "distant=%s oid_final=%s" % ((sha_cb or "(vide)")[:12], oid_final[:12])))
+
+    print("\n[push] verdict lu sur le DISTANT :")
+    for n, e, d in verdicts:
+        print("    %-10s %-11s %s" % (n, e, d))
+    if not any(e == "PUBLIE" for _n, e, _d in verdicts):
+        raise SystemExit("[push] ECHEC : aucun remote ne porte le commit publie. "
                          "Un push sans verdict distant se lit comme un succes ; "
                          "il ne l'est pas.")
 
@@ -1323,6 +1990,20 @@ def codeberg_release(version, assets_dir, codeberg_url):
         print(f"[codeberg-release] upload {f.name} -> {up.status_code}")
 
 
+def _pack_precedent(out_dir, version: str):
+    """Pack natif le plus RECENT d'une AUTRE version, voisin du lot (`<releases>/v*/`), ou None.
+
+    11/11 (recidive du 1/11) : la reprise des vecteurs existait (`forge_knowledge_pack_export.cache_depuis_pack`,
+    `--cache-pack` de forge_release_assets) mais cette voie -- celle de la promotion -- ne lui passait jamais de
+    pack : 45 090 fragments revectorises, « 0 repris du cache », 90 minutes. Le pack de la version EN COURS est
+    exclu : c'est le candidat lui-meme, traite par `pack_reutilisable`. Un pack d'un autre espace de vecteurs est
+    ecarte par `cache_depuis_pack` ; ici on ne fait que le DESIGNER."""
+    propre = "v%s" % version
+    candidats = [p for p in Path(out_dir).parent.glob("v*/nokido_knowledge_pack_v*.npz")
+                 if p.is_file() and p.parent.name != propre]
+    return max(candidats, key=lambda p: p.stat().st_mtime, default=None)
+
+
 def build_assets(version: str, rev: str, out_dir, skip_pack=False, depot=None) -> None:
     """Construit les artefacts DANS le lot que le manifeste va lire.
 
@@ -1345,6 +2026,14 @@ def build_assets(version: str, rev: str, out_dir, skip_pack=False, depot=None) -
         cmd += ["--repo", str(depot)]
     if skip_pack:
         cmd.append("--skip-pack")
+    else:
+        precedent = _pack_precedent(out_dir, version)
+        if precedent is not None:
+            cmd += ["--cache-pack", str(precedent)]
+            print("[assets] reprise des vecteurs depuis %s" % precedent)
+        else:
+            print("[assets] aucun pack precedent sous %s : tous les fragments seront vectorises"
+                  % Path(out_dir).parent)
     run(cmd)
 
 
@@ -1495,7 +2184,12 @@ def _adapter_cartouches(dist: Path) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", required=True, help="SemVer e.g. 0.1.0")
+    ap.add_argument("--version", default=None,
+                    help="SemVer e.g. 0.1.0 (obligatoire sauf avec --interim)")
+    ap.add_argument("--interim", action="store_true",
+                    help="voie intermediaire : commit sur la branche `next` du dist, "
+                         "sans tag ni release ni asset ni Codeberg ; avec --push, "
+                         "pousse refs/heads/next et rien d'autre")
     # Plus de defaut : une promotion NOMME sa source. `beta` en defaut faisait
     # partir la chaine de « la pointe d'une branche au moment ou on regarde »,
     # donc d'une cible mouvante — et rien, en aval, ne pouvait rattacher
@@ -1531,12 +2225,19 @@ def main() -> int:
                     help="also build the downloadable assets")
     ap.add_argument("--push", action="store_true",
                     help="actually push to both remotes (outward — explicit)")
+    ap.add_argument("--sans-bot", action="store_true",
+                    help="echappatoire explicite : ancien push git owner sans nokido-agent[bot]")
     ap.add_argument("--pip-hors-ligne", action="store_true",
                     help="ne pas interroger PyPI : le bloc pip du README garde "
                          "l'etat de la source, et la promotion le DIT")
     args = ap.parse_args()
 
-    if not SEMVER.match(args.version):
+    if args.interim:
+        if args.version:
+            raise SystemExit("[interim] --version n'a pas de sens avec --interim.")
+    elif not args.version:
+        raise SystemExit("--version est obligatoire sans --interim")
+    elif not SEMVER.match(args.version):
         raise SystemExit(f"invalid SemVer: {args.version}")
 
     if not args.branch:
@@ -1546,6 +2247,10 @@ def main() -> int:
     # UNE resolution, puis tout parle du meme sha : archive, identite, build.
     source_sha = _resoudre_sha(args.branch)
     print("[source] %s -> %s" % (args.branch, source_sha))
+    if args.interim:
+        promouvoir_interim(source_sha, Path(args.dist_path),
+                           {"github": args.github_url}, args.push)
+        return 0
     _verifier_version_du_paquet(args.version, source_sha)
     # TOUTES les entrees se valident AVANT la moindre mutation. Sans ce point,
     # un `--certification` errone n'echouait qu'APRES `commit_version`, donc
@@ -1558,6 +2263,9 @@ def main() -> int:
     paquet = _nom_du_paquet(source_sha) or "nokido-agent"
     pypi_servie = _version_pypi_servie(paquet, args.pip_hors_ligne)
     _verifier_negations_pip(source_sha, paquet, pypi_servie)
+    # D4 & fraîcheur auxiliaire AVANT toute mutation du dépôt dist.
+    changelog_genere = regenerer_et_verifier_changelog(args.version, source_sha, racine=ROOT)
+    verifier_fraicheur_auxiliaire(racine=ROOT)
 
     dist = Path(args.dist_path)
     remotes = {"github": args.github_url}
@@ -1569,9 +2277,12 @@ def main() -> int:
 
     print(f"=== publish v{args.version} (from {args.branch} = {source_sha[:12]}) -> {dist} ===")
     ensure_dist_repo(dist, remotes)
-    sync_snapshot(source_sha, dist)
+    _placer_sur_main(dist)
+    sync_snapshot(source_sha, dist, changelog_source=changelog_genere)
+    _actualiser_frontmatter_wiki_dist(dist, source_sha)
     _aligner_bloc_pip(dist, paquet, pypi_servie)
     _adapter_cartouches(dist)
+    mettre_a_jour_sources(dist, args.version, source_sha)
     committed = commit_version(dist, args.version, source_sha)
     tagged = tag_version(dist, args.version)
     # D n'existe qu'APRES le commit : le manifeste est ecrit ENSUITE, avec des
@@ -1604,7 +2315,7 @@ def main() -> int:
         # drapeau : un champ qu'on affirme sans le mesurer ne vaut rien.
         profil=_version_declaree(".git-publish-rules.json",
                                  r'"default_profile"\s*:\s*"([^"]+)"'))
-    push_remotes(dist, remotes, args.version, args.push)
+    push_remotes(dist, remotes, args.version, args.push, sans_bot=args.sans_bot)
     _construire_wiki(dist)
     if args.push and args.with_assets:
         if "codeberg" in remotes:

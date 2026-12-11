@@ -32,6 +32,8 @@ def _prepare(monkeypatch, m, libre_go):
     monkeypatch.setattr(m, "ollama_unload", lambda nom: dechargees.append(nom) or True)
     monkeypatch.setattr(m, "_free_now", lambda: libre_go)
     monkeypatch.setattr(m, "_audit_lifecycle", lambda *a, **k: None)
+    # 15/11 C4 : la reprise du runner orphelin lit /api/ps et les processus REELS -> neutralisee ici
+    monkeypatch.setattr(m, "_rendre_runners_ollama_orphelins", lambda **_k: [])
     m._OLLAMA_EVINCES.clear()
     return dechargees
 

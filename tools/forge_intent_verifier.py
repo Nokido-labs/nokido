@@ -81,6 +81,62 @@ _SKIP = ("__pycache__", "node_modules", ".git", "_attic", "cutover_",
          "demandes_graph", "demandes_verifiees", "intentions_verifiees",
          "triage_regressions", "intentions.json")
 
+# L3 roadmap v2 : les lignes des fichiers d'instructions du depot (et des
+# collages de specs) sont du CONTEXTE d'agent, pas de la parole owner. On en
+# tire les clefs _norme pour les ecarter des enonces ; un compteur module rend
+# le nombre d'ecartees.
+ECARTES_INSTRUCTIONS = 0
+_FICHIERS_INSTRUCTIONS_RACINE = ("CLAUDE.md", "RULES_SHARED.md", "AGENTS.md", "GEMINI.md")
+_LIGNES_INSTRUCTIONS_CACHE = None  # (set, nb_illisibles) — calcule une fois par passe
+
+
+def _est_ligne_tableau_markdown(phrase: str) -> bool:
+    """Une ligne de tableau markdown : commence par '|' et comporte au moins 2 '|'."""
+    return phrase.startswith("|") and phrase.count("|") >= 2
+
+
+def _lignes_instructions(racines=None) -> set:
+    """Cles _norme(ligne) de chaque ligne non vide des fichiers d'instructions.
+
+    racines : repertoire(x) a explorer (defaut [ROOT]). Le depot parent apporte
+    en outre son CLAUDE.md (../CLAUDE.md) s'il est lisible. Un fichier illisible
+    est compte et dit a l'ecran, jamais avale silencieusement. Resultat mis en
+    cache : calcule une fois par passe.
+    """
+    global _LIGNES_INSTRUCTIONS_CACHE
+    if _LIGNES_INSTRUCTIONS_CACHE is not None:
+        return _LIGNES_INSTRUCTIONS_CACHE[0]
+    if racines is None:
+        racines = [ROOT]
+    lignes: set = set()
+    illisibles = 0
+
+    def _ajouter(p: Path) -> None:
+        nonlocal illisibles
+        if not p.is_file():
+            return
+        try:
+            for ligne in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ligne.strip():
+                    lignes.add(_norme(ligne))
+        except OSError as e:
+            illisibles += 1
+            print("[verif] instruction illisible : %s (%s: %s)" % (p, type(e).__name__, e), flush=True)
+
+    for racine in racines:
+        racine = Path(racine)
+        for nom in _FICHIERS_INSTRUCTIONS_RACINE:
+            _ajouter(racine / nom)
+        skills = racine / "docs" / "skills"
+        if skills.is_dir():
+            for p in sorted(skills.rglob("SKILL.md")):
+                _ajouter(p)
+    # Depot parent : son CLAUDE.md (../CLAUDE.md) s'il est lisible.
+    _ajouter(ROOT.parent / "CLAUDE.md")
+
+    _LIGNES_INSTRUCTIONS_CACHE = (lignes, illisibles)
+    return lignes
+
 
 def _fichiers():
     # La RACINE d'abord : CLAUDE.md, GEMINI.md, INFRA.md, README... c'est la que
@@ -219,8 +275,14 @@ _RE_IMPERATIF = re.compile(
     r"doit|doivent|devra|devront|necessaire|nécessaire|exigence|requis|"
     r"obligatoire|objectif|garantir|assurer|permettre|eviter|éviter|"
     r"interdire|empecher|empêcher|a implementer|à implémenter|a cabler|"
-    r"à câbler|todo|on veut|il nous faut|prevoir|prévoir|mettre en place)\b",
-    re.IGNORECASE)
+    r"à câbler|todo|on veut|il nous faut|prevoir|prévoir|mettre en place)\b"
+    # 22/11 : l'owner ecrit souvent ses consignes a l'INFINITIF (« Optimiser le cache RAM du daemon. ») : verbe
+    # d'action EN TETE de ligne seulement -- au milieu (« je vais tester ») ce n'est pas une consigne.
+    r"|^\s*(?:optimiser|mettre [aà] jour|corriger|ajouter|d[eé]boguer|impl[eé]menter|v[eé]rifier|r[eé]parer|"
+    r"supprimer|nettoyer|cr[eé]er|int[eé]grer|brancher|c[aâ]bler|tester|mesurer|documenter|configurer|migrer|"
+    r"r[eé]duire|acc[eé]l[eé]rer|am[eé]liorer|relancer|installer|activer|d[eé]sactiver|ing[eé]rer|indexer|"
+    r"d[eé]l[eé]guer|auditer|refactorer)\b",
+    re.IGNORECASE | re.MULTILINE)
 
 # CONTAMINATIONS. Tout ce qui traverse un tour owner n'est pas sa parole : il y
 # passe aussi mes comptes rendus, des messages de service, des fragments de
@@ -257,10 +319,15 @@ def _instant(quand):
         return None
 
 
-def _date(quand) -> str:
+def _strf_utc(quand, fmt: str, absent: str) -> str:
+    """Formate un instant (epoch ou ISO) en UTC, `absent` si illisible (une definition, cliquet clones 08/12)."""
     import time
     q = _instant(quand)
-    return time.strftime("%Y-%m-%d", time.gmtime(q)) if q is not None else "?"
+    return time.strftime(fmt, time.gmtime(q)) if q is not None else absent
+
+
+def _date(quand) -> str:
+    return _strf_utc(quand, "%Y-%m-%d", "?")
 
 
 def _norme(phrase: str) -> str:
@@ -268,16 +335,92 @@ def _norme(phrase: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(phrase).lower()).strip()[:110]
 
 
-def _accumuler(vus: dict, bloc: str, quand, re_machine, surface: str = "") -> None:
+def _enregistrer_entree(vus: dict, ph: str, quand, surface: str = "", nature: str = "demande",
+                       origine: str = "", session: str = "", extrait: str = "") -> None:
+    """Enregistre une entree (demande ou piste) dans `vus` en gardant `demande` et `piste` distincts."""
+    cle_norme = _norme(ph)
+    if not cle_norme:
+        return
+    cle = (nature, cle_norme)
+    e = vus.setdefault(cle, {"texte": ph, "occurrences": 0, "vu_le": None, "revu_le": None, "nature": nature})
+    e["occurrences"] += 1
+    # 06/12 (NR tests/nr/test_intent_verifier_provenance_par_occurrence_nr.py) : CHAQUE occurrence garde sa provenance.
+    # Avant, seules la 1re origine/session/extrait survivaient : impossible de prouver qu'une veille vient d'une
+    # demande precise d'une conversation precise. Les champs historiques ci-dessous restent ceux de la 1re.
+    e.setdefault("provenances", []).append({
+        "origine": origine, "session": session, "surface": surface,
+        "horodatage": _horodatage_iso(quand) if quand is not None else None, "extrait": (extrait or "")[:200]})
+    if surface:
+        e.setdefault("surfaces", set()).add(surface)
+    if origine and not e.get("origine"):
+        e["origine"] = origine
+    if session and not e.get("session"):
+        e["session"] = session
+    if extrait and not e.get("extrait"):
+        e["extrait"] = extrait
+    if quand is not None:
+        e["vu_le"] = quand if e["vu_le"] is None else min(e["vu_le"], quand)
+        e["revu_le"] = quand if e["revu_le"] is None else max(e["revu_le"], quand)
+        if not e.get("horodatage"):
+            e["horodatage"] = _horodatage_iso(quand)
+
+
+def _horodatage_iso(quand) -> str:
+    """Horodatage ISO UTC lisible depuis epoch ou chaine ISO, ou chaine vide si absent."""
+    return _strf_utc(quand, "%Y-%m-%dT%H:%M:%SZ", "")
+
+
+def _extraire_extrait(texte: str, limite: int = 160) -> str:
+    """Court extrait sur une ligne pour la provenance (jamais un dump complet)."""
+    return re.sub(r"\s+", " ", (texte or "").strip())[:limite]
+
+
+def exclure_brut(bloc: str) -> str:
+    """Elimine deterministement les blocs harness et bannieres avant tout LLM."""
+    sans_harness = re.sub(
+        r"<(?:event|task-notification|system-reminder)>[\s\S]*?</(?:event|task-notification|system-reminder)>",
+        " ",
+        bloc,
+        flags=re.IGNORECASE,
+    )
+    lignes = []
+    for ligne in sans_harness.splitlines():
+        if "[SYSTEM NOTIFICATION" in ligne:
+            continue
+        if re.match(r"^\s*(?:===|---|\*\*\*)", ligne):
+            continue
+        lignes.append(ligne)
+    return "\n".join(lignes)
+
+
+def _nettoyer_bloc_owner(bloc: str) -> str:
+    """Retire blocs harness, bannieres, blocs de code, sorties shell/outils, traces et JSON brut d'un bloc owner."""
+    sans_brut = exclure_brut(bloc[:6000])
+    sans_code = re.sub(r"```[\s\S]*?```", " ", sans_brut)
+    lignes = []
+    for ligne in sans_code.splitlines():
+        if _RE_LIGNE_BRUIT_OUTIL.match(ligne):
+            continue
+        lignes.append(ligne)
+    return "\n".join(lignes)
+
+
+def _accumuler(vus: dict, bloc: str, quand, re_machine, surface: str = "", session: str = "") -> None:
     """Ajoute a `vus` les phrases-demandes d'UN tour owner, quelle que soit la surface qui l'a recu (conversation
     ingeree au RAG ou tour capture en direct) : meme decoupe, memes filtres, meme cle de deduplication."""
+    global ECARTES_INSTRUCTIONS
     quand = _instant(quand)
+    propre = _nettoyer_bloc_owner(bloc)
     # Decoupe aussi sur les puces et numerotations : dans une spec collee,
     # une exigence tient sur une puce, pas sur une phrase ponctuee.
-    for ph in re.split(r"[.!?\n]+|(?:^|\s)[-*•]\s+|(?:^|\s)\d+[.)]\s+", bloc[:6000]):
+    for ph in re.split(r"(?<=[.!?])\s+|\n+|(?:^|\s)[-*•]\s+|(?:^|\s)\d+[.)]\s+", propre):
         if not ph:
             continue
         ph = ph.strip()
+        est_question = ph.endswith("?")
+        ph = ph.rstrip(".!").strip()
+        if est_question:
+            continue
         if not (20 <= len(ph) <= 600) or not _RE_IMPERATIF.search(ph):
             continue
         if _RE_MA_VOIX.search(ph) or _RE_CONTAMINE.search(ph):
@@ -290,24 +433,240 @@ def _accumuler(vus: dict, bloc: str, quand, re_machine, surface: str = "") -> No
         # MACHINE (logs, JSON, diffs colles) reste justifie.
         if re_machine.search(ph):
             continue
-        cle = _norme(ph)
-        if not cle:
+        if _norme(ph) in _lignes_instructions() or _est_ligne_tableau_markdown(ph):
+            ECARTES_INSTRUCTIONS += 1
             continue
-        e = vus.setdefault(cle, {"texte": ph, "occurrences": 0, "vu_le": None, "revu_le": None})
-        e["occurrences"] += 1
-        if surface:
-            e.setdefault("surfaces", set()).add(surface)
-        # Premiere et DERNIERE fois que la demande a ete formulee. C'est
-        # `revu_le` qui arbitre : une consigne reprise en aout prime sur
-        # une consigne de juin, et une demande jamais reprise depuis des
-        # mois n'a pas le meme poids qu'une demande d'hier.
-        if quand:
-            e["vu_le"] = quand if e["vu_le"] is None else min(e["vu_le"], quand)
-            e["revu_le"] = quand if e["revu_le"] is None else max(e["revu_le"], quand)
+        _enregistrer_entree(vus, ph, quand, surface=surface, nature="demande", session=session)
+
+
+_RE_ROLE_LIGNE = re.compile(
+    r"^(?:#{1,6}\s*)?\[(user|human|humain|user_explicit|assistant|model|system|gemini|agy|tool|resume)\][ \t]*",
+    re.IGNORECASE | re.MULTILINE)  # re.M : M2, le tour owner peut ouvrir n'importe quelle ligne du chunk
+_ROLES_OWNER = {"user", "human", "humain", "user_explicit"}
+
+_RE_PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)(?:</pasted_content\b[^>]*>|$)", re.IGNORECASE | re.DOTALL)
+_RE_EXCL_TECH = re.compile(
+    r"(?:^|\n)\s*(?:PS [A-Z]:\\|PS \[PATH|PowerShell \d|Traceback \(most recent|=== short test|"
+    r"diff --git|--- a/|\+\+\+ b/|Claude Code v\d|Opus \d|Cogitated for |● Reading |⎿\s+|"
+    r"Hooks\n\s+\d+ hooks|MCP Servers|MCP client for `|CONSIGNE_\w*_POUR_AGY|VERDICT_VALIDITE_RECORD_AGY|"
+    r"quota Argon|RESTE = OWNER|Reconnexion MCP|={10,})|"
+    r"^\s*---\s*\ntitle:|^\s*[\{\[]\s*(?:\"|[\{\[]|\n\s*\")|"
+    r"^\s*(?:def |class |import |from \w+ import )",
+    re.IGNORECASE,
+)
+_RE_AUTRE_LLM = re.compile(r"\b(gemini\s*web|claude\s*desktop|grok|deepseek|perplexity)\b", re.IGNORECASE)
+_RE_CHATGPT_EXPLICIT = re.compile(r"\bchatgpt\b", re.IGNORECASE)
+_RE_CHATGPT_STRUCT = re.compile(
+    r"(?m)^(?:#{1,4}\s+\S|\*\*[^*\n]{4,90}\*\*\s*:?\s*$|\d+\.\s+\*\*|[-*•]\s+\*\*)")
+_RE_CHATGPT_TON = re.compile(
+    r"(?:^(?:oui|non)[.,!]\s+|c['’]est une (?:excellente|tr[eè]s bonne|bonne)|ton diagnostic|"
+    r"l['’]analyse de claude|le travail d['’]investigation|bravo pour|"
+    r"voici (?:l['’]analyse|une architecture|le plan|ce que|comment|la s[eé]quence)|"
+    r"ce que je ferais|je partirais sur|ma recommandation|recommandation d['’]architecture|"
+    r"je recommande|je sugg[eè]re|je t['’]autorise|feu vert|en r[eé]sum[eé]|verdict|"
+    r"prochaine [eé]tape|[aà] ce stade|accord sur les|\*\(note\s*:|"
+    r"il serait (?:pertinent|pr[eé]f[eé]rable|utile|judicieux)|option\s+[a-z0-9]\b)",
+    re.IGNORECASE,
+)
+_RE_PISTE_SIGNAL = re.compile(
+    r"\b(recommandation|je recommande|ma recommandation|ce que je ferais|je partirais sur|"
+    r"je sugg[eè]re|je suggere|piste[s]?|prochaine[s]? [eé]tape[s]?|[aà] envisager|on pourrait|"
+    r"il serait (?:pertinent|pr[eé]f[eé]rable|preferable|utile|judicieux)|option\s+[a-z0-9]+|"
+    r"conclusion architecturale|verdict|proposition)\b",
+    re.IGNORECASE,
+)
+_RE_DIRECTIVE_ENTETE = re.compile(
+    r"\b(ce qui doit|exigence[s]?|obligatoire|correction[s]? urgente[s]?|blocage[s]?)\b",
+    re.IGNORECASE,
+)
+_RE_ENTETE_MD = re.compile(r"^\s*(?:#{1,4}\s+(.+?)|\*\*([^*\n]{3,90})\*\*\s*:?)\s*$")
+_RE_PREFIXE_LISTE = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+|\*\*[^*\n]{2,50}\*\*\s*:?\s*)")
+_RE_DATE_LIGNE = re.compile(r"^(?:.*?\s—\s*)?(\d{4}-\d{2}-\d{2})\s*$")
+_RE_LIGNE_BRUIT_OUTIL = re.compile(
+    r"^\s*(?:==|[$>](?:\s|$)|PS\s*>|PS\s+[A-Z]:\\|>>>|\.\.\.\s|Traceback\b|File\s+\"|[\{\[]\s*[\"\{\[]|\}\s*,?\s*$)"
+)
+_RE_RECO_COND = re.compile(
+    r"\b(?:il\s+faudrait|il\s+serait\s+(?:pertinent|pr[eé]f[eé]rable|preferable|utile|judicieux)\s+de|"
+    r"on\s+devrait|tu\s+devrais|vous\s+devriez|il\s+conviendrait\s+de|"
+    r"je\s+recommande\s+de|je\s+sugg[eè]re\s+de)\b",
+    re.IGNORECASE,
+)
+_RE_OBJET_TECH = re.compile(
+    r"(?:[a-z]+_[a-z0-9_]+|\b\w+\.(?:py|ts|js|json|md|sql|db|toml|yaml|yml|ps1|sh)\b|"
+    r"\b(?:cache|ram|vram|base|sch[eé]ma|schema|sql|sqlite|index|table|colonne|api|hub|mcp|rag|ssot|"
+    r"daemon|worker|route|proxy|service|module|fonction|classe|test|tests|nr|git|commit|branche|"
+    r"worktree|config|env|port|socket|token|secret|auth|ring|firewall|gpu|cpu|ollama|llm|prompt|"
+    r"json|yaml|toml|script|pipeline|job|queue|lock|mutex|thread|async|log|quota|budget|regex|"
+    r"endpoint|cli|http|ssh|docker|pytest|tampon|verrou|flux|cron)\b)",
+    re.IGNORECASE,
+)
+
+
+def est_collage_chatgpt_web(texte: str, commentaire_owner: str = "") -> bool:
+    """Reconnait un collage venu de ChatGPT web (et ecarte bruit technique, code, UI et autres LLM)."""
+    t = (texte or "").strip()
+    if len(t) < (40 if _RE_CHATGPT_EXPLICIT.search(commentaire_owner) else 80):
+        return False
+    if _RE_AUTRE_LLM.search(commentaire_owner) and not _RE_CHATGPT_EXPLICIT.search(commentaire_owner):
+        return False
+    if _RE_EXCL_TECH.search(t[:1200]):
+        return False
+    if _RE_CHATGPT_EXPLICIT.search(commentaire_owner):
+        return True
+    has_struct = bool(_RE_CHATGPT_STRUCT.search(t))
+    tons = _RE_CHATGPT_TON.findall(t)
+    if has_struct and tons:
+        return True
+    return len({x.lower()[:12] for x in tons}) >= 2
+
+
+def _segmenter_tour_owner(bloc: str) -> tuple[str, list[str]]:
+    """Separe dans un tour owner le texte tape par l'owner et les collages ChatGPT web reconnus."""
+    pastes = list(_RE_PASTED.finditer(bloc))
+    if pastes:
+        commentaire = _RE_PASTED.sub(" ", bloc).strip()
+        collages = [m.group(1).strip() for m in pastes if est_collage_chatgpt_web(m.group(1), commentaire)]
+        return commentaire, collages
+    if est_collage_chatgpt_web(bloc, ""):
+        return "", [bloc.strip()]
+    lignes = bloc.splitlines()
+    if len(lignes) >= 2 and _RE_CHATGPT_EXPLICIT.search(lignes[0]):
+        reste = "\n".join(lignes[1:]).strip()
+        if est_collage_chatgpt_web(reste, lignes[0]):
+            return lignes[0].strip(), [reste]
+    return bloc, []
+
+
+def _extraire_collage_chatgpt(vus: dict, collage: str, commentaire_owner: str, quand,
+                              re_machine, surface: str = "", session: str = "") -> None:
+    """Extrait demandes et pistes d'un collage ChatGPT web avec provenance et distinction PISTE/demande."""
+    quand = _instant(quand)
+    owner_endosse = bool(commentaire_owner.strip() and _RE_IMPERATIF.search(commentaire_owner))
+    extrait = _extraire_extrait(collage)
+    en_piste_section = False
+    for ligne in collage[:8000].splitlines():
+        s = ligne.strip()
+        if not s:
+            continue
+        m_ent = _RE_ENTETE_MD.match(s)
+        if m_ent:
+            titre = (m_ent.group(1) or m_ent.group(2) or "").strip()
+            if _RE_PISTE_SIGNAL.search(titre):
+                en_piste_section = True
+            elif _RE_DIRECTIVE_ENTETE.search(titre):
+                en_piste_section = False
+            continue
+        propre = _RE_PREFIXE_LISTE.sub("", s).replace("**", "").strip()
+        for ph in re.split(r"(?<=[.!?])\s+", propre):
+            ph = ph.strip()
+            if not (20 <= len(ph) <= 600):
+                continue
+            if _RE_MA_VOIX.search(ph) or _RE_CONTAMINE.search(ph) or re_machine.search(ph):
+                continue
+            est_actionnable = bool(_RE_IMPERATIF.search(ph) or _RE_RECO_COND.search(ph))
+            if not est_actionnable or not _RE_OBJET_TECH.search(ph):
+                continue
+            _enregistrer_entree(vus, ph, quand, surface=surface, nature="piste",
+                                origine="collage_chatgpt_web", session=session, extrait=extrait)
+
+
+# L2-quater (23/11) : un tour `[user]` n'est pas forcement de la parole owner -- rappels systeme, notifications de
+# taches, sorties de hooks, recap automatique du CLI, resume de compaction et reponses a un choix multiple entrent
+# avec ce role. Exclusion par STRUCTURE (balise, prefixe de bloc), jamais par mots-cles de prose.
+_BALISES_NON_OWNER = ("system-reminder", "task-notification", "user-prompt-submit-hook", "local-command-stdout",
+                      "local-command-stderr", "local-command-caveat", "command-name", "command-message",
+                      "command-args", "bash-input", "bash-stdout", "bash-stderr")
+_RE_BALISE_NON_OWNER = re.compile(
+    r"<(%s)\b[^>]*>.*?(?:</\1\s*>|\Z)" % "|".join(_BALISES_NON_OWNER), re.IGNORECASE | re.DOTALL)
+_RE_RECAP_CLI = re.compile(r"\A\s*※\s*recap\b", re.IGNORECASE)
+_RE_COMPACTION = re.compile(r"\A\s*This session is being continued\b", re.IGNORECASE)
+_RE_QUESTIONS_REPONDUES = re.compile(r"\A\s*Your questions have been answered\s*:", re.IGNORECASE)
+_RE_PAIRE_QR = re.compile(r'"(?:[^"\\]|\\.)*"\s*=\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _epurer_tour_owner(bloc: str) -> str:
+    """Ne garde du tour que ce que l'owner a tape ('' si rien). Balises machine retirees (phrase autour gardee) ;
+    recap / compaction exclus ; 'Your questions have been answered' -> seules les REPONSES, jamais les questions."""
+    texte = _RE_BALISE_NON_OWNER.sub(" ", bloc or "").strip()
+    if _RE_RECAP_CLI.match(texte) or _RE_COMPACTION.match(texte):
+        return ""
+    if _RE_QUESTIONS_REPONDUES.match(texte):
+        return "\n".join(r.strip() for r in _RE_PAIRE_QR.findall(texte) if r.strip())
+    return texte
+
+
+def _traiter_tour_owner(vus: dict, bloc: str, quand, re_machine, surface: str = "", session: str = "") -> None:
+    """Traite un tour owner complet : texte tape -> demandes ; collages ChatGPT web -> demandes + pistes."""
+    bloc = _epurer_tour_owner(bloc)
+    if not bloc:
+        return
+    lignes = bloc.split("\n", 1)
+    if len(lignes) == 2:
+        m_date = _RE_DATE_LIGNE.match(lignes[0].strip())
+        if m_date:
+            if quand is None:
+                quand = m_date.group(1)
+            bloc = lignes[1]
+    texte_tape, collages = _segmenter_tour_owner(bloc)
+    if texte_tape.strip():
+        _accumuler(vus, texte_tape, quand, re_machine, surface=surface, session=session)
+    for col in collages:
+        _extraire_collage_chatgpt(vus, col, texte_tape, quand, re_machine, surface=surface, session=session)
+
+
+def _assembler_messages(rows: list) -> list:
+    """Reassemble les fragments decoupes `.../<id>.0`, `.1` d'un meme message pour preserver les collages."""
+    groupes: dict = {}
+    ordre: list = []
+    for src, txt, quand in rows:
+        if not txt:
+            continue
+        m = re.match(r"^(.*/[^/.]+)\.(\d+)$", str(src))
+        base, part = (m.group(1), int(m.group(2))) if m else (str(src), 0)
+        if base not in groupes:
+            groupes[base] = {"ts": quand, "parts": []}
+            ordre.append(base)
+        elif groupes[base]["ts"] is None and quand is not None:
+            groupes[base]["ts"] = quand
+        groupes[base]["parts"].append((part, txt))
+    sortie = []
+    for base in ordre:
+        parts = sorted(groupes[base]["parts"])
+        complet = parts[0][1]
+        for _, pt in parts[1:]:
+            corps = pt.split("\n", 1)[1] if "\n" in pt and _RE_ROLE_LIGNE.match(pt) else pt
+            complet += "\n" + corps
+        sortie.append((base, complet, groupes[base]["ts"]))
+    return sortie
+
+
+def _tours_owner(txt: str) -> list:
+    """Blocs de texte des tours owner d'un chunk ; un autre role ferme le bloc en cours."""
+    marques = list(_RE_ROLE_LIGNE.finditer(txt))
+    blocs = []
+    for i, m in enumerate(marques):
+        if m.group(1).lower() not in _ROLES_OWNER:
+            continue
+        fin = marques[i + 1].start() if i + 1 < len(marques) else len(txt)
+        blocs.append(txt[m.end():fin])
+    return blocs
+
+
+# Marqueurs que tools/forge_task_executor.py insere dans le prompt d'une tache deleguee (22/11, L3-bis).
+_MARQUEURS_DELEGATION = (
+    "[LIVRABLE_CONTRAT]",                       # _RE_LIVRABLE_CONTRAT / _MARQUEUR_CONTRAT
+    "--- CONSIGNE RESOLUE (consigne:",          # resolution de la consigne par pointeur (~l.6130)
+    "[CONTEXTE SERVI par Nokido]",              # enrichissement de contexte (~l.6094)
+    "[PRECHARGEMENT corps de code",             # precharger les corps de code (~l.5833)
+    "[Executeur Nokido]",                       # consignes de l'executeur (prompt systeme ~l.6806-6914)
+    "[CRITICAL_FILE]",                          # garde fichier critique (~l.6806)
+    "[CARTE D'ATTENTION",                       # carte des fichiers chauds
+)
+SESSIONS_DELEGATION = 0
 
 
 def _enonces() -> list:
-    """Les DEMANDES owner, une par une, dedupliquees.
+    """Les DEMANDES (et pistes de collages ChatGPT web) owner, une par une, dedupliquees.
 
     L'unite d'analyse du mineur est la signature `verbe:objet` : elle fond
     24 210 tours en 485 etiquettes (`executer:ci` en agrege 440 a lui seul). Une
@@ -317,20 +676,47 @@ def _enonces() -> list:
     """
     import sqlite3
 
-    from nokido_agent.tools.forge_intent_miner import RAG_DB, _RE_MACHINE, _RE_TOUR_OWNER
+    from nokido_agent.tools.forge_intent_miner import RAG_DB, _RE_MACHINE
 
+    # F1 (21/11) : lecture par PLAGES de idx_rag_source (jamais LIKE), une requete par famille.
+    # 'conv_' <= source < 'conv`' ; 'agy' <= source < 'agz'. Les fiches `agy_veille:*` (M12) ne sont pas des demandes.
+    plages = (("conv_", "conv`"), ("agy", "agz"))
+    rows: list = []
     con = sqlite3.connect(f"file:{RAG_DB}?mode=ro", uri=True)
-    rows = con.execute(
-        "SELECT text, created_at FROM rag_chunks "
-        "WHERE source LIKE 'conv_%' OR source LIKE 'agy%'"
-    ).fetchall()
-    con.close()
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(rag_chunks)")}
+        filtre_actif = " AND +active = 1" if "active" in cols else ""
+        _sql = ("SELECT source, text, created_at FROM rag_chunks WHERE source >= ? AND source < ? "
+                "AND source NOT LIKE 'agy_veille:%'" + filtre_actif)
+        # Garde (NR test_verificateur_intentions_jamais_scan_rag_nr) : plan verifie AVANT l'execution ;
+        # un SCAN est REFUSE et DIT -- jamais une liste vide (« 0 demande » serait une fausse absence).
+        for (lo, hi) in plages:
+            plan = " | ".join(r[3] for r in con.execute("EXPLAIN QUERY PLAN " + _sql, (lo, hi)))
+            if "SCAN rag_chunks" in plan or "USING INDEX" not in plan:
+                raise RuntimeError("lecture des conversations REFUSEE : plan non indexe (%s) -- balayage de "
+                                   "rag_chunks interdit" % plan)
+            rows.extend(con.execute(_sql, (lo, hi)).fetchall())
+    finally:
+        con.close()
     vus: dict = {}
-    for (txt, quand) in rows:
-        if not txt:
+    global SESSIONS_DELEGATION
+    messages = _assembler_messages(rows)
+    # 22/11 (L3-bis) : une session dont un tour « owner » porte un marqueur de delegation est une session lancee
+    # par l'executeur de taches : aucun de ses tours n'est de la parole owner.
+    delegation = set()
+    for (src, txt, _q) in messages:
+        if any(mq in bloc for bloc in _tours_owner(txt) for mq in _MARQUEURS_DELEGATION):
+            delegation.add("/".join(src.split("/")[:2]))
+    SESSIONS_DELEGATION = len(delegation)
+    for (src, txt, quand) in messages:
+        if "/".join(src.split("/")[:2]) in delegation:
             continue
-        for bloc in _RE_TOUR_OWNER.split(txt)[1:]:
-            _accumuler(vus, bloc, quand, _RE_MACHINE)
+        session = src.split("/")[1] if "/" in src else src
+        # 22/11 : la FAMILLE (conv_claude_m, conv_agy, conv_chatgpt...) suit l'enonce -- sans elle, impossible de
+        # croiser les historiques par surface (NR test_enonces_portent_leur_surface).
+        surface = src.split("/", 1)[0]
+        for bloc in _tours_owner(txt):
+            _traiter_tour_owner(vus, bloc, quand, _RE_MACHINE, surface=surface, session=session)
     return sorted(vus.values(), key=lambda x: -x["occurrences"])
 
 
@@ -365,7 +751,9 @@ def _enonces_du_spool(vus: dict, re_machine) -> int:
             n += 1
             continue
         if t.get("role") == "user":
-            _accumuler(vus, str(t.get("content") or ""), t.get("ts"), re_machine, surface="cli_%s" % t.get("surface"))
+            surface = "cli_%s" % t.get("surface")
+            _traiter_tour_owner(vus, str(t.get("content") or ""), t.get("ts"), re_machine,
+                                surface=surface, session=str(t.get("session_id") or surface))
     return n
 
 
@@ -386,13 +774,19 @@ def _enonces_captures() -> list:
     else:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
         try:
-            rows = con.execute("SELECT from_agent, payload, created_at FROM agent_messages "
-                               "WHERE method = 'conversation.turn' AND substr(from_agent, 1, 4) = 'cli_'").fetchall()
+            cols = {r[1] for r in con.execute("PRAGMA table_info(agent_messages)")}
+            if "correlation_id" in cols:
+                rows = con.execute("SELECT from_agent, payload, created_at, correlation_id FROM agent_messages "
+                                   "WHERE method = 'conversation.turn' AND substr(from_agent, 1, 4) = 'cli_'").fetchall()
+            else:
+                rows = [(s, p, q, "") for s, p, q in con.execute(
+                    "SELECT from_agent, payload, created_at FROM agent_messages "
+                    "WHERE method = 'conversation.turn' AND substr(from_agent, 1, 4) = 'cli_'").fetchall()]
         finally:
             con.close()
     vus: dict = {}
     illisibles = 0
-    for surface, payload, quand in rows:
+    for surface, payload, quand, corr in rows:
         try:
             p = json.loads(payload or "{}")
         except ValueError:
@@ -400,13 +794,31 @@ def _enonces_captures() -> list:
             continue
         if p.get("role") != "user":
             continue
-        _accumuler(vus, str(p.get("content") or ""), quand, _RE_MACHINE, surface=surface)
+        session = str(p.get("session_id") or corr or surface)
+        _traiter_tour_owner(vus, str(p.get("content") or ""), quand, _RE_MACHINE, surface=surface, session=session)
     illisibles += _enonces_du_spool(vus, _RE_MACHINE)
     if illisibles:
         print("[registre] %d tour(s) capture(s) ECARTE(S) : JSON illisible (base ou spool)" % illisibles, flush=True)
     for e in vus.values():
         e["surfaces"] = sorted(e.get("surfaces") or ())
     return sorted(vus.values(), key=lambda x: -x["occurrences"])
+
+
+def _ecrire_sortie(nom: str, ecrire) -> Path:
+    """Ecrit une sortie dans ROOT/docs ; si le compte n'y a pas droit (run_job = compte bac), se replie sur
+    ROOT/sandbox et le DIT. 22/11 job_265c3df7c6a4 : PermissionError sur docs/demandes_graph.mmd tuait le job,
+    `_graphe_universel` n'etait jamais joue (NR test_ecriture_docs_refusee_replie_sur_sandbox)."""
+    cible = ROOT / "docs" / nom
+    try:
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        ecrire(cible)
+        return cible
+    except PermissionError as e:
+        repli = ROOT / "sandbox" / nom
+        repli.parent.mkdir(parents=True, exist_ok=True)
+        ecrire(repli)
+        print("[verif] %s refuse (%s) : ecrit en repli %s" % (cible, type(e).__name__, repli), flush=True)
+        return repli
 
 
 def _supersessions(res: list) -> None:
@@ -432,6 +844,292 @@ def _supersessions(res: list) -> None:
             if len(sa & set(b.get("termes_rares") or [])) >= 2:
                 a["recouverte_par"] = b["texte"][:70]
                 break
+
+
+FILIATION_PART_MIN = 0.5
+
+
+FILIATION_DF_MAX_RATIO = 0.005
+FILIATION_COS_SEUIL = 0.80
+
+
+def _idf_enonces(res: list) -> dict[str, float]:
+    """Calcule l'IDF de chaque terme sur le corpus des enonces."""
+    import math
+    n = len(res)
+    if n == 0:
+        return {}
+    df: dict[str, int] = {}
+    for r in res:
+        for t in set(r.get("termes_rares") or []):
+            df[t] = df.get(t, 0) + 1
+    return {t: math.log((1.0 + n) / (1.0 + c)) + 1.0 for t, c in df.items()}
+
+
+IDF_MIN_CORPUS = 200
+
+
+def _termes_idf_eleve(res: list, df_max_ratio: float = FILIATION_DF_MAX_RATIO, idf: bool = False) -> list[set[str]]:
+    """Filtre les termes_rares pour ne garder que ceux d'IDF eleve (df <= ratio * N)."""
+    n = len(res)
+    if n == 0:
+        return []
+    if not idf and n < IDF_MIN_CORPUS:
+        return [set(r.get("termes_rares") or []) for r in res]
+    df: dict[str, int] = {}
+    for r in res:
+        for t in set(r.get("termes_rares") or []):
+            df[t] = df.get(t, 0) + 1
+    df_max = max(2, int(df_max_ratio * n))
+    rares = {t for t, c in df.items() if c <= df_max}
+    return [set(r.get("termes_rares") or []) & rares for r in res]
+
+
+def _cosinus(a: list[float], b: list[float]) -> float:
+    """Similarite cosinus entre deux vecteurs."""
+    import math
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+def _embed_local_8099(textes: list[str], timeout: float = 30.0) -> list[list[float]]:
+    """Appelle l'embedder local HTTP POST http://127.0.0.1:8099/v1/embeddings."""
+    import urllib.request
+    vecteurs: list[list[float]] = []
+    batch_size = 32
+    for start in range(0, len(textes), batch_size):
+        lot = textes[start:start + batch_size]
+        req = urllib.request.Request(
+            "http://127.0.0.1:8099/v1/embeddings",
+            data=json.dumps({"input": lot}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        items = sorted(data.get("data", []), key=lambda x: x.get("index", 0))
+        if len(items) != len(lot):
+            raise RuntimeError(f"embedder 8099: {len(items)} vecteurs recus pour {len(lot)} textes")
+        for item in items:
+            vecteurs.append(item["embedding"])
+    return vecteurs
+
+
+def _charger_ou_calculer_vecteurs(
+    res: list,
+    embed_fn,
+    cache_npy: Path | None = None,
+) -> list[list[float]]:
+    """Retourne les vecteurs des enonces avec cache disque optionnel (.npy + _keys.json)."""
+    textes = [r.get("texte") or "" for r in res]
+    if cache_npy is None:
+        return embed_fn(textes)
+
+    import numpy as np
+    keys_path = cache_npy.with_name(cache_npy.stem + "_keys.json")
+    cache_map: dict[str, int] = {}
+    cached_vecs = None
+    if cache_npy.exists() and keys_path.exists():
+        try:
+            keys_list = json.loads(keys_path.read_text(encoding="utf-8"))
+            cached_vecs = np.load(cache_npy)
+            if len(keys_list) == len(cached_vecs):
+                cache_map = {k: idx for idx, k in enumerate(keys_list)}
+        except Exception:
+            cache_map = {}
+            cached_vecs = None
+
+    manquants_idx = [i for i, t in enumerate(textes) if t not in cache_map]
+    if manquants_idx:
+        nouveaux_textes = [textes[i] for i in manquants_idx]
+        nouveaux_vecs = embed_fn(nouveaux_textes)
+        if cached_vecs is not None and len(cache_map) > 0:
+            all_keys = list(cache_map.keys())
+            all_vecs = list(cached_vecs)
+        else:
+            all_keys = []
+            all_vecs = []
+        for t, v in zip(nouveaux_textes, nouveaux_vecs):
+            if t not in cache_map:
+                cache_map[t] = len(all_keys)
+                all_keys.append(t)
+                all_vecs.append(v)
+        cache_npy.parent.mkdir(parents=True, exist_ok=True)
+        np.save(cache_npy, np.asarray(all_vecs, dtype=np.float32))
+        keys_path.write_text(json.dumps(all_keys, ensure_ascii=False), encoding="utf-8")
+        cached_vecs = np.asarray(all_vecs, dtype=np.float32)
+
+    return [cached_vecs[cache_map[t]].tolist() for t in textes]
+
+
+def _filiation(
+    res: list,
+    mode: str = "lexical",
+    embed_fn=None,
+    seuil: float = FILIATION_COS_SEUIL,
+    cache_npy: Path | None = None,
+    idf: bool = False,
+) -> str:
+    """Relie chaque enonce date a l'enonce anterieur le plus proche (lexical ou semantique)."""
+    for r in res:
+        r["parent"] = None
+        r["recouvrement"] = 0
+
+    dated = [i for i, r in enumerate(res) if r.get("vu_le") is not None]
+    dated.sort(key=lambda i: res[i]["vu_le"])
+    termes_sets = _termes_idf_eleve(res, idf=idf)
+
+    if mode == "semantique":
+        fn = embed_fn if embed_fn is not None else _embed_local_8099
+        c_path = cache_npy if embed_fn is not None else (ROOT / "sandbox" / "enonces_vecteurs.npy")
+        try:
+            vecteurs = _charger_ou_calculer_vecteurs(res, fn, cache_npy=c_path)
+        except Exception as exc:
+            print(f"[filiation] ILLISIBLE: embedder local injoignable ({exc}) -> repli lexical", flush=True)
+            mode = "lexical"
+
+    if mode == "semantique":
+        root_of: dict[int, int] = {}
+        inv: dict[str, list[int]] = {}
+        batch: list[int] = []
+        prev_vu = None
+        for i in dated:
+            vu = res[i]["vu_le"]
+            if prev_vu is not None and vu != prev_vu:
+                for b in batch:
+                    for t in termes_sets[b]:
+                        inv.setdefault(t, []).append(b)
+                batch.clear()
+            prev_vu = vu
+            batch.append(i)
+
+            termes = termes_sets[i]
+            if not termes:
+                root_of[i] = i
+                continue
+            candidats = {j for t in termes for j in inv.get(t, ())}
+            best_j = None
+            best_cos = seuil - 1e-9
+            vi = vecteurs[i]
+            for j in candidats:
+                cos = _cosinus(vi, vecteurs[j])
+                if cos < seuil:
+                    continue
+                root_j = root_of.get(j, j)
+                if root_j != j and _cosinus(vi, vecteurs[root_j]) < (seuil - 0.1):
+                    continue
+                if cos > best_cos or (cos == best_cos and best_j is not None and res[j]["vu_le"] > res[best_j]["vu_le"]):
+                    best_cos = cos
+                    best_j = j
+            if best_j is not None:
+                res[i]["parent"] = best_j
+                res[i]["recouvrement"] = round(best_cos, 4)
+                root_of[i] = root_of.get(best_j, best_j)
+            else:
+                root_of[i] = i
+        return "semantique"
+
+    root_of: dict[int, int] = {}
+    inv: dict[str, list[int]] = {}
+    batch: list[int] = []
+    prev_vu = None
+    for i in dated:
+        vu = res[i]["vu_le"]
+        if prev_vu is not None and vu != prev_vu:
+            for b in batch:
+                for t in termes_sets[b]:
+                    inv.setdefault(t, []).append(b)
+            batch.clear()
+        prev_vu = vu
+        batch.append(i)
+
+        termes = termes_sets[i]
+        if len(termes) < 2:
+            root_of[i] = i
+            continue
+        counts: dict[int, int] = {}
+        for t in termes:
+            for j in inv.get(t, ()):
+                counts[j] = counts.get(j, 0) + 1
+        best_j = None
+        best_key = (1, float("-inf"))
+        for j, c in counts.items():
+            if c < 2:
+                continue
+            min_len = min(len(termes), len(termes_sets[j]))
+            if c < FILIATION_PART_MIN * min_len:
+                continue
+            root_j = root_of.get(j, j)
+            if root_j != j and len(termes & termes_sets[root_j]) < 2:
+                continue
+            key = (c, res[j]["vu_le"])
+            if key > best_key:
+                best_key = key
+                best_j = j
+        if best_j is not None:
+            res[i]["parent"] = best_j
+            res[i]["recouvrement"] = best_key[0]
+            root_of[i] = root_of.get(best_j, best_j)
+        else:
+            root_of[i] = i
+    return "lexical"
+
+
+def _fils_de_reflexion(res: list) -> list:
+    """Regroupe les enonces en fils de reflexion (composantes par liens parent)."""
+    if not res:
+        return []
+    roots: dict[int, list[int]] = {}
+    for i in range(len(res)):
+        cur = i
+        seen = {cur}
+        while res[cur].get("parent") is not None:
+            p = res[cur]["parent"]
+            if p in seen or not (0 <= p < len(res)):
+                break
+            seen.add(p)
+            cur = p
+        roots.setdefault(cur, []).append(i)
+
+    fils = []
+    for root_idx, idxs in roots.items():
+        dated_idxs = [k for k in idxs if res[k].get("vu_le") is not None]
+        if dated_idxs:
+            oldest = min(dated_idxs, key=lambda k: res[k]["vu_le"])
+            newest = max(dated_idxs, key=lambda k: res[k]["vu_le"])
+            premier_le = _date(res[oldest]["vu_le"])
+            dernier_le = _date(res[newest]["vu_le"])
+        else:
+            oldest = root_idx
+            premier_le = "?"
+            dernier_le = "?"
+
+        surfaces = sorted({s for k in idxs for s in (res[k].get("surfaces") or [])})
+        verdicts: dict[str, int] = {}
+        recouvertes = 0
+        for k in idxs:
+            v = res[k].get("verdict")
+            if v:
+                verdicts[v] = verdicts.get(v, 0) + 1
+            if res[k].get("recouverte_par"):
+                recouvertes += 1
+
+        fils.append({
+            "racine": (res[oldest].get("texte") or "")[:120],
+            "n": len(idxs),
+            "surfaces": surfaces,
+            "premier_le": premier_le,
+            "dernier_le": dernier_le,
+            "verdicts": verdicts,
+            "recouvertes": recouvertes,
+            "indices": idxs,
+        })
+
+    fils.sort(key=lambda f: (f["dernier_le"] != "?", f["dernier_le"]), reverse=True)
+    return fils
 
 
 def _graphe_universel(res: list) -> dict:
@@ -487,6 +1185,9 @@ def _graphe_universel(res: list) -> dict:
                 g.add_edge(GraphEdge(src=nid, dst="D%d" % j, weight=2.0,
                                      relation="remplacee_par"))
                 break
+        if r.get("parent") is not None:
+            g.add_edge(GraphEdge(src="D%d" % r["parent"], dst=nid, weight=1.5,
+                                 relation="raffine"))
 
     out: dict = {"stats": g.stats()}
     try:
@@ -515,8 +1216,7 @@ def _graphe_universel(res: list) -> dict:
     for nom, fn in (("demandes_graph.json", g.to_json),
                     ("demandes_graph.cyto.json", g.to_cytoscape)):
         try:
-            fn(str(ROOT / "docs" / nom))
-            out[nom] = True
+            out[nom] = str(_ecrire_sortie(nom, lambda p, _fn=fn: _fn(str(p))))
         except Exception as e:  # noqa: BLE001
             out[nom] = "KO %s" % type(e).__name__
     return out
@@ -655,7 +1355,7 @@ def main() -> int:
     return 0
 
 
-def _verdicts(ens: list, idx: dict, nfic: int) -> tuple:
+def _verdicts(ens: list, idx: dict, nfic: int, non_preuve=None) -> tuple:
     """Verdict CODE de chaque enonce (ANCRE / PRESENT / PARTIEL / ABSENT) : un seul calcul, lu par le point des
     enonces et par le registre des demandes."""
     df_max = max(8, int(nfic * 0.02))
@@ -677,9 +1377,13 @@ def _verdicts(ens: list, idx: dict, nfic: int) -> tuple:
         # portant une PART du vocabulaire de l'enonce (30 %, au moins 2) -- un terme ABSENT du corps compte contre
         # l'ancrage, il n'est pas ignore ; les enonces courts (<= 6 termes) gardent le seuil 2.
         seuil = max(2, -(-len(termes) * 3 // 10))
-        ancrage = sorted([c for c, n in porteurs.items() if n >= seuil])
+        ancrage = sorted([c for c, n in porteurs.items()
+                          if n >= seuil and not (non_preuve and non_preuve(c))])
+        # P0-L2 : l'identifiant doit etre porte PAR UN FICHIER ANCRANT (pas ailleurs dans le corps), sinon l'ancrage
+        # est de la prose et l'identifiant un figurant.
         ident = [t for t in rares if _RE_IDENT.match(t)]
-        v = ("ANCRE" if (ancrage and ident) else "PRESENT" if ancrage
+        ident_ancre = any(c in idx[t] for t in ident for c in ancrage)
+        v = ("ANCRE" if ident_ancre else "PRESENT" if ancrage
              else "PARTIEL" if rares else "ABSENT")
         compte[v] += 1
         r = {"texte": e["texte"], "occurrences": e["occurrences"],
@@ -688,6 +1392,9 @@ def _verdicts(ens: list, idx: dict, nfic: int) -> tuple:
              "vu_le": e.get("vu_le"), "revu_le": e.get("revu_le")}
         if e.get("surfaces"):
             r["surfaces"] = list(e["surfaces"])
+        for champ in ("nature", "origine", "session", "horodatage", "extrait"):
+            if e.get(champ):
+                r[champ] = e[champ]
         res.append(r)
     return res, compte
 
@@ -748,6 +1455,27 @@ def _est_fiche_memoire(chemin: str) -> bool:
     return _DOSSIER_MEMOIRE in parts[:-1]
 
 
+# P0-L2 : jetons de structure du RAG (pas du metier) et fichiers qui ne PROUVENT pas une regle active : journal
+# (CHANGELOG*) et archives figees. Un terme qui n'y vit que ne vaut pas ancrage.
+_RE_META_RAG = re.compile(r"\b(?:episodic_memory|node_type|modified)\b", re.IGNORECASE)
+
+
+# P0-L4 : catalogues GENERES qui ne font que lister les modules (docstrings / resumes) : ils citent un identifiant
+# sans l'implementer ni l'appliquer. Liste explicite, volontairement etroite.
+_CATALOGUES_GENERES = frozenset({
+    "docs/wiki/20-modules-reference.md",
+    "docs/wiki/20-modules-reference.fr.md",
+    "tools/forge_card_summaries.json",
+})
+
+
+def _est_preuve_morte(chemin: str) -> bool:
+    norm = str(chemin or "").replace("\\", "/").lower()
+    parts = norm.split("/")
+    return (parts[-1].startswith("changelog") or any(p in ("archive", "archives", "_attic") for p in parts[:-1])
+            or norm in _CATALOGUES_GENERES)
+
+
 def ancrage_memoire(regles: list, fichiers_distribues: dict) -> dict:
     """Chaque regle de la memoire, confrontée au CORPS DISTRIBUE (pas au depot de travail).
 
@@ -764,8 +1492,8 @@ def ancrage_memoire(regles: list, fichiers_distribues: dict) -> dict:
             continue
         retenus[str(chemin)] = str(texte or "")
     idx, nfic = index_de(retenus)
-    ens = [{"texte": r.get("texte") or "", "occurrences": 1} for r in (regles or [])]
-    res, compte = _verdicts(ens, idx, nfic)
+    ens = [{"texte": _RE_META_RAG.sub(" ", r.get("texte") or ""), "occurrences": 1} for r in (regles or [])]
+    res, compte = _verdicts(ens, idx, nfic, non_preuve=_est_preuve_morte)
     verdicts = [{"source": r.get("source"), "verdict": v["verdict"],
                  "termes_rares": v["termes_rares"], "fichiers_ancrage": v["fichiers_ancrage"]}
                 for r, v in zip(regles or [], res)]
@@ -934,21 +1662,84 @@ _RE_CLOS = re.compile(r"^\s*(?:(?:P\d|BLOCKER|NEXT|CURRENT)\s*[:\-]\s*)?\[\s*(CL
                       r"RETRACTE|PERIME|PÉRIMÉ)", re.I)
 
 
-def cle_demande(texte: str) -> str:
+def _cle_prefixee(prefixe: str, texte: str) -> str:
+    """Empreinte courte du texte normalise sous un prefixe (une definition, cliquet clones 08/12)."""
     import hashlib
-    return "demande_" + hashlib.sha256(_norme(texte).encode("utf-8")).hexdigest()[:12]
+    return prefixe + hashlib.sha256(_norme(texte).encode("utf-8")).hexdigest()[:12]
+
+
+def cle_demande(texte: str) -> str:
+    return _cle_prefixee("demande_", texte)
+
+
+def cle_piste(texte: str) -> str:
+    return _cle_prefixee("piste_", texte)
+
+
+def cle_entree(entree: dict) -> str:
+    """Cle distincte pour une piste vs une demande : les deux ne doivent jamais se recouvrir."""
+    return cle_piste(entree["texte"]) if entree.get("nature") == "piste" else cle_demande(entree["texte"])
 
 
 def _termes_demande(texte: str) -> set:
     return {t for t in _RE_TOK.findall(str(texte).lower().replace("_", " ")) if t not in _BANNIS}
 
 
+SEUIL_ECHO = 0.7
+ECHOS_ILLISIBLE = ""
+
+
+def _fusionner_echos(entrees: list, seuil: float = SEUIL_ECHO) -> list:
+    """G5 (audit Option 4, NR test_intent_echos_inter_modeles_nr) : un bloc recopie d'un modele a l'autre est UN
+    arbitrage, pas une insistance. Quasi-doublons (MinHash 2-shingles de forge_watch_agent, candidats par bandes LSH,
+    jamais une comparaison de toutes les paires) de surfaces DIFFERENTES et de meme nature : fusionnes, occurrences =
+    max, surfaces unies, `echos` compte. Meme surface : jamais fusionnes ici. MinHash indisponible : rendu inchange,
+    et DIT dans ECHOS_ILLISIBLE."""
+    global ECHOS_ILLISIBLE
+    try:
+        try:
+            from nokido_agent.app.forge_watch_agent import bandes_lsh, jaccard_estime, minhash_signature
+        except ImportError:
+            from app.forge_watch_agent import bandes_lsh, jaccard_estime, minhash_signature
+    except Exception as e:  # noqa: BLE001 - dit, jamais tu
+        ECHOS_ILLISIBLE = "dedup des echos ILLISIBLE (%s)" % type(e).__name__
+        return entrees
+    sigs = [minhash_signature(e.get("texte") or "", k=2) for e in entrees]
+    par_bande: dict = {}
+    absorbe: set = set()
+    for i, e in enumerate(entrees):
+        if i in absorbe:
+            continue
+        cands = set()
+        for b in bandes_lsh(sigs[i]):
+            cands |= par_bande.setdefault(b, set())
+        for j in sorted(cands):
+            c = entrees[j]
+            if j in absorbe or (c.get("nature") or "demande") != (e.get("nature") or "demande"):
+                continue
+            if set(c.get("surfaces") or []) & set(e.get("surfaces") or []):
+                continue
+            if jaccard_estime(sigs[i], sigs[j]) >= seuil:
+                c["occurrences"] = max(c.get("occurrences") or 0, e.get("occurrences") or 0)
+                c["surfaces"] = sorted(set(c.get("surfaces") or []) | set(e.get("surfaces") or []))
+                c["echos"] = (c.get("echos") or 0) + 1 + (e.get("echos") or 0)
+                for champ, choix in (("vu_le", min), ("revu_le", max)):
+                    if e.get(champ) is not None:
+                        c[champ] = e[champ] if c.get(champ) is None else choix(c[champ], e[champ])
+                absorbe.add(i)
+                break
+        if i not in absorbe:
+            for b in bandes_lsh(sigs[i]):
+                par_bande[b].add(i)
+    return [e for i, e in enumerate(entrees) if i not in absorbe]
+
+
 def _fusionner(*listes) -> list:
-    """Une demande dite sur plusieurs surfaces reste UNE demande : occurrences et surfaces cumulees."""
+    """Une demande (ou piste) dite sur plusieurs surfaces reste UNE entree : occurrences et surfaces cumulees."""
     vus: dict = {}
     for liste in listes:
         for e in liste:
-            k = _norme(e["texte"])
+            k = (e.get("nature") or "demande", _norme(e["texte"]))
             if k not in vus:
                 vus[k] = dict(e, surfaces=list(e.get("surfaces") or []),
                               vu_le=_instant(e.get("vu_le")), revu_le=_instant(e.get("revu_le")))
@@ -956,11 +1747,15 @@ def _fusionner(*listes) -> list:
             a = vus[k]
             a["occurrences"] += e.get("occurrences") or 0
             a["surfaces"] = sorted(set(a["surfaces"]) | set(e.get("surfaces") or []))
+            for champ in ("origine", "session", "horodatage", "extrait"):
+                if e.get(champ) and not a.get(champ):
+                    a[champ] = e[champ]
             for champ, choix in (("vu_le", min), ("revu_le", max)):
                 q = _instant(e.get(champ))
                 if q is not None:
                     a[champ] = q if a.get(champ) is None else choix(a[champ], q)
-    return sorted(vus.values(), key=lambda x: -x["occurrences"])
+    return sorted(_fusionner_echos(sorted(vus.values(), key=lambda x: -x["occurrences"])),
+                  key=lambda x: -x["occurrences"])
 
 
 def demandes_sans_suivi(res: list, suivis: list, seuil: float = 0.5) -> list:
@@ -978,7 +1773,7 @@ def demandes_sans_suivi(res: list, suivis: list, seuil: float = 0.5) -> list:
     for r in res:
         if r.get("recouverte_par") or r.get("verdict") in ("ANCRE", "PRESENT"):
             continue
-        if cle_demande(r["texte"]) in cles:
+        if cle_entree(r) in cles:
             continue
         t = _termes_demande(r["texte"])
         meilleur = 0
@@ -1009,6 +1804,8 @@ def _suivis_ssot() -> list:
             continue
         for f in (r.get("facts", r) if isinstance(r, dict) else r) or []:
             v = str(f.get("value", ""))
+            if v.startswith("[PASSE BRUITEE 22/11"):
+                continue
             out.append({"cle": str(f.get("key", "")), "titre": v[:400], "registre": zone == ZONE_DEMANDES,
                         "statut": "clos" if _RE_CLOS.match(v) else "ouvert"})
     return out
@@ -1019,18 +1816,108 @@ def _ecrire_fait(zone: str, fact: str, **kw) -> dict:
     return B.apply_fact_sync(zone, fact, **kw)
 
 
-def inscrire_demandes(orph: list, ecrire=None) -> dict:
-    """Une entree par demande, cle = empreinte de la phrase (idempotent). ring=2 : ACL de la zone, comme active_bugs."""
+_PROMPT_PORTE_LLM = (
+    "Classe ce texte comme DEMANDE, PISTE ou BRUIT. "
+    'Reponds strictement JSON:\n{"classe":"DEMANDE|PISTE|BRUIT","raison":"<=10 mots"}\n\nTexte: '
+)
+_CLASSES_VALIDES = {"DEMANDE", "PISTE", "BRUIT"}
+_LOT_TAILLE_MAX = 20
+# 22/11 (revue de c31406879) : 2,0 s par lot de 20 pour un appel ollama de ~1 a 3 s chacun -> quasi tout NON_CLASSE,
+# rien d'inscrit (sur, mais inutile). Borne par lot realiste ; le depassement reste NON_CLASSE (jamais inscrit).
+_LOT_DELAI_MAX_S = 180.0
+
+
+def _appeler_llm_local(prompt: str) -> str:
+    """Appelle le modele local laforge-qwen via la primitive existante app.forge_ollama.ollama_call."""
+    import asyncio
+    from app.forge_ollama import ollama_call
+
+    return asyncio.run(
+        ollama_call(
+            "laforge-qwen",
+            [{"role": "user", "content": prompt}],
+            max_tokens=128,
+            timeout=15.0,
+        )
+    )
+
+
+def classer_candidat_llm(texte: str, appeler=None) -> tuple[str, str]:
+    """Classe un candidat via le LLM local. Retourne (classe, raison) ou ('NON_CLASSE', raison) si panne/illisible."""
+    appeler = appeler or _appeler_llm_local
+    try:
+        brut = appeler(_PROMPT_PORTE_LLM + texte[:600])
+    except Exception as e:
+        return "NON_CLASSE", f"llm_indisponible:{type(e).__name__}"
+    if not brut or not isinstance(brut, str):
+        return "NON_CLASSE", "reponse_vide"
+    m = re.search(r"\{[\s\S]*?\}", brut)
+    if not m:
+        return "NON_CLASSE", "json_absent"
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return "NON_CLASSE", "json_invalide"
+    classe = str(data.get("classe", "")).strip().upper()
+    if classe not in _CLASSES_VALIDES:
+        return "NON_CLASSE", "classe_inconnue"
+    raison = str(data.get("raison", "")).strip()[:120]
+    return classe, raison
+
+
+def classer_lots_llm(candidats: list, appeler=None, taille_lot: int = _LOT_TAILLE_MAX, delai_lot_s: float = _LOT_DELAI_MAX_S) -> dict:
+    """Classe les candidats par lots bornes en taille et en delai."""
+    import time
+    resultats = {}
+    for i in range(0, len(candidats), taille_lot):
+        lot = candidats[i:i + taille_lot]
+        t0 = time.monotonic()
+        for r in lot:
+            if time.monotonic() - t0 > delai_lot_s:
+                break
+            cle = cle_entree(r)
+            classe, raison = classer_candidat_llm(r.get("texte", ""), appeler=appeler)
+            resultats[cle] = (classe, raison)
+    for r in candidats:
+        cle = cle_entree(r)
+        if cle not in resultats:
+            resultats[cle] = ("NON_CLASSE", "lot_delai_depasse")
+    return resultats
+
+
+def inscrire_demandes(orph: list, ecrire=None, appeler_llm=None) -> dict:
+    """Une entree par demande ou piste, filtree par la porte LLM locale. cle = empreinte de la phrase (idempotent)."""
     import time
     ecrire = ecrire or _ecrire_fait
     jour = time.strftime("%Y-%m-%d")
-    compte = {"ok": 0, "refus": 0}
+    compte = {"ok": 0, "refus": 0, "bruit": 0, "non_classe": 0}
+    classifications = classer_lots_llm(orph, appeler=appeler_llm)
     for r in orph:
-        fait = "[A TRIER %s] « %s » (x%d ; dite du %s au %s ; trace code %s ; surfaces %s)" % (
-            jour, r["texte"][:600], r.get("occurrences") or 1, _date(r.get("vu_le")),
-            _date(r.get("revu_le")), r.get("verdict"), ",".join(r.get("surfaces") or []) or "conversations")
-        res = ecrire(ZONE_DEMANDES, fait, key=cle_demande(r["texte"]), category="demande_owner", ring=2,
-                     source="forge_intent_verifier")
+        cle = cle_entree(r)
+        classe, raison = classifications.get(cle, ("NON_CLASSE", "absent"))
+        if classe == "BRUIT":
+            compte["bruit"] += 1
+            print("[registre] BRUIT ecarte (%s) : %s" % (raison, r.get("texte", "")[:120]), flush=True)
+            continue
+        if classe == "NON_CLASSE":
+            compte["non_classe"] += 1
+            r["etat"] = "NON_CLASSE"
+            print("[registre] NON_CLASSE (%s) : %s" % (raison, r.get("texte", "")[:120]), flush=True)
+            continue
+        est_piste = (classe == "PISTE") or (r.get("nature") == "piste")
+        etiquette = " [PISTE]" if est_piste else ""
+        prov = ""
+        if r.get("origine"):
+            horod = r.get("horodatage") or _date(r.get("revu_le") or r.get("vu_le"))
+            extrait = _extraire_extrait(r.get("extrait") or r["texte"])
+            prov = " ; origine=%s ; session=%s ; horodatage=%s ; extrait=%s" % (
+                r["origine"], r.get("session") or "?", horod, extrait)
+        fait = "[A TRIER %s]%s « %s » (x%d ; dite du %s au %s ; trace code %s ; surfaces %s%s)" % (
+            jour, etiquette, r["texte"][:600], r.get("occurrences") or 1, _date(r.get("vu_le")),
+            _date(r.get("revu_le")), r.get("verdict"), ",".join(r.get("surfaces") or []) or "conversations", prov)
+        res = ecrire(ZONE_DEMANDES, fait, key=cle,
+                     category="piste_owner" if est_piste else "demande_owner",
+                     ring=2, source="forge_intent_verifier")
         if (res or {}).get("error"):
             compte["refus"] += 1
             print("[registre] REFUS d'inscription : %s" % res.get("error"), flush=True)
@@ -1043,6 +1930,7 @@ def _main_enonces() -> int:
     print("[verif] extraction des ENONCES owner...", flush=True)
     ens = _enonces()
     print("[verif] %d demandes distinctes" % len(ens), flush=True)
+    print("[verif] %d sessions de delegation ecartees" % SESSIONS_DELEGATION, flush=True)
     idx, nfic = _index()
     print("[verif] %d fichiers indexes" % nfic, flush=True)
     res, compte = _verdicts(ens, idx, nfic)
@@ -1050,14 +1938,18 @@ def _main_enonces() -> int:
     res.sort(key=lambda r: ({"ABSENT": 0, "PARTIEL": 1, "PRESENT": 2, "ANCRE": 3}[r["verdict"]],
                             -r["occurrences"]))
     _supersessions(res)
+    mode_filiation = _filiation(res, mode="semantique", idf=True)
     recouvertes = sum(1 for r in res if r.get("recouverte_par"))
     out = ROOT / "sandbox" / "demandes_verifiees.json"
     out.write_text(json.dumps({"compte": compte, "recouvertes": recouvertes,
                                "demandes": res},
                               ensure_ascii=False, indent=2), encoding="utf-8")
-    mmd = ROOT / "docs" / "demandes_graph.mmd"
-    mmd.parent.mkdir(parents=True, exist_ok=True)
-    mmd.write_text(_mermaid(res), encoding="utf-8")
+    fils = _fils_de_reflexion(res)
+    arbre_out = ROOT / "sandbox" / "arbre_reflexions.json"
+    arbre_out.write_text(json.dumps({"fils": fils}, ensure_ascii=False, indent=2),
+                         encoding="utf-8")
+    _texte_mmd = _mermaid(res)
+    mmd = _ecrire_sortie("demandes_graph.mmd", lambda p: p.write_text(_texte_mmd, encoding="utf-8"))
     infos = _graphe_universel(res)
     print("\n" + "=" * 70)
     print("  DEMANDES OWNER, UNE PAR UNE, CONFRONTEES AU CODE")
@@ -1067,6 +1959,8 @@ def _main_enonces() -> int:
     dates = [r for r in res if r.get("revu_le")]
     print("  %-8s %5d  (dont %d recouvertes par une formulation plus recente)"
           % ("datees", len(dates), recouvertes))
+    print("  %-8s %5d  (lignes d'instructions et tableaux MD ecartes en amont)"
+          % ("ecartees", ECARTES_INSTRUCTIONS), flush=True)
     print("  graphe  : %s" % mmd)
     if infos:
         print("  UniversalGraph : %s | communautes=%s"
@@ -1082,6 +1976,16 @@ def _main_enonces() -> int:
     for r in [x for x in res if x["verdict"] == "PARTIEL"][:25]:
         print("  [%3dx] %-78s | %s" % (r["occurrences"], r["texte"][:78].replace("\n", " "),
                                        ",".join(r["termes_rares"][:3])))
+    nb_avec_parent = sum(1 for r in res if r.get("parent") is not None)
+    nb_fils_2plus = sum(1 for f in fils if f["n"] >= 2)
+    taille_max_fil = max((f["n"] for f in fils), default=0)
+    print("\n--- FILS DE REFLEXION (30 premiers) ---")
+    print("  filiation (%s): %d avec parent | %d fils >= 2 | taille max=%d"
+          % (mode_filiation, nb_avec_parent, nb_fils_2plus, taille_max_fil))
+    for f in fils[:30]:
+        print("  [%s -> %s] n=%d (%s) %s"
+              % (f["premier_le"], f["dernier_le"], f["n"],
+                 ",".join(f["surfaces"]), f["racine"][:80].replace("\n", " ")))
     print("\n  ecrit : %s" % out)
     return 0
 
@@ -1105,7 +2009,31 @@ def _main_registre() -> int:
               flush=True)
         return 2
     orph = demandes_sans_suivi(res, suivis)
-    nouvelles = [r for r in orph if cle_demande(r["texte"]) not in {s["cle"] for s in suivis}]
+    nouvelles = [r for r in orph if cle_entree(r) not in {s["cle"] for s in suivis}]
+    echantillon_arg = _arg("--echantillon")
+    if echantillon_arg:
+        n_ech = max(1, int(echantillon_arg))
+        # 22/11 : `nouvelles[:n]` rendait n=0 des que toutes les orphelines etaient deja inscrites (job_859d646a24a4) :
+        # la mesure ne mesurait rien. Tirage REPARTI et deterministe sur TOUTES les orphelines (representatif).
+        _base = nouvelles or orph or res   # 22/11 : 0 orpheline quand tout est deja suivi -> echantillon sur toutes
+        _pas = max(1, len(_base) // n_ech)
+        ech = _base[::_pas][:n_ech]
+        print("[registre:echantillon] tirage sur %d orpheline(s) (%s), pas %d" % (
+            len(_base), "nouvelles" if nouvelles else ("orphelines" if orph else "toutes demandes"), _pas), flush=True)
+        classifications = classer_lots_llm(ech)
+        matrice = {"DEMANDE": [], "PISTE": [], "BRUIT": [], "NON_CLASSE": []}
+        for r in ech:
+            cl, raison = classifications.get(cle_entree(r), ("NON_CLASSE", "absent"))
+            matrice.setdefault(cl, []).append((r.get("texte", "")[:120], raison))
+        print(
+            "[registre:echantillon] n=%d DEMANDE=%d PISTE=%d BRUIT=%d NON_CLASSE=%d"
+            % (len(ech), len(matrice["DEMANDE"]), len(matrice["PISTE"]), len(matrice["BRUIT"]), len(matrice["NON_CLASSE"])),
+            flush=True,
+        )
+        for cat in ("DEMANDE", "PISTE", "BRUIT", "NON_CLASSE"):
+            for txt, raison in matrice[cat][:10]:
+                print("  [%s] (%s) %s" % (cat, raison, txt), flush=True)
+        return 0
     ins = inscrire_demandes(nouvelles)
     surfaces = sorted({s for r in res for s in (r.get("surfaces") or [])})
     resume = ("[REGISTRE %s] %d demandes owner distinctes ; code %s ; %d sans trace ni suivi, %d inscrites ce passage "

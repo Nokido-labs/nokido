@@ -37,25 +37,33 @@ Il n'existe pas de clé `write` distincte : **`edit` couvre l'écriture de fichi
    un NOUVEAU terminal, ou `$env:OPENCODE_CONFIG_DIR = [Environment]::GetEnvironmentVariable("OPENCODE_CONFIG_DIR","User")`.
    Piège payé sur vibe le même jour — le MCP paraissait absent alors que tout était juste.
 
-2. **Exposer le token du hub dans l'environnement** : `FORGE_MCP_TOKEN`. La config
-   l'interpole par `{env:FORGE_MCP_TOKEN}`, substitué AVANT le parsing, donc il n'est
-   écrit nulle part. Sans lui : 401, donc aucun outil — état voulu.
-
-3. **Ou tout faire d'un coup** — chemin recommandé, aucun secret sur disque :
+2. **Se connecter au hub en OAuth** (depuis le 20/11 ; plus aucun jeton statique) :
+   le serveur `nokido-oauth` est un client **pré-inscrit** `nkc_mammouth_code`
+   (`app/forge_oauth_clients.py`, `CLIENTS_PREINSCRITS`), redirection fixe
+   `http://127.0.0.1:19876/mcp/oauth/callback`, PKCE S256. Prérequis côté hub :
+   `NOKIDO_OAUTH_CLIENTS=1` (routes OAuth armées) et le tray lancé.
 
    ```
-   LAFORGE_PYTHON tools/forge_cli_route.py launch mammouth
+   mammouth mcp auth nokido-oauth
    ```
 
-   Le routeur pose `OPENCODE_CONFIG_DIR` et résout `FORGE_MCP_TOKEN` depuis le coffre
-   DPAPI au lancement : le secret ne vit que dans la mémoire du process.
+   Le navigateur s'ouvre sur `/oauth/authorize` du hub ; le tray affiche
+   « Mammouth Code (http://127.0.0.1:19876/mcp/oauth/callback) demande mcp:hub » —
+   répondre Oui. mammouth reçoit le code sur le port 19876 et garde ses jetons
+   (courts, renouvellement tournant). Identité côté hub : `OAUTH_nkc_mammouth_code`,
+   **ring 1** au registre (`config/agent_identities.json`), distincte de `MAMMOUTH`.
 
-4. **Vérifier** — les trois critères qui conditionnent le passage en ring 2 :
-   - le nombre d'outils vus correspond à celui que le RBAC réserve à `MAMMOUTH`, et non
-     à un agent par défaut (c'est une preuve d'IDENTITÉ, pas seulement de connexion) ;
+3. **Lancer** : `LAFORGE_PYTHON tools/forge_cli_route.py launch mammouth` (pose
+   `OPENCODE_CONFIG_DIR` ; n'injecte plus aucun jeton).
+
+4. **Vérifier** :
+   - `mammouth mcp list` → `nokido-oauth` **connected** ; `mammouth mcp auth list` → authentifié ;
+   - appeler l'outil `hub` action `whoami` → `OAUTH_nkc_mammouth_code`, ring 1 ;
    - demander une commande shell → doit être **refusé** ;
    - demander une écriture de fichier → doit être **refusée**, l'écriture passant par
      `governed_edit`.
+   - Les outils du hub sont autorisés d'avance (`"nokido-oauth_*": "allow"`) : aucune
+     approbation par appel ; les gardes du hub s'appliquent toujours.
 
 ## Le piège de format — symétrique de celui de vibe
 

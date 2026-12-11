@@ -160,14 +160,25 @@ def embed_via_probe(texts: list[str]) -> list[list[float]] | None:
 def get_embed(texts: list[str]) -> list[list[float]] | None:
     """Point d'entrée unique: probe NPU -> singleton -> None."""
     # 1. Env NPU dédié (numpy 1.26.4, VitisAI/DML)
+    global LAST_EMBED_BACKEND
     result = embed_via_probe(texts)
     if result:
+        LAST_EMBED_BACKEND = "env_npu"
         return result
     # 2. Singleton dans env courant (CPU fallback)
     emb = get_npu_embedder()
     if emb:
+        LAST_EMBED_BACKEND = "autre"
         return emb.embed_batch(texts)
+    LAST_EMBED_BACKEND = "none"
     return None
+
+
+# Backend du dernier get_embed (mesure de demande, lecture seule) : env_npu | autre | none.
+# env_npu = reponse de l'env NPU dedie, PAS une execution prouvee du modele servi sur le NPU. L'env execute bien
+# sur le NPU (etape 0, 22/11 : quicktest 398 operateurs NPU), mais MiniLM QDQ y est mesure 74 sous-graphes et
+# x6,4 plus lent que le CPU FP32 : docs/rapports/npu_etape0_execution_prouvee_20261122.md.
+LAST_EMBED_BACKEND: "str | None" = None
 
 
 _SINGLETON: "NPUEmbedder | None" = None

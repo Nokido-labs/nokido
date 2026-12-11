@@ -1,10 +1,10 @@
 ---
 type: guide
 title: Nokido — Wiki
-status: draft
+status: deprecated
 resource: repo://docs/wiki/README.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: f7a38a89aac74844
 ---
 
 # Nokido — Wiki

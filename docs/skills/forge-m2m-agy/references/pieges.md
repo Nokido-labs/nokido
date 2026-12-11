@@ -71,8 +71,9 @@ Après une modification du répondeur ou de l'exécuteur, le service tourne l'AN
    rien). L'exécuteur lance désormais agy DANS le worktree de tâche avec `--new-project` (patron « Worktree mode »
    de Codex) : lecture et écriture au bon endroit, sans règle.
 10. **Sonde ou tâche propre à AGY réaffectée à un autre agent** (job_ce55a33f → WORKER_CODE → CODEX, 30/10) : la
-    réaffectation écrase le résultat et brûle le dernier recours. Commencer la description par
-    `RESERVE A ANTIGRAVITY` (`_reservee_a`, tools/forge_task_executor.py) : jamais réaffectée.
+    réaffectation écrase le résultat et brûle le dernier recours. [PERIME 3/11] La parade d'alors, une description
+    commencant par `RESERVE A ANTIGRAVITY`, est RETIREE par l'owner le 3/11 et refusee par le garde de `task` : elle
+    empechait la reaffectation quand l'executeur est hors service. On choisit l'agent par `agent=` seul.
 11. **Coût** (owner 30/10 : « AGY je le paye aussi ») : une petite tâche en `--effort high` avec lecture d'un
     fichier de 9 000 lignes = 405 k tokens, 10 min. Toute consigne déclare `taille: S|M|L` (effort bas sauf L,
     `_effort_agy(desc)`) et nomme la fonction + le numéro de ligne à lire, jamais « lis le fichier ».

@@ -53,6 +53,7 @@ ELEGANCE_MIN = 0.1
 ELEGANCE_MAX = 2.0  # un boost x2 max sur dopamine
 DOPAMINE_LEVEL_BASE = 0.5  # baseline release
 DOPAMINE_LEVEL_MAX = 1.0
+REWARD_SALIENCE_BOOST_MAX = 0.4  # reward_salience a 1.0 amplifie DOPAMINE_LEVEL_BASE de +40 % max (<= DOPAMINE_LEVEL_MAX)
 CORTISOL_PER_FAIL = 0.15
 CORTISOL_MAX = 1.0
 FRUSTRATION_CURIOSITY = 3  # 3 fails → action curiosity
@@ -152,8 +153,57 @@ def compute_elegance(time_s: float, n_steps: int = 1, success: bool = True) -> f
 # ============================================================
 # Dopamine release modulé par elegance
 # ============================================================
+def _coupler_reward_salience(fonction: str) -> None:
+    """Constate au capteur de couplage une LECTURE (observe_signal) ou un EFFET (transduce_signal)
+    de `reward_salience`. Ne casse jamais le recepteur qu'il observe."""
+    try:
+        from nokido_agent.app import forge_signal_coupling as _sc
+
+        getattr(_sc, fonction)("reward_salience", "forge_motivation.reward")
+    except Exception:  # noqa: BLE001
+        pass  # muet-ok : l'observabilite ne casse jamais le recepteur
+
+
+def _lire_reward_salience() -> tuple[float, str]:
+    """Lit `reward_salience` sur le bus endocrine et en tire une decision explicite bornee.
+
+    Retourne `(base_effective, decision)` ou `base_effective` est bornee dans
+    `[DOPAMINE_LEVEL_BASE .. min(DOPAMINE_LEVEL_MAX, DOPAMINE_LEVEL_BASE * (1 + REWARD_SALIENCE_BOOST_MAX))]`.
+    Absente, expiree ou illisible -> `(DOPAMINE_LEVEL_BASE, "maintenir_baseline")` : UNKNOWN n'est pas CALME.
+    """
+    try:
+        from nokido_agent.app import forge_endocrine as _fe
+
+        rf = getattr(_fe, "read_full", None)
+        if rf is not None:
+            r = rf("reward_salience")
+            _coupler_reward_salience("observe_signal")
+            if r is None or getattr(r, "expired", False):
+                return DOPAMINE_LEVEL_BASE, "maintenir_baseline"
+            raw_level = float(getattr(r, "level", 0.0) or 0.0)
+        else:
+            rd = getattr(_fe, "read", None)
+            if rd is None:
+                return DOPAMINE_LEVEL_BASE, "maintenir_baseline"
+            raw_level = float(rd("reward_salience") or 0.0)
+            _coupler_reward_salience("observe_signal")
+    except Exception:  # noqa: BLE001
+        return DOPAMINE_LEVEL_BASE, "maintenir_baseline"
+
+    if not _math.isfinite(raw_level):
+        return DOPAMINE_LEVEL_BASE, "maintenir_baseline"
+    salience = max(0.0, min(1.0, raw_level))
+    if salience <= 0.0:
+        return DOPAMINE_LEVEL_BASE, "maintenir_baseline"
+    base_effective = min(
+        DOPAMINE_LEVEL_MAX,
+        DOPAMINE_LEVEL_BASE * (1.0 + REWARD_SALIENCE_BOOST_MAX * salience),
+    )
+    return base_effective, "amplifier_renforcement"
+
+
 def reward(method: str, time_s: float, n_steps: int = 1, success: bool = True, target: str = "") -> Dict[str, Any]:
-    """Émet DOPAMINE_SUCCESS proportionnel à élégance.
+    """Émet DOPAMINE_SUCCESS proportionnel à élégance, modulé par `reward_salience`.
 
     Aussi : reset failure_count si succès.
     """
@@ -161,8 +211,11 @@ def reward(method: str, time_s: float, n_steps: int = 1, success: bool = True, t
     if not success:
         return {"ok": False, "elegance": elegance, "reason": "not success"}
 
-    # Niveau dopamine modulé
-    dopa_level = min(DOPAMINE_LEVEL_MAX, DOPAMINE_LEVEL_BASE * elegance)
+    base_effective, decision_salience = _lire_reward_salience()
+    # Niveau dopamine modulé (borné <= DOPAMINE_LEVEL_MAX)
+    dopa_level = min(DOPAMINE_LEVEL_MAX, base_effective * elegance)
+    if base_effective > DOPAMINE_LEVEL_BASE:
+        _coupler_reward_salience("transduce_signal")
     try:
         from nokido_agent.app.forge_endocrine import release
 
@@ -170,16 +223,19 @@ def reward(method: str, time_s: float, n_steps: int = 1, success: bool = True, t
             "DOPAMINE_SUCCESS",
             level=dopa_level,
             ttl_s=1800,
-            metadata={
+            source="forge_motivation",
+            meta={  # 20/11 : `metadata=` -> TypeError avalee, la dopamine n'etait JAMAIS emise
                 "method": method,
                 "elegance": round(elegance, 3),
                 "time_s": time_s,
                 "steps": n_steps,
                 "target": target,
+                "reward_salience_decision": decision_salience,
+                "dopamine_base": round(base_effective, 4),
             },
         )
     except Exception as exc:
-        logger.debug("Emission DOPAMINE_SUCCESS ratee pour %s : %s", method, exc)
+        logger.warning("Emission DOPAMINE_SUCCESS ratee pour %s : %s", method, exc)
 
     # Reset failure_count pour ce method/target
     db = DEFAULT_DB
@@ -187,7 +243,9 @@ def reward(method: str, time_s: float, n_steps: int = 1, success: bool = True, t
         conn = sqlite3.connect(str(db))
         _ensure_schema(conn)
         conn.execute(
-            "UPDATE motivation_failures SET failure_count=0, last_failure_at=NULL, last_error=NULL WHERE method=? AND target=?",
+            # 02/12 : dead_end aussi -- le remettre a 0 avec le compteur (avant : methode guerie, enterree a vie)
+            "UPDATE motivation_failures SET failure_count=0, last_failure_at=NULL, last_error=NULL, dead_end=0"
+            " WHERE method=? AND target=?",
             (method, target or ""),
         )
         conn.commit()
@@ -199,6 +257,8 @@ def reward(method: str, time_s: float, n_steps: int = 1, success: bool = True, t
         "ok": True,
         "elegance": round(elegance, 3),
         "dopamine_level": round(dopa_level, 3),
+        "dopamine_base": round(base_effective, 4),
+        "reward_salience_decision": decision_salience,
         "method": method,
     }
 
@@ -206,16 +266,30 @@ def reward(method: str, time_s: float, n_steps: int = 1, success: bool = True, t
 # ============================================================
 # Cortisol release + frustration tracking
 # ============================================================
+# Decision owner 02/12 (NR test_motivation_decroissance_nr) : la douleur dure tant que la cause dure, et s'eteint
+# quand elle cesse -- sans nouvel echec, failure_count decroit de moitie toutes les 24 h. Avant : cumul sans fin
+# (0,995 de cortisol sur une identite apres une serie de rejets), dead_end definitif.
+DEMI_VIE_ECHEC_S = 86400.0
+
+
+def _fail_count_decru(count, last_at, now: Optional[float] = None) -> float:
+    """failure_count apres demi-vie depuis le dernier echec ; 0 ou date absente -> valeur brute."""
+    if not count or last_at is None:
+        return float(count or 0)
+    ecoule = max(0.0, (time.time() if now is None else now) - float(last_at))
+    return float(count) * 0.5 ** (ecoule / DEMI_VIE_ECHEC_S)
+
+
 def punish(method: str, error: str = "", target: str = "") -> Dict[str, Any]:
-    """Incrémente failure_count + cortisol. Décide stratégie réaction selon escalation."""
+    """Incrémente failure_count (apres demi-vie, owner 02/12) + cortisol. Décide stratégie réaction selon escalation."""
     db = DEFAULT_DB
     conn = sqlite3.connect(str(db))
     _ensure_schema(conn)
     row = conn.execute(
-        "SELECT failure_count FROM motivation_failures WHERE method=? AND target=?",
+        "SELECT failure_count, last_failure_at FROM motivation_failures WHERE method=? AND target=?",
         (method, target or ""),
     ).fetchone()
-    fail_count = (row[0] if row else 0) + 1
+    fail_count = round(_fail_count_decru(row[0], row[1]) + 1, 3) if row else 1
     conn.execute(
         """
         INSERT OR REPLACE INTO motivation_failures
@@ -236,10 +310,11 @@ def punish(method: str, error: str = "", target: str = "") -> Dict[str, Any]:
             "CORTISOL_FRUSTRATION",
             level=cortisol_level,
             ttl_s=3600,
-            metadata={"method": method, "fail_count": fail_count, "error": error[:120]},
+            source="forge_motivation",
+            meta={"method": method, "fail_count": fail_count, "error": error[:120]},
         )
     except Exception as exc:
-        logger.debug("Emission CORTISOL_FRUSTRATION ratee pour %s : %s", method, exc)
+        logger.warning("Emission CORTISOL_FRUSTRATION ratee pour %s : %s", method, exc)
 
     # Décision stratégie escalation
     if fail_count >= FRUSTRATION_DEAD_END:
@@ -275,6 +350,7 @@ _DOULEUR = {"REJETEE": 1.0, "VIDE": 0.2}           # un rejet coute le refait ; 
 _COUT_NON_GRATUIT = 0.3                              # payant, rare, ou gratuite non prouvee (liste BLANCHE)
 _GRATUITS = frozenset({"WORKER_CODE", "ANTIGRAVITY", "MISTRAL", "GEMINI"})
 _PRIOR_JAMAIS_ESSAYE = 0.25                          # devant un repondeur prouve mauvais, derriere un prouve bon
+VERDICT_SUCCES_AUTO = "SUCCES_AUTO"                  # lot 5 : reussite automatique consignee (denominateur), sans score
 
 
 def _gratuit(repondeur: str) -> bool:
@@ -285,7 +361,7 @@ def _gratuit(repondeur: str) -> bool:
 def valeur_resultat(verdict: str, repondeur: str, minutes: float | None = None) -> float | None:
     """Plaisir - douleur d'un resultat ; None pour INCONNU (jamais compte 0) ; ValueError hors vocabulaire."""
     v = str(verdict or "").upper()
-    if v == "INCONNU":
+    if v in ("INCONNU", VERDICT_SUCCES_AUTO):  # une reussite auto n'est pas relue : ni plaisir ni douleur
         return None
     if v not in _PLAISIR:
         raise ValueError("verdict hors vocabulaire : %r (INTEGREE|PARTIELLE|VIDE|REJETEE|INCONNU)" % verdict)
@@ -354,7 +430,8 @@ def decisions_integrateur(resultats: list) -> Dict[tuple, str]:
 
 def recompenser_resultat(repondeur: str, classe: str, verdict: str, minutes: float | None = None,
                          preuve: str = "", job_id: str | None = None, sha: str | None = None,
-                         source: str = "executeur", motif: str | None = None) -> Dict[str, Any]:
+                         source: str = "executeur", motif: str | None = None,
+                         extra: Dict[str, Any] | None = None) -> Dict[str, Any]:
     """Consigne un resultat VERIFIE (registre) et le fait sentir au corps : reward sur INTEGREE/PARTIELLE,
     punish sur REJETEE/VIDE (methode `executeur:<repondeur>:<classe>`, cible = la preuve)."""
     valeur = valeur_resultat(verdict, repondeur, minutes)
@@ -364,6 +441,7 @@ def recompenser_resultat(repondeur: str, classe: str, verdict: str, minutes: flo
     for nom, val in (("job_id", job_id), ("sha", sha), ("motif", motif)):
         if val:
             ligne[nom] = val
+    ligne.update(extra or {})
     cible = Path(RESULTATS)
     cible.parent.mkdir(parents=True, exist_ok=True)
     with open(cible, "a", encoding="utf-8") as f:
@@ -410,10 +488,72 @@ def taux_pertinence(repondeur: str, resultats: list | None = None, now: float | 
 def decider_integration(job_id: str, repondeur: str, verdict: str, sha: str = "", motif: str = "",
                         classe: str = "M:ecrit") -> Dict[str, Any]:
     """Decision de l'INTEGRATEUR sur une livraison (INTEGREE|PARTIELLE|REJETEE|VIDE|INCONNU) : elle prime sur
-    le verdict automatique de l'executeur dans les deux signaux du score hedoniste (owner 26/10)."""
-    return recompenser_resultat(repondeur, classe, verdict,
+    le verdict automatique de l'executeur dans les deux signaux du score hedoniste (owner 26/10).
+
+    Proprioception lot 3 : `repondeur` est compare a l'executant OBSERVE du job ; en cas de desaccord la recompense va
+    a l'observe, `repondeur_declare` et `executant_observe` sont consignes. Sans observation : `INCONNU`."""
+    observe = _executant_observe_du_job(job_id)
+    cible = observe if observe != "INCONNU" and observe.upper() != str(repondeur).upper() else repondeur
+    extra = {"executant_observe": observe}
+    if cible is not repondeur:
+        extra["repondeur_declare"] = str(repondeur).upper()
+    return recompenser_resultat(cible, classe, verdict,
                                 preuve="%s : integrateur %s %s" % (str(job_id)[:40], sha or "", motif or ""),
-                                job_id=job_id, sha=sha, source="integrateur", motif=motif)
+                                job_id=job_id, sha=sha, source="integrateur", motif=motif, extra=extra)
+
+
+_TASKS_DB = Path(__file__).resolve().parent.parent / "sandbox" / "tasks.db"
+
+
+def _executant_observe_du_job(job_id: str) -> str:
+    """Surface OBSERVEE au demarrage reel du job (lecture seule, tolerante) ; `INCONNU` si base, colonne, ligne ou
+    observation manquent -- jamais d'exception, jamais de colonne supposee."""
+    try:
+        c = sqlite3.connect(_TASKS_DB.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            if "executant_observe" not in {r[1] for r in c.execute("PRAGMA table_info(tasks)")}:
+                return "INCONNU"
+            r = c.execute("SELECT executant_observe FROM tasks WHERE job_id=? OR id=?", (job_id, job_id)).fetchone()
+        finally:
+            c.close()
+        if r and r[0]:
+            return str(json.loads(r[0]).get("surface") or "INCONNU")
+    except Exception:  # noqa: BLE001  # muet-ok : observation illisible = INCONNU, pas un echec de la decision
+        pass
+    return "INCONNU"
+
+
+def _marquer_remplacees(lignes: list) -> list:
+    """Lot 5 : une ligne AUTOMATIQUE dont (job, repondeur) a une decision d'integrateur recoit `remplace_par` = ts de
+    la derniere decision. Marquage en lecture : le registre append-only n'est jamais reecrit, rien n'est supprime."""
+    decisions: Dict[tuple, Any] = {}
+    for r in lignes:
+        if isinstance(r, dict) and _est_integrateur(r) and _cle_job(r):
+            decisions[(_cle_job(r), str(r.get("repondeur")).upper())] = r.get("ts")
+    for r in lignes:
+        if isinstance(r, dict) and not _est_integrateur(r) and r.get("source") != "integrateur_retro":
+            job = _cle_job(r)
+            ts = decisions.get((job, str(r.get("repondeur")).upper())) if job else None
+            if ts is not None:
+                r["remplace_par"] = ts
+    return lignes
+
+
+def taux_reussite(repondeur: str, resultats: list | None = None) -> Dict[str, Any]:
+    """Taux de reussite d'un repondeur : une ligne par (job, repondeur), la DECISION de l'integrateur prime sur le
+    verdict automatique (`_dedoublonner`). Reussite = INTEGREE ou SUCCES_AUTO ; n exclut INCONNU."""
+    cible = str(repondeur).upper()
+    vus = [r for r in _dedoublonner(resultats if resultats is not None else lire_resultats())
+           if str(r.get("repondeur")).upper() == cible]
+    n = reussites = 0
+    for r in vus:
+        v = str(r.get("verdict")).upper()
+        if v in ("INTEGREE", VERDICT_SUCCES_AUTO):
+            n += 1
+            reussites += 1
+        elif v in ("PARTIELLE", "VIDE", "REJETEE"):
+            n += 1
+    return {"repondeur": cible, "n": n, "reussites": reussites, "taux": round(reussites / n, 3) if n else None}
 
 
 def lire_resultats(chemin=None) -> list:
@@ -427,7 +567,7 @@ def lire_resultats(chemin=None) -> list:
             out.append(json.loads(x))
         except ValueError:
             continue  # muet-ok : ligne corrompue d'un registre append-only, sautee ; les autres restent lues
-    return out
+    return _marquer_remplacees(out)
 
 
 def force_repondeurs(resultats: list, classe: str) -> Dict[str, Dict[str, Any]]:
@@ -683,11 +823,20 @@ def is_dead_end(method: str, target: str = "") -> bool:
         conn = sqlite3.connect(str(DEFAULT_DB))
         _ensure_schema(conn)
         row = conn.execute(
-            "SELECT dead_end FROM motivation_failures WHERE method=? AND target=?",
+            "SELECT dead_end, failure_count, last_failure_at FROM motivation_failures WHERE method=? AND target=?",
             (method, target or ""),
         ).fetchone()
+        if not (row and row[0]):
+            conn.close()
+            return False
+        if _fail_count_decru(row[1], row[2]) >= FRUSTRATION_DEAD_END:
+            conn.close()
+            return True
+        # 02/12 (owner) : la cause a cesse (demi-vie) -> leve EN BASE, pour que les lecteurs bruts suivent
+        conn.execute("UPDATE motivation_failures SET dead_end=0 WHERE method=? AND target=?", (method, target or ""))
+        conn.commit()
         conn.close()
-        return bool(row and row[0])
+        return False
     except Exception:  # muet-ok : illisible -> False = la methode reste ESSAYABLE (on n'enterre pas sur une non-mesure)
         return False
 

@@ -82,4 +82,6 @@ async def main():
     log(f"DONE: {done} indexes | {err} erreurs | {skip} skips")
 
 
-asyncio.run(main())
+# 10/12 (rejeu --reference 82efb5e6d) : sans garde, IMPORTER ce module lancait le backfill sur la base du poste.
+if __name__ == "__main__":
+    asyncio.run(main())

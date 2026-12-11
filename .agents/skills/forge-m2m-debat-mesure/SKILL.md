@@ -1,6 +1,6 @@
 ---
 name: forge-m2m-debat-mesure
-description: "À utiliser pour lancer ou reprendre un débat entre agents, quand un pair ne répond pas, quand un score paraît trop beau (100 %, 0 raté), ou avant d'admettre un axe ou un capteur anti-régression. Donne le canal qui marche (tableau noir, accusé ACK vérifié en base), l'admission d'un axe sur backtest git seulement, et les pièges déjà payés."
+description: "À utiliser pour lancer ou reprendre un débat entre agents, quand un pair ne répond pas, quand un score paraît trop beau (100 %, 0 raté), ou avant d'admettre un axe ou un capteur anti-régression. Canal : tableau noir, accusé ACK vérifié en base ; admission d'axe sur backtest git."
 ---
 
 # Debat M2M mesure — workflow verifie (2026-08-13)

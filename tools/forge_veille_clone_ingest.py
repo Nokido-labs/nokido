@@ -62,6 +62,7 @@ from nokido_agent.tools.forge_veille_intake_filter import (
     marqueurs_ver,
     resume_hors_substance,
 )
+from nokido_agent.tools.forge_veille_registre import _option as _valeur  # meme lecteur d'option (cliquet clones 15/11)
 from nokido_agent.tools.forge_veille_registre import (
     ABSENT,
     READY,
@@ -197,14 +198,7 @@ def alias_historiques(cibles: dict) -> dict:
     return alias
 
 
-def _valeur(args: list, cle: str):
-    """`--lot=20` ou `--lot 20`. Rend None si absent."""
-    for i, a in enumerate(args):
-        if a.startswith(cle + "="):
-            return a.split("=", 1)[1]
-        if a == cle and i + 1 < len(args):
-            return args[i + 1]
-    return None
+# `_valeur` (`--lot=20` ou `--lot 20`, None si absent) = forge_veille_registre._option, importe en tete (cliquet clones).
 
 
 # Options qui consomment la valeur suivante quand elles sont ecrites sans `=`.
@@ -1126,6 +1120,24 @@ def _disque_refuse(chemin) -> str:
     return ""
 
 
+# Owner 25/11 : « ne surcharge pas V:, mets sur H: ». INTERRUPTEUR GLOBAL lu a CHAQUE appel (jamais site par site) :
+# present, toute ingestion de veille dans la base V: est SUSPENDUE ; les dumps (--dump-only) continuent, sur le
+# dossier inscriptible de l'interrupteur des dumps (H:). Retirer le fichier = rouvrir l'ingestion. NR :
+# tests/nr/test_veille_ingestion_v_suspendue_nr.py.
+INTERRUPTEUR_INGESTION_V = ROOT / "sandbox" / "veille_ingestion_v.suspendue"
+
+
+def ingestion_v_suspendue(chemin=None):
+    """Motif de suspension (texte du fichier) si l'interrupteur est pose, sinon None. Illisible = SUSPENDU (dit)."""
+    p = Path(chemin) if chemin else INTERRUPTEUR_INGESTION_V
+    try:
+        return (p.read_text(encoding="utf-8").strip() or "suspendue (fichier vide)")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return "interrupteur ILLISIBLE (%s) : suspendue par prudence" % type(exc).__name__
+
+
 def main() -> int:
     try:
         # line_buffering : sous run_job, stdout est un FICHIER, donc tamponne par
@@ -1136,6 +1148,13 @@ def main() -> int:
         pass
     global FORCE
     args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        # NR 16/11 (test_veille_clone_ingest_help_nr) : sans cette garde, `--help` n'etait pas reconnu et
+        # lancait la campagne entiere (besoin RAM declare, registre charge, clones) -- 60 s, 1,6 Go d'I/O.
+        print("usage : forge_veille_clone_ingest.py [noms...] [--registre <chemin>] [--allow-legacy] [--force]\n"
+              "        [--dump-only | --ingest-only] [--refiltrer-local <src> <dst> [--exclure a,b]]\n"
+              + (__doc__ or "").split("\n\n", 2)[0], flush=True)
+        return 0
     FORCE = "--force" in args
     # Le CLONE exige un compte qui atteigne GitHub ; l'INGESTION est purement
     # locale mais longue. Mesure 2026-08-30 : sous `run_job`, meme avec le
@@ -1238,6 +1257,12 @@ def main() -> int:
         # pour un simple coup dans le vide.
         return 4 if manque else 1
 
+    suspension = ingestion_v_suspendue()
+    if suspension:
+        # rc=7 distinct : rien n'est ecrit dans V:, les dumps produits restent servis hors base (index de veille).
+        print("=== ARRET avant ingestion V: : %s -- %d dump(s) disponibles hors base, 0 ecrit dans la base ==="
+              % (suspension, len(dumped)), flush=True)
+        return 7
     # Garde disque AVANT toute ouverture en ecriture de la base (rc=5 distinct).
     refus = _disque_refuse(DB_PATH.parent)
     if refus:

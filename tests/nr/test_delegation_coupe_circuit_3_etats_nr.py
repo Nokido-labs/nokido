@@ -144,16 +144,16 @@ def test_nr_d_reaffectation_ne_vise_pas_un_open(tmp_path, monkeypatch):
     assert T.statut_coupe_circuit("OPENCODE_GLM", maintenant=T0 + 10)[0] == "OPEN"
 
     task = {"id": "job_nr_d", "agent": "OPENCODE_DEFAUT2", "description": "[opencode] tache M"}
-    # Ordre repli propose OPENCODE_GLM puis CLAUDE_HEADLESS
-    vers = T._reaffecter(task, "echec sans livraison", ordre=("OPENCODE_GLM", "CLAUDE_HEADLESS"))
-    # Doit sauter OPENCODE_GLM et choisir CLAUDE_HEADLESS
-    assert vers == "CLAUDE_HEADLESS"
+    # Ordre repli propose OPENCODE_GLM puis ANTIGRAVITY_GCP (30/11 : Claude headless jamais en repli)
+    vers = T._reaffecter(task, "echec sans livraison", ordre=("OPENCODE_GLM", "ANTIGRAVITY_GCP"))
+    # Doit sauter OPENCODE_GLM et choisir ANTIGRAVITY_GCP
+    assert vers == "ANTIGRAVITY_GCP"
 
     # Si toutes les cibles sont OPEN ou indisponibles, ne reaffecte pas vers un OPEN
-    T.enregistrer_echec_executeur("CLAUDE_HEADLESS", "panne", maintenant=T0)
-    T.enregistrer_echec_executeur("CLAUDE_HEADLESS", "panne", maintenant=T0 + 5)
+    T.enregistrer_echec_executeur("ANTIGRAVITY_GCP", "panne", maintenant=T0)
+    T.enregistrer_echec_executeur("ANTIGRAVITY_GCP", "panne", maintenant=T0 + 5)
     task2 = {"id": "job_nr_d", "agent": "OPENCODE_DEFAUT2", "description": "[opencode] tache M"}
-    vers2 = T._reaffecter(task2, "echec sans livraison", ordre=("OPENCODE_GLM", "CLAUDE_HEADLESS"))
+    vers2 = T._reaffecter(task2, "echec sans livraison", ordre=("OPENCODE_GLM", "ANTIGRAVITY_GCP"))
     assert vers2 is None
 
 
@@ -275,11 +275,11 @@ def test_nr_half_open_une_seule_tache_en_reaffectation(tmp_path, monkeypatch):
 
     # Premiere reaffectation : OPENCODE_GLM en HALF_OPEN autorise l'essai unique
     t1 = {"id": "job_1", "agent": "OPENCODE_DEFAUT2", "description": "[opencode] t1"}
-    vers1 = T._reaffecter(t1, "echec", ordre=("OPENCODE_GLM", "CLAUDE_HEADLESS"))
+    vers1 = T._reaffecter(t1, "echec", ordre=("OPENCODE_GLM", "ANTIGRAVITY_GCP"))
     assert vers1 == "OPENCODE_GLM"
 
     # Deuxieme reaffectation concurrente : l'essai etant actif en HALF_OPEN, OPENCODE_GLM est saute
     t2 = {"id": "job_2", "agent": "OPENCODE_DEFAUT2", "description": "[opencode] t2"}
-    vers2 = T._reaffecter(t2, "echec", ordre=("OPENCODE_GLM", "CLAUDE_HEADLESS"))
-    assert vers2 == "CLAUDE_HEADLESS"
+    vers2 = T._reaffecter(t2, "echec", ordre=("OPENCODE_GLM", "ANTIGRAVITY_GCP"))
+    assert vers2 == "ANTIGRAVITY_GCP"
 

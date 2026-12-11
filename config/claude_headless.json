@@ -1,6 +1,11 @@
 {
+  "api_claude_interdite": false,
+  "conseiller": "opus",
+  "conseiller_note": "Owner 26/11 (choix multiple « Sonnet + conseiller Opus ») : claude -p --advisor opus (forge_task_executor._conseiller_claude, relu a chaque appel). Vide = aucun conseiller.",
   "repli_connexion_max": false,
   "forcer_connexion_max": false,
+  "profil_connexion_max": "%USERPROFILE%\\claude_exec",
+  "profil_note": "Owner 15/11 (« profil connecte dedie », /login fait) : profil Max de claude_exec. 15/11 apres-midi (owner : « claude api n'est pas le meme que claude headless oauth ») : interrupteur global REMIS A false -- CLAUDE_HEADLESS = surface CLE API ; la surface abonnement devient l'agent distinct CLAUDE_HEADLESS_OAUTH (harness claude_abo, tache AGY job_bf9bc6ae), qui lira ce profil.",
   "forcer_note": "Decision owner 30/10 « oui en attendant » ESSAYEE puis DESARMEE (job_9b5d2a58) : sans cle, claude -p repond « Not logged in » car l'executeur le lance en --bare (forge_task_executor._args_claude), qui exige la cle API ; retirer --bare reactiverait les hooks et le CLAUDE.md de l'owner dans la session deleguee (5 Edit refuses le 22/10). CLAUDE_HEADLESS revient avec le quota API du 01/11.",
   "note": "Politique owner 22/10 : sans cle API, `claude -p` retombe EN SILENCE sur la connexion Max de l'owner. false = le harness REFUSE de demarrer (DISABLED_BY_POLICY) ; true = repli autorise sur le quota Max. Interrupteur versionne, reversible par un commit. Fichier absent ou illisible = refus (UNKNOWN n'est pas OUI)."
 }

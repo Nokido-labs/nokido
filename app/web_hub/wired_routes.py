@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 router = APIRouter()
 
@@ -250,28 +251,20 @@ async def _safe(tool: str, args: dict | None = None):
 
 
 def _rag_db_stats() -> dict:
-    """Stats RAG DIRECT sur embeddings.db (read-only). Count-only ~0.8s ;
-    SUM(LENGTH(text)) evite VOLONTAIREMENT (~11s de scan sur 20Go)."""
-    import sqlite3
-    from pathlib import Path as _P
-    db = _P(__file__).resolve().parent.parent.parent / "RAG" / "embeddings.db"
-    con = sqlite3.connect(str(db), timeout=8)
-    try:
-        total = con.execute("SELECT COUNT(*) FROM rag_chunks").fetchone()[0]
-        no_emb = con.execute(
-            "SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL").fetchone()[0]
-        rows = con.execute(
-            "SELECT COALESCE(domain,'(aucun)'), COUNT(*) FROM rag_chunks "
-            "GROUP BY 1 ORDER BY 2 DESC LIMIT 40").fetchall()
-    finally:
-        con.close()
+    """Stats RAG : aucune mesure en ligne (balayage interdit).
+
+    Le comptage direct de `rag_chunks` (COUNT, GROUP BY domain) est interdit
+    en ligne : il balayait la base a chaque chargement. On renvoie donc un
+    stub declare, sans ouvrir la base ni executer aucune requete SQL.
+    `tiktoken_ok` reste calcule localement (import du module, sans DB).
+    """
     try:
         import tiktoken  # noqa: F401
         tk = True
     except Exception:
         tk = False
-    return {"total": total, "no_embedding": no_emb, "tiktoken_ok": tk,
-            "domains": [{"name": r[0], "chunks": r[1]} for r in rows]}
+    return {"total": None, "no_embedding": None, "tiktoken_ok": tk,
+            "domains": [], "motif": "non mesure en ligne (balayage interdit)"}
 
 
 # Instantane ecrit par la phase health (app/forge_health_diagnostic.py : OUT_JSON). NR :
@@ -289,24 +282,11 @@ def _rag_stats_instantane() -> dict | None:
     le 18/09). Une valeur dont on ignore la fraicheur se lirait comme une mesure de l'instant :
     l'age est donc rendu, et None si l'instantane est absent ou illisible (repli declare).
     """
-    from datetime import datetime
+    from nokido_agent.app.forge_health_diagnostic import lire_stats_rag_instantane
 
-    try:
-        d = json.loads(_INSTANTANE_HEALTH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    rc = d.get("rag_chunks") or {}
-    if rc.get("total") is None or rc.get("non_vectorized") is None:
-        return None
-    age = None
-    try:
-        age = round((datetime.now() - datetime.fromisoformat(str(d.get("ts")))).total_seconds())
-    except (TypeError, ValueError):
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/web_hub/wired_routes.py', 304, exc_info=True)
-    return {"total": rc["total"], "no_embedding": rc["non_vectorized"],
-            "domains": [{"name": x.get("domain"), "chunks": x.get("count")}
-                        for x in (rc.get("top_domains") or [])],
-            "domaines_partiels": True, "source": "instantane phase health", "age_s": age}
+    # Lecteur unique, chez le producteur de l'instantane, partage avec le hub :8766
+    # (revue du 2026-11-13) ; le chemin reste celui de ce module, que les tests doublent.
+    return lire_stats_rag_instantane(_INSTANTANE_HEALTH)
 
 
 @router.get("/api/rag/stats")
@@ -314,7 +294,7 @@ async def rag_stats():
     """RAG stats reelles (embeddings.db). forge_stats = observabilite runtime
     (GOAP/cpu), PAS des stats RAG -> etait la cause du d.total undefined.
     Deporte en thread : SQL bloquant en async wedge l'event-loop unique.
-    Instantane de la phase health d'abord ; comptage direct seulement en REPLI, et dit."""
+    Instantane de la phase health d'abord ; en REPLI, aucune mesure (le comptage direct est interdit), et dit."""
     import asyncio
     try:
         snap = await asyncio.to_thread(_rag_stats_instantane)
@@ -326,11 +306,16 @@ async def rag_stats():
                 snap["tiktoken_ok"] = False
             return JSONResponse(snap)
         direct = await asyncio.to_thread(_rag_db_stats)
-        direct.update({"source": "comptage direct (instantane health absent)", "age_s": 0})
+        # Revue du 13/11 : l'ancienne etiquette annoncait un « comptage direct » d'age 0 alors que
+        # _rag_db_stats ne mesure plus rien en ligne. Le repli dit qu'il n'a rien mesure.
+        direct.update({"source": "aucune mesure (instantane health absent)", "age_s": None})
         return JSONResponse(direct)
     except Exception as e:
+        # Revue du 13/11 : total=0 disait « base vide » ; une erreur n'est pas une mesure (UNKNOWN != NO). Le motif
+        # est une CONSTANTE (la page l'insere tel quel) ; le detail de l'erreur reste dans `error`.
         return JSONResponse(
-            {"total": 0, "no_embedding": 0, "domains": [], "tiktoken_ok": False,
+            {"total": None, "no_embedding": None, "domains": [], "tiktoken_ok": False,
+             "motif": "non mesure (erreur de lecture)",
              "error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=200)
 
 
@@ -563,16 +548,67 @@ async def recon_run(request: Request):
     return await _safe("forge_deep_explore", args)
 
 
+async def _hub_post(route: str, payload: dict, timeout: float = 120.0):
+    """POST JSON vers une route REST du hub : memes en-tetes et meme porteur que `_call`.
+
+    `_call` ne parle que JSON-RPC sur `/mcp` : les routes REST du hub
+    (`/ingest/url`, `/api/swarm/run`) exigent un POST nu. Le porteur est le MEME
+    (`_hub_token` -> FORGE_TOKEN_WEBHUB) et les en-tetes d'identite aussi.
+    Rend la reponse httpx telle quelle (corps, code HTTP, en-tetes) : c'est au
+    relais de la rendre au client.
+    """
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json",
+               "X-Agent-Name": "WEBHUB", "X-Transport": "web_hub/1.0"}
+    tok = _hub_token()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    async with httpx.AsyncClient(timeout=timeout) as c:
+        return await c.post(f"http://127.0.0.1:8766{route}", json=payload, headers=headers)
+
+
 @router.post("/api/swarm/run")
 async def swarm_run(request: Request):
     """ForgeSwarm code-edit (forge_spawn_swarm) : plan = liste de taches DICT
     {task_id, op: edit_sr|create|delete|rename|noop, targets:[file], deps?, prompt?}.
     dry_run defaut True (apercu sur, n'ecrit rien) ; passer dry_run=false pour appliquer.
-    UI interactive complete = hub :8766 /forge/swarm (events live)."""
+    UI interactive complete = hub :8766 /forge/swarm (events live).
+
+    CORPS {task} = RELAIS vers le hub (voir plus bas) : le contrat tasks/plan
+    ci-dessous reste inchange."""
     try:
         body = await request.json()
     except Exception:
         body = {}
+
+    # RELAIS {task}. Mesure : `swarm.html` POSTe `{task: "<texte>"}` a chaque clic
+    # sur « Lancer un swarm reel », et le SEUL handler qui l'accepte (essaim de
+    # specialistes, fan-out multi-LLM reel) vit sur le hub :8766
+    # (`tools/nokido_hub.py` `swarm_run`, route `/api/swarm/run`). Ici, {task}
+    # tombait dans le contrat tasks/plan -> 400 « tasks/plan requis » : le bouton ne
+    # reussissait JAMAIS. Le hub accepte le porteur WEBHUB et, a defaut, la loopback
+    # que ce relais (127.0.0.1) satisfait ; sa reponse est rendue TELLE QUELLE,
+    # code HTTP compris.
+    _brut = (body or {}).get("task")
+    task = _brut.strip() if isinstance(_brut, str) else ""
+    if task and not (body or {}).get("tasks") and not (body or {}).get("plan"):
+        # Section K (23/11) : participants CHOISIS dans le menu (`roles` [{role, provider, ask}]),
+        # valides et bornes avant relais ; absents -> le hub garde ses roles par defaut.
+        from app.web_hub.swarm_debat_acp_vues import roles_swarm
+        roles, err = roles_swarm((body or {}).get("roles"))
+        if err:
+            return JSONResponse({"ok": False, "error": err}, status_code=400)
+        relais = {"task": task}
+        if roles:
+            relais["roles"] = roles
+        try:
+            resp = await _hub_post("/api/swarm/run", relais)
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"},
+                                status_code=502)
+        return Response(content=resp.content, status_code=resp.status_code,
+                        media_type=resp.headers.get("content-type") or "application/json")
+
     tasks = (body or {}).get("tasks")
     if tasks is None:
         tasks = (body or {}).get("plan")
@@ -592,6 +628,26 @@ async def swarm_run(request: Request):
     return await _safe("forge_spawn_swarm", {"tasks": tasks, "dry_run": dry})
 
 
+def _rejeu_initial(lignes: list, n_queue: int = 40, n_postal: int = 30) -> list:
+    """Lignes du late-join : les `n_queue` dernieres + les `n_postal` derniers evenements `topic=postal`
+    plus anciens (owner 23/11 : Chat de /postal « en attente de messages… » alors que le miroir portait
+    des centaines de courriers -- noyes sous le bruit tools/swarm, hors des 40 dernieres lignes).
+    Ordre du fichier (chronologique), aucune ligne rejouee deux fois."""
+    lignes = [ln for ln in lignes if ln.strip()]
+    debut = max(0, len(lignes) - n_queue)
+    anciens = []
+    for ln in reversed(lignes[:debut]):
+        if len(anciens) >= n_postal:
+            break
+        if '"postal"' in ln:
+            try:
+                if json.loads(ln).get("topic") == "postal":
+                    anciens.append(ln)
+            except ValueError:  # muet-ok : ligne JSONL partielle, ignoree au rejeu comme au suivi
+                continue
+    return anciens[::-1] + lignes[debut:]
+
+
 @router.get("/api/swarm/stream")
 async def swarm_stream(request: Request):
     """Flux SSE LIVE de la collaboration swarm. Suit sandbox/reflexion.jsonl (miroir
@@ -604,10 +660,8 @@ async def swarm_stream(request: Request):
         pos = 0
         try:
             if log.exists():
-                tail = log.read_text("utf-8", "replace").splitlines()[-40:]
-                for ln in tail:
-                    if ln.strip():
-                        yield f"data: {ln}\n\n"
+                for ln in _rejeu_initial(log.read_text("utf-8", "replace").splitlines()):
+                    yield f"data: {ln}\n\n"
                 pos = log.stat().st_size
         except Exception:
             pos = 0
@@ -677,7 +731,17 @@ async def agents():
                                     "transport": p.get("transport") or p.get("kind") or "provider"}
     elif isinstance(data, dict):
         agents_map = {k.upper(): (v if isinstance(v, dict) else {"info": v}) for k, v in data.items()}
-    return JSONResponse({"ok": True, "agents": agents_map, "raw": data})
+    # 23/11 owner « ring illisible » : le ring vient du registre des identites (meme lecteur que forge_network_logger).
+    try:
+        try:
+            from nokido_agent.app import forge_network_logger as _fnl
+        except ImportError:
+            import forge_network_logger as _fnl  # type: ignore[no-redef]
+        ring_registre, non_agents = _fnl.rings_registre(), sorted(_fnl.NON_AGENTS)
+    except Exception:
+        ring_registre, non_agents = {}, ["M2M", "POSTAL", "REASONING"]
+    return JSONResponse({"ok": True, "agents": agents_map, "raw": data,
+                         "ring_registre": ring_registre, "non_agents": non_agents})
 
 
 @router.post("/api/ingest")
@@ -738,20 +802,47 @@ async def rag_page():
     return HTMLResponse(p.read_text(encoding="utf-8"))
 
 
+def _page_html(nom: str) -> str:
+    """Gabarit du portail servi SANS marqueur de porteur (meme geste que le hub).
+
+    Le hub (tools/nokido_hub.py, `debate_ui`) remplace `__LAFORGE_BEARER__` par ""
+    avant de servir. Sans cette substitution, `swarm.html:5` garde le marqueur
+    LITTERAL : la page envoie `Authorization: Bearer __LAFORGE_BEARER__`, et
+    `auth.extract_token` lit l'en-tete AVANT le cookie -> 401 meme connecte.
+    """
+    p = Path(__file__).resolve().parent / f"{nom}.html"
+    return p.read_text(encoding="utf-8").replace("__LAFORGE_BEARER__", "")
+
+
 @router.get("/swarm")
 async def swarm_page():
     """Page Swarm specialist runner."""
     from fastapi.responses import HTMLResponse
-    p = Path(__file__).resolve().parent / "swarm.html"
-    return HTMLResponse(p.read_text(encoding="utf-8"))
+    return HTMLResponse(_page_html("swarm"))
 
 
 @router.get("/postal")
 async def postal_page():
     """Page Postal mailbox interface."""
     from fastapi.responses import HTMLResponse
-    p = Path(__file__).resolve().parent / "postal.html"
-    return HTMLResponse(p.read_text(encoding="utf-8"))
+    return HTMLResponse(_page_html("postal"))
+
+
+# ── Vues de /hub (persona, cap, federation, souverainete) : donnees MESUREES, module dedie
+# (consigne ui_lot_owner_20261123_soir section G) -- monte ici pour ne pas toucher app.py.
+from app.web_hub.hub_vues import router as _hub_vues_router  # noqa: E402
+
+router.include_router(_hub_vues_router)
+
+# ── Section K : participants mesures du swarm et options du debat (module dedie).
+from app.web_hub.swarm_debat_acp_vues import router as _swarm_debat_router  # noqa: E402
+
+router.include_router(_swarm_debat_router)
+
+# ── Lot M : pages canoniques des onglets de :8766/forge/network (module dedie, relais des API du hub).
+from app.web_hub.hub_onglets_vues import router as _hub_onglets_router  # noqa: E402
+
+router.include_router(_hub_onglets_router)
 
 
 # ── Maison — rubrique dashboard flotte edge domotique (portail :7400).
@@ -761,8 +852,7 @@ async def postal_page():
 async def maison_page():
     """Dashboard Maison — flotte edge domotique (reel, pas demo)."""
     from fastapi.responses import HTMLResponse
-    p = Path(__file__).resolve().parent / "edge_maison.html"
-    return HTMLResponse(p.read_text(encoding="utf-8"))
+    return HTMLResponse(_page_html("edge_maison"))
 
 
 @router.get("/api/edge/fleet")
@@ -823,10 +913,10 @@ async def edge_scan_api():
 
 @router.post("/api/edge/adb")
 async def edge_adb_api(request: Request):
-    """Commande ADB lecture seule (allowlist) sur le device actif."""
+    """Commande ADB lecture seule (allowlist) sur le device cible (ou actif)."""
     from app.forge_edge_fleet import adb_readonly
     body = await request.json()
-    res = await asyncio.to_thread(adb_readonly, body.get("cmd", ""))
+    res = await asyncio.to_thread(adb_readonly, body.get("cmd", ""), body.get("device"))
     return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
 
@@ -837,7 +927,8 @@ async def edge_adb_control_api(request: Request):
     """
     from app.forge_edge_fleet import adb_control
     body = await request.json()
-    res = await asyncio.to_thread(adb_control, body.get("cmd", ""), bool(body.get("confirm")))
+    res = await asyncio.to_thread(adb_control, body.get("cmd", ""), bool(body.get("confirm")),
+                                  body.get("device"))
     return JSONResponse(res)
 
 
@@ -872,13 +963,22 @@ async def debate_page():
         "API prete : POST /api/debate/run {objective, constraint, rounds, latent}.</p>")
 
 
+def _executer_debat(req_f, out_f, timeout_s):
+    """Worker DEPORTE (tools/forge_debate_run_job.py) : torch/modele jamais charges dans :7400."""
+    import subprocess
+    import sys as _sys
+    launcher = Path(__file__).resolve().parents[2] / "tools" / "forge_debate_run_job.py"
+    return subprocess.run(
+        [_sys.executable, str(launcher), "--params", str(req_f), "--out", str(out_f)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s)
+
+
 @router.post("/api/debate/run")
 async def debate_run_api(request: Request):
     """Lance un debat multi-tour. latent=true -> relais self-model LOCAL (RecursiveMAS,
     ~-60% tokens d'input, CPU ~30-90s) ; sinon texte-cloud. Le debat tourne en SUBPROCESS
     deporte (forge_debate_run_job) : torch/modele JAMAIS charge dans web_hub :7400."""
     import subprocess
-    import sys as _sys
     import tempfile
     try:
         body = await request.json()
@@ -893,24 +993,29 @@ async def debate_run_api(request: Request):
     except Exception:
         rounds = 1
     latent = bool((body or {}).get("latent"))
+    # Section K (23/11) : participants (nom, provider, role), juge, critere d'arret -- valides ici.
+    from app.web_hub.swarm_debat_acp_vues import params_debat
+    participants, juge, arret, effort, err = params_debat(body or {})
+    if err:
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    # effort demande sans nombre de tours : l'effort fixe les tours
+    if (body or {}).get("effort") and not body.get("rounds"):
+        rounds = {"bas": 1, "moyen": 2, "haut": 3}[effort]
 
     rid = uuid.uuid4().hex[:12]
     work = Path(tempfile.gettempdir()) / "nokido_debate"
     work.mkdir(parents=True, exist_ok=True)
     req_f = work / f"{rid}.req.json"
     out_f = work / f"{rid}.out.json"
-    req_f.write_text(json.dumps({"objective": objective, "constraint": constraint,
-                                 "rounds": rounds, "latent": latent}), encoding="utf-8")
-    launcher = Path(__file__).resolve().parents[2] / "tools" / "forge_debate_run_job.py"
-    timeout_s = 150 if latent else 90
-
-    def _run():
-        return subprocess.run(
-            [_sys.executable, str(launcher), "--params", str(req_f), "--out", str(out_f)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s)
+    params = {"objective": objective, "constraint": constraint, "rounds": rounds, "latent": latent,
+              "juge": juge, "arret": arret, "effort": effort}
+    if participants:
+        params["participants"] = participants
+    req_f.write_text(json.dumps(params), encoding="utf-8")
+    timeout_s = 150 if latent or effort == "haut" else 90
 
     try:
-        r = await asyncio.to_thread(_run)
+        r = await asyncio.to_thread(_executer_debat, req_f, out_f, timeout_s)
     except subprocess.TimeoutExpired:
         return JSONResponse({"ok": False, "error": f"debat timeout >{timeout_s}s"}, status_code=504)
     except Exception as e:  # noqa: BLE001

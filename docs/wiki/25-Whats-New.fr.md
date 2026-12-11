@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 25 — Nouveautés (22–30 octobre 2026)
-status: draft
+status: stable
 resource: repo://docs/wiki/25-Whats-New.fr.md
 generated: {by: mistral@85e1ffb33, at: 2026-10-30T22:19:48+01:00}
-empreinte: INCONNUE
+empreinte: d027b62fe266118f
 ---
 
 # 25 — Nouveautés (22–30 octobre 2026)

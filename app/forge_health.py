@@ -627,6 +627,55 @@ def _npu_status() -> dict:
         return {"available": False, "provider": "error", "ep": "none"}
 
 
+from datetime import datetime as _dt, timezone as _tz
+
+_PROCESS_START_ISO: str = _dt.now(_tz.utc).isoformat(timespec="seconds")
+
+
+def _modules_charges(suffixe: str) -> list:
+    """Modules DEJA charges dont le dernier segment du nom vaut `suffixe` (nokido_agent.app.X, app.X, X...).
+
+    Jamais d'import ici : importer sous un autre nom cree une SECONDE copie du module, compteurs a zero
+    (revue 22/11, NR tests/nr/test_compteurs_npu_lit_le_module_charge_nr.py).
+    """
+    import sys as _sys
+
+    return [m for n, m in list(_sys.modules.items()) if m is not None and n.rsplit(".", 1)[-1] == suffixe]
+
+
+def _lire_compteur(suffixe: str, lire) -> dict:
+    mods = _modules_charges(suffixe)
+    if not mods:
+        return {"ILLISIBLE": "module %s non charge dans ce processus" % suffixe}
+    vus, out = set(), []
+    for m in mods:
+        if id(m) in vus:
+            continue
+        vus.add(id(m))
+        try:
+            v = lire(m)
+            out.append(v if v is not None else {"ILLISIBLE": "%s : objet non instancie" % suffixe})
+        except Exception as e:  # noqa: BLE001 - un compteur illisible se dit, il ne casse pas le bilan
+            out.append({"ILLISIBLE": "%s : %s" % (type(e).__name__, e)})
+    return out[0] if len(out) == 1 else {"copies": out}
+
+
+def _npu_counters() -> dict:
+    """Compteurs de demande NPU en mémoire de processus (repartent de zéro au restart)."""
+    embed = _lire_compteur("intent_router",
+                           lambda m: (m._router.stats().get("embed", {}) if getattr(m, "_router", None) else None))
+    risk = _lire_compteur("forge_intent_risk", lambda m: m.stats())
+    rag = _lire_compteur("forge_rag_engine", lambda m: m.RAGEngine.rerank_stats())
+
+    return {
+        "process_started_at": _PROCESS_START_ISO,
+        "note": "Les compteurs en mémoire repartent de zéro au redémarrage du processus.",
+        "embed": embed,
+        "risk": risk,
+        "rag": rag,
+    }
+
+
 # Cache TTL 5s — evite N recomputes pour N requetes HTTP simultanees
 _vitals_cache: dict = {}
 _vitals_ts: float = 0.0
@@ -718,6 +767,7 @@ def get_vitals() -> dict:
         "bus": bus_info,
         "engine": engine_info,
         "db": db_info,
+        "npu_counters": _npu_counters(),
     }
     import time as _t2
 

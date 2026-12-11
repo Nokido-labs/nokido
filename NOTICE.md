@@ -17,7 +17,7 @@ The license texts, copied verbatim from upstream, are in [`licenses/`](licenses/
 
 | Component | Version | License | File(s) in `app/web_hub/static/` | License text |
 |---|---|---|---|---|
-| Alpine.js | 3.14.8 | MIT | `alpine.min.js` | [`licenses/alpinejs/`](licenses/alpinejs/) |
+| Alpine.js, CSP build (`@alpinejs/csp`) | 3.14.8 | MIT | `alpine.min.js` (provenance header + upstream `dist/cdn.min.js`) | [`licenses/alpinejs/`](licenses/alpinejs/) |
 | @babel/standalone | 7.29.0 | MIT | `babel.min.js` | [`licenses/babel-standalone/`](licenses/babel-standalone/) |
 | Cytoscape.js | 3.28.1 | MIT | `cytoscape.min.js` | [`licenses/cytoscape/`](licenses/cytoscape/) |
 | htmx | 2.0.4 | 0BSD | `htmx.min.js` | [`licenses/htmx/`](licenses/htmx/) |

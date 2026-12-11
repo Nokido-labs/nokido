@@ -72,7 +72,9 @@ def test_observation_journalise_l_exemption_sous_sa_propre_raison(monkeypatch):
     from nokido_agent.app import forge_secrets as S
     journal = []
     monkeypatch.setattr(S, "_compte_du_jeton", lambda: "LaForgeSbxOffline")
-    monkeypatch.setattr(S, "_journaliser_observation", lambda *a: journal.append(a))
+    # 10/12 : _journaliser_observation recoit aussi genre= et interrupteur= (02/12) ; une lambda sans **k levait
+    # TypeError, avale en « observation_indisponible ». L'invariant (exemption journalisee sous sa raison) est intact.
+    monkeypatch.setattr(S, "_journaliser_observation", lambda *a, **k: journal.append(a))
     monkeypatch.setattr(S, "_principal_exempte", lambda: "NokidoMCP")
     ok, raison = S.observer_lecture_cloisonnee("FORGE_TOKEN_CLAUDE")
     assert ok is True and raison == "exempte:NokidoMCP"
@@ -85,7 +87,7 @@ def test_observation_journalise_toujours_un_client_non_prouve(monkeypatch):
     from nokido_agent.app import forge_secrets as S
     journal = []
     monkeypatch.setattr(S, "_compte_du_jeton", lambda: "LaForgeSbxOffline")
-    monkeypatch.setattr(S, "_journaliser_observation", lambda *a: journal.append(a))
+    monkeypatch.setattr(S, "_journaliser_observation", lambda *a, **k: journal.append(a))
     monkeypatch.setattr(S, "_principal_exempte", lambda: None)
     ok, raison = S.observer_lecture_cloisonnee("FORGE_TOKEN_SUPERVISOR_CTL")
     assert raison == "aurait_refuse:bac_ring_le_3" and len(journal) == 1

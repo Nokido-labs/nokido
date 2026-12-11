@@ -52,6 +52,15 @@ logger = logging.getLogger("Nokido.CliWatch")
 ROOT = Path(__file__).resolve().parent.parent
 ETAT = ROOT / "sandbox" / "cli_versions.json"
 
+
+def _assurer_chemins() -> None:
+    """Racine Nokido + app/ au sys.path (idempotent). Lance par run_job, sys.path[0] = tools/ : sans la racine,
+    `nokido_agent` est introuvable, db_path tombait en silence sur une AUTRE base et l'organe veille ne s'importait
+    pas (01/12, job_309e34fdc4c3). NR tests/nr/test_cli_version_watch_chemins_nr.py."""
+    for p in (str(ROOT), str(ROOT / "app")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
 # (cle, binaire, index llms.txt de la doc, domain RAG)
 #
 # OWNER 2026-08-20 : « pour chaque constituant tu dois avoir la doc a jour ».
@@ -84,6 +93,22 @@ CIBLES = [
     ("qdrant", None, "https://qdrant.tech/llms.txt", "qdrant_docs"),
     ("modal", "modal", "https://modal.com/docs/llms.txt", "modal_docs"),
     ("pydantic", None, "https://docs.pydantic.dev/llms.txt", "pydantic_docs"),
+    # 2026-11-17 (owner « verifie bien que tu n'as rate aucune doc complete ») : inventaire de 38 constituants
+    # (job_906a53a30500). Index llms.txt MESURES ce jour ; opencode.ai publie desormais le sien (30 liens, 1
+    # sous-index) -- entree a part, l'entree « opencode » reste le flux de releases.
+    # L'index ai.google.dev/gemini-api/docs/llms.txt liste 386 pages servies par aistudio.google.com : hors site pour
+    # l'ingesteur (domaine enregistrable different) -> 0 page (mesure 17/11). L'index du site qui SERT les pages : 384 OK.
+    ("gemini_api", None, "https://aistudio.google.com/llms.txt", "gemini_docs"),
+    ("opencode_docs", None, "https://opencode.ai/llms.txt", "opencode_docs"),
+    ("fastmcp", None, "https://gofastmcp.com/llms.txt", "fastmcp_docs"),
+    ("docker", None, "https://docs.docker.com/llms.txt", "docker_docs"),
+    ("tailscale", None, "https://tailscale.com/llms.txt", "tailscale_docs"),
+    ("lmstudio", None, "https://lmstudio.ai/llms.txt", "lmstudio_docs"),
+    ("openrouter", None, "https://openrouter.ai/docs/llms.txt", "openrouter_docs"),
+    ("groq", None, "https://console.groq.com/llms.txt", "groq_docs"),
+    ("tavily", None, "https://docs.tavily.com/llms.txt", "tavily_docs"),
+    ("github", None, "https://docs.github.com/llms.txt", "github_docs"),
+    ("gitlab", None, "https://docs.gitlab.com/llms.txt", "gitlab_docs"),
     ("crawl4ai", None, "https://pypi.org/pypi/crawl4ai/json", None),
     ("lean4", None, "https://github.com/leanprover/lean4/releases.atom", None),
 ]
@@ -92,6 +117,23 @@ CIBLES = [
 # DEMANDE OWNER 2026-10-17 : SearXNG est aveugle (moteurs HTML bloques),
 # les changelogs doivent venir de flux machines natifs (releases.atom ou pypi json).
 SOURCES_NATIVES: dict[str, dict[str, str]] = {
+    # Protocoles exposes par le hub (owner 08/12 « mesure les dernieres versions des RFC ») : la derniere version
+    # PUBLIEE (stable ou pre-version) est confrontee a la version SERVIE sur /forge/doc-organes (panneau Exposition).
+    "proto_mcp": {
+        "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/releases.atom",
+        "type": "atom",
+        "domain": "protocoles_docs",
+    },
+    "proto_a2a": {
+        "url": "https://github.com/a2aproject/A2A/releases.atom",
+        "type": "atom",
+        "domain": "protocoles_docs",
+    },
+    "proto_acp": {
+        "url": "https://github.com/agentclientprotocol/agent-client-protocol/releases.atom",
+        "type": "atom",
+        "domain": "protocoles_docs",
+    },
     # CLI agentiques
     "claude_code": {
         "url": "https://github.com/anthropics/claude-code/releases.atom",
@@ -118,11 +160,9 @@ SOURCES_NATIVES: dict[str, dict[str, str]] = {
         "type": "atom",
         "domain": "claude_docs",
     },
-    "antigravity": {
-        "url": "https://github.com/google/antigravity/releases.atom",
-        "type": "atom",
-        "domain": "antigravity_docs",
-    },
+    # "antigravity" RETIRE 16/11 : github.com/google/antigravity/releases.atom rend 404 (flux mort, mesure). La
+    # version se lit sur le binaire `agy` (CIBLES) ; le changelog est servi en markdown natif
+    # (antigravity.google/docs/changelog.md) et ingere avec le reste de la doc via llms.txt.
     "gemini": {
         "url": "https://pypi.org/pypi/google-genai/json",
         "type": "pypi",
@@ -298,6 +338,7 @@ def lire_source_native(cle: str, source_cfg: dict, timeout: int = 25, urlopen_fn
 def ingerer_notes_version(cle: str, version: str, release_url: str, notes: str,
                           domain: str | None = None, conn=None) -> dict:
     """Ingère les notes de version via forge_watch_agent._step_ingest et _step_store."""
+    _assurer_chemins()
     corps = (notes or "").strip()
     if len(corps) < 80:
         corps = (
@@ -458,6 +499,48 @@ def traiter_toutes_sources_natives(avant: dict, conn=None, dry_run: bool = False
     return resultats, changements
 
 
+#: Un changement de cette cle declenche AUSSI la reingestion de ces cibles : le binaire `claude` porte la version
+#: du CLI, dont le changelog vit dans la doc `claude_code` (site distinct, sans binaire propre).
+DECLENCHE_AUSSI: dict[str, tuple[str, ...]] = {"claude": ("claude_code",)}
+
+
+def changement_doc(cle: str, od: dict, nd: dict) -> str | None:
+    """Ligne de changement de la doc d'une cible, ou None.
+
+    17/11 : seule une empreinte DIFFERENTE declenchait ; une cible AJOUTEE (aucune empreinte precedente) n'etait
+    donc jamais ingeree -- mistral_docs suivie depuis le 17/10 et absente du RAG (inventaire job_906a53a30500).
+    """
+    if od.get("sha256") and nd.get("sha256") and od["sha256"] != nd["sha256"]:
+        return ("%s: DOC changee (%s -> %s, %d -> %d pages)"
+                % (cle, od["sha256"], nd["sha256"], od.get("pages", 0), nd.get("pages", 0)))
+    if nd.get("sha256") and not od.get("sha256"):
+        return "%s: DOC nouvelle (%d pages, jamais ingeree par la veille)" % (cle, nd.get("pages", 0))
+    return None
+
+
+def domaines_a_reingerer(changements: list[str]) -> list[tuple[str, str, str]]:
+    """(cle, url llms.txt, domain) a reingerer d'apres les lignes de changement.
+
+    MESURE 16/11 : seule « <cle>: DOC changee » (empreinte de l'INDEX llms.txt) declenchait ; une nouvelle version
+    du CLI change le CONTENU de changelog.md sans toucher l'index -> 2.1.319 -> 2.1.325 passes sans reingestion,
+    platform 916 pages publiees contre 568 ingerees. Declenchent desormais : DOC, VERSION (binaire), NOUVELLE
+    VERSION (flux natif). Jamais une erreur (« flux illisible ») : un capteur muet ne prouve pas un changement.
+    La reingestion ne reecrit que les chunks neufs (existence verifiee par id) : le cout d'un faux positif est borne."""
+    touchees: set[str] = set()
+    for c in changements:
+        cle, _sep, quoi = str(c).partition(":")
+        quoi = quoi.strip().upper()
+        if quoi.startswith(("DOC", "VERSION", "NOUVELLE VERSION")) and "ILLISIBLE" not in quoi:
+            touchees.add(cle.strip())
+            touchees.update(DECLENCHE_AUSSI.get(cle.strip(), ()))
+    out = []
+    for cle, _exe, url, domain in CIBLES:
+        # une cible sans domain RAG (flux de releases, pas un llms.txt) n'est jamais envoyee a l'ingesteur
+        if url and domain and cle in touchees:
+            out.append((cle, url, domain))
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Veille des versions CLI + docs")
     ap.add_argument("--ingest-si-neuf", action="store_true",
@@ -510,11 +593,9 @@ def main() -> int:
         if ov and ov != nv and not nv.startswith("non mesure"):
             changements.append("%s: VERSION %r -> %r" % (cle, ov, nv))
 
-        od, nd = (old.get("doc") or {}), (cur.get("doc") or {})
-        if od.get("sha256") and nd.get("sha256") and od["sha256"] != nd["sha256"]:
-            changements.append(
-                "%s: DOC changee (%s -> %s, %d -> %d pages)"
-                % (cle, od["sha256"], nd["sha256"], od.get("pages", 0), nd.get("pages", 0)))
+        ligne = changement_doc(cle, old.get("doc") or {}, cur.get("doc") or {})
+        if ligne:
+            changements.append(ligne)
 
     apres["_ts"] = datetime.now(timezone.utc).isoformat()
     rapport = {"premier_run": premier, "changements": changements,
@@ -526,10 +607,7 @@ def main() -> int:
         ETAT.write_text(json.dumps(apres, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if a.ingest_si_neuf and changements and not premier:
-        for cle, _exe, url, domain in CIBLES:
-            # une cible sans domain RAG (flux de releases, pas un llms.txt) n'est jamais envoyee a l'ingesteur
-            if not url or not domain or not any(c.startswith(cle + ": DOC") for c in changements):
-                continue
+        for cle, url, domain in domaines_a_reingerer(changements):
             print("[reingest] %s -> %s" % (cle, domain), flush=True)
             r = subprocess.run(
                 [sys.executable, str(ROOT / "tools" / "forge_ingest_llms_txt.py"),

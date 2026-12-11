@@ -1,13 +1,15 @@
 // Nokido — configuration GOUVERNÉE du client mammouth (mammouth-ai/code).
 //
 // INSTALLATION : pointer OPENCODE_CONFIG_DIR sur CE dossier (voir README.md).
-//   setx OPENCODE_CONFIG_DIR "%NOKIDO_WORKSPACE%\LaForge\config\clients\mammouth"
+//   setx OPENCODE_CONFIG_DIR "%NOKIDO_ROOT%\config\clients\mammouth"
+//   (20/11 : l'ancien chemin LaForge\config\clients\mammouth est une copie SANS ce fichier -> « No OAuth-capable
+//   MCP servers configured » ; ouvrir un NOUVEAU terminal apres setx.)
 // La configuration vit ainsi DANS le dépôt — versionnée, relue, vue par la CI — au lieu
 // de dormir dans ~/.config/mammouth/ où personne ne la revoit.
 //
-// AUCUN SECRET ICI, et il ne faut jamais en ajouter : `{env:VAR}` est substitué avant
-// le parsing, y compris dans les en-têtes HTTP. Un Bearer en clair serait refusé par le
-// gate egress — à raison.
+// AUCUN SECRET ICI, et il ne faut jamais en ajouter. Depuis le 20/11 le hub est joint en
+// OAuth (consentement owner au tray, jetons courts gardés par mammouth lui-même) : plus
+// aucun jeton statique, ni en clair ni interpolé depuis l'environnement.
 //
 // FORMAT — mammouth est un FORK d'OPENCODE (son package.json porte `name: "opencode"`),
 // et son schéma vient de @opencode-ai/core. ATTENTION, c'est l'INVERSE de vibe :
@@ -15,6 +17,24 @@
 //   chez vibe, `mcp_servers` est un TABLEAU         -> [[mcp_servers]]
 // Copier l'une sur l'autre casse le démarrage. Vérifié dans le schéma, pas supposé.
 {
+  // ── Modèles : JAMAIS le provider payant `mammouth` par défaut ────────────────
+  // Mammouth Code est multi-providers ; SEUL le provider `mammouth` débite le quota Starter
+  // (2 $). `model` = défaut NON-mammouth de l'exécuteur MAMMOUTH_HEADLESS (une tâche peut
+  // demander un autre couple ; `mammouth/...` seulement sur demande explicite, sous garde
+  // de coût). `small_model` = petit modèle des titres / tâches de fond : par défaut Mammouth
+  // prend Claude Haiku VIA `mammouth` (payant) -> réglé sur un modèle gratuit, jamais
+  // `mammouth`. Décision owner 20/11 ; NR tests/nr/test_executeur_mammouth_nr.py.
+  // Owner 20/11 ~00 h : groq/gpt-oss-120b refuse (reasoning_effort rejete par Groq, option de config ignoree, debit
+  // limite) -> Gemini flash-lite (appels d'outils prouves, gratuit). Provider `google` = identifiant du registre
+  // models.dev ; cle GOOGLE_GENERATIVE_AI_API_KEY passee par l'env de l'executeur (coffre GEMINI_API_KEY), jamais ici.
+  "model": "google/gemini-3.5-flash-lite",
+  "small_model": "google/gemini-3.5-flash-lite",
+
+  // ── Liste blanche des providers utilisables en headless (decision owner 20/11, point 6) ──
+  // Defaut (google) + small_model (google) + groq (demande explicite) + `mammouth` (demande explicite, sous garde de cout).
+  // Tout autre provider est refuse par le CLI. Elargir = geste owner.
+  "enabled_providers": ["google", "groq", "mammouth"],
+
   // ── Outils natifs : REFUSÉS ────────────────────────────────────────────────
   // Doctrine RULES_SHARED : un client dont l'exécution native n'est pas interceptable
   // est « réputé non gouverné, ne lui confier aucune action système ». mammouth SAIT se
@@ -44,23 +64,31 @@
     // Sortie réseau : on demande. La souveraineté passe par le crawl du hub (SearXNG),
     // pas par un fetch direct.
     "webfetch": "ask",
-    "websearch": "ask"
+    "websearch": "ask",
+
+    // Outils du HUB : autorisés d'avance (sinon une approbation à chaque appel). Les
+    // gardes sont côté hub (ring, videur, governed_edit, firewall) et s'appliquent
+    // quoi qu'il arrive ; la règle par motif vise `<serveur>_<outil>` (doc opencode).
+    "nokido-oauth_*": "allow"
   },
 
-  // ── Hub souverain : SEUL chemin d'action ──────────────────────────────────
-  // Transport `remote` (HTTP), comme Antigravity, Codex, ZCode et vibe.
-  // Le token n'est PAS écrit ici : `{env:FORGE_MCP_TOKEN}` est substitué au chargement.
-  // `X-Agent-Name` donne à mammouth son identité propre côté hub — ring, write_paths et
-  // claims tree_locks à son nom. Sans lui, il serait traité en agent par défaut.
-  // Voir config/agent_identities.json → MAMMOUTH.
+  // ── Hub souverain : SEUL chemin d'action, en OAuth ─────────────────────────
+  // Même nom de serveur que les autres clients OAuth (`nokido-oauth`, cf.
+  // tools/forge_provision_clients.py). Client PRÉ-INSCRIT `nkc_mammouth_code`
+  // (app/forge_oauth_clients.py CLIENTS_PREINSCRITS) : identifiant STABLE, donc identité
+  // stable OAUTH_nkc_mammouth_code, ring 1 au registre (config/agent_identities.json).
+  // `redirectUri` = la redirection DÉCLARÉE côté hub (port 19876, défaut de mammouth) ;
+  // toute autre est refusée. PKCE S256 imposé par le hub ; pas de clientSecret (client
+  // public). Aucun en-tête d'identité : c'est le jeton OAuth signé qui la porte.
+  // Connexion : `mammouth mcp auth nokido-oauth`, puis consentement au tray.
   "mcp": {
-    "laforge": {
+    "nokido-oauth": {
       "type": "remote",
       "url": "http://127.0.0.1:8766/mcp",
       "enabled": true,
-      "headers": {
-        "Authorization": "Bearer {env:FORGE_TOKEN_MAMMOUTH}",
-        "X-Agent-Name": "MAMMOUTH"
+      "oauth": {
+        "clientId": "nkc_mammouth_code",
+        "redirectUri": "http://127.0.0.1:19876/mcp/oauth/callback"
       }
     }
   }

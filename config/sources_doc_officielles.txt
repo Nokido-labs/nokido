@@ -1,0 +1,18 @@
+# Prefixes de sources de documentation officielle (quarantaine au lieu de rejet definitif)
+docset:SQLite#
+docset:Go#
+docset:Python#
+opencode_docs:opencode.ai/
+# 29/11 (geste owner, NR tests/nr/test_prompt_guard_doc_claude_code_nr.py) : doc officielle Claude Code ; son changelog
+# cite des regles « ignore ... allow rules » et 6 fragments etaient refuses comme injection.
+claude_code_docs:code.claude.com/docs/
+github:python/
+github:golang/
+github:sqlite/
+github:rust-lang/
+github:denoland/
+github:microsoft/TypeScript-Website/
+github:docker/docs/
+# 01/12 (ordre owner, NR tests/nr/test_prompt_guard_doc_github_nr.py) : doc officielle GitHub ; 37 fragments refuses
+# (« bypass deployment protection », « bypass for push protection », « ### System Variables »).
+github:github/docs/

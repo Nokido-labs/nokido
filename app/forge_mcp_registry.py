@@ -49,13 +49,54 @@ __FORGE_TAGS__ = (
 )
 
 import asyncio
+import importlib
 import json
+import re
 import logging
+
+
+def _module_github_app():
+    """Point unique de resolution pour forge_github_app (monkey-patchable en test)."""
+    try:
+        return importlib.import_module("nokido_agent.app.forge_github_app")
+    except ImportError:
+        return importlib.import_module("app.forge_github_app")
+
+
+def _module_oauth_route():
+    """Point unique de resolution pour forge_oauth_route (monkey-patchable en test)."""
+    try:
+        return importlib.import_module("nokido_agent.app.forge_oauth_route")
+    except ImportError:
+        return importlib.import_module("app.forge_oauth_route")
+
+
+_RE_JETONS_BOT = re.compile(
+    r"(?:gh[psou]_[A-Za-z0-9_-]*|github_pat_[A-Za-z0-9_-]*"
+    r"|-----BEGIN(?:[A-Z0-9 ]*-----[\s\S]*?(?:-----END[A-Z0-9 ]*-----|$))?"
+    r"|eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*){0,2})"
+)
+
+
+def _masquer_jetons_detail(texte: str) -> str:
+    """Retire tout motif de jeton (ghs_, ghp_, -----BEGIN, eyJ) d'un message d'erreur."""
+    return _RE_JETONS_BOT.sub("[REDACTED]", str(texte or ""))
 import os
 import sqlite3
 # 2026-10-02 : forge_intent_risk et non forge_spike_router, dont la tete importe torch -- chaque
 # processus qui importait ce registre (le hub compris) chargeait torch, inutile a evaluate_intent.
 from nokido_agent.app.forge_intent_risk import evaluate_intent
+
+# Liste BLANCHE du garde d'intention (22/11) : seul un statut connu sain passe. Avant, seul
+# `requires_negotiation` bloquait et {"status": "error"} (embedding absent) passait en silence.
+INTENT_STATUTS_SAINS = frozenset({"safe", "degraded_ok"})
+
+
+def intent_bloque(verdict) -> bool:
+    """Vrai si le verdict d'evaluate_intent doit suspendre le dispatch (tout statut hors liste blanche)."""
+    return not (isinstance(verdict, dict) and verdict.get("status") in INTENT_STATUTS_SAINS)
+
+
 import threading
 import time
 import base64
@@ -63,6 +104,250 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
+import hashlib
+import hmac
+import math
+import uuid
+from decimal import Decimal
+
+# ── Accord lie au patch (RFC 8785 JCS + SHA-256) ──
+# Un accord vaut pour le triplet (session, outil, sha256 du contenu canonique) et est a usage unique ;
+# tout rejeu sur contenu modifie, autre session, autre outil ou second usage est refuse (fail-closed).
+_ACCORDS_PATCH_VERROU = threading.Lock()
+_ACCORDS_PATCH: Dict[str, Dict[str, Any]] = {}
+_ACCORD_PATCH_TTL_DEFAUT_S = 300.0
+
+
+def _jcs_nombre(v: float) -> str:
+    """Flottant IEEE 754 selon RFC 8785 §3.2.2.3 (ECMAScript Number.toString)."""
+    if math.isnan(v) or math.isinf(v):
+        raise ValueError("RFC 8785 interdit NaN et Infinity")
+    if v == 0.0:
+        return "0"
+    neg = v < 0
+    dec = Decimal(repr(-v if neg else v)).normalize()
+    tup = dec.as_tuple()
+    digits = "".join(str(d) for d in tup.digits)
+    k = len(digits)
+    n = k + int(tup.exponent)
+    if k <= n <= 21:
+        corps = digits + ("0" * (n - k))
+    elif 0 < n <= 21:
+        corps = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        corps = "0." + ("0" * (-n)) + digits
+    else:
+        exp = n - 1
+        signe_e = "+" if exp > 0 else ""
+        corps = f"{digits}e{signe_e}{exp}" if k == 1 else f"{digits[0]}.{digits[1:]}e{signe_e}{exp}"
+    return ("-" + corps) if neg else corps
+
+
+def _jcs_encoder(valeur: Any) -> str:
+    if valeur is None:
+        return "null"
+    if isinstance(valeur, bool):
+        return "true" if valeur else "false"
+    if isinstance(valeur, int):
+        return str(valeur)
+    if isinstance(valeur, float):
+        return _jcs_nombre(valeur)
+    if isinstance(valeur, str):
+        return json.dumps(valeur, ensure_ascii=False)
+    if isinstance(valeur, (list, tuple)):
+        return "[" + ",".join(_jcs_encoder(x) for x in valeur) + "]"
+    if isinstance(valeur, dict):
+        for k in valeur.keys():
+            if not isinstance(k, str):
+                raise TypeError(f"RFC 8785 exige des cles str, recu {type(k).__name__}")
+        cles = sorted(valeur.keys(), key=lambda s: s.encode("utf-16-be"))
+        return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{_jcs_encoder(valeur[k])}" for k in cles) + "}"
+    raise TypeError(f"Type non serialisable en JSON RFC 8785 : {type(valeur).__name__}")
+
+
+def canonique_rfc8785(valeur: Any) -> bytes:
+    """Octets UTF-8 canoniques selon RFC 8785 (JSON Canonicalization Scheme)."""
+    return _jcs_encoder(valeur).encode("utf-8")
+
+
+def sha256_canonique_rfc8785(valeur: Any) -> str:
+    """Empreinte SHA-256 hexadecimale du contenu canonique RFC 8785."""
+    return hashlib.sha256(canonique_rfc8785(valeur)).hexdigest()
+
+
+def _session_courante(agent: str = "", args: Optional[Dict[str, Any]] = None) -> str:
+    """Identifiant de session MCP courant (args._meta / canal SSE / agent)."""
+    a = args if isinstance(args, dict) else {}
+    meta = a.get("_meta") if isinstance(a.get("_meta"), dict) else {}
+    for candidat in (meta.get("session_id"), meta.get("mcp_session_id"),
+                     a.get("_session_id"), a.get("_br_session_id")):
+        if isinstance(candidat, str) and candidat.strip():
+            return candidat.strip()
+    try:
+        from nokido_agent.app import forge_mcp_elicitation as _eli_s
+
+        canal = _eli_s._CANAL.get()
+        if canal is not None and getattr(canal, "session_id", ""):
+            return str(canal.session_id).strip()
+    except Exception:  # noqa: BLE001 — canal absent hors flux SSE
+        pass
+    ag = str(agent or a.get("_br_agent") or a.get("agent") or "").strip()
+    return f"agent:{ag.upper()}" if ag else ""
+
+
+def _purger_accords_patch(maintenant: float) -> None:
+    for k in [k for k, v in _ACCORDS_PATCH.items() if v.get("expire_a", 0.0) < maintenant]:
+        _ACCORDS_PATCH.pop(k, None)
+
+
+def enregistrer_accord_patch(session: str, outil: str, contenu: Any, *,
+                             ttl_s: float = _ACCORD_PATCH_TTL_DEFAUT_S,
+                             preuve_owner: Any = None) -> Dict[str, Any]:
+    """Enregistre un accord a usage unique lie a (session, outil, sha256 RFC 8785 du contenu).
+
+    Exige `preuve_owner` : jeton emis par une confirmation owner ACCEPTEE (forge_mcp_elicitation), consomme ici.
+    Sans preuve valide : ValueError (fail-closed)."""
+    from nokido_agent.app import forge_mcp_elicitation as _eli
+    if not _eli.consommer_preuve_owner(preuve_owner):
+        raise ValueError("REFUS : un accord ne naît que d'une confirmation owner (preuve absente/invalide)")
+    sess_n = str(session or "").strip()
+    outil_n = str(outil or "").strip()
+    if not sess_n or not outil_n:
+        raise ValueError("session et outil requis pour enregistrer un accord")
+    sha = sha256_canonique_rfc8785(contenu)
+    maintenant = time.time()
+    entree = {
+        "accord_id": "accord-" + uuid.uuid4().hex[:16],
+        "session": sess_n,
+        "outil": outil_n,
+        "sha256": sha,
+        "expire_a": maintenant + max(1.0, float(ttl_s)),
+        "consomme": False,
+    }
+    with _ACCORDS_PATCH_VERROU:
+        _purger_accords_patch(maintenant)
+        _ACCORDS_PATCH[entree["accord_id"]] = entree
+    return dict(entree)
+
+
+def verifier_et_consommer_accord_patch(accord_id: Any, session: Optional[str], outil: str, contenu: Any,
+                                       *, consommer: bool = True) -> tuple[bool, str]:
+    """Verifie (et consomme si consommer=True) qu'un accord vaut pour (session, outil, sha256 RFC 8785)."""
+    if not isinstance(accord_id, str) or not accord_id.strip():
+        return False, "REFUS : accord_id absent ou invalide"
+    aid = accord_id.strip()
+    outil_n = str(outil or "").strip()
+    if not outil_n:
+        return False, "REFUS : outil non renseigne pour verification d'accord"
+    try:
+        sha_actuel = sha256_canonique_rfc8785(contenu)
+    except (TypeError, ValueError) as exc:
+        return False, f"REFUS : contenu non canonisable RFC 8785 ({exc})"
+    maintenant = time.time()
+    with _ACCORDS_PATCH_VERROU:
+        _purger_accords_patch(maintenant)
+        entree = _ACCORDS_PATCH.get(aid)
+        if entree is None:
+            return False, "REFUS : accord inconnu ou expire"
+        if entree.get("consomme"):
+            return False, "REFUS : accord deja consomme (rejeu interdit)"
+        if session is not None:
+            sess_n = str(session).strip()
+            if not sess_n or not hmac.compare_digest(entree["session"], sess_n):
+                return False, "REFUS : accord lie a une autre session"
+        if not hmac.compare_digest(entree["outil"], outil_n):
+            return False, "REFUS : accord lie a un autre outil"
+        if not hmac.compare_digest(entree["sha256"], sha_actuel):
+            return False, "REFUS : patch/contenu modifie apres accord (sha256 RFC 8785 diverge)"
+        if consommer:
+            entree["consomme"] = True
+    return True, "ok"
+
+
+def _extra_args_trusted_script(args: Dict[str, Any]) -> List[str]:
+    """Parse script_args/args de trusted_script de facon deterministe."""
+    raw = args.get("script_args")
+    if raw is None:
+        raw = args.get("args")
+    if isinstance(raw, list):
+        return [str(x) for x in raw]
+    if isinstance(raw, str) and raw.strip():
+        import shlex as _shlex
+
+        s = raw.strip()
+        if s[0] == "[" and s[-1] == "]":
+            inner = s[1:-1].strip()
+            return [p.strip().strip("'\"") for p in inner.split(",") if p.strip()]
+        return _shlex.split(s)
+    return []
+
+
+def _contenu_canonique_integrer(val: Dict[str, Any], depot: Path,
+                                args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Objet canonique (parametres + empreintes des fichiers du patch) pour run:integrer."""
+    a = args if isinstance(args, dict) else {}
+    mode = str(val.get("mode") if "mode" in val else a.get("mode", "reconcilier"))
+    sha = val.get("sha") if "sha" in val else a.get("sha")
+    base = val.get("base") if "base" in val else a.get("base")
+    sauv = val.get("sauvegarde") if "sauvegarde" in val else a.get("sauvegarde")
+
+    def _norm(p: str) -> str:
+        s = p.replace("\\", "/")
+        while s.startswith("./"):
+            s = s[2:]
+        return s
+
+    if isinstance(sauv, str):
+        sauv = _norm(sauv)
+
+    def _liste(cle: str) -> list:
+        src = val.get(cle) if cle in val else (a.get(cle) or [])
+        if isinstance(src, str):
+            try:
+                dec = json.loads(src)
+                src = dec if isinstance(dec, list) else []
+            except ValueError:
+                src = []
+        return [_norm(x) for x in src if isinstance(x, str)]
+
+    fichiers = sorted(_liste("fichiers"))
+    tests = _liste("tests")
+    empreintes: Dict[str, Optional[str]] = {}
+    if mode == "reconcilier_sauvegarde" and isinstance(sauv, str) and sauv:
+        try:
+            d_sauv = (depot / sauv).resolve()
+            sauv_root = (depot / "sandbox" / "sauvegardes_executeurs").resolve()
+            if d_sauv.is_relative_to(sauv_root):
+                man = d_sauv / "manifeste.json"
+                empreintes["__manifeste__"] = hashlib.sha256(man.read_bytes()).hexdigest() if man.is_file() else None
+                for f in fichiers:
+                    p = (d_sauv / f).resolve()
+                    empreintes[f] = (hashlib.sha256(p.read_bytes()).hexdigest()
+                                     if p.is_relative_to(d_sauv) and p.is_file() else None)
+        except OSError:
+            empreintes["__erreur_lecture__"] = "oserror"
+    elif mode in ("reconcilier", "verifier_livraison") and isinstance(sha, str) and sha:
+        if (depot / ".git").exists():
+            import subprocess as _sp_i
+
+            try:
+                p_c = _sp_i.run(["git", "-C", str(depot), "rev-parse", "--verify", f"{sha}^{{commit}}"],
+                                capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
+                empreintes["__commit__"] = (p_c.stdout or "").strip() if p_c.returncode == 0 else None
+                for f in fichiers:
+                    p_b = _sp_i.run(["git", "-C", str(depot), "rev-parse", f"{sha}:{f}"],
+                                    capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
+                    empreintes[f] = (p_b.stdout or "").strip() if p_b.returncode == 0 else None
+            except OSError:
+                empreintes["__erreur_git__"] = "oserror"
+    return {
+        "mode": mode, "sha": sha, "base": base, "sauvegarde": sauv, "fichiers": fichiers, "tests": tests,
+        "sujet": str(val.get("sujet") if "sujet" in val else (a.get("sujet", "") or "")),
+        "agent": str(val.get("agent") or a.get("agent") or ""),
+        "apply": bool(val.get("apply", a.get("apply", True))),
+        "allow_critical": bool(val.get("allow_critical", a.get("allow_critical", False))),
+        "empreintes_fichiers": empreintes,
+    }
 
 # On s'assure que le path est correct pour les imports internes
 ROOT = Path(__file__).resolve().parent.parent
@@ -244,17 +529,24 @@ _NAMESPACE_ALIASES: Dict[str, str] = {
 }
 
 
+# Memes points de code que l'ancienne boucle caractere par caractere (audit externe v0.21.0,
+# 2026-11-13) : bloc TAG U+E0000..U+E007F, invisibles U+200B..U+200F, U+2060, U+FEFF. La classe
+# est construite par chr() : aucun caractere invisible ni echappement ambigu dans le source.
+_UNICODE_FORBIDDEN_RE = re.compile("[%s-%s%s-%s%s%s]" % (
+    chr(0xE0000), chr(0xE007F), chr(0x200B), chr(0x200F), chr(0x2060), chr(0xFEFF)))
+
+
 def check_unicode_concealment(val: Any) -> tuple[bool, str]:
     """Scan récursif pour le bloc Unicode TAG (U+E0000 - U+E007F) et les invisibles.
     Retourne (détecté, raison).
     """
     if isinstance(val, str):
-        for char in val:
-            cp = ord(char)
+        m = _UNICODE_FORBIDDEN_RE.search(val)
+        if m:
+            cp = ord(m.group(0))
             if 0xE0000 <= cp <= 0xE007F:
                 return True, f"U+{cp:X} (Unicode TAG-block)"
-            if cp in (0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF):
-                return True, f"U+{cp:X} (Invisible)"
+            return True, f"U+{cp:X} (Invisible)"
         return False, ""
     elif isinstance(val, dict):
         for k, v in val.items():
@@ -473,6 +765,25 @@ def _poser_derogation_critique(conn, tid, args, ring) -> bool:
     return True
 
 
+def _resultat_a_garder(result_text: str, prev: str, tid: str) -> str:
+    """Resultat a ecrire en base quand un `task result` arrive sur une tache qui en porte deja un.
+    21/11 (NR test_accuse_m2m_jamais_ecrase_livrable_nr, rapport docs/rapports/autopsie_taches_ollama_20261121.md ;
+    derogation owner allow_critical) : la regle « le plus long gagne » (26/07) laissait l'ACCUSE M2M (~100 car.,
+    pointer_ref vers la tache elle-meme) ecraser un livrable court ou une cause d'echec courte. Un accuse PUR ne remplace
+    jamais un resultat non vide ; sinon la regle du 26/07 tient (le plus riche gagne)."""
+    import json as _j
+    prev = prev or ""
+    texte = result_text or ""
+    if prev.strip():
+        try:
+            o = _j.loads(texte)
+        except (TypeError, ValueError):
+            o = None
+        if isinstance(o, dict) and "intent" in o and str(o.get("pointer_ref", "")) == "tasks.db:%s" % tid:
+            return prev
+    return texte if len(texte) >= len(prev) else prev
+
+
 def _poser_contrat_livrable(desc: str, args: dict, intent: str) -> tuple:
     """(desc, avertissement|None). `contrat` (ou `livrable`, historique) : dict {type, chemins} ou type seul ->
     marqueur [LIVRABLE_CONTRAT] ajoute a la consigne. Absent sur une tache de code : AVERTIT, ne refuse jamais."""
@@ -485,9 +796,19 @@ def _poser_contrat_livrable(desc: str, args: dict, intent: str) -> tuple:
         liv = {"type": liv.strip()}
     if liv is not None:
         if isinstance(liv, dict) and liv.get("type") in _TYPES_CONTRAT:
-            if desc and "[LIVRABLE_CONTRAT]" not in desc:
-                desc = desc + "\n[LIVRABLE_CONTRAT] " + _j.dumps({"livrable": liv}, ensure_ascii=False)
-            return desc, None
+            # 21/11 (NR test_contrat_explicite_prime_nr, job_b625541a ; derogation owner allow_critical) : un marqueur
+            # CITE dans la consigne (deja resolue) faisait sauter le contrat explicite, et le juge (premier marqueur fait
+            # foi) jugeait un correctif de code au contrat `aucun`. Le contrat de l'appelant est pose EN TETE, apres la
+            # premiere ligne (qui porte « Taille X. ») ; la citation reste dans le texte, signalee.
+            avert = None
+            if desc:
+                if "[LIVRABLE_CONTRAT]" in desc:
+                    avert = ("marqueur [LIVRABLE_CONTRAT] cite dans la consigne : ignore par le juge, le contrat "
+                             "explicite de l'appelant est pose en tete")
+                tete, sep, reste = desc.partition("\n")
+                desc = tete + "\n[LIVRABLE_CONTRAT] " + _j.dumps({"livrable": liv}, ensure_ascii=False) + \
+                    ((sep + reste) if sep else "")
+            return desc, avert
         return desc, ("contrat de livrable ILLISIBLE, non ecrit : attendu {type: %s, chemins: [...]}"
                       % "|".join(_TYPES_CONTRAT))
     if "[LIVRABLE_CONTRAT]" in (desc or ""):
@@ -707,6 +1028,150 @@ def _essence_appel(name: str, args: Optional[dict], rc: Any, echec: bool) -> str
     except Exception as e:
         logger.debug("essence d'appel : repli sur le nom (%s)", type(e).__name__)
         return str(name)[:150]
+
+
+def _profils_agy() -> list:
+    """settings.json AGY REELLEMENT lus : profil owner, puis profil du delegue AGY s'il existe.
+
+    Owner = LAFORGE_OWNER_HOME, sinon le profil qui contient le depot, parents[3] (convention
+    forge_conv_indexer.OWNER_HOME ; jamais Path.home() du compte qui fait tourner le hub). Delegue = LAFORGE_AGY_HOME,
+    sinon le dossier agy_exec du profil owner : le service de taches lance agy avec HOME=USERPROFILE=ce dossier,
+    voir proxy_deno/core/services.toml."""
+    owner = Path(os.environ.get("LAFORGE_OWNER_HOME") or Path(__file__).resolve().parents[3])
+    homes = [owner]
+    delegue = Path(os.environ.get("LAFORGE_AGY_HOME") or owner / "agy_exec")
+    if delegue.is_dir() and delegue not in homes:
+        homes.append(delegue)
+    return [h / ".gemini" / "antigravity-cli" / "settings.json" for h in homes]
+
+
+# --- R11 : reaffectation = acte explicite, lie et chaine (DELEG-REAFF-001/003/004) ---------------------------------
+# Journal : aucun journal chaine reutilisable (forge_memory_ledger : sync() marque « deleted » tout fname qui n'est pas
+# une fiche .md, et sa base vit dans le dossier memoire prive ; le chainage du journal d'audit hub est non relu).
+# Journal JSONL minimal sous sandbox/ ; prev_hash = sha256 de la ligne precedente (octets exacts, sans fin de ligne).
+_TERMINAUX_REAFF = ("done", "completed", "failed", "superseded")
+_COLONNES_REAFF = ("remplace TEXT", "remplacee_par TEXT", "motif_reaffectation TEXT", "reaff_auteur TEXT",
+                   "reaff_ts TEXT", "sha12_consigne_ancienne TEXT", "sha12_consigne_nouvelle TEXT")
+JOURNAL_TACHES = "journal_taches.jsonl"
+
+
+def _sha12_consigne(texte) -> str:
+    import hashlib as _hl
+    return _hl.sha256((texte or "").encode("utf-8")).hexdigest()[:12]
+
+
+def _migrer_colonnes_reaff(conn) -> None:
+    """Ajout idempotent des colonnes ; jamais de suppression."""
+    existantes = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    for decl in _COLONNES_REAFF:
+        if decl.split()[0] not in existantes:
+            try:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {decl}")
+            except sqlite3.OperationalError:  # muet-ok : colonne posee entre-temps par un concurrent
+                pass
+
+
+def verifier_remplacement(conn, ancien_id, motif) -> str | None:
+    """Refus DITS avant toute ecriture : motif absent, id inconnu, ancienne tache deja terminale."""
+    if not str(motif or "").strip():
+        return "remplace exige un motif (motif absent)"
+    row = conn.execute("SELECT status FROM tasks WHERE id=?", (ancien_id,)).fetchone()
+    if row is None:
+        return f"remplace: tache inconnue {ancien_id}"
+    if str(row[0] or "").lower() in _TERMINAUX_REAFF:
+        return f"remplace: tache {ancien_id} deja terminale ({row[0]})"
+    return None
+
+
+def _ecrire_journal_taches(chemin, evenement: dict) -> dict:
+    """Append chaine : prev_hash = sha256 de la derniere ligne du fichier ('' si vide)."""
+    import hashlib as _hl
+    chemin = Path(chemin)
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    prev = ""
+    if chemin.exists():
+        lignes = [ln for ln in chemin.read_bytes().split(b"\n") if ln.strip()]
+        if lignes:
+            prev = _hl.sha256(lignes[-1]).hexdigest()
+    entree = dict(evenement, prev_hash=prev)
+    with open(chemin, "ab") as f:
+        f.write(json.dumps(entree, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n")
+    return entree
+
+
+def verifier_journal_taches(chemin) -> dict:
+    """Recalcule la chaine ; rend {ok, entrees, rupture: n° de ligne (1-indexe) ou None}."""
+    import hashlib as _hl
+    chemin = Path(chemin)
+    if not chemin.exists():
+        return {"ok": True, "entrees": 0, "rupture": None}
+    prev, n = "", 0
+    for i, brut in enumerate((ln for ln in chemin.read_bytes().split(b"\n") if ln.strip()), 1):
+        try:
+            e = json.loads(brut.decode("utf-8"))
+        except ValueError:
+            return {"ok": False, "entrees": n, "rupture": i}
+        if not isinstance(e, dict) or e.get("prev_hash") != prev:
+            return {"ok": False, "entrees": n, "rupture": i}
+        prev, n = _hl.sha256(brut).hexdigest(), i
+    return {"ok": True, "entrees": n, "rupture": None}
+
+
+def chaine_reaffectations(chemin, task_id: str) -> list:
+    """Chaine A -> B -> C reconstruite depuis le SEUL journal (verifie d'abord), de la racine a la fin."""
+    v = verifier_journal_taches(chemin)
+    if not v["ok"]:
+        raise ValueError(f"journal altere a la ligne {v['rupture']}")
+    suivant, precedent = {}, {}
+    for brut in Path(chemin).read_bytes().split(b"\n"):
+        if brut.strip():
+            e = json.loads(brut.decode("utf-8"))
+            if e.get("type") == "reaffect":
+                suivant[e["task_old"]] = e["task_new"]
+                precedent[e["task_new"]] = e["task_old"]
+    debut = task_id
+    while debut in precedent:
+        debut = precedent[debut]
+    chaine = [debut]
+    while chaine[-1] in suivant:
+        chaine.append(suivant[chaine[-1]])
+    return chaine
+
+
+def superseder_tache(conn, root, ancien_id, nouveau_id, motif, auteur, desc_nouvelle, ts=None) -> None:
+    """Pose le lien des deux cotes + l'evenement chaine. La ligne ancienne est CONSERVEE (statut superseded)."""
+    from datetime import datetime as _d
+    ts = ts or _d.now().isoformat()
+    _migrer_colonnes_reaff(conn)
+    ancienne = conn.execute("SELECT description FROM tasks WHERE id=?", (ancien_id,)).fetchone()
+    sha_old, sha_new = _sha12_consigne(ancienne[0] if ancienne else ""), _sha12_consigne(desc_nouvelle)
+    conn.execute(
+        "UPDATE tasks SET status='superseded', remplacee_par=?, motif_reaffectation=?, reaff_auteur=?, reaff_ts=?,"
+        " sha12_consigne_ancienne=?, sha12_consigne_nouvelle=?, updated_at=? WHERE id=?",
+        (nouveau_id, motif, auteur, ts, sha_old, sha_new, ts, ancien_id))
+    conn.execute("UPDATE tasks SET remplace=?, motif_reaffectation=?, reaff_auteur=?, reaff_ts=?,"
+                 " sha12_consigne_ancienne=?, sha12_consigne_nouvelle=? WHERE id=?",
+                 (ancien_id, motif, auteur, ts, sha_old, sha_new, nouveau_id))
+    _ecrire_journal_taches(Path(root) / "sandbox" / JOURNAL_TACHES, {
+        "type": "reaffect", "task_new": nouveau_id, "task_old": ancien_id, "motif": motif, "author": auteur,
+        "ts": ts, "sha12_old": sha_old, "sha12_new": sha_new})
+
+
+def reaffecter_tache(conn, root, ancien_id, motif, auteur, nouveau_id=None) -> dict:
+    """Voie unique pour le GOAP (DELEG-REAFF-004) : cree la tache de remplacement (copie) puis supersede."""
+    from datetime import datetime as _d
+    import uuid as _uuid
+    err = verifier_remplacement(conn, ancien_id, motif)
+    if err:
+        return {"ok": False, "error": err}
+    nouveau_id = nouveau_id or f"{ancien_id}_r{_uuid.uuid4().hex[:6]}"
+    now = _d.now().isoformat()
+    a = conn.execute("SELECT description, agent, from_agent FROM tasks WHERE id=?", (ancien_id,)).fetchone()
+    conn.execute("INSERT INTO tasks(id,description,agent,status,result,created_at,updated_at,job_id,from_agent)"
+                 " VALUES (?,?,?,?,?,?,?,?,?)", (nouveau_id, a[0], a[1], "pending", None, now, now, nouveau_id, a[2]))
+    superseder_tache(conn, root, ancien_id, nouveau_id, motif, auteur, a[0], ts=now)
+    conn.commit()
+    return {"ok": True, "task_old": ancien_id, "task_new": nouveau_id}
 
 
 class ToolRegistry:
@@ -972,7 +1437,8 @@ class ToolRegistry:
         state = str(args.get("desired_state") or "running").strip()
         if not svc:
             return {"error": "service requis", "hint": "nokido_ensure_service{service, desired_state}"}
-        if not _re.match(r"^[A-Za-z0-9_\-]{1,40}$", svc) or not _re.match(r"^[A-Za-z]{1,16}$", state):
+        if (not _re.match(r"\A[A-Za-z0-9_][A-Za-z0-9_\-]{0,39}\Z", svc)
+                or not _re.match(r"\A[A-Za-z]{1,16}\Z", state)):
             return {"error": "service/desired_state invalides (alphanum)"}
         script = str(_P(__file__).resolve().parent.parent / "tools" / "forge_ensure_service.py")
         try:
@@ -980,9 +1446,43 @@ class ToolRegistry:
         except Exception:
             _PY = os.path.expanduser("~/miniforge3/python.exe")
         cmd = f'"{_PY}" "{script}" --service {svc} --state {state}'
+        _re_ag = _re.compile(r"\A[A-Za-z0-9_\-]{1,40}\Z")
+        _ag_raw = str(agent or "")
+        _ag = _ag_raw.strip()
+        if not _re_ag.match(_ag) or _ag.startswith("-") or any(c in _ag_raw for c in "\r\n\x00"):
+            _ag = ""
+        _orig_raw = str(args.get("origine") or "")
+        _orig = _orig_raw.strip()
+        if not _re_ag.match(_orig) or _orig.startswith("-") or any(c in _orig_raw for c in "\r\n\x00"):
+            _orig = ""
+        if _ag:
+            cmd += f" --agent {_ag}"
+        if _orig:
+            cmd += f" --origine {_orig}"
+        _env_extra: Dict[str, str] = {
+            _k: _v for _k, _v in os.environ.items()
+            if _k.startswith("NOKIDO_")
+            and _k not in ("NOKIDO_CTL_AGENT", "NOKIDO_CTL_DIRECT")
+            and not any(_tok in _k.upper() for _tok in ("TOKEN", "SECRET", "KEY", "PASS", "PWD", "AUTH"))
+            and isinstance(_v, str) and _v and not any(c in _v for c in "\r\n\x00")
+        }
+        try:
+            from nokido_agent.app.forge_audit_log import build_traceparent as _build_tp
+            from nokido_agent.app.forge_trace_context import get_trace_id as _get_tid
+
+            _tid = _get_tid()
+            if isinstance(_tid, str) and _re.match(r"\A[0-9a-f]{32}\Z", _tid) and set(_tid) != {"0"}:
+                _env_extra["NOKIDO_TRACEPARENT"] = _build_tp(_tid)
+        except Exception as _e_tp:  # noqa: BLE001 — observabilite : jamais bloquer ensure_service (journalise)
+            logger.debug("[ensure_service] traceparent non propage (%s)", type(_e_tp).__name__)
         try:
             from nokido_agent.app.forge_sandbox_exec import spawn_as_trusted
-            r = await _aio.to_thread(lambda: spawn_as_trusted(cmd, timeout=200, classe="CRITIQUE"))
+            if _env_extra:
+                r = await _aio.to_thread(
+                    lambda: spawn_as_trusted(cmd, timeout=200, classe="CRITIQUE", env_extra=_env_extra)
+                )
+            else:
+                r = await _aio.to_thread(lambda: spawn_as_trusted(cmd, timeout=200, classe="CRITIQUE"))
         except Exception as e:  # noqa: BLE001
             return {"error": f"ensure_service: {type(e).__name__}: {str(e)[:120]}"}
         out = (r.get("stdout") or "").strip() if isinstance(r, dict) else str(r)
@@ -1120,12 +1620,17 @@ class ToolRegistry:
         arguments) est jugee suspecte.
         """
         # -- SpikeRouter Semantic Security Layer --
-        intent_check = evaluate_intent({"tools": [{"name": name, "arguments": args}]})
-        if intent_check.get("status") == "requires_negotiation":
+        # 22/11 (anti-embolie, NR test_garde_intention_hors_boucle_nr ; derogation CRITICAL_FILE owner) : le garde
+        # embarque bge-m3 par urlopen vers :8099 (4b80e89de) ; appele ici en synchrone, il gelait la boucle du hub
+        # (loop_lag.log : 106/125 dumps, 589 s, max 29,9 s) -> alertes EMBOLIE event_loop + « garde sans embedding ».
+        import asyncio as _asyncio_garde
+        intent_check = await _asyncio_garde.to_thread(
+            evaluate_intent, {"tools": [{"name": name, "arguments": args}]})
+        if intent_bloque(intent_check):
             import json
             return (
                 "SECURITY: Action suspendue. Negociation requise "
-                f"(Human-in-the-loop). Détails: {json.dumps(intent_check)}"
+                f"(Human-in-the-loop). Détails: {json.dumps(intent_check, default=str)}"
             )
         # -----------------------------------------
         # P0 SECURITE : scan Unicode TAG-block U+E0000-E007F + invisibles (name et args)
@@ -1734,6 +2239,8 @@ class ToolRegistry:
         "query_json": 3,
         "web_search": 3,
         "ask": 3,
+        # 26/11 (owner) : conseil tire en pleine tache, appelle un LLM comme `ask` -> meme ring.
+        "conseiller": 3,
         "route_task": 3,
         "docker_action": 2,
         "research_agent": 3,
@@ -1808,16 +2315,19 @@ class ToolRegistry:
 
         sys.path.insert(0, str(self.root))
         try:
-            from nokido_agent.app.forge_goap import GoalPlanner, execute_plan
+            from nokido_agent.app.forge_goap import execute_plan, planifier
 
             async def _gated_dispatch(intent: dict) -> dict:
                 res = await self.dispatch(intent.get("method"), intent.get("params", {}),
                                           agent=agent, ring=ring)
                 return classer_retour_intent(res, intent)
 
-            plan = await GoalPlanner.plan(goal, context=context, ring_max=ring_max)
-            result = plan.to_dict()
-            if do_execute:
+            # Lot C (26/11) : catalogue -> moteur symbolique sans LLM ; plan LLM degenere -> refus PLAN_DEGENERE.
+            # Seul un plan LLM non degenere est executable ici (`plan` est None sinon).
+            result, plan = await planifier(goal, context=context, ring_max=ring_max)
+            if do_execute and plan is None:
+                result["execution"] = "non executee : plan symbolique ou refuse"
+            if do_execute and plan is not None:
                 traj = await execute_plan(plan, dispatch_fn=_gated_dispatch)
                 result["trajectory"] = {
                     "job_id": traj.job_id,
@@ -1895,7 +2405,7 @@ class ToolRegistry:
                     # Use ripgrep
                     try:
                         command = [rg_path, "--json", "-P", pat, gpath_str]
-                        proc = _sp.run(command, capture_output=True, text=True, check=False, encoding="utf-8", errors="replace")
+                        proc = await asyncio.to_thread(lambda: _sp.run(command, capture_output=True, text=True, check=False, encoding="utf-8", errors="replace"))
                         if proc.returncode in (0, 1):  # 0 = matches, 1 = no matches
                             for line in proc.stdout.splitlines():
                                 try:
@@ -2103,6 +2613,10 @@ class ToolRegistry:
         # Un catalogue frais continue de les lister ; docker_action (natif) n'est pas touche.
         if cat.get("etat") == "PERIME":
             return []
+        # 16/11 (choix owner) : catalogue FRAIS = 103 outils, tools/list passait de 49 a 152. Masques par defaut,
+        # appel par nom ouvert (decouverte : docker_mcp-find). Interrupteur global lu a chaque appel.
+        if os.environ.get("LAFORGE_DOCKER_TOOLS_LIST", "").strip() != "1":
+            return []
         out: List[Dict[str, Any]] = []
         for t in cat.get("outils") or []:
             natif = (t or {}).get("name") if isinstance(t, dict) else None
@@ -2213,13 +2727,13 @@ class ToolRegistry:
         decouverte nommee). Lu a chaque tools/list -> frais. SecretGuard sur l'exec."""
         tools = [
             {"name": "forge_call_dynamic",
-             "description": "Invoque un outil forge par son nom (registre forge_tool_forger). SecretGuard sur l'exec.",
+             "description": "Invoque un outil forge par son nom, quand il fait deja le travail. SecretGuard sur l'exec.",
              "inputSchema": {"type": "object", "properties": {
                  "name": {"type": "string", "description": "nom de l'outil forge"},
                  "kwargs": {"type": "object", "description": "arguments de l'outil"}},
                  "required": ["name"]}},
             {"name": "forge_list_dynamic_tools",
-             "description": "Liste les outils forges disponibles (nom, signature, description).",
+             "description": "Outils forges (nom, signature, description), avant d'appeler forge_call_dynamic.",
              "inputSchema": {"type": "object", "properties": {}}},
         ]
         try:
@@ -2321,12 +2835,12 @@ class ToolRegistry:
         return [
             {
                 "name": "tool_scope",
-                "description": "Scope dynamique du catalogue MCP (anti context-bomb). action=set|clear|status. set: intent -> classifieur semantique LOCAL -> tools/list reduit au groupe pertinent + CORE (push list_changed). Reponses M2M intent codes.",
+                "description": "Scope dynamique du catalogue MCP, quand tools/list deborde la tache. action=set|clear|status. set: intent -> classifieur semantique LOCAL -> tools/list reduit au groupe pertinent + CORE (push list_changed).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "action": {"type": "string", "enum": ["set", "clear", "status"]},
-                        "intent": {"type": "string", "description": "But de la session (action=set)"},
+                        "intent": {"type": "string"},
                         "target_agent": {"type": "string", "description": "Agent vise (defaut: appelant ; autre = ring<=1)"},
                     },
                     "required": ["action"],
@@ -2334,7 +2848,7 @@ class ToolRegistry:
             },
             {
                 "name": "agy_run",
-                "description": "Execute an agy task command safely.",
+                "description": "Lance une commande du CLI agy (sans shell, 60 s), quand AGY doit agir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2346,25 +2860,25 @@ class ToolRegistry:
             },
             {
                 "name": "acp",
-                "description": "Pilote un CLI agent (ACP), ASYNCHRONE : rend {job_id, etat:REQUESTED} aussitot, op=resultat pour relire l'etat. Permissions via /acp, worktree acp_<cli> impose.",
+                "description": "Pilote un CLI agent (ACP) quand un autre agent doit traiter un prompt. ASYNCHRONE : rend {job_id, etat:REQUESTED} aussitot, op=resultat pour relire l'etat. Permissions via /acp, worktree acp_<cli> impose.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "op": {"type": "string", "enum": ["ouvrir", "envoyer", "fermer", "lister", "resultat"]},
                         "agent": {"type": "string", "enum": ["claude", "codex", "opencode", "agy"]},
-                        "sid": {"type": "string", "description": "Identifiant de session"},
+                        "sid": {"type": "string"},
                         "prompt": {"type": "string"},
                         "mode": {"type": "string"},
                         "profil": {"type": "string", "enum": ["projet", "nu", "complet"],
                                    "description": "op=ouvrir, claude : contexte charge (defaut projet)"},
-                        "job_id": {"type": "string", "description": "Pour op=resultat"},
+                        "job_id": {"type": "string"},
                     },
                     "required": ["op"],
                 },
             },
             {
                 "name": "agy_config",
-                "description": "Read or write settings.json settings.",
+                "description": "Cle du settings.json de chaque profil AGY, quand un reglage AGY doit changer.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2377,7 +2891,7 @@ class ToolRegistry:
             },
             {
                 "name": "agy_add_dir",
-                "description": "Add a directory path to trusted workspaces.",
+                "description": "Ajoute un dossier aux trustedWorkspaces AGY, quand AGY doit y travailler.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2389,15 +2903,15 @@ class ToolRegistry:
             {
                 "name": "nokido_ensure_service",
                 "description": (
-                    "Garantit l'etat voulu d'un service (docker, searxng, hub, ollama, netcfg, webhub, graph, embed, "
-                    "lmstudio). Le hub detient les privileges : declarer l'intention, jamais de script keeper ni de "
-                    "commande docker maison."
+                    "Quand un service est arrete ou a relancer : garantit son etat (docker, searxng, hub, ollama, netcfg, "
+                    "webhub, graph, embed, lmstudio ou Nokido<Nom>). Le hub detient les privileges : declarer l'intention, "
+                    "jamais de script keeper."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "service": {"type": "string", "description": "docker | searxng | hub | ollama | netcfg | webhub | graph | embed | lmstudio (or a Nokido<Name>)."},
-                        "desired_state": {"type": "string", "enum": ["running", "stopped", "restarted"], "description": "Desired state (default running)."},
+                        "service": {"type": "string"},
+                        "desired_state": {"type": "string", "enum": ["running", "stopped", "restarted"]},
                     },
                     "required": ["service"],
                 },
@@ -2405,11 +2919,9 @@ class ToolRegistry:
             {
                 "name": "forge_deep_explore",
                 "description": (
-                    "Recon multi-fichiers du code Nokido, en local (0 token cloud). "
-                    "intent = l'objectif ; target = regex qui resserre ; globs et breadth = "
-                    "le perimetre. Rend un digest d'extraits file:line limite aux meilleurs "
-                    "resultats : une cible trop large le noie (4/11 : 1 200 resultats, 30 "
-                    "montres). Pour une fonction connue : read_function_body."
+                    "Recon du code Nokido en local (0 token cloud), quand le sujet s'etale sur plusieurs fichiers. "
+                    "intent = objectif ; target = regex qui resserre ; globs, breadth = perimetre. Digest file:line des "
+                    "meilleurs extraits : une cible trop large le noie."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -2424,7 +2936,7 @@ class ToolRegistry:
             },
             {
                 "name": "netcfg",
-                "description": "netcfg-agent (:8767) — config reseau multi-vendor. Verb-dispatcher : action=ping|vendors|list_equipments|get_dashboard|topology|audit|verify_chain|preview_deploy|open_terminal|export_topology|vendor_search|vendor_stats. open_terminal=ring<=1.",
+                "description": "netcfg-agent (:8767), quand on inspecte ou deploie la config reseau d'un equipement : action=ping|vendors|list_equipments|get_dashboard|topology|audit|verify_chain|preview_deploy|open_terminal|export_topology|vendor_search|vendor_stats. open_terminal=ring<=1.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2445,7 +2957,7 @@ class ToolRegistry:
                                 "vendor_stats",
                             ],
                         },
-                        "shape_id": {"type": "string", "description": "preview_deploy/open_terminal"},
+                        "shape_id": {"type": "string"},
                         "command": {"type": "string", "description": "open_terminal"},
                         "wait_ms": {"type": "integer", "description": "open_terminal"},
                         "format": {
@@ -2465,14 +2977,15 @@ class ToolRegistry:
             {
                 "name": "run",
                 # 31/10 (audit des schemas, phase 1) : la liste des actions n'est plus recopiee (elle est dans l'enum).
-                "description": "trusted_script : script tools/ ou app/ SUIVI par git, privilegie (path, script_args shlex). "
-                "shell : code=une commande OU commands=[...] en parallele. "
-                "run_job : .py DETACHE (script sous C:/tmp ou racine Nokido, online=egress, script_args) -> job_id qui survit "
-                "au restart ; lane = admission (deja tenue -> refus, 1 job lourd par lane) ; rss_cap_mb (Mo, defaut "
-                "LAFORGE_JOB_RSS_CAP_MB sinon 6000, depasse -> rc=137) ; notify_agent. "
-                "job_status/job_kill (job_id) : etat, rc, log_tail ; job_kill arrete l'arbre et libere la lane, "
-                "force=true si cmdline illisible. network = SEUL levier d'egress ; sandbox = type de bac "
-                "(console=ring-0 default-deny, gvisor=untrusted). container = nom Docker ; timeout en s (defaut 30).",
+                # 09/12 (cliquet de poids, decision owner « alleger ») : 498 -> ~200 tokens ; le detail des actions
+                # vit dans leurs handlers et leurs NR, la description garde les parametres et les gardes.
+                "description": "Quand du code doit s'executer. "
+                "trusted_script : script suivi par git, privilegie (path, script_args). shell : code ou commands=[...]. "
+                "run_job : .py detache (C:/tmp ou depot ; online, script_args, lane = 1 job lourd, rss_cap_mb) -> job_id ; "
+                "job_status/job_kill (job_id, force). integrer : forge_merge_gate sous compte owner (sha, fichiers, tests). "
+                "gordon : Docker en lecture seule, accord owner. wolfram : calcul pur (question, network=true). "
+                "moltbook : lecture (operation, post_id, question) ; preparer_post/preparer_commentaire = brouillon sans "
+                "envoi ; publier (brouillon, sha) = accord owner. network = seul levier d'egress ; timeout en s (30).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2494,10 +3007,23 @@ class ToolRegistry:
                                 "run_job",
                                 "job_status",
                                 "job_kill",
+                                "integrer",
+                                "gordon",
+                                "wolfram",
+                                "moltbook",
                             ],
                         },
                         "code": {"type": "string"},
                         "path": {"type": "string"},
+                        "operation": {"type": "string", "enum": ["home", "feed", "search", "post", "comments",
+                                                                 "notifications", "profil",
+                                                                 "preparer_post", "preparer_commentaire",
+                                                                 "capter", "publier"]},
+                        "post_id": {"type": "string"},
+                        "brouillon": {"type": "string"},
+                        "titre": {"type": "string"},
+                        "contenu": {"type": "string"},
+                        "submolt": {"type": "string"},
                         "script_args": {"type": "string"},
                         "script": {"type": "string"},
                         "online": {"type": "boolean"},
@@ -2507,6 +3033,19 @@ class ToolRegistry:
                         "lane": {"type": "string"},
                         "rss_cap_mb": {"type": "integer"},
                         "commands": {"type": "array", "items": {"type": "string"}},
+                        "mode": {"type": "string", "enum": ["reconcilier", "reconcilier_sauvegarde", "verifier_livraison"]},
+                        "sha": {"type": "string"},
+                        "base": {"type": "string"},
+                        "sauvegarde": {"type": "string"},
+                        "fichiers": {"type": "array", "items": {"type": "string"}},
+                        "tests": {"type": "array", "items": {"type": "string"}},
+                        "sujet": {"type": "string"},
+                        "question": {"type": "string"},
+                        "agent": {"type": "string"},
+                        "apply": {"type": "boolean"},
+                        "allow_critical": {"type": "boolean"},
+                        "task_id": {"type": "string"},
+                        "attempt": {"type": "integer"},
                         "sandbox": {
                             "type": "string",
                             "enum": ["local", "docker", "ps_clm", "windows", "wasm", "console", "gvisor"],
@@ -2524,13 +3063,13 @@ class ToolRegistry:
             },
             {
                 "name": "md",
-                "description": "Markdown read-only: action=route|lazy|index|extract|outline|read. query (route/lazy) ou path .md (extract/outline/read). Lecture/interaction docs markdown via forge_md_router. Edit=Phase2.",
+                "description": "Markdown read-only: action=route|lazy|index|extract|outline|read. query (route/lazy) ou path .md (extract/outline/read). Quand la reponse est dans la doc .md du depot.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "action": {"type": "string", "enum": ["route", "lazy", "index", "extract", "outline", "read"]},
-                        "query": {"type": "string", "description": "Question (action=route|lazy)"},
-                        "path": {"type": "string", "description": "Chemin .md relatif ROOT (action=extract|outline|read)"},
+                        "query": {"type": "string"},
+                        "path": {"type": "string", "description": "relatif ROOT"},
                         "explanation": {"type": "string"},
                     },
                     "required": ["action"],
@@ -2539,12 +3078,9 @@ class ToolRegistry:
             {
                 "name": "read",
                 "description": (
-                    "file : fichier ENTIER, ou fenetre `offset` (ligne, 1-indexe) + `limit` (nb de lignes) ; hors "
-                    "bornes = message explicite. Un resultat de tache deja tronque a 8000 car. par l'executeur "
-                    "reste tronque (marqueur [TRONQUE]) : offset/limit ne le recupere pas. "
-                    "(lines/pattern ignores ; fonction -> read_function_body, structure -> "
-                    "get_file_skeleton). tail_logs : `lines` dernieres lignes (defaut 100) de `path`, ou du .log "
-                    "d'organe resolu et filtre par `pattern`. archived : sortie mise de cote par le garde (id=ccr_...)."
+                    "Quand on sait quel fichier ou journal lire. file : fichier entier, ou fenetre offset (ligne, 1-indexe) "
+                    "+ limit. tail_logs : `lines` dernieres lignes de `path` ou du .log d'organe, filtre `pattern`. "
+                    "archived : sortie mise de cote (id=ccr_...). Fonction -> read_function_body."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -2566,7 +3102,7 @@ class ToolRegistry:
             },
             {
                 "name": "write",
-                "description": "Ecrire/editer fichier (Thread-safe, RING_0)",
+                "description": "Ecrit un fichier entier (RING_0), quand le remplacer suffit ; code : governed_edit.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
@@ -2589,12 +3125,12 @@ class ToolRegistry:
             },
             {
                 "name": "query",
-                "description": "SQL RAG/semantic search (sql=...) OU introspecteur schema SQLite read-only (action=schema[, table, db])",
+                "description": "SQL (sql=...) OU schema SQLite read-only (action=schema[, table, db]), quand la reponse est en base.",
                 "inputSchema": {"type": "object", "properties": {"sql": {"type": "string"}, "action": {"type": "string", "enum": ["schema"]}, "table": {"type": "string"}, "db": {"type": "string"}}},
             },
             {
                 "name": "web_search",
-                "description": "Recherche web SearXNG",
+                "description": "Recherche web SearXNG, quand l'info manque localement.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}},
@@ -2603,7 +3139,7 @@ class ToolRegistry:
             },
             {
                 "name": "absorb_rfc_knowledge",
-                "description": "Recherche une norme IETF/RFC dans le miroir local Air-gapped (Zero-Latency), la découpe et l'ingère dans le RAG. À utiliser OBLIGATOIREMENT en cas de doute sur une spécification protocolaire ou réseau.",
+                "description": "Cherche une RFC dans le miroir local, la découpe et l'ingère dans le RAG. À utiliser OBLIGATOIREMENT en cas de doute sur une spécification protocolaire ou réseau.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2617,7 +3153,7 @@ class ToolRegistry:
             },
             {
                 "name": "query_documentation",
-                "description": "Interroge la documentation officielle hors-ligne (Python_3, Docker, ONNX) pour obtenir la syntaxe exacte d'une fonction ou API. ZERO-LATENCY.",
+                "description": "Doc officielle hors-ligne (Python_3, Docker, ONNX), quand la syntaxe exacte d'une fonction ou API est incertaine.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2635,7 +3171,7 @@ class ToolRegistry:
             },
             {
                 "name": "search_local_file",
-                "description": "Exécute une recherche Regex (FTS) ultra-rapide dans un fichier local lourd (logs, textes). Évite de lire le fichier entier.",
+                "description": "Recherche regex dans un fichier local (10 premiers matchs + contexte), quand il est trop lourd pour read.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2648,7 +3184,7 @@ class ToolRegistry:
             },
             {
                 "name": "query_local_json",
-                "description": "Interroge un fichier JSON ou JSONL local et ne renvoie que les données filtrées. Idéal pour health.json ou reflexion.jsonl.",
+                "description": "Filtre un JSON/JSONL local par cle, quand seules quelques entrees comptent.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2661,7 +3197,7 @@ class ToolRegistry:
             },
             {
                 "name": "delegate_to_local_scout",
-                "description": "Envoie un fichier lourd à un petit modèle local (SLM) pour obtenir une synthèse ou une réponse précise. ZÉRO TOKENS CLOUD.",
+                "description": "Resume un fichier par SLM local (10 000 derniers car.), quand il est trop lourd a lire.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2673,7 +3209,7 @@ class ToolRegistry:
             },
             {
                 "name": "research_agent",
-                "description": "Agent recherche zero-token: SearXNG+Groq->RAG",
+                "description": "Recherche web multi-tours (SearXNG+LLM -> RAG), quand il faut synthetiser des sources.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2706,10 +3242,8 @@ class ToolRegistry:
             {
                 "name": "forge_trigger_audit",
                 "description": (
-                    "Ultra-Review LOCALE (0 API) : essaim de reviewers READ-ONLY sous 4 prismes "
-                    "(Security/Correctness/Architecture/Style). Findings ancrés sur symboles AST "
-                    "(le reducer déterministe jette les symboles inexistants = anti-hallucination). "
-                    "target_files=[...], lenses=[...] (défaut: les 4). Rend un rapport Markdown."
+                    "Avant de livrer un changement : revue LOCALE (0 API) en lecture seule sous 4 prismes (securite, "
+                    "correction, architecture, style), findings ancres sur symboles AST. target_files, lenses. Rapport Markdown."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -2727,7 +3261,7 @@ class ToolRegistry:
             {
                 "name": "forge_spawn_swarm",
                 "description": (
-                    "Essaim LOCAL Map-Reduce (0 API) pour refacto/tests massifs : tasks=[{task_id, targets, prompt, "
+                    "Quand une refacto ou des tests touchent beaucoup de fichiers : essaim LOCAL Map-Reduce (0 API). tasks=[{task_id, targets, prompt, "
                     "deps, op}] ; DAG valide (collision/cycle), parallele borne, commit tout-ou-rien. Vue : /forge/swarm."
                 ),
                 "inputSchema": {
@@ -2751,7 +3285,7 @@ class ToolRegistry:
                             },
                         },
                         "root": {"type": "string", "description": "racine projet (défaut: repo)"},
-                        "dry_run": {"type": "boolean", "description": "valide+exécute sans écrire le disque"},
+                        "dry_run": {"type": "boolean"},
                     },
                     "required": ["tasks"],
                 },
@@ -2760,7 +3294,7 @@ class ToolRegistry:
             # reste APPELABLE (handle_route_dt, ring 2 inchange) ; il n'est plus liste.
             {
                 "name": "route_task",
-                "description": "Route une tache vers un provider LLM gratuit (ollama/gemini/groq) ; mode=dt : predit "
+                "description": "Quand une tache peut aller a un provider LLM gratuit (ollama/gemini/groq), l'y route ; mode=dt : predit "
                                "seulement le provider optimal (arbre de decision, prompt = payload.prompt, ring<=2).",
                 "inputSchema": {
                     "type": "object",
@@ -2771,7 +3305,7 @@ class ToolRegistry:
             },
             {
                 "name": "docker_action",
-                "description": "Docker GOUVERNE (broker forge_docker_agent). argv sans le mot 'docker' (ex: [\"ps\",\"-a\"]). Default-deny : lecture toujours, cycle de vie des conteneurs Nokido, run sur images en liste blanche.",
+                "description": "Docker GOUVERNE (broker forge_docker_agent). argv sans le mot 'docker' (ex: [\"ps\",\"-a\"]). Default-deny : lecture toujours, cycle de vie des conteneurs Nokido, run sur images en liste blanche. Quand Docker doit agir ; argv [\"up\"] lance le demon.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2783,12 +3317,13 @@ class ToolRegistry:
             },
             {
                 "name": "ask",
-                "description": "RPC LLM: provider=claude|gemini|groq|ollama|gemini_cli|claude_agent_sdk|claude_cli|...",
+                "description": "RPC LLM, quand un autre modele doit repondre : provider=claude|gemini|groq|ollama|gemini_cli|claude_agent_sdk|claude_cli|...",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "provider": {"type": "string"},
                         "message": {"type": "string"},
+                        "model": {"type": "string", "description": "Modèle à utiliser (optionnel)"},
                         "thread_id": {"type": "string"},
                         "max_tokens": {"type": "integer"},
                         "rag_context": {"type": "boolean"},
@@ -2801,18 +3336,11 @@ class ToolRegistry:
                 "description": (
                     # 31/10 (audit des schemas, phase 1) : liste d'actions et `to` retires (deja dans les enums) ;
                     # quota_report n'est plus decrit deux fois.
-                    "Etat du hub (action). notify : to (explicite) + message. whoami : identite et ring de "
-                    "l'appelant, taches non reclamees par agent. quota_report : declare le % utilise (flash, "
-                    "flash_lite, pro, preview_pro). quota_model : choisit un modele selon quality=high|medium|low|ultra "
-                    "(apply pour l'appliquer). "
-                    "emit_telemetry : lire le handler avant usage. demander_ordre : ordre=<nom> "
-                    "(tailscale-statut|funnel-ouvrir|funnel-fermer|pair-approuver|pair-repondre|restart|restart-hub "
-                    "(hub SEUL, preferer a restart quand seul le hub change)|"
-                     "commande-deposer|commandes-en-attente|commande-faite ; commande-deposer texte=<commande> "
-                     "-> l'owner la lance -> commande-faite cible=<cmd-id> texte=<extrait du retour>), "
-                    "question a l'owner par elicitation puis execution (hub) ou depot pour le tray ; "
-                    "cible/texte/pointeur selon l'ordre : cible = id du depot (pair-approuver) ou client du pair "
-                    "(pair-repondre) ; texte = compte rendu (1000 car. max) ; pointeur = pointer_ref M2M."
+                    "Etat du hub, quand notifier un agent ou solliciter l'owner. notify : to + message. whoami : identite, "
+                    "ring, taches non reclamees. quota_report : % utilise ; quota_model : modele selon quality (apply). "
+                    "demander_ordre : ordre=<nom> (restart-hub = hub seul ; commande-deposer texte -> l'owner la lance -> "
+                    "commande-faite cible texte ; commandes-en-attente ; pair-approuver|pair-repondre cible), accord owner "
+                    "par elicitation ou tray."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -2838,6 +3366,8 @@ class ToolRegistry:
                                 "confirmer_owner",
                                 "fils",
                                 "liberer_ram",
+                                "kaggle_writeups",
+                                "kaggle_mcp",
                             ],
                         },
                         "needed_ram_gb": {"type": "number"},
@@ -2865,9 +3395,9 @@ class ToolRegistry:
             },
             {
                 "name": "task",
-                "description": ("Cycle tache: action=assign|claim|result|status. Travaux DISTINCTS = taches distinctes "
-                                "(cloisonnees). assign depend_de=[ids] : la tache attend que ses entrees soient done, "
-                                "puis nait avec leurs livrables fusionnes (un travail 3 nourri par 1 et 2)."),
+                "description": ("Cycle tache, quand un travail doit etre confie, pris ou rendu. Travaux distincts = taches "
+                                "distinctes. assign depend_de=[ids] : attend que ses entrees soient done, nait avec leurs "
+                                "livrables fusionnes."),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2882,6 +3412,9 @@ class ToolRegistry:
                         "allow_critical": {"type": "boolean", "description": "Derogation CRITICAL_FILE pour cette tache (ring <= 1 seul)."},
                         "depend_de": {"type": "array", "items": {"type": "string"},
                                       "description": "assign : ids des taches dont celle-ci consomme les livrables"},
+                        "remplace": {"type": "string",
+                                     "description": "assign : id de la tache REMPLACEE (passe a superseded, lien des deux cotes, journal chaine) ; exige motif"},
+                        "motif": {"type": "string", "description": "assign : obligatoire avec remplace"},
                         "contrat": {"type": "object",
                                     "description": ("assign, optionnel : contrat de livrable {type: commit|fichier|"
                                                     "tests_verts|aucun, chemins: [...]} ecrit en [LIVRABLE_CONTRAT] "
@@ -2896,7 +3429,7 @@ class ToolRegistry:
             },
             {
                 "name": "event",
-                "description": "EventBus: action=publish|history",
+                "description": "EventBus, quand un fait doit etre diffuse aux abonnes ou relu : action=publish|history",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2913,11 +3446,9 @@ class ToolRegistry:
             {
                 "name": "rag",
                 "description": (
-                    "Memoire RAG de Nokido. search : recherche dans le corpus indexe (topic = la question, "
-                    "limit = nombre de resultats) ; peut depasser 120 s sur un gros corpus -- pour situer "
-                    "du code, preferer introspect. index : consigne le resultat d'une tache (task_id + "
-                    "result, domaine mcp_result, 4000 premiers caracteres, la coupe est dite). Une "
-                    "recherche vide ne prouve pas une absence."
+                    "Memoire RAG, quand la reponse est dans un document deja indexe. search : topic = la question, limit ; "
+                    "pour situer du code, preferer introspect. index : consigne le resultat d'une tache (task_id, result). "
+                    "Une recherche vide ne prouve pas une absence."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -2933,7 +3464,7 @@ class ToolRegistry:
             },
             {
                 "name": "auto_test",
-                "description": "py_compile AST check fichier",
+                "description": "py_compile d'un fichier, a lancer apres avoir edite un .py.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"filepath": {"type": "string"}},
@@ -2942,7 +3473,7 @@ class ToolRegistry:
             },
             {
                 "name": "bundle",
-                "description": "Execute a sequence of primitive MCP tool calls in a single round-trip. Useful to batch reads, queries, and writes.",
+                "description": "Enchaine des appels MCP en un aller-retour (arret a la 1re erreur), quand aucun ne depend d'un autre.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2962,9 +3493,8 @@ class ToolRegistry:
             {
                 "name": "manage_forge_lifecycle",
                 "description": (
-                    "Cycle de vie des services Nokido en liste blanche, par le superviseur :8765 (quelques organes "
-                    "hors superviseur par processus). NokidoMCP et NokidoWebHub ne s'arretent pas ; le hub se "
-                    "relance par l'ordre restart-hub."
+                    "Cycle de vie des services en liste blanche, par le superviseur :8765. NokidoMCP et NokidoWebHub ne "
+                    "s'arretent pas (hub : ordre restart-hub). Quand un organe nomme doit etre demarre, arrete ou sonde."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -2978,7 +3508,7 @@ class ToolRegistry:
             },
             {
                 "name": "plan",
-                "description": "GOAP Planner: décompose un objectif complexe en étapes JSON-RPC.",
+                "description": "GOAP : décompose un objectif en étapes JSON-RPC, quand il demande plusieurs outils.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2991,7 +3521,7 @@ class ToolRegistry:
             },
             {
                 "name": "trigger_autonomous_evolution",
-                "description": "Decompose intention en silos et execute en background",
+                "description": "Intention -> silos, job detache (15 min max), quand elle peut tourner en fond.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3004,7 +3534,7 @@ class ToolRegistry:
             },
             {
                 "name": "biblio",
-                "description": "Bibliography Worker: extract|search|list|promote|reject|pin",
+                "description": "Bibliographie, quand une reference doit etre extraite ou triee : extract|search|list|promote|reject|pin",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3024,7 +3554,7 @@ class ToolRegistry:
             },
             {
                 "name": "crawl",
-                "description": "Crawl URL (Crawl4AI/Markdown)",
+                "description": "Page web -> Markdown, quand l'URL est connue ; > 10 000 car. : indexee en RAG.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"url": {"type": "string"}, "timeout": {"type": "integer"}},
@@ -3033,7 +3563,7 @@ class ToolRegistry:
             },
             {
                 "name": "secret",
-                "description": "Phase 1.4 — Acces secret WCM/env securise (whitelist + audit). action=get_env_var|get_secret_from_wcm|list_keys",
+                "description": "Cle WCM/env en liste blanche (audit), quand une config est a lire. action=get_env_var|get_secret_from_wcm|list_keys",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3045,25 +3575,38 @@ class ToolRegistry:
             },
             {
                 "name": "github",
-                "description": "GitHub API: info|files|read|commits|branches|prs|search sur un repo",
+                "description": "Quand il faut lire un depot GitHub distant (sub=info|files|read|commits|branches|prs|search) "
+                               "ou y ecrire par le bot signe (action=bot_commit|bot_ref|bot_publier_arbre).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "repo": {"type": "string", "description": "owner/repo ex: az0/linkgopher"},
+                        "repo": {"type": "string", "description": "owner/repo ex: az0/linkgopher (requis pour sub REST)"},
                         "sub": {
                             "type": "string",
                             "enum": ["info", "files", "read", "commits", "branches", "prs", "search"],
                         },
-                        "path": {"type": "string", "description": "Chemin fichier ou dossier"},
-                        "query": {"type": "string", "description": "Pour search"},
+                        "path": {"type": "string"},
+                        "query": {"type": "string"},
                         "limit": {"type": "integer"},
+                        "action": {"type": "string", "enum": ["bot_commit", "bot_ref", "bot_publier_arbre"]},
+                        "role": {"type": "string", "description": "agents|publieur"},
+                        "depot": {"type": "string"},
+                        "branche": {"type": "string"},
+                        "tete_attendue": {"type": "string", "description": "expectedHeadOid"},
+                        "ajouts_b64": {"type": "object", "description": "{chemin: base64}"},
+                        "suppressions": {"type": "array", "items": {"type": "string"}},
+                        "message": {"type": "string"},
+                        "ref": {"type": "string", "description": "refs/tags/v1.0.0"},
+                        "sha": {"type": "string"},
+                        "depot_git": {"type": "string"},
+                        "sha_local": {"type": "string"},
+                        "github_url": {"type": "string"},
                     },
-                    "required": ["repo"],
                 },
             },
             {
                 "name": "memory",
-                "description": "Memoire Nokido: context|rules|adr|search|tasks|providers|status",
+                "description": "Memoire Nokido, quand un agent demarre :context|rules|adr|search|tasks|providers|status",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3092,7 +3635,7 @@ class ToolRegistry:
             },
             {
                 "name": "skill",
-                "description": "Skills centralisés Nokido (DB+fichier): action=list|load|search|ingest. Claude+Gemini+Cline+Docker.",
+                "description": "Skills Nokido (DB+fichier), avant de refaire une procedure deja decrite : action=list|load|search|ingest.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3106,7 +3649,7 @@ class ToolRegistry:
             },
             {
                 "name": "cross_platform_fs",
-                "description": "Move/Copy files between Windows and Docker/WSL safely.",
+                "description": "Copie un fichier quand il doit passer entre Windows et Docker/WSL.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3120,7 +3663,7 @@ class ToolRegistry:
             },
             {
                 "name": "auto_ingest",
-                "description": "Surveille et ingère les fichiers du hot-folder (data/rag_files/).",
+                "description": "Ingere le hot-folder data/rag_files/, quand un depot n'y est pas encore indexe.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"action": {"type": "string", "enum": ["scan", "status", "start", "stop"]}},
@@ -3130,20 +3673,20 @@ class ToolRegistry:
             # 31/10 (phase 3, choix owner) : react_orchestrate absorbe -> orchestrate engine=react (ancien nom appelable).
             {
                 "name": "orchestrate",
-                "description": "Boucle agentique locale : Qwen2.5-Coder:7B (llama-server :8091) orchestre les outils MCP "
+                "description": "Boucle agentique locale, quand le cloud est inutile :Qwen2.5-Coder:7B (llama-server :8091) orchestre les outils MCP "
                                "jusqu'a finish_reason=stop. engine=react : boucle ReAct (Ollama qwen3:8b, task + max_iter).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "task": {"type": "string", "description": "Tâche à accomplir"},
+                        "task": {"type": "string"},
                         "tools": {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": "Noms des outils autorisés (vide = tous les outils du ring)",
                         },
-                        "max_iter": {"type": "integer", "description": "Max itérations (défaut 10)"},
-                        "model": {"type": "string", "description": "Modèle llama-server (défaut laforge-coder)"},
-                        "temperature": {"type": "number", "description": "Température (défaut 0.2)"},
+                        "max_iter": {"type": "integer"},
+                        "model": {"type": "string"},
+                        "temperature": {"type": "number"},
                         "engine": {"type": "string", "enum": ["coder", "react"]},
                     },
                     "required": ["task"],
@@ -3151,7 +3694,7 @@ class ToolRegistry:
             },
             {
                 "name": "loop_orchestrate",
-                "description": "[T_TOKEN_LOOP] Boucle autonome via GOAP + autonomous_loop_state.",
+                "description": "Boucle GOAP, quand un pattern recurrent doit etre verifie et corrige.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3186,7 +3729,7 @@ class ToolRegistry:
             },
             {
                 "name": "get_file_skeleton",
-                "description": "Squelette AST d'un fichier Python : imports + signatures de classes/fonctions, corps remplacés par '...'. Pagination sémantique — lire l'architecture d'un fichier SANS charger tout le code (anti lost-in-the-middle). Enchaîner avec read_function_body pour zoomer sur une fonction.",
+                "description": "Squelette AST d'un fichier Python : imports + signatures de classes/fonctions, corps remplacés par '...'. À utiliser avant de lire un gros .py en entier. Enchaîner avec read_function_body pour zoomer sur une fonction.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3244,8 +3787,27 @@ class ToolRegistry:
                 },
             },
             {
+                "name": "conseiller",
+                "description": (
+                    "Quand tu es BLOQUE en pleine tache (erreurs qui reviennent, approche qui ne converge pas) ou avant "
+                    "de declarer fini : un conseiller plus fort lit ta question, ta consigne et tes derniers appels et rend "
+                    "un avis court. 3 appels max par tache."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Ce qui bloque, en une phrase."},
+                        "task_id": {"type": "string", "description": "Id de ta tache (plafond compte par tache)."},
+                        "consigne": {"type": "string",
+                                     "description": "Pointeur consigne:<nom>.md@<sha12> de ta tache, si tu l'as."},
+                    },
+                    "required": ["question"],
+                    "additionalProperties": False,
+                },
+            },
+            {
                 "name": "blackboard_read_zone",
-                "description": "Lit UNE zone du tableau noir ; key/key_prefix ciblent un fait, limit (defaut 200). Zones : mission, architecture_rules, discovered_facts, active_bugs, scratch, roadmap, tree_locks (cle = agent, fait = fichiers reclames).",
+                "description": "Lit UNE zone du tableau noir, quand on cherche un fait partage ;key/key_prefix ciblent un fait, limit (defaut 200). Zones : mission, architecture_rules, discovered_facts, active_bugs, scratch, roadmap, tree_locks (cle = agent, fait = fichiers reclames).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3267,15 +3829,15 @@ class ToolRegistry:
             },
             {
                 "name": "blackboard_propose_fact",
-                "description": "Propose un fait atomique dans une zone (ecriture serialisee par le hub ; cle = idempotent). ACL : mission/architecture_rules ring<=1, discovered_facts/active_bugs ring<=2.",
+                "description": "Propose un fait atomique, quand une decouverte sert aux autres (ecriture serialisee par le hub ; cle = idempotent). ACL : mission/architecture_rules ring<=1, discovered_facts/active_bugs ring<=2.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "zone_name": {"type": "string", "description": "Zone cible"},
-                        "fact": {"type": "string", "description": "Contenu du fait (texte ou JSON)"},
-                        "category": {"type": "string", "description": "Classification (ex: 'api', 'bug', 'rule')"},
+                        "zone_name": {"type": "string"},
+                        "fact": {"type": "string"},
+                        "category": {"type": "string"},
                         "trust": {"type": "number", "description": "Confiance [0.0-1.0], défaut 0.5"},
-                        "key": {"type": "string", "description": "Optionnel: clé explicite (sinon hash du fait)"},
+                        "key": {"type": "string"},
                     },
                     "required": ["zone_name", "fact"],
                     "additionalProperties": False,
@@ -3283,12 +3845,12 @@ class ToolRegistry:
             },
             {
                 "name": "forge_stats",
-                "description": "Observabilité runtime : cache de plans GOAP (hit-rate), sentinelle lag event-loop (events/max_lag/log), ressources (ram/cpu/gpu). Lecture seule.",
+                "description": "Observabilité runtime : cache de plans GOAP (hit-rate), sentinelle lag event-loop (events/max_lag/log), ressources (ram/cpu/gpu). Lecture seule, quand le hub semble lent ou la RAM tendue.",
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
             {
                 "name": "graph_edge_score",
-                "description": "Calcule le score [0.0-1.0] d'un edge dans le graphe de code (import/call/inherit/embed_sim).",
+                "description": "Score [0-1] d'un edge du graphe de code, quand on juge la force d'un lien.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3306,7 +3868,7 @@ class ToolRegistry:
             },
             {
                 "name": "graph_cve_propagate",
-                "description": "Propage une CVE dans le graphe de dépendances BFS depuis entry_module.",
+                "description": "Quand une CVE touche un module : BFS des modules exposes depuis entry_module.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3319,7 +3881,7 @@ class ToolRegistry:
             },
             {
                 "name": "graph_ppr",
-                "description": "Personalized PageRank — identifie les modules les plus reliés à un seed.",
+                "description": "Modules les plus relies a un seed (PageRank), avant de modifier ce module.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -3663,7 +4225,7 @@ class ToolRegistry:
                 "timeout": timeout,
             }
 
-            proc = subprocess.run(full_cmd, **kwargs)
+            proc = await asyncio.to_thread(lambda: subprocess.run(full_cmd, **kwargs))
 
             if proc.returncode == 0:
                 return {
@@ -3723,8 +4285,12 @@ class ToolRegistry:
             return {"ok": False, "raison": f"depot impossible : {type(e).__name__}: {e}"[:300]}
         return {"ok": True, "job_id": jid, "etat": "REQUESTED"}
 
-    async def handle_agy_config(self, args: dict, agent: str, ring: int) -> dict:
-        """Handle reading or writing configuration in settings.json."""
+    async def handle_agy_config(self, args: dict, agent: str, ring: int, _fichier: "Path | None" = None) -> dict:
+        """Lit/ecrit une cle du settings.json d'AGY dans CHAQUE profil AGY reel (owner + delegue).
+
+        16/11 (mesure) : le fichier etait Path.home() = profil du COMPTE DU HUB, qu'aucun AGY ne lit ; la decision
+        owner useG1Credits=false y etait ecrite sans effet. Les profils viennent de `_profils_agy()` cote serveur ;
+        `_fichier` est un parametre PYTHON interne, jamais un argument MCP : aucun appelant ne choisit le fichier."""
         action = args.get("action")
         key = args.get("key")
         value = args.get("value")
@@ -3732,13 +4298,24 @@ class ToolRegistry:
         if not action or not key:
             return {"success": False, "error": "Missing 'action' or 'key' arguments."}
 
-        from pathlib import Path
         import os
         import json
         import tempfile
 
-        settings_dir = Path.home() / ".gemini" / "antigravity-cli"
-        settings_file = settings_dir / "settings.json"
+        if _fichier is None:
+            par = {}
+            for f in _profils_agy():
+                par[str(f)] = await self.handle_agy_config(args, agent, ring, _fichier=f)
+            if not par:
+                return {"success": False, "error": "aucun profil AGY resolu (LAFORGE_OWNER_HOME / LAFORGE_AGY_HOME)"}
+            premier = next(iter(par.values()))
+            return {"success": all(r.get("success") for r in par.values()), "key": key,
+                    "value": premier.get("value"),
+                    "par_profil": {k: (r.get("value") if r.get("success") else "ERREUR: %s" % r.get("error"))
+                                   for k, r in par.items()}}
+
+        settings_file = Path(_fichier)
+        settings_dir = settings_file.parent
 
         # Symbolic link check
         if settings_file.exists():
@@ -4177,6 +4754,19 @@ class ToolRegistry:
                 path.resolve().relative_to(_cible["racine"].resolve())
             except ValueError:
                 return f"SECURITY: edit hors worktree refuse: {path_str}"
+            # SECURITE lot 2a (owner 20/11, « bornes par tache ») : un delegue n'ecrit que les chemins de SON contrat de
+            # livrable (+ tests/), refus par defaut, formes canoniques. L'owner (cible PARTAGE) n'entre pas ici.
+            # NR tests/nr/test_lot2a_borne_ecriture_par_tache_nr.py
+            try:
+                from nokido_agent.tools import forge_worktree as _fwt_borne
+
+                _ok_b, _motif_b = _fwt_borne.borne_ecriture(
+                    {"owner": False, "worktree": _cible["racine"]},
+                    _fwt_borne.contrat_de_tache(_cible.get("tache")), path_str)
+            except Exception as _e_b:  # noqa: BLE001 - fail-closed : la borne indisponible refuse
+                _ok_b, _motif_b = False, "borne_ecriture[indisponible] : %s, refus" % type(_e_b).__name__
+            if not _ok_b:
+                return f"GOVERNED EDIT BLOCKED (borne_ecriture): {_motif_b}"
             # Le garde « arbre_partage » de governed_write vise le NOM de l'agent (OPENCODE_*), pas le chemin :
             # l'ecriture est ici hors de l'arbre partage, on l'etiquette donc `<agent>@worktree` pour ce garde.
             _agent_ecriture = f"{agent}@worktree"
@@ -4190,48 +4780,60 @@ class ToolRegistry:
         except Exception as e:
             return f"SECURITY: Separation of powers check error: {e}"
         blocks_raw = args.get("blocks")
-        if blocks_raw:
-            from nokido_agent.tools.forge_search_replace import apply_to_text, parse_blocks
+        from nokido_agent.tools.forge_governed_edit import governed_write, verrou_chemin
 
-            cur = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
-            res = apply_to_text(cur, parse_blocks(blocks_raw))
-            if not res["ok"]:
-                return f"EDIT FAIL (blocs SEARCH/REPLACE): {res['failed']}"
-            content = res["text"]
-        else:
-            content = args.get("content", "")
-            if not content:
-                return "EDIT FAIL: fournir 'content' (complet) ou 'blocks' (SEARCH/REPLACE)"
-        from nokido_agent.tools.forge_governed_edit import governed_write
+        def _ecrire_hors_boucle():
+            """HORS de la boucle (21/11, logs/loop_lag.log : 5 pics sous governed_write -- noms_non_definis,
+            _verdict_troncature). Lecture des blocs -> gate cognitif -> ecriture, SOUS le verrou du chemin : la
+            boucle ne serialise plus, le verrou si (ni lecture-modification-ecriture perdue, ni ecriture croisee).
+            Rend (refus, None) ou (None, (verdict, _cog)) ; refus et messages inchanges, dans le meme ordre."""
+            with verrou_chemin(str(path)):
+                if blocks_raw:
+                    from nokido_agent.tools.forge_search_replace import apply_to_text, parse_blocks
 
-        # Derogation CRITICAL_FILE : parametre d outil, RESERVE au ring <= 1.
-        # Mesure 2026-08-16 : l owner a autorise une ecriture critique et cette
-        # autorisation n avait aucun canal — LAFORGE_ALLOW_CRITICAL_WRITE est lue
-        # dans l environnement du process hub, qu aucun appel client ne modifie.
-        # Le correctif d un incident a donc du etre applique hors gouvernance.
-        # Un garde dont la seule derogation est inatteignable ne protege pas :
-        # il deporte l ecriture la ou plus personne ne la verifie.
-        _allow_crit = bool(args.get("allow_critical"))
-        if _allow_crit and ring > 1:
-            return f"SECURITY: allow_critical refuse pour ring {ring} (reserve au ring <= 1)"
-        # GATE COGNITIF (phase 2 cote hub, owner 17/10) : un symbole neuf ou un fichier cree sans consultation de CE
-        # domaine par CET agent (forge_introspect.verdict_cognitif). Juge AVANT l'ecriture : en mode refus
-        # (LAFORGE_GARDES_HUB, interrupteur owner) une absence PROUVEE bloque ; en observation, l'avertissement
-        # accompagne l'ecriture reussie. Mesure 17/10 : 3 fonctions ajoutees dans des modules jamais consultes.
-        _cog = None
-        try:
-            from nokido_agent.app.forge_introspect import mode_gardes_hub as _mode_gh, verdict_cognitif as _vcog
+                    cur = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+                    res = apply_to_text(cur, parse_blocks(blocks_raw))
+                    if not res["ok"]:
+                        return f"EDIT FAIL (blocs SEARCH/REPLACE): {res['failed']}", None
+                    content = res["text"]
+                else:
+                    content = args.get("content", "")
+                    if not content:
+                        return "EDIT FAIL: fournir 'content' (complet) ou 'blocks' (SEARCH/REPLACE)", None
 
-            # HORS de la boucle : en synchrone il gelait tout le hub 1,7 a 5,6 s par ecriture
-            # (alerte owner ANTI-EMBOLIE event_loop 2026-11-08, logs/loop_lag.log).
-            import asyncio as _aio_cog
+                # Derogation CRITICAL_FILE : parametre d outil, RESERVE au ring <= 1.
+                # Mesure 2026-08-16 : l owner a autorise une ecriture critique et cette
+                # autorisation n avait aucun canal — LAFORGE_ALLOW_CRITICAL_WRITE est lue
+                # dans l environnement du process hub, qu aucun appel client ne modifie.
+                # Le correctif d un incident a donc du etre applique hors gouvernance.
+                # Un garde dont la seule derogation est inatteignable ne protege pas :
+                # il deporte l ecriture la ou plus personne ne la verifie.
+                _allow_crit = bool(args.get("allow_critical"))
+                if _allow_crit and ring > 1:
+                    return f"SECURITY: allow_critical refuse pour ring {ring} (reserve au ring <= 1)", None
+                # GATE COGNITIF (phase 2 cote hub, owner 17/10) : un symbole neuf ou un fichier cree sans consultation
+                # de CE domaine par CET agent (forge_introspect.verdict_cognitif). Juge AVANT l'ecriture : en mode
+                # refus (LAFORGE_GARDES_HUB, interrupteur owner) une absence PROUVEE bloque ; en observation,
+                # l'avertissement accompagne l'ecriture reussie. Mesure 17/10 : 3 fonctions ajoutees dans des modules
+                # jamais consultes. Hors boucle depuis l'alerte ANTI-EMBOLIE du 2026-11-08 (gel 1,7 a 5,6 s).
+                _cog = None
+                try:
+                    from nokido_agent.app.forge_introspect import mode_gardes_hub as _mode_gh, verdict_cognitif as _vcog
 
-            _cog = await _aio_cog.to_thread(_vcog, agent, str(path), content)
-            if _cog and _cog.startswith("COGNITIF :") and _mode_gh() == "refus":
-                return f"GOVERNED EDIT BLOCKED (cognitif): {_cog}"
-        except Exception as _e:  # noqa: BLE001 - le gate ne casse jamais l'edition
-            _cog = "COGNITIF INCONNU : gate indisponible (%s)" % type(_e).__name__
-        verdict = governed_write(str(path), content, agent=_agent_ecriture, allow_critical=_allow_crit)
+                    _cog = _vcog(agent, str(path), content)
+                    if _cog and _cog.startswith("COGNITIF :") and _mode_gh() == "refus":
+                        return f"GOVERNED EDIT BLOCKED (cognitif): {_cog}", None
+                except Exception as _e:  # noqa: BLE001 - le gate ne casse jamais l'edition
+                    _cog = "COGNITIF INCONNU : gate indisponible (%s)" % type(_e).__name__
+                return None, (governed_write(str(path), content, agent=_agent_ecriture, allow_critical=_allow_crit),
+                              _cog)
+
+        import asyncio as _aio_ge
+
+        _refus, _ecrit = await _aio_ge.to_thread(_ecrire_hors_boucle)
+        if _refus is not None:
+            return _refus
+        verdict, _cog = _ecrit
         if not verdict.get("ok"):
             return f"GOVERNED EDIT BLOCKED ({verdict.get('blocked')}): {verdict.get('reason')}"
         if _cible["cible"] == "WORKTREE":
@@ -4282,7 +4884,7 @@ class ToolRegistry:
         try:
             from nokido_agent.tools.forge_success_oplog import capacites_touchees
 
-            _cap = capacites_touchees([str(path)])
+            _cap = await asyncio.to_thread(capacites_touchees, [str(path)])
             if _cap:
                 _tests = sorted({t for c in _cap for t in c["tests"]})
                 _absents = sorted({t for c in _cap for t in c.get("tests_absents") or []})
@@ -4649,7 +5251,10 @@ class ToolRegistry:
         script.write_text(_preamble + code, encoding="utf-8")
         try:
             # online=False : un ORACLE de vérité n'a JAMAIS de réseau (pas de fetch, pas d'exfil).
-            r = spawn_as_sandbox(f'"{_s.executable}" "{script}"', online=False, timeout=timeout)
+            # 19/11 (alerte anti-embolie owner, loop_lag 6338 ms) : HORS de la boucle -- l'appel synchrone gelait le hub.
+            import asyncio as _aio_o
+
+            r = await _aio_o.to_thread(spawn_as_sandbox, f'"{_s.executable}" "{script}"', online=False, timeout=timeout)
         finally:
             try:
                 script.unlink()
@@ -4729,37 +5334,53 @@ class ToolRegistry:
                 f"les changements (execute = exactement le code revu)"
             )
 
+        extra = _extra_args_trusted_script(args)
+        try:
+            script_sha_avant = hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError as exc:
+            return f"ERR: trusted_script: lecture impossible ({type(exc).__name__}: {exc})"
+        contenu_avant = {"path": relg, "script_sha256": script_sha_avant, "script_args": list(extra)}
+        sha_accord_avant = sha256_canonique_rfc8785(contenu_avant)
+
+        if args.get("accord_id") is not None:
+            ok_acc, motif_acc = verifier_et_consommer_accord_patch(
+                args.get("accord_id"), _session_courante(agent, args), "run:trusted_script",
+                contenu_avant, consommer=True,
+            )
+            if not ok_acc:
+                return f"ERR: trusted_script: {motif_acc}"
+
         _s.path.insert(0, str(root / "app"))
-        from nokido_agent.app.forge_sandbox_exec import spawn_as_trusted, trusted_ready
+        from nokido_agent.app.forge_sandbox_exec import profil_requis, spawn_as_trusted, trusted_ready
 
         ok, why = trusted_ready()
         if not ok:
             return f"ERR: trusted_script: compte LaForgeTrusted indispo -- {why}"
 
-        # script_args = chaine style shell (parsee shlex). Tolere aussi une
-        # vraie liste, ou un array stringifie "[a, b]" (artefact de transport).
-        raw = args.get("script_args")
-        if raw is None:
-            raw = args.get("args")
-        extra: list = []
-        if isinstance(raw, list):
-            extra = [str(x) for x in raw]
-        elif isinstance(raw, str) and raw.strip():
-            import shlex as _shlex
+        # Anti-TOCTOU : le script ne doit pas avoir change entre validation/accord et lancement.
+        try:
+            script_sha_apres = hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError as exc:
+            return f"ERR: trusted_script: relecture impossible ({type(exc).__name__}: {exc})"
+        sha_accord_apres = sha256_canonique_rfc8785(
+            {"path": relg, "script_sha256": script_sha_apres, "script_args": list(extra)}
+        )
+        if not hmac.compare_digest(sha_accord_avant, sha_accord_apres):
+            return "ERR: trusted_script: REFUS : script modifie apres validation/accord (sha256 RFC 8785 diverge)"
 
-            s = raw.strip()
-            if s[0] == "[" and s[-1] == "]":
-                inner = s[1:-1].strip()
-                extra = [p.strip().strip("'\"") for p in inner.split(",") if p.strip()]
-            else:
-                extra = _shlex.split(s)
         argstr = " ".join(f'"{a}"' for a in extra)
         cmd = f'"{_s.executable}" "{target}" {argstr}'.strip()
         timeout = max(5, min(int(args.get("timeout", 120)), 3600))
 
+        # 18/11 (GO owner) : provenance de l'appelant authentifie, meme patron que HUB_SHELL / HUB_JOB ; appelant non
+        # identifiable -> rien pose (UNKNOWN). Preuve du trou : reconciliation cf9ac8859 notee GIT:user|RECONCILE.
+        _ag = (agent or "").strip().upper()
+        _prov = {"LAFORGE_AGENT": _ag, "LAFORGE_AGENT_CHANNEL": "HUB_TRUSTED"} if _ag else None
         loop = _aio.get_event_loop()
         try:
-            r = await loop.run_in_executor(None, lambda: spawn_as_trusted(cmd, timeout=timeout))
+            # 08/12 (choix owner) : profil du compte charge pour la seule liste blanche (trousseau err 1312, DPAPI err 2).
+            _opt = {"charger_profil": True} if profil_requis(str(target)) else {}   # appel inchange hors liste
+            r = await loop.run_in_executor(None, lambda: spawn_as_trusted(cmd, timeout=timeout, env_extra=_prov, **_opt))
         except Exception as exc:  # noqa: BLE001
             return f"ERR: trusted_script: {type(exc).__name__}: {exc}"
         logger.info(
@@ -4787,6 +5408,782 @@ class ToolRegistry:
         except Exception:  # noqa: BLE001 -- muet-ok : borne indisponible = sortie rendue entiere (jamais de perte)
             return res
 
+    @staticmethod
+    def _valider_args_integrer(args: dict, agent: str, ring: int, depot: Path) -> tuple[dict | None, str | None]:
+        """Liste blanche stricte pour run action=integrer (jamais de commande libre)."""
+        cles_ok = frozenset({
+            "action", "mode", "sha", "base", "sauvegarde", "fichiers", "tests",
+            "sujet", "agent", "apply", "allow_critical", "task_id", "attempt",
+            "timeout", "accord_id", "explanation", "_meta", "_provenance", "_tache",
+        })
+        # 23/11 : le pont OAuth injecte ses metadonnees `_br_*` (agent, horodatage) dans chaque appel ; le premier
+        # usage reel etait refuse. Seules ces cles-la sont tolerees (NR test_integrer_meta_pont_oauth_nr).
+        inconnues = sorted(k for k in set(args.keys()) - cles_ok if not str(k).startswith("_br_"))
+        if inconnues:
+            return None, "REFUS : argument(s) hors liste blanche : %s" % ", ".join(inconnues)
+        try:
+            ring_val = int(ring)
+        except (TypeError, ValueError):
+            return None, "SECURITY: ring invalide pour run action=integrer"
+        if ring_val > 1:
+            return None, f"SECURITY: run action=integrer reserve au ring <= 1 (ring={ring_val})"
+
+        # 23/11 : le schema MCP en cache d'un client peut ne pas declarer ces champs -> la valeur arrive en CHAINE.
+        # Seules "true"/"false" EXACTES (casse ignoree) sont converties ; tout le reste reste refuse.
+        def _bool_strict(v):
+            if isinstance(v, bool):
+                return v
+            if isinstance(v, str) and v.strip().lower() in ("true", "false"):
+                return v.strip().lower() == "true"
+            return None
+
+        allow_critical = _bool_strict(args.get("allow_critical", False))
+        if allow_critical is None:
+            return None, "REFUS : allow_critical doit etre un booleen"
+        # 25/11 (choix owner « elicitation » + repli tray, NR test_integrer_critique_elicitation_nr /
+        # test_integrer_critique_repli_tray_nr) : ring 1 + allow_critical exige l'accord de l'owner par elicitation
+        # MCP (confirmer_owner) ; si INDISPONIBLE, repli sur decision Oui/Non au tray ; REFUSE reste un refus sec.
+        # Ring > 1 : refuse plus haut.
+
+        mode = args.get("mode", "reconcilier")
+        if mode not in ("reconcilier", "reconcilier_sauvegarde", "verifier_livraison"):
+            return None, f"REFUS : mode hors liste blanche ({mode!r})"
+
+        apply = _bool_strict(args.get("apply", True))
+        if apply is None:
+            return None, "REFUS : apply doit etre un booleen"
+
+        # 23/11 : `tests`/`fichiers` peuvent arriver en CHAINE JSON (schema en cache du client) : on n'accepte qu'une
+        # chaine qui se decode en liste de chaines ; tout autre contenu reste refuse par les controles qui suivent.
+        def _liste_stricte(v):
+            if isinstance(v, str):
+                try:
+                    import json as _json_l
+                    d = _json_l.loads(v)
+                except ValueError:
+                    return v
+                if isinstance(d, list) and all(isinstance(x, str) for x in d):
+                    return d
+            return v
+
+        tests_raw = _liste_stricte(args.get("tests"))
+        if not isinstance(tests_raw, list) or not tests_raw:
+            return None, "REFUS : tests obligatoire et non vide (une liste vide jouerait toute la suite)"
+        tests_dir = (depot / "tests").resolve()
+        re_test = re.compile(
+            r"^tests/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*(?:test_[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+_test)\.py(?:::[A-Za-z0-9_.-]+)*$"
+        )
+        tests_valides: list[str] = []
+        for item in tests_raw:
+            if not isinstance(item, str) or not item or len(item) > 240:
+                return None, f"REFUS : test invalide ({item!r})"
+            norm = item.replace("\\", "/")
+            while norm.startswith("./"):
+                norm = norm[2:]
+            if not re_test.match(norm):
+                return None, f"REFUS : test doit matcher ^tests/.../(test_*.py|*_test.py) ({item!r})"
+            test_file = norm.split("::", 1)[0]
+            if any(not seg or seg in (".", "..") or seg.startswith((".", "-")) for seg in test_file.split("/")):
+                return None, f"REFUS : chemin de test interdit ({item!r})"
+            try:
+                resolved = (depot / test_file).resolve()
+                if resolved == tests_dir or not resolved.is_relative_to(tests_dir):
+                    return None, f"REFUS : test hors repertoire tests/ ({item!r})"
+                if resolved.exists() and not resolved.is_file():
+                    return None, f"REFUS : cible test doit etre un fichier .py ({item!r})"
+            except OSError:
+                return None, f"REFUS : chemin de test non resolu ({item!r})"
+            tests_valides.append(norm)
+
+        fichiers_raw = _liste_stricte(args.get("fichiers"))
+        if not isinstance(fichiers_raw, list) or not fichiers_raw:
+            return None, "REFUS : fichiers obligatoire et non vide"
+        re_rel = re.compile(r"^[A-Za-z0-9_./+@-]+$")
+        fichiers_valides: list[str] = []
+        for item in fichiers_raw:
+            if not isinstance(item, str) or not item or len(item) > 240:
+                return None, f"REFUS : chemin de fichier invalide ({item!r})"
+            norm = item.replace("\\", "/")
+            while norm.startswith("./"):
+                norm = norm[2:]
+            if (not norm or norm.startswith(("/", "-")) or ":" in norm
+                    or any(not seg or seg in (".", "..") or seg.startswith("-") for seg in norm.split("/"))
+                    or not re_rel.match(norm)):
+                return None, f"REFUS : fichier hors liste blanche ({item!r})"
+            try:
+                if not (depot / norm).resolve().is_relative_to(depot):
+                    return None, f"REFUS : fichier hors depot ({item!r})"
+            except OSError:
+                return None, f"REFUS : chemin de fichier non resolu ({item!r})"
+            fichiers_valides.append(norm)
+
+        re_sha = re.compile(r"^[0-9a-f]{7,40}$")
+        sha = args.get("sha")
+        base = args.get("base")
+        sauvegarde = args.get("sauvegarde")
+        if mode in ("reconcilier", "verifier_livraison"):
+            if not isinstance(sha, str) or not re_sha.match(sha):
+                return None, f"REFUS : sha invalide (attendu 7-40 hex minuscules, recu {sha!r})"
+        elif sha is not None:
+            return None, "REFUS : sha interdit en mode reconcilier_sauvegarde"
+
+        if mode == "verifier_livraison":
+            if not isinstance(base, str) or not re_sha.match(base):
+                return None, f"REFUS : base invalide pour verifier_livraison ({base!r})"
+        elif base is not None:
+            return None, "REFUS : base reserve au mode verifier_livraison"
+
+        sauv_norm = None
+        if mode == "reconcilier_sauvegarde":
+            if not isinstance(sauvegarde, str) or not sauvegarde:
+                return None, "REFUS : sauvegarde obligatoire en mode reconcilier_sauvegarde"
+            sauv_norm = sauvegarde.replace("\\", "/")
+            while sauv_norm.startswith("./"):
+                sauv_norm = sauv_norm[2:]
+            if (not sauv_norm.startswith("sandbox/sauvegardes_executeurs/")
+                    or ".." in sauv_norm.split("/") or not re_rel.match(sauv_norm)):
+                return None, f"REFUS : dossier sauvegarde hors whitelist ({sauvegarde!r})"
+            sauv_root = (depot / "sandbox" / "sauvegardes_executeurs").resolve()
+            if not (depot / sauv_norm).resolve().is_relative_to(sauv_root):
+                return None, f"REFUS : sauvegarde hors sandbox/sauvegardes_executeurs ({sauvegarde!r})"
+        elif sauvegarde is not None:
+            return None, "REFUS : sauvegarde reserve au mode reconcilier_sauvegarde"
+
+        sujet = args.get("sujet", "")
+        if not isinstance(sujet, str) or len(sujet) > 120:
+            return None, "REFUS : sujet doit etre une chaine <= 120 caracteres"
+        if sujet.startswith("-") or any(ord(ch) < 32 for ch in sujet):
+            return None, "REFUS : sujet contient un caractere de controle ou un tiret initial"
+        if any(ch in "&|;<>^%!`$" for ch in sujet):
+            return None, "REFUS : sujet contient un caractere special interdit"
+
+        agent_val = str(args.get("agent") if args.get("agent") is not None else (agent or "hub")).strip()
+        if not re.match(r"^[A-Za-z0-9_.-]{1,64}$", agent_val) or agent_val.startswith("-"):
+            return None, f"REFUS : identifiant agent invalide ({agent_val!r})"
+
+        task_id = str(args.get("task_id", "") or "").strip()
+        if task_id and (not re.match(r"^[A-Za-z0-9_.-]{1,80}$", task_id) or task_id.startswith("-")):
+            return None, f"REFUS : task_id invalide ({task_id!r})"
+        try:
+            attempt = int(args.get("attempt", 1))
+            timeout = int(args.get("timeout", 600))
+        except (TypeError, ValueError):
+            return None, "REFUS : attempt/timeout doit etre un entier"
+        if attempt < 1 or attempt > 100 or timeout < 10 or timeout > 1800:
+            return None, "REFUS : attempt (1..100) ou timeout (10..1800) hors bornes"
+
+        accord_id = args.get("accord_id")
+        if accord_id is not None:
+            if not isinstance(accord_id, str) or not re.match(r"^[A-Za-z0-9_-]{8,80}$", accord_id):
+                return None, f"REFUS : accord_id invalide ({accord_id!r})"
+
+        return {
+            "mode": mode, "sha": sha, "base": base, "sauvegarde": sauv_norm,
+            "fichiers": fichiers_valides, "tests": tests_valides, "sujet": sujet,
+            "agent": agent_val, "apply": apply, "allow_critical": allow_critical,
+            "task_id": task_id, "attempt": attempt, "timeout": timeout,
+            "accord_id": accord_id,
+        }, None
+
+    @staticmethod
+    def _dossier_sortie_integrer(depot: Path) -> Path:
+        """23/11 : la sortie de forge_merge_gate (lance sous le compte OWNER) vivait dans le temp du hub (LocalSystem),
+        non ecrivable par l'owner -> rc=1 sans JSON. Dossier unique sous <depot>/sandbox/workspace/integrer."""
+        import uuid as _uuid_i
+        d = Path(depot) / "sandbox" / "workspace" / "integrer" / _uuid_i.uuid4().hex[:12]
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    async def _handle_integrer(self, args: dict, agent: str, ring: int) -> str:
+        """Voie hub sous compte owner pour tools/forge_merge_gate.py (consigne 23/11)."""
+        import subprocess
+        import sys
+        import tempfile
+
+        depot = Path(self.root).resolve()
+        val, err = self._valider_args_integrer(args, agent, ring, depot)
+        if err:
+            return json.dumps({"applique": False, "decision": err}, ensure_ascii=False)
+        # Accord lie au patch : (session, outil, sha256 RFC 8785 du contenu), usage unique.
+        session_int = _session_courante(agent, args)
+        contenu_avant = _contenu_canonique_integrer(val, depot, args)
+        sha_avant = sha256_canonique_rfc8785(contenu_avant)
+        accord_fourni = val.get("accord_id")
+        if accord_fourni is not None:
+            ok_acc, motif_acc = verifier_et_consommer_accord_patch(
+                accord_fourni, session_int, "run:integrer", contenu_avant, consommer=True
+            )
+            if not ok_acc:
+                return json.dumps({"applique": False, "sha256": sha_avant, "decision": motif_acc},
+                                  ensure_ascii=False)
+        if val.get("allow_critical") and int(ring) != 0 and accord_fourni is None:
+            # Derogation CRITICAL_FILE hors ring 0 : l'owner la confirme LUI-MEME (dialogue MCP), le modele ne
+            # remplit pas le formulaire. Si INDISPONIBLE (ex. sans Mcp-Session-Id), repli sur decision Oui/Non
+            # au tray (`integrer-critique`) ; REFUSE / ANNULE / EXPIRE = refus sec, rien n'est fait.
+            from nokido_agent.app import forge_mcp_elicitation as _eli
+            _ref_aff = val.get("sha") or val.get("sauvegarde") or args.get("sha")
+            _r = await _eli.confirmer_owner(
+                "integrer %s (fichier(s) CRITIQUE(S)) par forge_merge_gate, pour %s"
+                % (_ref_aff, args.get("agent") or agent),
+                "fichiers : %s\ntests : %s\nsha256 (RFC 8785) : %s"
+                % (", ".join(map(str, args.get("fichiers") or [])),
+                   ", ".join(map(str, args.get("tests") or [])), sha_avant))
+            _etat = (_r or {}).get("etat")
+            if _etat == _eli.INDISPONIBLE:
+                if val.get("apply", True) is False:
+                    return json.dumps({
+                        "applique": False, "elicitation": _r,
+                        "decision": "REFUS : repli tray reserve a apply=True (INDISPONIBLE)",
+                    }, ensure_ascii=False, default=str)
+                from nokido_agent.app import forge_ordres_bureau as _ob
+                _dep = _ob.deposer_integrer_critique(
+                    agent,
+                    sha=val.get("sha") if "sha" in val else args.get("sha"),
+                    fichiers=val.get("fichiers") if "fichiers" in val else args.get("fichiers"),
+                    tests=val.get("tests") if "tests" in val else args.get("tests"),
+                    sujet=val.get("sujet", ""),
+                    agent=val.get("agent") or args.get("agent") or agent,
+                    mode=val.get("mode", "reconcilier"),
+                    sauvegarde=val.get("sauvegarde"),
+                    depot=depot,
+                )
+                if _dep.get("etat") == _ob.DEPOSE:
+                    return json.dumps({
+                        "applique": False,
+                        "decision": "EN_ATTENTE_TRAY",
+                        "ordre": _dep["ordre"],
+                        "elicitation": _r,
+                        "note": _dep.get("note", ""),
+                    }, ensure_ascii=False, default=str)
+                return json.dumps({
+                    "applique": False, "elicitation": _r,
+                    "decision": "REFUS : depot tray impossible (%s)" % (_dep.get("raison") or _dep.get("etat")),
+                }, ensure_ascii=False, default=str)
+            if _etat != _eli.ACCEPTE:
+                return json.dumps({"applique": False, "elicitation": _r,
+                                   "decision": "REFUS : derogation critique non confirmee par l'owner (%s)"
+                                               % _etat}, ensure_ascii=False, default=str)
+            # Anti-TOCTOU pendant l'elicitation : le patch courant doit avoir le sha256 approuve.
+            sha_apres = sha256_canonique_rfc8785(_contenu_canonique_integrer(val, depot, args))
+            if not hmac.compare_digest(sha_avant, sha_apres):
+                return json.dumps({
+                    "applique": False, "elicitation": _r,
+                    "sha256_accord": sha_avant, "sha256_actuel": sha_apres,
+                    "decision": "REFUS : patch/contenu modifie apres accord (sha256 RFC 8785 diverge)",
+                }, ensure_ascii=False, default=str)
+
+        gate_script = (Path(__file__).resolve().parent.parent / "tools" / "forge_merge_gate.py").resolve()
+
+        def _rev_parse_head() -> tuple[int, str]:
+            p = subprocess.run(
+                ["git", "-C", str(depot), "rev-parse", "--verify", "HEAD^{commit}"],
+                capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace",
+            )
+            return p.returncode, (p.stdout or "").strip()
+
+        rc_before, head_before = await asyncio.to_thread(_rev_parse_head)
+
+        from nokido_agent.app.forge_sandbox_exec import run_argv_as_owner
+
+        with __import__("contextlib").nullcontext(str(self._dossier_sortie_integrer(depot))) as tmp_dir:
+            sortie_path = Path(tmp_dir) / "resultat.json"
+            argv = [sys.executable, str(gate_script), "--depot", str(depot), "--agent", val["agent"]]
+            if val["mode"] == "verifier_livraison":
+                argv.extend([
+                    "--verifier-livraison",
+                    "--commit", val["sha"],
+                    "--base", val["base"],
+                    "--attempt", str(val["attempt"]),
+                    "--timeout", str(val["timeout"]),
+                ])
+                if val["task_id"]:
+                    argv.extend(["--task-id", val["task_id"]])
+            else:
+                if val["mode"] == "reconcilier_sauvegarde":
+                    argv.extend(["--sauvegarde", val["sauvegarde"]])
+                else:
+                    argv.extend(["--commit", val["sha"]])
+                if val["sujet"]:
+                    argv.extend(["--sujet", val["sujet"]])
+                if val["apply"]:
+                    argv.append("--apply")
+                if val["allow_critical"]:
+                    argv.append("--allow-critical")
+            argv.append("--fichiers")
+            argv.extend(val["fichiers"])
+            argv.append("--tests")
+            argv.extend(val["tests"])
+            argv.extend(["--sortie", str(sortie_path)])
+
+            try:
+                exec_res = await asyncio.to_thread(
+                    run_argv_as_owner, argv, timeout=float(val["timeout"]), cwd=str(depot)
+                )
+            except Exception as exc:  # noqa: BLE001
+                return json.dumps({
+                    "applique": False,
+                    "decision": f"ABANDON : execution owner impossible ({type(exc).__name__}: {exc})",
+                }, ensure_ascii=False)
+
+            data: dict[str, Any] = {}
+            if sortie_path.is_file():
+                try:
+                    loaded = json.loads(sortie_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except (OSError, ValueError):
+                    data = {}
+
+        if not data:
+            return json.dumps({
+                "applique": False,
+                "decision": (
+                    f"ABANDON : aucune sortie JSON de forge_merge_gate "
+                    f"(rc={exec_res.get('rc')}, timed_out={exec_res.get('timed_out')})"
+                ),
+            }, ensure_ascii=False)
+
+        if val["mode"] in ("reconcilier", "reconcilier_sauvegarde"):
+            if data.get("applique") is True:
+                rc_after, head_after = await asyncio.to_thread(_rev_parse_head)
+                if rc_after != 0 or not head_after or (rc_before == 0 and head_after == head_before):
+                    data["applique"] = False
+                    data["decision"] = "ECHEC_VERIFICATION : commit d'integration non confirme par git rev-parse HEAD"
+                else:
+                    data["commit_sha"] = head_after
+            data.setdefault("applique", False)
+        return json.dumps(data, ensure_ascii=False)
+
+    @staticmethod
+    def _valider_args_gordon(args: dict, ring: int) -> tuple[dict | None, str | None]:
+        """Liste blanche stricte pour run action=gordon (jamais de commande libre ni de drapeau CLI)."""
+        cles_ok = frozenset({
+            "action", "question", "timeout", "explanation", "_meta", "_provenance", "_tache",
+        })
+        inconnues = sorted(k for k in set(args.keys()) - cles_ok if not str(k).startswith("_br_"))
+        if inconnues:
+            return None, "REFUS : argument(s) hors liste blanche : %s" % ", ".join(inconnues)
+        try:
+            ring_val = int(ring)
+        except (TypeError, ValueError):
+            return None, "SECURITY: ring invalide pour run action=gordon"
+        if ring_val > 1:
+            return None, f"SECURITY: run action=gordon reserve au ring <= 1 (ring={ring_val})"
+
+        question_raw = args.get("question")
+        if not isinstance(question_raw, str):
+            return None, "REFUS : question obligatoire (chaine non vide)"
+        question = question_raw.strip()
+        if not question or len(question) > 1000:
+            return None, "REFUS : question doit etre une chaine non vide <= 1000 caracteres"
+        if question.startswith("-") or any(ord(ch) < 32 for ch in question):
+            return None, "REFUS : question contient un caractere de controle ou un tiret initial"
+        if any(ch in "&|;<>^%!`$" for ch in question):
+            return None, "REFUS : question contient un caractere special interdit"
+
+        raw_timeout = args.get("timeout", 150)
+        if isinstance(raw_timeout, bool):
+            return None, "REFUS : timeout doit etre un entier"
+        try:
+            timeout = int(raw_timeout)
+        except (TypeError, ValueError):
+            return None, "REFUS : timeout doit etre un entier"
+        if timeout < 10 or timeout > 300:
+            return None, "REFUS : timeout hors bornes (10..300 s)"
+
+        return {"question": question, "timeout": timeout}, None
+
+    async def _handle_gordon(self, args: dict, agent: str, ring: int) -> str:
+        """Voie hub sous session owner pour tools/forge_gordon.py apres elicitation (decision owner 25/11)."""
+        import sys
+
+        val, err = self._valider_args_gordon(args, ring)
+        if err:
+            return json.dumps({"verdict": "REFUS_VALIDATION", "motif": err}, ensure_ascii=False)
+
+        # Tout appel Gordon sous session owner exige l'accord explicite de l'owner (elicitation MCP).
+        # Tout etat autre que ACCEPTE (REFUSE, ANNULE, EXPIRE, INDISPONIBLE) = rien n'est lance.
+        from nokido_agent.app import forge_mcp_elicitation as _eli
+        _r = await _eli.confirmer_owner("consulter Gordon (lecture seule)", val["question"])
+        if (_r or {}).get("etat") == _eli.INDISPONIBLE:
+            # 07/12 (owner « Oui, repli tray » ; NR test_gordon_repli_tray_nr) : client hors liste blanche MRTR ->
+            # decision Oui/Non AU TRAY, question exacte scellee ; rien n'est lance avant le Oui (patron moltbook)
+            from nokido_agent.app import forge_ordres_bureau as _ob_g
+            _dep = _ob_g.deposer_gordon_consulter(val["question"], val["timeout"], agent)
+            return json.dumps({"verdict": "EN_ATTENTE_TRAY", "ordre": _dep.get("id"), "elicitation": _r,
+                               "note": "fenetre Oui/Non au tray ; l'issue est notifiee au demandeur "
+                                       "(REQUESTED != ACHIEVED)"}, ensure_ascii=False, default=str)
+        if (_r or {}).get("etat") != _eli.ACCEPTE:
+            return json.dumps({
+                "verdict": "REFUS_ELICITATION",
+                "elicitation": _r,
+                "motif": "REFUS : consultation Gordon non confirmee par l'owner (%s)" % (_r or {}).get("etat"),
+            }, ensure_ascii=False, default=str)
+
+        depot = Path(self.root).resolve()
+        try:
+            from nokido_agent.app.forge_python_bin import LAFORGE_PYTHON as _py
+        except Exception:  # noqa: BLE001 — repli sur l'interpreteur courant du hub
+            _py = sys.executable
+        gordon_script = (Path(__file__).resolve().parent.parent / "tools" / "forge_gordon.py").resolve()
+        argv = [str(_py), str(gordon_script), val["question"]]
+
+        from nokido_agent.app.forge_sandbox_exec import run_argv_as_owner
+
+        try:
+            exec_res = await asyncio.to_thread(
+                run_argv_as_owner, argv, timeout=float(val["timeout"]), cwd=str(depot), capture_output=True
+            )
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({
+                "verdict": "INDISPONIBLE",
+                "motif": f"execution owner impossible ({type(exc).__name__}: {exc})",
+            }, ensure_ascii=False)
+
+        if exec_res.get("timed_out"):
+            return json.dumps({
+                "verdict": "TIMEOUT",
+                "motif": f"forge_gordon depasse le delai ({val['timeout']} s)",
+            }, ensure_ascii=False)
+
+        raw_out = (exec_res.get("stdout") or "").strip()
+        if raw_out:
+            try:
+                loaded = json.loads(raw_out)
+                if isinstance(loaded, dict):
+                    return raw_out
+            except ValueError:  # muet-ok : sortie non JSON -> le verdict ECHEC est rendu juste en dessous
+                pass
+
+        return json.dumps({
+            "verdict": "ECHEC",
+            "rc": exec_res.get("rc"),
+            "timed_out": bool(exec_res.get("timed_out")),
+            "motif": ((exec_res.get("stderr") or raw_out or "aucune sortie JSON de forge_gordon")[-300:]),
+        }, ensure_ascii=False)
+
+    _WOLFRAM_JETONS_MATH = frozenset({
+        # Constantes usuelles
+        "pi", "inf", "infinity", "infty", "oo", "euler", "gamma", "phi", "tau", "true", "false",
+        # Fonctions mathematiques standard
+        "sin", "cos", "tan", "cot", "sec", "csc",
+        "asin", "acos", "atan", "atan2", "arcsin", "arccos", "arctan",
+        "sinh", "cosh", "tanh", "coth", "asinh", "acosh", "atanh", "arcsinh", "arccosh", "arctanh",
+        "exp", "log", "ln", "log2", "log10", "sqrt", "cbrt", "abs", "sign", "sgn",
+        "floor", "ceil", "ceiling", "round", "trunc", "mod", "rem", "div",
+        "gcd", "lcm", "min", "max", "pow", "factorial", "binomial", "binom", "choose", "comb", "perm",
+        "beta", "zeta", "erf", "erfc", "lambertw", "polylog", "harmonic", "fibonacci", "fib",
+        "catalan", "prime", "isprime", "totient", "eulerphi", "mu", "mobius", "sigma", "divisors",
+        "re", "im", "arg", "conj", "conjugate", "det", "tr", "trace", "rank", "norm", "dot", "cross",
+        "bitand", "bitor", "bitxor", "bitnot", "bitshift", "popcount", "isqrt",
+        # Mots-cles de requete mathematique
+        "integrate", "integral", "diff", "differentiate", "derivative",
+        "sum", "summation", "prod", "product",
+        "limit", "lim", "series", "taylor", "asymptotic", "asymptotics",
+        "solve", "nsolve", "reduce", "simplify", "fullsimplify", "expand", "factor", "collect",
+        "apart", "together", "cancel", "evaluate", "eval", "compute", "calculate", "find",
+        "roots", "root", "zeros", "extremum", "extrema", "minimize", "maximize", "sup",
+        "recurrence", "rsolve", "dsolve", "ode",
+        "for", "from", "to", "as", "with", "where", "when", "over", "in", "of", "by", "at",
+        "and", "or", "not", "if", "then", "modulo", "equals", "equal", "bound", "upper", "lower",
+        "order", "big", "theta", "omega", "approaches", "tends", "real", "integer", "integers",
+        "positive", "negative", "all", "exact", "numeric", "numerical", "value",
+    })
+    _RE_WOLFRAM_JETON = re.compile(
+        r"\s+"
+        r"|(?P<num>0[xX][0-9a-fA-F]+|0[bB][01]+|(?:\d+\.\d+|\d+)(?:[eE][+-]?\d+)?)"
+        r"|(?P<id>[A-Za-z][A-Za-z0-9_]*)"
+        r"|(?P<op>->|<=|>=|==|!=|\*\*|<<|>>|//|[+\-*/^%=<>(),\[\]{}|&~!π∞≤≥≠×÷−√∑∫→])"
+        r"|(?P<bad>.)"
+    )
+
+    @classmethod
+    def _valider_grammaire_wolfram(cls, question: str) -> str | None:
+        """Liste blanche grammaticale mathematique pure. Rend None si valide, sinon le motif de refus."""
+        if any(s in question for s in ("\\", "://", "..", "_", ";", ":", '"', "'", "`", "$", "@", "#", "?")):
+            return "caractere ou motif hors expression mathematique pure"
+        a_jeton = False
+        for m in cls._RE_WOLFRAM_JETON.finditer(question):
+            k = m.lastgroup
+            if k is None:
+                continue
+            a_jeton = True
+            if k == "bad":
+                return f"caractere hors liste blanche ({m.group(0)!r})"
+            if k == "id":
+                tok = m.group(0)
+                if len(tok) > 1 and tok.lower() not in cls._WOLFRAM_JETONS_MATH:
+                    return f"jeton hors liste blanche math ({tok!r})"
+        if not a_jeton:
+            return "expression vide"
+        return None
+
+    @classmethod
+    def _valider_args_wolfram(cls, args: dict, ring: int) -> tuple[dict | None, str | None, str | None]:
+        """Liste blanche stricte pour run action=wolfram. Rend (val, err, code_refus)."""
+        cles_ok = frozenset({
+            "action", "question", "network", "timeout", "explanation", "_meta", "_provenance", "_tache",
+        })
+        inconnues = sorted(k for k in set(args.keys()) - cles_ok if not str(k).startswith("_br_"))
+        if inconnues:
+            return None, "REFUS : argument(s) hors liste blanche : %s" % ", ".join(inconnues), "ILLISIBLE_REFUS_LOCAL"
+        try:
+            ring_val = int(ring)
+        except (TypeError, ValueError):
+            return None, "SECURITY: ring invalide pour run action=wolfram", "SECURITY"
+        if ring_val > 2:
+            return None, f"SECURITY: run action=wolfram reserve au ring <= 2 (ring={ring_val})", "SECURITY"
+
+        raw_net = args.get("network", False)
+        if isinstance(raw_net, bool):
+            network_ok = raw_net
+        elif isinstance(raw_net, str) and raw_net.strip().lower() in ("true", "false"):
+            network_ok = raw_net.strip().lower() == "true"
+        else:
+            return None, "REFUS : network doit etre un booleen (seul levier d'egress)", "ILLISIBLE_API"
+        if not network_ok:
+            return None, "REFUS : egress reseau gouverne requis (network=true)", "ILLISIBLE_API"
+
+        question_raw = args.get("question")
+        if not isinstance(question_raw, str):
+            return None, "REFUS : question obligatoire (chaine non vide)", "ILLISIBLE_REFUS_LOCAL"
+        question = question_raw.strip()
+        if not question or len(question) > 1000:
+            return None, "REFUS : question doit etre une chaine non vide <= 1000 caracteres", "ILLISIBLE_REFUS_LOCAL"
+        if any(ord(ch) < 32 for ch in question):
+            return None, "REFUS : question contient un caractere de controle", "ILLISIBLE_REFUS_LOCAL"
+
+        motif_gram = cls._valider_grammaire_wolfram(question)
+        if motif_gram:
+            return None, f"ILLISIBLE_REFUS_LOCAL : {motif_gram}", "ILLISIBLE_REFUS_LOCAL"
+
+        raw_timeout = args.get("timeout", 30)
+        if isinstance(raw_timeout, bool):
+            return None, "REFUS : timeout doit etre un nombre", "ILLISIBLE_REFUS_LOCAL"
+        try:
+            timeout = float(raw_timeout)
+        except (TypeError, ValueError):
+            return None, "REFUS : timeout doit etre un nombre", "ILLISIBLE_REFUS_LOCAL"
+        if timeout < 1 or timeout > 120:
+            return None, "REFUS : timeout hors bornes (1..120 s)", "ILLISIBLE_REFUS_LOCAL"
+
+        return {"question": question, "timeout": timeout, "network": True}, None, None
+
+    @classmethod
+    def _valider_args_moltbook(cls, args: dict, ring: int) -> tuple[dict | None, str | None]:
+        """Liste blanche stricte pour run action=moltbook (lecture seule). Rend (val, err)."""
+        cles_ok = frozenset({"action", "operation", "post_id", "question", "network", "timeout", "explanation",
+                             "titre", "contenu", "submolt", "brouillon", "sha", "parent_id", "_meta", "_provenance",
+                             "_tache"})
+        inconnues = sorted(k for k in set(args.keys()) - cles_ok if not str(k).startswith("_br_"))
+        if inconnues:
+            return None, "REFUS : argument(s) hors liste blanche : %s" % ", ".join(inconnues)
+        try:
+            if int(ring) > 2:
+                return None, "SECURITY: run action=moltbook reserve au ring <= 2 (ring=%s)" % ring
+        except (TypeError, ValueError):
+            return None, "SECURITY: ring invalide pour run action=moltbook"
+        op = str(args.get("operation") or "")
+        if op == "publier":  # 07/12 choix owner « Hub + defi par LLM » (NR test_moltbook_publier_hub_nr)
+            import re as _re_p
+            if int(ring) > 1:
+                return None, "SECURITY: publication Moltbook reservee au ring <= 1 (ring=%s)" % ring
+            net_p = args.get("network", False)
+            if not (net_p is True or (isinstance(net_p, str) and net_p.strip().lower() == "true")):
+                return None, "REFUS : egress reseau gouverne requis (network=true)"
+            bid, sha = str(args.get("brouillon") or ""), str(args.get("sha") or "").strip().lower()
+            if not _re_p.fullmatch(r"mb_\d{14}_[0-9a-f]{6}", bid):
+                return None, "REFUS : identifiant de brouillon invalide"
+            if not _re_p.fullmatch(r"[0-9a-f]{12}", sha):
+                return None, "REFUS : sha attendu = 12 caracteres hexadecimaux (empreinte du brouillon)"
+            return {"operation": "publier", "brouillon": bid, "sha12": sha}, None
+        if op == "capter":  # 07/12 decision owner « Organe seul lit le brut » (NR test_moltbook_capter_reponses_nr)
+            net_c = args.get("network", False)
+            if not (net_c is True or (isinstance(net_c, str) and net_c.strip().lower() == "true")):
+                return None, "REFUS : egress reseau gouverne requis (network=true)"
+            return {"operation": "capter"}, None
+        if op.startswith("preparer_"):  # 06/12 ecritures gouvernees : preparation SANS envoi, publication = owner
+            # 07/12 (NR test_moltbook_hub_reponse_dans_le_fil_nr) : parent_id = reponse DANS le fil, UUID seul
+            pid = args.get("parent_id")
+            if pid is not None:
+                import re as _re_pid
+                if not isinstance(pid, str) or not _re_pid.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+                                                                      pid.strip().lower()):
+                    return None, "REFUS : parent_id attendu = identifiant Moltbook (UUID)"
+                pid = pid.strip().lower()
+            return {"operation": op, "post_id": args.get("post_id"), "titre": args.get("titre"),
+                    "contenu": args.get("contenu"), "submolt": args.get("submolt"), "parent_id": pid}, None
+        net = args.get("network", False)
+        if not (net is True or (isinstance(net, str) and net.strip().lower() == "true")):
+            return None, "REFUS : egress reseau gouverne requis (network=true)"
+        try:
+            timeout = float(args.get("timeout", 30))
+        except (TypeError, ValueError):
+            return None, "REFUS : timeout doit etre un nombre"
+        if not 1 <= timeout <= 60:
+            return None, "REFUS : timeout hors bornes (1..60 s)"
+        return {"operation": str(args.get("operation") or ""), "post_id": args.get("post_id"),
+                "q": args.get("question"), "timeout": timeout}, None
+
+    async def _moltbook_publier(self, val: dict, agent: str = "?") -> str:
+        """07/12 choix owner « Hub + defi par LLM » (decision_moltbook_publication_hub_defi_llm ; NR
+        test_moltbook_publier_hub_nr). Brouillon PREPARE et empreinte verifies AVANT de solliciter l'owner ; preuve
+        owner = elicitation qui montre le TEXTE EXACT ; seul ACCEPTE lance la CLI sous session owner (gabarit Gordon) :
+        `--publier <id> <sha12> --defi-auto` (une tentative, defi par grand modele, coupe-circuit dans la CLI)."""
+        import sys as _sys_p
+
+        depot = Path(self.root).resolve()
+        f = depot / "sandbox" / "moltbook" / "brouillons" / ("%s.json" % val["brouillon"])
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return json.dumps({"ok": False, "verdict": "REFUS_BROUILLON",
+                               "motif": "brouillon absent ou illisible (%s) : rien demande, rien envoye"
+                                        % type(exc).__name__}, ensure_ascii=False)
+        if d.get("statut") != "PREPARE":
+            return json.dumps({"ok": False, "verdict": "REFUS_BROUILLON",
+                               "motif": "brouillon deja %s : jamais renvoye" % d.get("statut")}, ensure_ascii=False)
+        if not str(d.get("sha256") or "").startswith(val["sha12"]):
+            return json.dumps({"ok": False, "verdict": "REFUS_BROUILLON",
+                               "motif": "empreinte differente : texte modifie depuis sa preparation"},
+                              ensure_ascii=False)
+        cible = ("post dans m/%s, titre : %s" % (d.get("submolt"), d.get("titre")) if d.get("type") == "post"
+                 else "commentaire sous le post %s" % d.get("post_id"))
+        detail = ("%s\nempreinte %s\n\nTEXTE EXACT :\n%s\n\nDefi de verification : resolu par un grand modele, une "
+                  "tentative ; delai = INCERTAIN, jamais de renvoi." % (cible, val["sha12"], d.get("contenu")))
+        from nokido_agent.app import forge_mcp_elicitation as _eli
+        _r = await _eli.confirmer_owner("publier sur Moltbook (compte Nokido)", detail)
+        from nokido_agent.app import forge_ordres_bureau as _ob
+        if (_r or {}).get("etat") == _eli.ENTREE_REQUISE:
+            # 07/12 MRTR (NR test_mrtr_confirmation_owner_nr) : le hub rend input_required ; rien n'est depose ni envoye
+            return json.dumps({"ok": False, "verdict": "ENTREE_REQUISE", "note": "accord demande au client (MRTR)"},
+                              ensure_ascii=False)
+        if (_r or {}).get("etat") == _eli.INDISPONIBLE:
+            # 07/12 (choix owner « Ligne maintenant, tray apres » ; NR test_moltbook_publier_tray_nr) : pont sans
+            # Mcp-Session-Id -> decision Oui/Non AU TRAY, texte exact montre, parametres scelles ; rien ne part avant.
+            _dep = _ob.deposer_moltbook_publier(val["brouillon"], val["sha12"], agent, cible=cible,
+                                                texte=str(d.get("contenu") or ""))
+            return json.dumps({"ok": False, "verdict": "EN_ATTENTE_TRAY", "ordre": _dep.get("id"),
+                               "elicitation": _r, "note": "fenetre Oui/Non au tray ; l'issue est notifiee au "
+                                                          "demandeur (REQUESTED != ACHIEVED)"},
+                              ensure_ascii=False, default=str)
+        if (_r or {}).get("etat") != _eli.ACCEPTE:
+            return json.dumps({"ok": False, "verdict": "REFUS_ELICITATION", "elicitation": _r,
+                               "motif": "publication non confirmee par l'owner (%s)" % (_r or {}).get("etat")},
+                              ensure_ascii=False, default=str)
+        res = await asyncio.to_thread(_ob._publier_moltbook_owner, val["brouillon"], val["sha12"])
+        return json.dumps(res, ensure_ascii=False, default=str)
+
+    async def _handle_moltbook(self, args: dict, agent: str, ring: int) -> str:
+        """Voie hub pour tools/forge_moltbook.py (owner 06/12 : Moltbook se joint par le hub seul ; lecture seule,
+        sujet prive fail-closed avant toute recherche sortante). NR tests/nr/test_forge_moltbook_nr.py."""
+        import sys as _sys_m
+
+        val, err = self._valider_args_moltbook(args, ring)
+        if err:
+            return json.dumps({"ok": False, "raison": err, "donnees": ""}, ensure_ascii=False)
+        if val["operation"] == "publier":
+            return await self._moltbook_publier(val, agent)
+        tools_dir = str(Path(self.root).resolve() / "tools")
+        if val["operation"] == "capter":
+            # reponses tierces rangees en Ring 3 par l'organe ; l'appelant ne recoit que des pointeurs
+            if tools_dir not in _sys_m.path:
+                _sys_m.path.insert(0, tools_dir)
+            _fc = (_sys_m.modules.get("nokido_agent.tools.forge_moltbook")
+                   or _sys_m.modules.get("tools.forge_moltbook") or _sys_m.modules.get("forge_moltbook"))
+            if _fc is None:
+                import tools.forge_moltbook as _fc
+            return json.dumps(await asyncio.to_thread(_fc.capter), ensure_ascii=False)
+        if tools_dir not in _sys_m.path:
+            _sys_m.path.insert(0, tools_dir)
+        if val["operation"].startswith("preparer_"):
+            _fm = (_sys_m.modules.get("nokido_agent.tools.forge_moltbook")
+                   or _sys_m.modules.get("tools.forge_moltbook") or _sys_m.modules.get("forge_moltbook"))
+            if _fm is None:
+                import tools.forge_moltbook as _fm
+            res = await asyncio.to_thread(_fm.preparer, val["operation"][len("preparer_"):], contenu=val["contenu"],
+                                          titre=val["titre"], submolt=val["submolt"], post_id=val["post_id"],
+                                          parent_id=val.get("parent_id"))
+            return json.dumps(res, ensure_ascii=False)
+        if val["operation"] == "search":
+            try:
+                _te = (_sys_m.modules.get("nokido_agent.tools.forge_task_executor")
+                       or _sys_m.modules.get("tools.forge_task_executor")
+                       or _sys_m.modules.get("forge_task_executor"))
+                if _te is None:
+                    import tools.forge_task_executor as _te
+                motif = _te._declencheur_sujet_prive(str(val["q"] or ""))
+            except Exception as exc:  # noqa: BLE001 -- fail-closed avant egress
+                return json.dumps({"ok": False, "donnees": "", "raison": "ILLISIBLE_REFUS_LOCAL : controle sujet "
+                                   "prive indisponible (%s)" % type(exc).__name__}, ensure_ascii=False)
+            if motif:
+                return json.dumps({"ok": False, "donnees": "", "raison": "ILLISIBLE_REFUS_LOCAL : sujet prive (%s)"
+                                   % motif}, ensure_ascii=False)
+        _fm = (_sys_m.modules.get("nokido_agent.tools.forge_moltbook") or _sys_m.modules.get("tools.forge_moltbook")
+               or _sys_m.modules.get("forge_moltbook"))
+        if _fm is None:
+            import tools.forge_moltbook as _fm
+        res = await asyncio.to_thread(_fm.lire, val["operation"], post_id=val["post_id"], q=val["q"],
+                                      timeout=val["timeout"])
+        # 07/12 decision owner « Organe seul lit le brut » (NR test_moltbook_lecture_pointeur_nr) : pointeur seul
+        return json.dumps(_fm.ranger_lecture(res), ensure_ascii=False)
+
+    async def _handle_wolfram(self, args: dict, agent: str, ring: int) -> str:
+        """Voie hub pour tools/forge_wolfram.py (ring<=2, network=true, math pure, sujet prive fail-closed)."""
+        import sys as _sys_w
+
+        val, err, code = self._valider_args_wolfram(args, ring)
+        if err:
+            return json.dumps(
+                {"ok": False, "texte": "", "raison": err, "verdict": code or "ILLISIBLE_REFUS_LOCAL"},
+                ensure_ascii=False,
+            )
+
+        # Controle sujet prive LOCAL avant tout egress (fail-closed si indisponible).
+        tools_dir = str(Path(self.root).resolve() / "tools")
+        if tools_dir not in _sys_w.path:
+            _sys_w.path.insert(0, tools_dir)
+        try:
+            _te = (
+                _sys_w.modules.get("nokido_agent.tools.forge_task_executor")
+                or _sys_w.modules.get("tools.forge_task_executor")
+                or _sys_w.modules.get("forge_task_executor")
+            )
+            if _te is None:
+                import tools.forge_task_executor as _te
+            motif_prive = _te._declencheur_sujet_prive(val["question"])
+        except Exception as exc:  # noqa: BLE001 -- fail-closed avant egress
+            return json.dumps(
+                {
+                    "ok": False,
+                    "texte": "",
+                    "verdict": "ILLISIBLE_REFUS_LOCAL",
+                    "raison": f"ILLISIBLE_REFUS_LOCAL : controle sujet prive indisponible ({type(exc).__name__})",
+                },
+                ensure_ascii=False,
+            )
+        if motif_prive:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "texte": "",
+                    "verdict": "ILLISIBLE_REFUS_LOCAL",
+                    "raison": f"ILLISIBLE_REFUS_LOCAL : sujet prive ({motif_prive})",
+                },
+                ensure_ascii=False,
+            )
+
+        _fw = (
+            _sys_w.modules.get("nokido_agent.tools.forge_wolfram")
+            or _sys_w.modules.get("tools.forge_wolfram")
+            or _sys_w.modules.get("forge_wolfram")
+        )
+        if _fw is None:
+            import tools.forge_wolfram as _fw
+
+        res = await asyncio.to_thread(_fw.interroger, val["question"], timeout=val["timeout"])
+        return json.dumps(res, ensure_ascii=False)
+
     async def _handle_run_brut(self, args: dict, agent: str, ring: int) -> str:
         """v3 : SecretGuard sur action 'python' pour empecher contournement."""
         from nokido_agent.app.forge_utils import safe_shell_run
@@ -4797,11 +6194,19 @@ class ToolRegistry:
         try:
             from nokido_agent.app import forge_intention_journal as _ij
             _ij.record(agent=agent, intent_type=f"run:{act}",
-                       target=str(args.get("script") or args.get("path") or args.get("code", "")[:60] or "")[:120],
+                       target=str(args.get("script") or args.get("path") or args.get("sha") or args.get("sauvegarde") or args.get("question") or args.get("code", "")[:60] or "")[:120],
                        payload={"ring": ring, "sandbox": args.get("sandbox")}, decision="executed")
         except Exception as e:
             logger.debug("[intention_journal] enregistrement intention run impossible (%s) | consequence: intention d'execution non consignee dans le journal d'audit", type(e).__name__, exc_info=True)
             pass
+        if act == "integrer":
+            return await self._handle_integrer(args, agent, ring)
+        if act == "gordon":
+            return await self._handle_gordon(args, agent, ring)
+        if act == "wolfram":
+            return await self._handle_wolfram(args, agent, ring)
+        if act == "moltbook":
+            return await self._handle_moltbook(args, agent, ring)
         if act == "trusted_script":
             return await self._handle_trusted_script(args, agent, ring)
         if act == "run_job":
@@ -4825,9 +6230,12 @@ class ToolRegistry:
             # HORS DE LA BOUCLE (2026-10-01, GO owner) : appele ici en direct, ce controle a fige la
             # boucle du hub 567 s en 7 jours (292 gels, jusqu'a 5,5 s -- journal de forge_loop_sentinel).
             from nokido_agent.app.forge_job_runner import admettre_lancement as _admettre
+            from nokido_agent.app.forge_job_runner import params_depuis_corps as _params_corps
 
+            # CI-RAM-ADMISSION-004 (owner 10/12) : le poids declare atteint l'admission, meme lecture que la voie REST.
             _adm = await asyncio.to_thread(_admettre, args.get("script") or args.get("path") or "",
-                                           bool(args.get("online", False)), _lane)
+                                           bool(args.get("online", False)), _lane,
+                                           _params_corps(args)["rss_cap_mb"])
             if not _adm.get("ok"):
                 return json.dumps(_adm, ensure_ascii=False)
             _lane = _adm["lane"]
@@ -4844,7 +6252,9 @@ class ToolRegistry:
                 from nokido_agent.app.forge_oauth_route import emettre_pour_job as _emettre_pour_job
             except ImportError:
                 _emettre_pour_job = None
-            res = launch_job(
+            _ag = (agent or "").strip().upper()
+            _prov = {"LAFORGE_AGENT": _ag, "LAFORGE_AGENT_CHANNEL": "HUB_JOB"} if _ag else None
+            res = await asyncio.to_thread(lambda: launch_job(
                 args.get("script") or args.get("path") or "", bool(args.get("online", False)),
                 _lane or "", args.get("rss_cap_mb"),
                 # 2026-08-20 : `script_args` existait pour trusted_script mais run_job
@@ -4852,7 +6262,8 @@ class ToolRegistry:
                 # d'un drain one-shot, qu'il faut ensuite tuer a la main.
                 args.get("script_args") or "",
                 jeton_factory=_emettre_pour_job,
-            )
+                provenance=_prov,
+            ))
             if _lane and _lane_acq and res.get("ok"):
                 try:
                     _lane_acq(_lane, res["job_id"])
@@ -6134,7 +7545,8 @@ class ToolRegistry:
         priority = args.get("priority", "NORMAL")
         if not organ or not action:
             return "ERR: manage_forge_lifecycle requiert organ_name + action"
-        res = handle_manage_forge_lifecycle(organ_name=organ, action=action, priority=priority)
+        res = await asyncio.to_thread(
+            handle_manage_forge_lifecycle, organ_name=organ, action=action, priority=priority)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     async def handle_emit_telemetry(self, args: dict, agent: str, ring: int) -> str:
@@ -6249,11 +7661,7 @@ class ToolRegistry:
             # Synchro LEXICALE (15/10) : sans elle, le resultat indexe etait present en base mais
             # INVISIBLE en BM25 -- meme defaut que la veille corrigee le meme jour. Un echec se DIT.
             fts = "lexical OK"
-            try:
-                conn.execute("INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?, ?, ?, ?)",
-                             (cid, text, src, "mcp_result"))
-            except sqlite3.Error as _e_fts:
-                fts = "SANS ligne rag_fts (%s) : trouvable en dense seulement" % type(_e_fts).__name__
+            # rag_fts : indexe par les triggers rag_fts_* (contenu externe, docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
             conn.commit()
             conn.close()
             self.state_mgr.add_notification(f"tache '{task_id}' indexee RAG", source=agent)
@@ -6311,6 +7719,35 @@ class ToolRegistry:
         import json as _j
         from nokido_agent.app.forge_jobid import load_job
 
+        def _resoudre_executant_reel(agent_initial: str | None, reaffectations: str | None,
+                                     observe: str | None = None, colonne_observe: bool = False) -> str:
+            # Proprioception lot 2 : colonne `executant_observe` presente -> l'exécutant est celui OBSERVÉ au
+            # démarrage réel, sinon INCONNU (jamais le décidé présenté comme réel). Colonne absente (base
+            # ancienne) : lecture historique (décidé), sans exception.
+            if colonne_observe:
+                try:
+                    surf = _j.loads(observe).get("surface") if observe else None
+                except Exception:  # noqa: BLE001
+                    surf = None
+                return str(surf) if surf else "INCONNU"
+            if reaffectations:
+                try:
+                    parsed = _j.loads(reaffectations)
+                    if isinstance(parsed, list) and parsed:
+                        last = parsed[-1]
+                        if isinstance(last, dict):
+                            cand = last.get("vers") or last.get("agent") or last.get("to")
+                            if cand:
+                                return str(cand)
+                        elif last:
+                            return str(last)
+                except Exception:  # noqa: BLE001  # muet-ok : reaffectations illisibles -> lecture historique, task status ne leve jamais
+                    pass
+            return agent_initial or "INCONNU"
+
+        def _decide(agent_initial: str | None, reaffectations: str | None) -> str:
+            return _resoudre_executant_reel(agent_initial, reaffectations)
+
         tid = args.get("task_id", "")
         job_id = args.get("job_id", "") or tid
 
@@ -6334,50 +7771,137 @@ class ToolRegistry:
             # done...). Mesure : job_83b95c11 rendu « pending » ici pendant que tasks.db disait « running » (bail,
             # exec_pid). Le statut REEL est celui de tasks.db ; l'ecart se DIT (statut_jobs_state).
             reel = None
+            executant_reel = "INCONNU"
+            execute_decide = None
+            lourdeur_tache = None
+            motif_attente_tache = None
             try:
                 _c = self._task_db()
                 try:
-                    _r = _c.execute("SELECT status FROM tasks WHERE id=? OR job_id=?",
-                                    (tid or job_id, job_id or tid)).fetchone()
+                    _cols = {r[1] for r in _c.execute("PRAGMA table_info(tasks)").fetchall()}
+                    if "reaffectations" in _cols:
+                        _obs = "executant_observe" in _cols
+                        _has_lourd = "lourdeur" in _cols
+                        _has_att = "motif_attente" in _cols
+                        _r = _c.execute(
+                            "SELECT status, agent, reaffectations"
+                            + (", executant_observe" if _obs else ", NULL")
+                            + (", lourdeur" if _has_lourd else ", NULL")
+                            + (", motif_attente" if _has_att else ", NULL")
+                            + " FROM tasks WHERE id=? OR job_id=?",
+                            (tid or job_id, job_id or tid),
+                        ).fetchone()
+                        if _r:
+                            reel = _r[0]
+                            execute_decide = _decide(_r[1], _r[2])
+                            executant_reel = _resoudre_executant_reel(
+                                _r[1], _r[2], _r[3], _obs)
+                            lourdeur_tache = _r[4]
+                            motif_attente_tache = _r[5]
+                    else:
+                        _has_lourd = "lourdeur" in _cols
+                        _has_att = "motif_attente" in _cols
+                        _r = _c.execute(
+                            "SELECT status"
+                            + (", lourdeur" if _has_lourd else ", NULL")
+                            + (", motif_attente" if _has_att else ", NULL")
+                            + " FROM tasks WHERE id=? OR job_id=?",
+                            (tid or job_id, job_id or tid),
+                        ).fetchone()
+                        if _r:
+                            reel = _r[0]
+                            lourdeur_tache = _r[1]
+                            motif_attente_tache = _r[2]
                 finally:
                     _c.close()
-                reel = _r[0] if _r else None
             except Exception:  # noqa: BLE001 - tasks.db illisible : statut de jobs_state, l'ecart reste possible
                 reel = None
+            _statut_effectif = reel or ctx.status
             sortie = {
                 "job_id": ctx.job_id,
                 "task_id": tid,
-                "status": reel or ctx.status,
+                "status": _statut_effectif,
                 "agent": ctx.agent,
+                "executant_reel": executant_reel,
                 "intent_type": ctx.intent_type,
                 "result_summary": ctx.result_summary,
                 "error": ctx.error,
             }
-            if reel and reel != ctx.status:
+            if lourdeur_tache:
+                sortie["lourdeur"] = lourdeur_tache
+            if _statut_effectif == "pending" and motif_attente_tache:
+                sortie["motif_attente"] = motif_attente_tache
+            if executant_reel == "INCONNU" and execute_decide:
+                sortie["execute_decide"] = execute_decide
+            _equiv = {"done": "completed", "completed": "completed"}
+            if reel and _equiv.get(reel, reel) != _equiv.get(ctx.status, ctx.status):
                 sortie["statut_jobs_state"] = ctx.status
+            _lien = ToolRegistry._lien_reaffectation(self,tid or job_id, job_id or tid)
+            sortie.update(_lien)
+            if _lien.get("remplacee_par"):
+                sortie["status"] = "superseded"
             return _j.dumps(sortie, ensure_ascii=False)
 
         # Fallback : tasks.db
         conn = self._task_db()
-        row = conn.execute(
-            "SELECT id,description,agent,status,result,job_id,from_agent FROM tasks WHERE id=? OR job_id=?",
-            (tid, job_id),
-        ).fetchone()
-        conn.close()
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            has_reaff = "reaffectations" in cols
+            _obs = has_reaff and "executant_observe" in cols
+            sel = ("SELECT id,description,agent,status,result,job_id,from_agent"
+                   + (",reaffectations" if has_reaff else ",NULL")
+                   + (",executant_observe" if _obs else ",NULL")
+                   + (",lourdeur" if "lourdeur" in cols else ",NULL")
+                   + (",motif_attente" if "motif_attente" in cols else ",NULL")
+                   + " FROM tasks WHERE id=? OR job_id=?")
+            row = conn.execute(sel, (tid, job_id)).fetchone()
+        finally:
+            conn.close()
         if not row:
             return _j.dumps({"ok": False, "reason": "not_found"})
-        return _j.dumps(
-            {
-                "task_id": row[0],
-                "description": row[1],
-                "agent": row[2],
-                "status": row[3],
-                "result": row[4],
-                "job_id": row[5],
-                "from_agent": row[6],
-            },
-            ensure_ascii=False,
-        )
+        executant_reel = (_resoudre_executant_reel(row[2], row[7], row[8], _obs)
+                          if has_reaff else "INCONNU")
+        extra_decide = ({"execute_decide": _decide(row[2], row[7])}
+                        if has_reaff and executant_reel == "INCONNU" else {})
+        sortie_fb = {
+            **extra_decide,
+            "task_id": row[0],
+            "description": row[1],
+            "agent": row[2],
+            "executant_reel": executant_reel,
+            "status": row[3],
+            "result": row[4],
+            "job_id": row[5],
+            "from_agent": row[6],
+        }
+        if row[9]:
+            sortie_fb["lourdeur"] = row[9]
+        if row[3] == "pending" and row[10]:
+            sortie_fb["motif_attente"] = row[10]
+        sortie_fb.update(ToolRegistry._lien_reaffectation(self, tid, job_id))
+        return _j.dumps(sortie_fb, ensure_ascii=False)
+
+    def _lien_reaffectation(self, tid, job_id) -> dict:
+        """R11 : `remplace` / `remplacee_par` (+ motif, auteur, ts, sha12) lus dans tasks.db ; {} si aucun lien."""
+        try:
+            c = self._task_db()
+            try:
+                cols = {r[1] for r in c.execute("PRAGMA table_info(tasks)").fetchall()}
+                if "remplace" not in cols or "remplacee_par" not in cols:
+                    return {}
+                r = c.execute(
+                    "SELECT remplace, remplacee_par, motif_reaffectation, reaff_auteur, reaff_ts,"
+                    " sha12_consigne_ancienne, sha12_consigne_nouvelle FROM tasks WHERE id=? OR job_id=?",
+                    (tid, job_id)).fetchone()
+            finally:
+                c.close()
+        except Exception:  # noqa: BLE001  # muet-ok : task status ne leve jamais
+            return {}
+        if not r or not (r[0] or r[1]):
+            return {}
+        out = {"remplace": r[0], "remplacee_par": r[1], "motif_reaffectation": r[2], "reaff_auteur": r[3],
+               "reaff_ts": r[4], "sha12_consigne_ancienne": r[5], "sha12_consigne_nouvelle": r[6]}
+        return {k: v for k, v in out.items() if v is not None}
 
     # -- HANDLER : Bibliography Worker (Sprint Alpha) --
     async def handle_biblio(self, args: dict, agent: str, ring: int) -> str:
@@ -6665,13 +8189,37 @@ class ToolRegistry:
                 noms.append(_nom.group(1))
         return noms
 
+    def _executeur_generique_pour(self, ag_raw: str) -> list:
+        """Executeurs SANS --agent (forge_task_executor.py, non coupes) si `ag_raw` est servable par le generique
+        (`_servables_par_le_generique` de l'executeur lui-meme : une seule definition). Illisible -> [] : le reveil
+        est un confort, jamais une condition."""
+        import re as _re_g
+        try:
+            from nokido_agent.tools import forge_task_executor as _fte_g
+            if (ag_raw or "").upper() not in {s.upper() for s in _fte_g._servables_par_le_generique()}:
+                return []
+            _toml = (self.root / "proxy_deno" / "core" / "services.toml").read_text(encoding="utf-8",
+                                                                                   errors="replace")
+        except Exception:  # noqa: BLE001 - muet-ok : servables ou TOML illisibles = aucun reveil, comme avant
+            return []
+        noms = []
+        for _bloc in _re_g.split(r"(?m)^\[\[service\]\]", _toml)[1:]:
+            _nom = _re_g.search(r'(?m)^name\s*=\s*"([^"]+)"', _bloc)
+            _args = _re_g.search(r"(?m)^args\s*=\s*\[([^\]]*)\]", _bloc)
+            if (_nom and _args and "forge_task_executor.py" in _args.group(1) and '"--agent"' not in _args.group(1)
+                    and not _re_g.search(r"(?m)^disabled\s*=\s*true", _bloc)):
+                noms.append(_nom.group(1))
+        return noms
+
     def _reveiller_executeur_de(self, ag_raw: str) -> None:
         """30/10 (docs/enquetes/reveil_apres_delestage_20261030.md) : le superviseur ne reveille un executeur deleste
         que sous 82 % RAM et 84 % de budget ; RAM tenue entre 82 et 88 % = tache deposee que personne ne reclame.
         L'assignation est une INTENTION : demander au superviseur de demarrer l'executeur (/supervisor/service/start,
         sans effet s'il tourne). L'admission RAM reste la sienne (gate should_spawn du hub) : jamais contournee.
-        Thread daemon : appel HTTP hors de l'event loop du hub (meme patron que le reveil du drain postal)."""
-        noms = self._services_executeurs_de(ag_raw)
+        Thread daemon : appel HTTP hors de l'event loop du hub (meme patron que le reveil du drain postal).
+        23/11 (budget de repos) : l'executeur GENERIQUE nait au repos ; sans dedie, un agent qu'il sait servir le
+        reveille (sinon la tache attendait sans personne pour la reclamer)."""
+        noms = self._services_executeurs_de(ag_raw) or self._executeur_generique_pour(ag_raw)
         if not noms:
             return
 
@@ -6737,6 +8285,16 @@ class ToolRegistry:
         priority = int(args.get("priority", 5))
         # Contrat de livrable STRUCTURE, pose par l'appelant (hors bande) : le juge le lit en priorite.
         desc, _avert_contrat = _poser_contrat_livrable(desc, args, intent)
+        # 09/12 (owner « Oui, appliquer ») : un document cite qui ne sera pas servi est refuse ICI, avant toute tache
+        # creee ; AVANT l'injection de code ci-dessous (ses noms de fichiers feraient de faux refus). Controle en
+        # panne -> None, la garde de livraison tient. NR tests/nr/test_refus_contexte_cable_assignation_nr.py
+        try:
+            from nokido_agent.tools.forge_task_executor import refus_contexte_a_l_assignation as _refus_ctx
+        except ImportError:
+            from forge_task_executor import refus_contexte_a_l_assignation as _refus_ctx
+        _motif_ctx = _refus_ctx(desc, ag_raw)
+        if _motif_ctx:
+            return _j.dumps({"ok": False, "error": _motif_ctx})
 
         # Inject file context: detect py file paths in description, prepend content
         if intent == "code" and desc:
@@ -6763,6 +8321,28 @@ class ToolRegistry:
 
         job_id = args.get("job_id") or generate_job_id(agent, intent)
         tid = args.get("task_id") or job_id
+        # 02/12 (decision owner, couture FAIL-OPEN, NR test_couture_essai_rsi_dispatcher_nr) : une tache NEUVE passe par
+        # le tirage pre-enregistre de l'essai RSI (tools/forge_rsi_adaptateur_routage) ; le PROTOCOLE decide seul de
+        # l'eligibilite (moderee, non critique, non reservee, hors take-home, bras disponibles). Tirage -> agent et id
+        # de la tache sont ceux du journal (la probabilite precede l'execution). Refus ou panne -> routage nominal.
+        _essai_rsi = None
+        _essai_rsi_refus = None
+        if not args.get("task_id") and not args.get("hors_essai") and intent in ("task_assign", "code"):
+            try:
+                try:
+                    from nokido_agent.tools import forge_rsi_adaptateur_routage as _rsi
+                except ImportError:
+                    import forge_rsi_adaptateur_routage as _rsi
+                _ag_essai, _aff_essai, _motif_essai = _rsi.tirer_affectation_prospective(desc, args)
+                if _ag_essai and _aff_essai:
+                    _essai_rsi = {"essai": _aff_essai.get("essai"), "rang": _aff_essai.get("rang_essai"),
+                                  "prob": _aff_essai.get("prob"), "agent_demande": ag_raw}
+                    ag_raw, tid = str(_ag_essai).upper(), _aff_essai["task_id"]
+                    to_agt = f"agt_{ag_raw.lower()}"
+                elif _motif_essai:  # refus du protocole : DIT dans la reponse (tracabilite de l'essai)
+                    _essai_rsi_refus = str(_motif_essai)[:300]
+            except Exception:  # muet-ok : fail-open -- routage nominal, la panne est DITE au journal du hub
+                logger.warning("[task_assign] essai RSI : tirage en panne, routage nominal", exc_info=True)
         now = _dt.now().isoformat()
 
         # 0. Entrees (31/10, owner : un travail 3 nourri par les travaux 1 et 2) -- validees AVANT toute ecriture
@@ -6775,6 +8355,20 @@ class ToolRegistry:
             _c_dep.close()
         if _err_dep:
             return _j.dumps({"ok": False, "error": _err_dep}, ensure_ascii=False)
+
+        # R11 (DELEG-REAFF-001) : refus dits AVANT toute ecriture
+        _remplace = str(args.get("remplace") or "").strip() or None
+        if args.get("remplace") is not None:
+            _c_rem = self._task_db()
+            try:
+                _err_rem = ("remplace: identifiant vide" if not _remplace
+                            else verifier_remplacement(_c_rem, _remplace, args.get("motif")))
+                if not _err_rem and _remplace == tid:
+                    _err_rem = "remplace: une tache ne se remplace pas elle-meme"
+            finally:
+                _c_rem.close()
+            if _err_rem:
+                return _j.dumps({"ok": False, "error": _err_rem}, ensure_ascii=False)
 
         # 1. Persist task
         conn = self._task_db()
@@ -6800,6 +8394,39 @@ class ToolRegistry:
             except _sq.OperationalError:
                 pass  # muet-ok : colonne deja presente
             conn.execute("UPDATE tasks SET depend_de=? WHERE id=?", (_j.dumps(_entrees), tid))
+        try:
+            from app.forge_lane_admission import estimer_lourdeur as _estimer_lourdeur
+        except ImportError:
+            from nokido_agent.app.forge_lane_admission import estimer_lourdeur as _estimer_lourdeur
+        for _col_l in ("lourdeur TEXT", "motif_attente TEXT"):
+            try:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {_col_l}")
+            except _sq.OperationalError:
+                pass  # muet-ok : colonne deja presente
+        _logs_dir = (self.root / "logs") if getattr(self, "root", None) else None
+        _est_lourdeur = _estimer_lourdeur(desc, ag_raw, conn=conn, logs_dir=_logs_dir)
+        conn.execute("UPDATE tasks SET lourdeur=? WHERE id=?", (_est_lourdeur["lourdeur"], tid))
+        if ag_raw == "AUTO":
+            _pending_ids = [r[0] for r in conn.execute(
+                "SELECT id FROM tasks WHERE status='pending' ORDER BY created_at ASC, rowid ASC"
+            ).fetchall()]
+        else:
+            _pending_ids = [r[0] for r in conn.execute(
+                "SELECT id FROM tasks WHERE status='pending' AND upper(agent)=? ORDER BY created_at ASC, rowid ASC",
+                (ag_raw,),
+            ).fetchall()]
+        position_file = (_pending_ids.index(tid) + 1) if tid in _pending_ids else len(_pending_ids) + 1
+        try:  # R11 : lien + evenement chaine (DELEG-REAFF-001/003) ; un journal en panne se DIT, n'annule pas l'assign
+            if _remplace:
+                superseder_tache(conn, self.root, _remplace, tid, str(args.get("motif")).strip(), agent, desc, ts=now)
+            else:
+                _ecrire_journal_taches(Path(self.root) / "sandbox" / JOURNAL_TACHES, {
+                    "type": "assign", "task_new": tid, "agent": ag_raw, "author": agent, "ts": now,
+                    "sha12_new": _sha12_consigne(desc)})
+        except Exception:
+            if _remplace:
+                raise  # le lien est l'acte : sans lui, pas d'assignation silencieuse
+            logger.warning("[task_assign] journal chaine des taches en panne | consequence: assign non journalise", exc_info=True)
         conn.commit()
         conn.close()
 
@@ -6853,45 +8480,134 @@ class ToolRegistry:
                 "job_id": job_id,
                 "agent": ag_raw,
                 "frame_id": frame.frame_id,
+                "lourdeur": _est_lourdeur["lourdeur"],
+                "lourdeur_raisons": _est_lourdeur["raisons"],
+                "position_file": position_file,
                 **({"depend_de": _entrees,
                     "note": "servie quand ses entrees sont done (BLOQUE_PAR_DEPENDANCE d'ici la)"} if _entrees else {}),
                 **({"avertissement": _avert_agent} if _avert_agent else {}),
                 **({"avertissement_contrat": _avert_contrat} if _avert_contrat else {}),
+                **({"essai_rsi": _essai_rsi} if _essai_rsi else {}), **({"essai_rsi_refus": _essai_rsi_refus} if _essai_rsi_refus else {}),
             },
             ensure_ascii=False,
         )
 
     async def handle_task_claim(self, args: dict, agent: str, ring: int) -> str:
-        import json as _j
+        import json as _j, sqlite3 as _sq
         from datetime import datetime as _dt
         from nokido_agent.app.forge_jobid import load_job, persist_job
 
+        try:
+            from app.forge_lane_admission import (
+                admettre_tache_lourde as _admettre_lourde,
+                compter_taches_lourdes_en_vol as _compter_lourdes,
+                estimer_lourdeur as _estimer_lourdeur,
+            )
+        except ImportError:
+            from nokido_agent.app.forge_lane_admission import (
+                admettre_tache_lourde as _admettre_lourde,
+                compter_taches_lourdes_en_vol as _compter_lourdes,
+                estimer_lourdeur as _estimer_lourdeur,
+            )
+
         ag_filter = (args.get("agent") or agent or "").upper().replace("AGT_", "")
         conn = self._task_db()
+        for _col_l in ("lourdeur TEXT", "motif_attente TEXT"):
+            try:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {_col_l}")
+            except _sq.OperationalError:
+                pass  # muet-ok : colonne deja presente
         if ag_filter:
-            row = conn.execute(
+            rows = conn.execute(
                 "SELECT id,description,agent,job_id,from_agent,from_ring FROM tasks"
                 " WHERE status='pending' AND upper(agent)=?"
-                " ORDER BY created_at LIMIT 1",
+                " ORDER BY created_at LIMIT 20",
                 (ag_filter,),
-            ).fetchone()
+            ).fetchall()
         else:
-            row = conn.execute(
+            rows = conn.execute(
                 "SELECT id,description,agent,job_id,from_agent,from_ring FROM tasks"
-                " WHERE status='pending' ORDER BY created_at LIMIT 1"
-            ).fetchone()
+                " WHERE status='pending' ORDER BY created_at LIMIT 20"
+            ).fetchall()
 
-        if not row:
+        if not rows:
             conn.close()
             return _j.dumps({"ok": False, "reason": "no_pending_task", "agent": ag_filter})
 
-        tid, desc, ag, job_id, from_ag, from_rg = row
+        chosen = None
+        chosen_est = None
+        last_motif = None
+        en_vol = None
+        en_vol_err = None
+        try:
+            en_vol = _compter_lourdes(conn)
+        except Exception as _e_vol:  # noqa: BLE001 - fail-closed si comptage indisponible
+            en_vol_err = _e_vol
+        _logs_dir = (self.root / "logs") if getattr(self, "root", None) else None
+        for cand in rows:
+            c_tid, c_desc, c_ag = cand[0], cand[1], cand[2]
+            try:
+                c_est = _estimer_lourdeur(c_desc or "", c_ag, conn=conn, logs_dir=_logs_dir)
+            except Exception as _e_est:  # noqa: BLE001 - fail-closed si estimation indisponible
+                last_motif = f"attente de capacité : mesure lourdeur indisponible (fail-closed: {type(_e_est).__name__})"
+                conn.execute(
+                    "UPDATE tasks SET lourdeur='lourde', motif_attente=? WHERE id=? AND status='pending'",
+                    (last_motif, c_tid),
+                )
+                conn.commit()
+                continue
+            if c_est["est_lourde"]:
+                if en_vol is None:
+                    adm = {
+                        "admit": False,
+                        "motif": (
+                            f"attente de capacité : comptage en vol indisponible "
+                            f"(fail-closed: {type(en_vol_err).__name__})"
+                        ),
+                    }
+                else:
+                    try:
+                        adm = _admettre_lourde(est_lourde=True, en_vol_lourdes=en_vol)
+                    except Exception as _e_adm:  # noqa: BLE001
+                        adm = {
+                            "admit": False,
+                            "motif": (
+                                f"attente de capacité : mesure système indisponible "
+                                f"(fail-closed: {type(_e_adm).__name__})"
+                            ),
+                        }
+                if not isinstance(adm, dict) or not adm.get("admit"):
+                    last_motif = (
+                        (adm.get("motif") if isinstance(adm, dict) else None)
+                        or "attente de capacité : mesure système indisponible (fail-closed)"
+                    )
+                    conn.execute(
+                        "UPDATE tasks SET lourdeur=?, motif_attente=? WHERE id=? AND status='pending'",
+                        (c_est["lourdeur"], last_motif, c_tid),
+                    )
+                    conn.commit()
+                    continue
+            chosen = cand
+            chosen_est = c_est
+            break
+
+        if not chosen:
+            conn.close()
+            return _j.dumps(
+                {"ok": False, "reason": "attente_capacite", "motif_attente": last_motif, "agent": ag_filter},
+                ensure_ascii=False,
+            )
+
+        tid, desc, ag, job_id, from_ag, from_rg = chosen
         # Toute ligne anterieure au 2026-09-12 a `from_ring` NULL. La lire par
         # `_ring_delegant` la ramene au ring le MOINS privilegie — jamais 0,
         # qui serait MASTER.
         from_rg = self._ring_delegant(from_rg)
         now = _dt.now().isoformat()
-        conn.execute("UPDATE tasks SET status='claimed',updated_at=? WHERE id=?", (now, tid))
+        conn.execute(
+            "UPDATE tasks SET status='claimed', updated_at=?, lourdeur=?, motif_attente=NULL WHERE id=?",
+            (now, chosen_est["lourdeur"], tid),
+        )
         conn.commit()
         conn.close()
 
@@ -7029,7 +8745,7 @@ class ToolRegistry:
 
         conn = self._task_db()
         row = conn.execute(
-            "SELECT job_id,from_agent,description,result FROM tasks WHERE id=?", (tid,)
+            "SELECT job_id,from_agent,description,result,status FROM tasks WHERE id=?", (tid,)
         ).fetchone()
         # NE PAS ECRASER UN RESULTAT PLUS RICHE PAR L'ENVELOPPE M2M.
         # Mesure 2026-07-26 : l'executor ecrit d'abord la reponse complete de
@@ -7040,7 +8756,10 @@ class ToolRegistry:
         # L'enveloppe est un ACCUSE DE RECEPTION, pas le livrable : elle part de
         # toute facon a l'emetteur (notification plus bas) et dans agent_messages.
         _prev = (row[3] if row and len(row) > 3 else "") or ""
-        _keep = result_text if len(result_text or "") >= len(_prev) else _prev
+        _keep = _resultat_a_garder(result_text, _prev, tid)   # 21/11 : un accuse pur n'ecrase jamais un livrable
+        # Statut deja ecrit en base (lu avant toute reecriture) : un `failed`
+        # preexistant n'est jamais ecrase par un `done` de transport.
+        _status_en_base = (row[4] if (row is not None and len(row) > 4) else None)
         # UN REFUS DU MODELE N'EST PAS UN TRAVAIL FAIT.
         # Mesure 2026-09-18 : une revue de code deleguee est revenue en « Sorry, I
         # cannot fulfill your request » (377 caracteres) et a ete enregistree
@@ -7095,7 +8814,73 @@ class ToolRegistry:
                 logger.warning("[task] %s a rendu un ACCUSE et non un livrable "
                                "-- statut failed, pas done", str(tid)[:24])
 
-        conn.execute("UPDATE tasks SET status=?,result=?,updated_at=? WHERE id=?",
+        # Un resultat prouve en echec (enveloppe M2M ERR_*/FAILURE) ne doit jamais
+        # etre reecrit `done` : le statut applicatif fait foi, pas le transport.
+        _sc_code_local = ""
+        try:
+            import json as _j_sc
+            _txt_sc = (result_text or "").strip()
+            # 23/11 : certains appelants passent le resultat sous forme de dict ou
+            # utilisent `status`/`code` au lieu de `status_code` ; on accepte les
+            # deux pour ne jamais laisser passer un CANCELLED/FAILED/ERR_* en `done`.
+            if not _txt_sc.startswith("{") and isinstance(args.get("result"), dict):
+                _txt_sc = _j_sc.dumps(args.get("result"))
+            if _txt_sc.startswith("{"):
+                _charge_sc = _j_sc.loads(_txt_sc)
+                if isinstance(_charge_sc, dict):
+                    _sc_code_local = str(
+                        _charge_sc.get("status_code")
+                        or _charge_sc.get("status")
+                        or _charge_sc.get("code")
+                        or ""
+                    ).strip().upper()
+            # Repli sur `_keep` (resultat deja en base) puis sur les args de l'appel.
+            if not _sc_code_local and isinstance(_keep, str) and _keep.strip().startswith("{"):
+                _charge_keep = _j_sc.loads(_keep.strip())
+                if isinstance(_charge_keep, dict):
+                    _sc_code_local = str(
+                        _charge_keep.get("status_code")
+                        or _charge_keep.get("status")
+                        or _charge_keep.get("code")
+                        or ""
+                    ).strip().upper()
+            if not _sc_code_local:
+                _sc_code_local = str(
+                    args.get("status_code") or args.get("status") or args.get("code") or ""
+                ).strip().upper()
+        except Exception:  # noqa: BLE001
+            _sc_code_local = ""
+        if _statut == "done" and (_sc_code_local in ("CANCELLED", "CANCELED", "CANCEL")
+                                  or _sc_code_local.startswith("CANCEL")):
+            _statut = "cancelled"
+        if _statut == "done" and (_sc_code_local in ("FAILED", "FAILURE", "FAIL", "KO", "ERROR", "TIMEOUT")
+                                  or _sc_code_local.startswith(("ERR", "FAIL", "KO", "TIMEOUT"))):
+            _statut = "failed"
+        if _statut == "done":
+            try:
+                from nokido_agent.app.forge_m2m_protocol import (
+                    statut_depuis_resultat as _sdr,
+                )
+
+                _verdict = _sdr(result_text)
+            except Exception as _e_sdr:  # noqa: BLE001
+                _verdict = "inconnu"
+                logger.debug("[task] statut_depuis_resultat indisponible: %s",
+                             type(_e_sdr).__name__)
+            if _verdict == "echec":
+                _statut = "failed"
+            # Si la base porte deja `failed` et que le nouveau resultat n'est pas
+            # PROUVE `succes`, on garde `failed` (pas de regression silencieuse).
+            if _status_en_base == "failed" and _verdict != "succes":
+                _statut = "failed"
+            # Si la base porte deja `cancelled` et que le nouveau resultat n'est pas
+            # PROUVE `succes`, on garde `cancelled`.
+            if _status_en_base == "cancelled" and _verdict != "succes" and _sc_code_local not in ("SUCCESS", "OK"):
+                _statut = "cancelled"
+
+        _cols_res = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        _extra_res = ", motif_attente=NULL" if "motif_attente" in _cols_res else ""
+        conn.execute(f"UPDATE tasks SET status=?,result=?,updated_at=?{_extra_res} WHERE id=?",
                      (_statut, _keep, now, tid))
         conn.commit()
         conn.close()
@@ -7107,7 +8892,10 @@ class ToolRegistry:
         # Update JobContext
         ctx = load_job(job_id) if job_id else None
         if ctx:
-            ctx.mark_completed(result_text[:200])
+            if _statut in ("failed", "cancelled"):
+                ctx.mark_failed(_keep[:200])
+            else:
+                ctx.mark_completed(result_text[:200])
             persist_job(ctx)
 
         # Notifier l'émetteur
@@ -7147,13 +8935,7 @@ class ToolRegistry:
                 "INSERT OR REPLACE INTO rag_chunks(id,text,source,domain,role_hint,ingested_at) VALUES(?,?,?,?,?,?)",
                 (chunk_id, chunk_text, f"tasks/{tid}", "collab", "task_result", now),
             )
-            conn3.execute(
-                # `chunk_id` et `domain` manquaient : la ligne arrivait avec une cle
-                # NULL, donc introuvable par jointure et invisible aux purges ciblees.
-                "INSERT OR REPLACE INTO rag_fts(rowid,chunk_id,text,source,domain) "
-                "SELECT rowid,id,text,source,domain FROM rag_chunks WHERE id=?",
-                (chunk_id,),
-            )
+            # rag_fts : indexe par les triggers rag_fts_* (contenu externe, docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
             conn3.commit()
             conn3.close()
         except Exception as e:
@@ -7165,7 +8947,7 @@ class ToolRegistry:
                 "ok": True,
                 "task_id": tid,
                 "job_id": job_id or tid,
-                "status": "done",
+                "status": _statut,          # 21/11 : le statut ECRIT en base (failed compris), jamais « done » en dur
             },
             ensure_ascii=False,
         )
@@ -7491,9 +9273,33 @@ class ToolRegistry:
         except Exception as e:
             return _json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"})
 
+    @staticmethod
+    def _extraire_corps_fonction_sync(abs_path: str, file_path: str, func_name: str) -> tuple[bool, str]:
+        """Lit un fichier et extrait le corps d'une fonction/classe via AST (thread-safe, sans etat partage)."""
+        import ast as _ast
+        import os as _os
+
+        if not _os.path.exists(abs_path):
+            return False, f"ERR: fichier introuvable: {file_path}"
+        try:
+            with open(abs_path, encoding="utf-8", errors="replace") as _f:
+                source = _f.read()
+            tree = _ast.parse(source)
+        except SyntaxError as e:
+            return False, f"ERR: SyntaxError dans {file_path}: {e}"
+        src_lines = source.splitlines(keepends=True)
+        for node in _ast.walk(tree):
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                if node.name == func_name:
+                    start = node.lineno - 1
+                    end = getattr(node, "end_lineno", node.lineno)
+                    body = "".join(src_lines[start:end])
+                    return True, f"### {file_path} — {func_name} (L{node.lineno}–L{end})\n```python\n{body.rstrip()}\n```"
+        return False, f"ERR: '{func_name}' non trouvé dans {file_path}"
+
     async def handle_read_function_body(self, args: dict, agent: str, ring: int) -> str:
         """Extrait le corps complet d'une fonction/classe via AST. Single Source of Truth pour zoom SWE."""
-        import ast as _ast, os as _os
+        import asyncio as _asyncio, os as _os
 
         file_path = args.get("file_path", "") or args.get("path", "")
         func_name = args.get("function_name", "")
@@ -7505,28 +9311,17 @@ class ToolRegistry:
             return _refus_portee
         root = _os.path.dirname(_os.path.dirname(__file__))
         abs_path = file_path if _os.path.isabs(file_path) else _os.path.join(root, file_path)
-        if not _os.path.exists(abs_path):
-            return f"ERR: fichier introuvable: {file_path}"
-        try:
-            source = open(abs_path, encoding="utf-8", errors="replace").read()
-            tree = _ast.parse(source)
-        except SyntaxError as e:
-            return f"ERR: SyntaxError dans {file_path}: {e}"
-        src_lines = source.splitlines(keepends=True)
-        for node in _ast.walk(tree):
-            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
-                if node.name == func_name:
-                    start = node.lineno - 1
-                    end = getattr(node, "end_lineno", node.lineno)
-                    body = "".join(src_lines[start:end])
-                    rendu = f"### {file_path} — {func_name} (L{node.lineno}–L{end})\n```python\n{body.rstrip()}\n```"
-                    return self._appliquer_cache_conditionnel(
-                        chemin_abs=str(Path(abs_path).resolve()),
-                        texte_rendu=rendu,
-                        si_etag=args.get("si_etag"),
-                        depuis_etag=args.get("depuis_etag"),
-                    )
-        return f"ERR: '{func_name}' non trouvé dans {file_path}"
+        ok, rendu = await _asyncio.to_thread(
+            self._extraire_corps_fonction_sync, abs_path, file_path, func_name
+        )
+        if not ok:
+            return rendu
+        return self._appliquer_cache_conditionnel(
+            chemin_abs=str(Path(abs_path).resolve()),
+            texte_rendu=rendu,
+            si_etag=args.get("si_etag"),
+            depuis_etag=args.get("depuis_etag"),
+        )
 
     async def handle_forge_stats(self, args: dict, agent: str, ring: int) -> str:
         """Observabilité : cache de plans GOAP + sentinelle lag event-loop + ressources."""
@@ -7659,6 +9454,22 @@ class ToolRegistry:
             _noter(agent, q, res)
         except Exception:  # noqa: BLE001 - muet-ok : la trace ne casse jamais l'appel
             pass
+        return _json.dumps(res, ensure_ascii=False)
+
+    async def handle_conseiller(self, args: dict, agent: str, ring: int) -> str:
+        """Conseil TIRE en pleine tache (owner 26/11 : patron advisor/Orchestrator transpose a tous les LLM joignables).
+        Capsule reconstruite par Nokido (forge_task_executor.conseil_en_cours), jamais envoyee par l'executeur."""
+        import asyncio as _aio
+        import json as _json
+        try:
+            from nokido_agent.tools.forge_task_executor import conseil_en_cours as _conseil
+        except Exception:  # noqa: BLE001
+            from tools.forge_task_executor import conseil_en_cours as _conseil
+        try:
+            res = await _aio.to_thread(_conseil, agent, str(args.get("question") or ""),
+                                       str(args.get("task_id") or ""), str(args.get("consigne") or ""))
+        except Exception as e:  # noqa: BLE001
+            return f"ERR: {type(e).__name__}: {e}"
         return _json.dumps(res, ensure_ascii=False)
 
     async def handle_blackboard_read_zone(self, args: dict, agent: str, ring: int) -> str:
@@ -7839,6 +9650,66 @@ class ToolRegistry:
 
             r = await confirmer_owner(str(args.get("message") or ""), str(args.get("detail") or ""))
             return _json.dumps(r, ensure_ascii=False)
+        if action == "kaggle_mcp":
+            # Owner 02/12 : lecture GENERIQUE du MCP Kaggle par le processus du hub (le bac n'a pas de sortie vers
+            # kaggle.com). Liste blanche lecture seule et ecriture du resultat sur fichier : KaggleBridge.appel_lecture.
+            import asyncio as _aio
+            import json as _json
+            from nokido_agent.app.forge_kaggle_bridge import KaggleBridge as _KB
+
+            _champs = args.get("champs") or {}
+            if isinstance(_champs, str):
+                try:
+                    _champs = _json.loads(_champs)
+                except ValueError:
+                    return _json.dumps({"ok": False, "error": "champs : JSON illisible"})
+            if not isinstance(_champs, dict):
+                return _json.dumps({"ok": False, "error": "champs : objet JSON attendu"})
+            _kb = _KB.__new__(_KB)
+            _outil = str(args.get("outil") or "")
+            # Owner 02/12 soir : le MCP natif de Claude Code est retire, le hub est le point d'entree UNIQUE.
+            # kagglehub:<fonction> -> telechargement ; tools/list et lecture -> appel_lecture ; le reste = ECRITURE,
+            # qui ne part que sur ACCEPTE de l'owner (confirmer_owner, elicitation).
+            if _outil.startswith("kagglehub:"):
+                r = await _aio.to_thread(_kb.kagglehub_telecharger, _outil.split(":", 1)[1], _champs)
+            elif _outil == "tools/list" or _outil.startswith(_KB.PREFIXES_LECTURE) or _outil in _KB.OUTILS_LECTURE:
+                r = await _aio.to_thread(_kb.appel_lecture, _outil, _champs)
+            elif not _outil:
+                r = {"ok": False, "error": "outil requis (tools/list pour la liste)"}
+            else:
+                from nokido_agent.app import forge_mcp_elicitation as _el
+
+                _c = await _el.confirmer_owner(
+                    "Kaggle : autoriser l'outil d'ecriture %s ?" % _outil[:80],
+                    _json.dumps(_champs, ensure_ascii=False, default=str)[:500])
+                if (_c or {}).get("etat") != "ACCEPTE":
+                    r = {"ok": False, "etat": (_c or {}).get("etat"), "raison": (_c or {}).get("raison")}
+                else:
+                    r = await _aio.to_thread(_kb.appel_ecriture, _outil, _champs, confirme=True)
+            return _json.dumps(r, ensure_ascii=False, default=str)
+        if action == "kaggle_writeups":
+            # Owner 02/12 (choix « outil du hub ») : le bac des run_job n'a pas de sortie vers kaggle.com (WinError
+            # 10013) ; les write-ups de hackathons se lisent par le processus du hub (app/forge_kaggle_bridge.py).
+            import asyncio as _aio
+            import json as _json
+            from nokido_agent.app.forge_kaggle_bridge import KaggleBridge as _KB
+
+            _kb = _KB.__new__(_KB)
+            if args.get("writeup_id") is not None:
+                r = await _aio.to_thread(_kb.get_hackathon_write_up, args.get("writeup_id"),
+                                         str(args.get("competition") or "").strip() or None)
+            elif str(args.get("format") or "").lower() == "csv":
+                _comp = str(args.get("competition") or "").strip()
+                if not _comp:
+                    return _json.dumps({"ok": False, "error": "competition requis (ou writeup_id)"})
+                r = await _aio.to_thread(_kb.download_hackathon_write_ups, _comp)
+            else:
+                _comp = str(args.get("competition") or "").strip()
+                if not _comp:
+                    return _json.dumps({"ok": False, "error": "competition requis (ou writeup_id)"})
+                r = await _aio.to_thread(_kb.list_hackathon_write_ups, _comp, args.get("track_ids"),
+                                         int(args.get("page_size") or 50), int(args.get("max_pages") or 20))
+            return _json.dumps(r, ensure_ascii=False, default=str)
         if action == "liberer_ram":
             # Choix owner 9/11 : endormissement par utilite (request_resources) DANS le hub, sans jeton
             # du coffre cote client ; identite prouvee exigee (forge_resource_manager.liberer_ram_pour_hub).
@@ -8084,7 +9955,7 @@ class ToolRegistry:
                     import logging as _rt_log
                     _rt_log.getLogger(__name__).warning(
                         "[router] observation shadow impossible (%r)", _rt_e)
-                return _res
+                return _res + await _aio.to_thread(self._complement_veille_e, topic)
             except Exception as e_dense:
                 try:
                     _res_bm25 = await _aio.to_thread(self._rag_bm25_search, topic, limit)
@@ -8115,7 +9986,7 @@ class ToolRegistry:
                     import logging as _rt_log
                     _rt_log.getLogger(__name__).warning(
                         "[router] observation shadow impossible (%r)", _rt_e)
-                return _res_bm25
+                return _res_bm25 + await _aio.to_thread(self._complement_veille_e, topic)
         if action == "distill":
             # RAPPORT de quasi-doublons d'un domaine (2026-10-01, API reecrite, GO owner).
             # `RAGDistiller` n'a jamais existe (l'action rendait toujours « distill error ») et
@@ -8151,15 +10022,21 @@ class ToolRegistry:
             try:
                 import sqlite3
 
-                conn = sqlite3.connect(str(self.root / "RAG" / "embeddings.db"))
-                total = conn.execute("SELECT COUNT(*) FROM rag_chunks").fetchone()[0]
-                no_emb = conn.execute("SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL").fetchone()[0]
-                domains = conn.execute(
-                    "SELECT domain,COUNT(*) FROM rag_chunks GROUP BY domain ORDER BY 2 DESC LIMIT 10"
-                ).fetchall()
-                conn.close()
-                d_str = " | ".join(f"{d}:{n}" for d, n in domains)
-                return f"RAG total={total} no_emb={no_emb} | {d_str}"
+                # 17/11 : COUNT(*), COUNT(*) WHERE embedding IS NULL et GROUP BY domain = TROIS balayages de ~10 M
+                # lignes a chaque appel (regle owner 24/10). Estimations du planificateur (sqlite_stat1, posees par
+                # ANALYZE / PRAGMA optimize) : instantane, date et DIT estime ; la ventilation par domaine n'est pas
+                # calculee ici. NR tests/nr/test_rag_veille_e_et_stats_sans_balayage_nr.py
+                conn = sqlite3.connect(f"file:{self.root / 'RAG' / 'embeddings.db'}?mode=ro", uri=True, timeout=10)
+                try:
+                    st = dict(conn.execute(
+                        "SELECT idx, stat FROM sqlite_stat1 WHERE tbl='rag_chunks' "
+                        "AND idx IN ('idx_rag_chunks_active','idx_embed_a_faire')").fetchall())
+                finally:
+                    conn.close()
+                total = (st.get("idx_rag_chunks_active") or "?").split()[0]
+                no_emb = (st.get("idx_embed_a_faire") or "?").split()[0]
+                return (f"RAG total~{total} no_emb~{no_emb} (ESTIMATIONS sqlite_stat1, pas un comptage ; "
+                        f"ventilation par domaine non calculee : balayage interdit)")
             except Exception as e:
                 return f"stats error: {e}"
         if action == "ingest":
@@ -8197,6 +10074,58 @@ class ToolRegistry:
             except Exception as e:
                 return f"ingest error: {e}"
         return f"rag: action inconnue {action} (index|search|distill|stats|ingest)"
+
+    def _complement_veille_e(self, topic: str) -> str:
+        """3 extraits de l'index de veille E: (dumps de depots, owner 17/11 « lier sans rapatrier ») apres les resultats
+        RAG. Contenu de TIERS, marque comme tel. Coupe par NOKIDO_RAG_VEILLE_E=0 ; delai borne (2 s) ; E: absent ou
+        delai depasse = une ligne ILLISIBLE, jamais un silence pris pour « rien en veille »."""
+        if os.environ.get("NOKIDO_RAG_VEILLE_E", "1") == "0" or not (topic or "").strip():
+            return ""
+        # statiques : le contrat (NR test_rag_veille_e_et_stats_sans_balayage_nr) appelle _complement_veille_e(None, ...)
+        return ToolRegistry._fiches_veille_h(topic) + ToolRegistry._dumps_veille_e(topic)
+
+    @staticmethod
+    def _fiches_veille_h(topic: str) -> str:
+        """06/12 (decision owner « fiches + vecteurs sur H: » ; NR test_fiches_veille_index_h_nr) : les fiches de veille
+        promues (savoir DIGERE par Nokido, pas contenu de tiers) vivent sur H: ; lexical + dense (embedder borne a 5 s,
+        panne DITE). Chaque recherche est journalisee (forge_rag_usage_signal.noter) : reutilisation_fiches la compte."""
+        if os.environ.get("NOKIDO_RAG_FICHES_H", "1") == "0":
+            return ""
+        try:
+            from nokido_agent.tools import forge_veille_index_e as _vx
+            out = _vx.chercher_fiches(topic, limit=3, delai_s=float(os.environ.get("NOKIDO_RAG_VEILLE_E_DELAI", "2")),
+                                      embed_fn=lambda t: _vx._embed_defaut(t, timeout=5.0))
+        except Exception as e:  # noqa: BLE001 -- complement : ne casse jamais la recherche, mais le DIT
+            return f"\n\n[fiches de veille H: ILLISIBLE : {type(e).__name__}]"
+        if out.get("etat") != "MESUREE":
+            return f"\n\n[fiches de veille H: ILLISIBLE : {out.get('raison')}]"
+        res = out.get("resultats") or []
+        try:
+            from nokido_agent.app.forge_rag_usage_signal import noter
+            noter(topic, [r["id"] for r in res], source="veille_h_fiches", mode="lexical+dense")
+        except Exception:  # noqa: BLE001 -- muet-ok : le journal d'usage dit lui-meme ses pertes (PERTES)
+            pass
+        if not res:
+            return f"\n\n[fiches de veille H: aucune (dense {out.get('dense')})]"
+        return f"\n\n[fiches de veille (H:, savoir digere ; dense {out.get('dense')})]\n" + "\n\n".join(
+            f"[{r['fiche']} p{r['part']}] ({'+'.join(r['canaux'])}) [chunk:{r['id']}]\n{r['extrait'][:300]}"
+            for r in res)
+
+    @staticmethod
+    def _dumps_veille_e(topic: str) -> str:
+        try:
+            from nokido_agent.tools.forge_veille_index_e import chercher
+            from nokido_agent.app.forge_prompt_guard import MARQUE_TIERS
+            res = chercher(topic, limit=3, delai_s=float(os.environ.get("NOKIDO_RAG_VEILLE_E_DELAI", "2")))
+        except Exception as e:  # noqa: BLE001 -- complement : ne casse jamais la recherche, mais le DIT
+            return f"\n\n[veille hors base ILLISIBLE : {type(e).__name__}]"
+        if isinstance(res, dict):
+            return f"\n\n[veille hors base ILLISIBLE : {res.get('raison')}]"
+        if not res:
+            return ""
+        return "\n\n[veille hors base (H:, 25/11) -- depots hors base, tools/forge_veille_index_e.py --cherche]\n" + "\n\n".join(
+            f"[{r['depot']}] ({r['chemin']}) {r.get('url') or ''}\n{MARQUE_TIERS}\n{(r['extrait'] or '')[:300]}"
+            for r in res)
 
     def _rag_bm25_search(self, topic: str, limit: int) -> str:
         """Recherche BM25 FTS5 sur rag_chunks_fts, scope tier chaud. Fallback."""
@@ -8252,7 +10181,15 @@ class ToolRegistry:
         match = " OR ".join(f'"{w}"' for w in terms[:24])
         conn = sqlite3.connect(str(self.db_path), timeout=10)
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
+        # 03/12 nuit : le repli sans rang de 55d8eaac7 (posting orphelin rowid 12824319, rebuild au STOP) n'atteignait pas
+        # l'outil `rag` du hub, reste en exception nommee -> « rag search error ... bm25=database disk image is malformed »
+        # sur « request ». Owner 04/12 « corrige ». NR : tests/nr/test_rag_fts_repli_sans_rang_nr.py (cliquet).
+        try:
+            from nokido_agent.app.forge_rag_truth import executer_fts_classe as _fts_classe
+        except ImportError:
+            from forge_rag_truth import executer_fts_classe as _fts_classe
+        rows = _fts_classe(
+            conn,
             # DEUX index lexicaux coexistaient, et le corps n'en remplissait QU'UN.
             # Mesure 2026-08-23 : `rag_fts MATCH 'Nengo'` = 55 (dont 48 chunks d'un
             # article ingere le jour meme), `rag_chunks_fts MATCH 'Nengo'` = 2.
@@ -8294,9 +10231,27 @@ class ToolRegistry:
             "ON c.id = f.chunk_id "
             "WHERE COALESCE(c.active, 1) = 1 "
             "ORDER BY rank LIMIT ?",
+            # x5 : marge pour fondre les textes identiques (19/11 : une page de docset rangee sous 69 a 95 symboles)
+            # sans rendre moins de `limit` resultats distincts ; reste borne a la fenetre deja classee par la FTS.
             (float(os.environ.get("LAFORGE_LEXICAL_BONUS_NON_VECTORISE", "2.0")),
-             match, max(200, int(limit) * 20), limit),
-        ).fetchall()
+             match, max(200, int(limit) * 20), int(limit) * 5),
+        )
+        # 04/12 (revue du pair) : le repli sans rang est DIT au consommateur, pas seulement au journal.
+        _classe_bm25 = getattr(rows, "classe", True)
+        # TEXTES IDENTIQUES = UN resultat (owner 2026-11-19) : ce repli sert la majorite des recherches de l'outil `rag`,
+        # le regroupement de RAGEngine.search ne l'atteignait pas. Le premier porteur reste, ses copies sont nommees.
+        _copies: dict = {}
+        try:
+            from nokido_agent.app.forge_rag_qualify import regrouper_textes_identiques as _regrouper
+
+            _gardes, _fondus = _regrouper([(i, r["rank"]) for i, r in enumerate(rows)],
+                                          [{"text": r["text"], "source": r["source"]} for r in rows])
+            _copies = {k: [rows[j]["source"] for j in js] for k, js in _fondus.items()}
+            _copies = {n: _copies[i] for n, (i, _) in enumerate(_gardes) if i in _copies}
+            rows = [rows[i] for i, _ in _gardes]
+        except Exception as e:  # noqa: BLE001 - regrouper ne doit jamais casser une recherche
+            logger.debug("[rag_bm25] regroupement ignore (%s)", type(e).__name__, exc_info=True)
+        rows = rows[: int(limit)]
         try:
             _ids = [r["id"] for r in rows if r["id"]]
             if _ids:
@@ -8326,10 +10281,20 @@ class ToolRegistry:
         from nokido_agent.app.forge_mcp_registry import ToolRegistry as _TR
         _pied = _TR._noter_rag_citable(topic, [r["id"] for r in rows if r["id"]], None, "bm25")
         from nokido_agent.app.forge_prompt_guard import MARQUE_TIERS, est_source_fiable
-        return "\n\n".join(
-            f"[{r['source']}] ({r['domain']}, bm25={r['rank']:.1f}) [chunk:{r['id']}]\n"
+        def _mention_copies(n: int) -> str:
+            srcs = _copies.get(n) or []
+            if not srcs:
+                return ""
+            return " (+%d copies : %s%s)" % (len(srcs), ", ".join(srcs[:5]), ", ..." if len(srcs) > 5 else "")
+
+        _entete = "" if _classe_bm25 else (
+            "[lexical NON CLASSE : classement bm25 illisible (index FTS5 a reconstruire au STOP) -- "
+            "ordre arbitraire, aucun score de pertinence]\n\n")
+        return _entete + "\n\n".join(
+            f"[{r['source']}] ({r['domain']}, bm25={format(r['rank'], '.1f') if _classe_bm25 else 'NON_CLASSE'}) "
+            f"[chunk:{r['id']}]{_mention_copies(n)}\n"
             f"{'' if est_source_fiable(r['source']) else MARQUE_TIERS + chr(10)}{(r['text'] or '')[:400]}"
-            for r in rows
+            for n, r in enumerate(rows)
         ) + _pied
 
     @staticmethod
@@ -8484,11 +10449,26 @@ class ToolRegistry:
                 _t.sleep(5.0)
                 _delegue, _pourquoi = self._sidecar_dense_actif()
             self._sidecar_attente_faite = True
-            if not _delegue:
-                logging.getLogger(__name__).warning(
-                    "[rag:index] sidecar TOUJOURS muet apres %.0f s -> matrice locale "
-                    "(~4,7 Go). Ce n'est PAS le mode voulu : verifier le port %s.",
-                    _budget, os.environ.get("LAFORGE_VEC_SIDECAR_PORT"))
+        # INCIDENT 04/12 : sidecar mort apres un RESTART du superviseur -> ce repli a BATI la matrice locale :
+        # count(*) + SELECT complet de rag_chunks (balayage massif interdit) et 3,49 M x 4 Ko ~ 14 Go dans le hub
+        # (RSS 16,9 Go, RAM machine 97 %). Un sidecar CONFIGURE exprime l'intention : son absence DEGRADE le dense
+        # (repli BM25, dit ici), elle ne retourne jamais l'intention. Cache court : la delegation est retentee au
+        # prochain rafraichissement. Derogation explicite : LAFORGE_VEC_MATRICE_LOCALE=1.
+        # NR tests/nr/test_dense_jamais_de_matrice_locale_nr.py.
+        if (not _delegue and os.environ.get("LAFORGE_VEC_SIDECAR_PORT")
+                and os.environ.get("LAFORGE_VEC_MATRICE_LOCALE") != "1"):
+            logging.getLogger(__name__).error(
+                "[rag:index] sidecar dense configure (port %s) mais MUET (%s) : dense DEGRADE, repli BM25 ; "
+                "AUCUNE matrice locale (balayage + ~14 Go), delegation retentee au prochain rafraichissement",
+                os.environ.get("LAFORGE_VEC_SIDECAR_PORT"), _pourquoi)
+            return {
+                "ids": [],
+                "mat": _np.zeros((0, 1024), dtype=_np.float32),
+                "meta": {},
+                "exts": None,
+                "folders": _np.array([]),
+                "ts": _t.time() - 240,  # TTL 300 s : relecture ~60 s plus tard
+            }
         logging.getLogger(__name__).info("[rag:index] mode dense = %s", _pourquoi)
         if _delegue:
             _conn = sqlite3.connect(str(self.db_path), timeout=20)
@@ -8862,13 +10842,14 @@ class ToolRegistry:
 
             _port = int(_os.environ.get("LAFORGE_VEC_SIDECAR_PORT") or 8098)
             try:
-                from nokido_agent.tools.forge_faiss_sidecar import search_remote as _sc_search
+                from nokido_agent.tools.forge_faiss_sidecar import (
+                    classer_echec_dense as _sc_cause, search_remote as _sc_search)
             except Exception as _e:  # noqa: BLE001
                 self._dense_refresh_bg()
                 raise RuntimeError(
                     "dense delegue mais client sidecar introuvable (%s) -> BM25"
                     % type(_e).__name__)
-            _scores, _erreurs = {}, 0
+            _scores, _erreurs, _causes = {}, 0, {}
             for _qv in qm:
                 try:
                     # `.tolist()` OBLIGATOIRE : le client serialise en JSON et
@@ -8881,15 +10862,19 @@ class ToolRegistry:
                         _i = idpos.get(_cid)
                         if _i is not None:
                             _scores[_i] = max(_scores.get(_i, -2.0), float(_sc))
-                except Exception:  # noqa: BLE001
+                except Exception as _e_sc:  # noqa: BLE001
                     _erreurs += 1
+                    _c = _sc_cause(_e_sc)
+                    _causes[_c] = _causes.get(_c, 0) + 1
             if _erreurs and not _scores:
                 # Erreurs ET aucun resultat : rendre un dense vide le ferait passer
                 # pour « rien de pertinent ». On le DIT et on tombe en BM25.
                 self._dense_refresh_bg()
+                # 04/12 : la CAUSE est dite (un timeout amont se lisait « injoignable »). NR :
+                # tests/nr/test_dense_timeout_et_cause_nr.py.
                 raise RuntimeError(
-                    "sidecar dense injoignable sur %d requete(s) -> repli BM25"
-                    % _erreurs)
+                    "sidecar dense en echec sur %d requete(s) (%s) -> repli BM25"
+                    % (_erreurs, ", ".join("%s x%d" % kv for kv in sorted(_causes.items()))))
             if _erreurs:
                 logging.getLogger(__name__).warning(
                     "[rag] dense delegue : %d reformulation(s) sur %d en echec cote "
@@ -9511,6 +11496,7 @@ class ToolRegistry:
         import subprocess, tempfile, time as _t, os
         from pathlib import Path as _P
 
+        _t0_wsb = _t.monotonic()
         tmp = _P(tempfile.mkdtemp(prefix="lf_wsb_"))
         cmd_bat = tmp / "run.bat"
         out_file = tmp / "output.txt"
@@ -9554,7 +11540,7 @@ class ToolRegistry:
                         "ok": True,
                         "stdout": result,
                         "stderr": "",
-                        "elapsed_ms": round((_t.monotonic()) * 1000),
+                        "elapsed_ms": round((_t.monotonic() - _t0_wsb) * 1000),
                         "sandbox": "windows",
                     }
                 _t.sleep(0.5)
@@ -9579,8 +11565,12 @@ class ToolRegistry:
                 import shutil
 
                 shutil.rmtree(tmp, ignore_errors=True)
-            except Exception:  # muet-ok : suppression du dossier temporaire de sandbox en best-effort dans finally
-                pass
+            except Exception as _e_wsb:  # noqa: BLE001
+                logging.getLogger(__name__).warning("bac windows : nettoyage lf_wsb_ en echec (%s)",
+                                                    type(_e_wsb).__name__)
+            if tmp.exists():  # 24/11 (choix owner « dire seulement ») : ~50 restes avales en silence
+                logging.getLogger(__name__).warning("bac windows : dossier lf_wsb_ non retire (tenu par la VM ?) : %s",
+                                                    tmp)
 
     async def handle_ps_run(self, args: dict, agent: str, ring: int) -> str:
         """
@@ -9788,7 +11778,7 @@ class ToolRegistry:
                 from nokido_agent.app.forge_python_bin import LAFORGE_PYTHON
 
                 _script = str(self.root / "app" / "forge_docker_agent.py")
-                _r = spawn_as_trusted(f'"{LAFORGE_PYTHON}" "{_script}" --ensure-daemon', timeout=30, classe="CRITIQUE")
+                _r = await asyncio.to_thread(lambda: spawn_as_trusted(f'"{LAFORGE_PYTHON}" "{_script}" --ensure-daemon', timeout=30, classe="CRITIQUE"))
                 return (_r.get("stdout") or "").strip() or _j.dumps(
                     {"ok": False, "error": "ensure: no output", "stderr": (_r.get("stderr") or "")[:300]})
             except Exception as e:  # noqa: BLE001
@@ -9810,7 +11800,7 @@ class ToolRegistry:
         script = str(self.root / "app" / "forge_docker_agent.py")
         cmd = f'"{LAFORGE_PYTHON}" "{script}" --argv-b64 {b64} --timeout {timeout}'
         try:
-            r = spawn_as_trusted(cmd, timeout=timeout + 15)
+            r = await asyncio.to_thread(lambda: spawn_as_trusted(cmd, timeout=timeout + 15))
         except Exception as e:  # noqa: BLE001
             return _j.dumps({"ok": False, "error": f"spawn trusted: {e}"})
         out = (r.get("stdout") or "").strip()
@@ -9984,11 +11974,214 @@ class ToolRegistry:
             return await get_history(query=args.get("query", ""), max_results=int(args.get("max_results", 10)))
         return f"browser: action inconnue {action} (get_tabs|read_page|ingest|history|status)"
 
+    def _racines_depot_git_autorisees(self) -> List[Path]:
+        """Racines locales autorisees pour depot_git dans bot_publier_arbre."""
+        racines = [
+            self.root.resolve(),
+            (self.root.parent / "Nokido").resolve(),
+            (self.root.parent / "nokido_dist").resolve(),
+        ]
+        # 02/12 (revue lot 3) : les depots locaux de config/nokido_bot.json (`depots_locaux`, dont le dist du
+        # publieur C:/tmp/nokido-dist) etaient ignores -> toute publication refusee « hors racines ».
+        try:
+            _cfg = json.loads((Path(self.root) / "config" / "nokido_bot.json").read_text(encoding="utf-8"))
+            for _d in _cfg.get("depots_locaux") or []:
+                racines.append(Path(str(_d)).resolve())
+        except (OSError, ValueError) as _e:
+            import logging as _lg
+            _lg.getLogger("Nokido.MCP.Registry").warning(
+                "nokido_bot.json illisible (%s) : depots_locaux ignores", type(_e).__name__)
+        extra = os.environ.get("LAFORGE_BOT_GIT_ROOTS", "")
+        for part in extra.split(os.pathsep):
+            p = part.strip()
+            if p:
+                racines.append(Path(p).resolve())
+        return racines
+
+    def _motif_depot_git_refuse(self, p: Path) -> Optional[str]:
+        """02/12 (decision owner « Resserrer ») : None si `p` est un toplevel git egal a une racine
+        declaree ou un worktree enregistre sous nokido_worktrees/ ; sinon le motif du refus.
+        Livrable AGY f37fd0051 (tache/antigravity/8ec4e634de63) ; `-c safe.directory=*` ajoute : sous le
+        compte du hub, un depot de l'owner est « dubious ownership » et rev-parse echouait -> tout refuse.
+        Aucun lecteur public de `git worktree list` dans tools/forge_worktree.py (verifie 02/12)."""
+        import subprocess as _sp
+        base = self.root.parent / "Nokido"
+        for s in ((base / "sandbox").resolve(), (Path(self.root) / "sandbox").resolve()):
+            if p.is_relative_to(s):
+                return "sous sandbox/"
+
+        def _git(args, cwd):
+            try:
+                r = _sp.run(["git", "-c", "safe.directory=*", *args], cwd=str(cwd), capture_output=True,
+                            text=True, errors="replace", timeout=15)
+            except (OSError, _sp.SubprocessError):
+                return None
+            return r.stdout if r.returncode == 0 else None
+
+        top = _git(["rev-parse", "--show-toplevel"], p)
+        if not top or not top.strip():
+            return "pas un depot git"
+        if Path(top.strip()).resolve() != p:
+            return "n'est pas le toplevel git"
+        if p in self._racines_depot_git_autorisees():
+            return None
+        wt_dir = (self.root.parent / "nokido_worktrees").resolve()
+        if p.is_relative_to(wt_dir):
+            liste = _git(["worktree", "list", "--porcelain"], base if base.is_dir() else self.root) or ""
+            if any(l.startswith("worktree ") and Path(l[9:].strip()).resolve() == p
+                   for l in liste.splitlines()):
+                return None
+        return "ni racine declaree ni worktree enregistre"
+
+    async def _handle_github_bot(self, args: dict, agent: str, ring: int) -> str:
+        """Actions bot nokido-agent[bot] cote hote : bot_commit | bot_ref | bot_publier_arbre."""
+        action = str(args.get("action") or "").strip()
+        role = args.get("role")
+        depot = args.get("depot")
+        branche = args.get("branche")
+        ref = args.get("ref")
+
+        oauth_route = _module_oauth_route()
+        autorise, statut, motif = oauth_route.verifier_portee_github_bot(
+            role,
+            depot,
+            branche,
+            ref=ref,
+            agent=agent,
+            ring=ring,
+        )
+        if not autorise:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": statut,
+                    "error": "Forbidden",
+                    "detail": _masquer_jetons_detail(motif),
+                },
+                ensure_ascii=False,
+            )
+
+        gh = _module_github_app()
+        try:
+            if action == "bot_commit":
+                ajouts_b64 = args.get("ajouts_b64") or {}
+                if not isinstance(ajouts_b64, dict):
+                    return json.dumps(
+                        {"ok": False, "status": 400, "error": "BadRequest", "detail": "ajouts_b64 doit etre un objet"},
+                        ensure_ascii=False,
+                    )
+                ajouts: Dict[str, bytes] = {}
+                for chemin, contenu_b64 in ajouts_b64.items():
+                    ajouts[str(chemin)] = base64.b64decode(contenu_b64)
+                suppressions = list(args.get("suppressions") or [])
+                tete_attendue = str(args.get("tete_attendue") or "")
+                message = str(args.get("message") or "")
+                oid = await asyncio.to_thread(
+                    gh.commit_signe,
+                    str(depot),
+                    str(branche),
+                    tete_attendue,
+                    ajouts=ajouts,
+                    suppressions=suppressions,
+                    message=message,
+                    role=str(role),
+                )
+                return json.dumps({"ok": True, "action": "bot_commit", "oid": oid}, ensure_ascii=False)
+
+            if action == "bot_ref":
+                sha = str(args.get("sha") or "")
+                res = await asyncio.to_thread(
+                    gh.creer_ref,
+                    str(depot),
+                    str(ref or ""),
+                    sha,
+                    role=str(role),
+                )
+                return json.dumps(
+                    {"ok": True, "action": "bot_ref", "ref": ref, "sha": sha, "result": res},
+                    ensure_ascii=False,
+                )
+
+            if action == "bot_publier_arbre":
+                depot_git_raw = args.get("depot_git")
+                if not depot_git_raw or not isinstance(depot_git_raw, str):
+                    return json.dumps(
+                        {"ok": False, "status": 400, "error": "BadRequest", "detail": "depot_git obligatoire"},
+                        ensure_ascii=False,
+                    )
+                depot_git_res = Path(depot_git_raw).resolve()
+                _motif = self._motif_depot_git_refuse(depot_git_res)
+                if _motif:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "status": 403,
+                            "error": "Forbidden",
+                            "detail": f"depot_git hors racines autorisees ({_motif})",
+                        },
+                        ensure_ascii=False,
+                    )
+                sha_local = str(args.get("sha_local") or "")
+                message = str(args.get("message") or "")
+                github_url = args.get("github_url")
+                res = await asyncio.to_thread(
+                    gh.publier_arbre_signe,
+                    str(depot),
+                    str(branche),
+                    str(depot_git_res),
+                    sha_local,
+                    message=message,
+                    role=str(role),
+                    github_url=github_url,
+                )
+                return json.dumps({"ok": True, "action": "bot_publier_arbre", **res}, ensure_ascii=False)
+
+            return json.dumps(
+                {"ok": False, "status": 400, "error": "BadRequest", "detail": f"action bot inconnue: {action}"},
+                ensure_ascii=False,
+            )
+        except gh.GitHubAppError as exc:
+            if isinstance(exc, gh.GitHubAppGuardError):
+                err_status = 403
+            elif isinstance(exc, gh.HeadDivergedError):
+                err_status = 409
+            elif isinstance(exc, gh.PrivateKeyUnreadableError):
+                err_status = 503
+            elif isinstance(exc, gh.GitHubAppAPIError):
+                err_status = 502
+            else:
+                err_status = 500
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": err_status,
+                    "error": type(exc).__name__,
+                    "detail": _masquer_jetons_detail(str(exc)),
+                },
+                ensure_ascii=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": 500,
+                    "error": type(exc).__name__,
+                    "detail": _masquer_jetons_detail(str(exc)),
+                },
+                ensure_ascii=False,
+            )
+
     async def handle_github(self, args: dict, agent: str, ring: int) -> str:
-        """GitHub API tool — info|files|read|commits|branches|prs|search."""
+        """GitHub API tool — info|files|read|commits|branches|prs|search + actions bot."""
         import urllib.request as _ur, json as _j, base64 as _b64, os as _os, urllib.parse as _up
 
+        action = args.get("action")
+        if action in ("bot_commit", "bot_ref", "bot_publier_arbre"):
+            return await self._handle_github_bot(args, agent, ring)
+
         repo = args.get("repo", "")
+        if not repo:
+            return "github ERR: repo requis"
         sub = args.get("sub", "info")
         path = args.get("path", "")
         _h = {"User-Agent": "LaForge/1.0", "Accept": "application/vnd.github.v3+json"}
@@ -10594,7 +12787,51 @@ class ToolRegistry:
             }
         )
 
+    def _contenu_canonique_appel(self, name: str, args: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
+        """(outil, contenu_canonique) deterministe pour liaison RFC 8785 d'un appel MCP."""
+        a = args if isinstance(args, dict) else {}
+        if name == "run" and a.get("action") == "trusted_script":
+            rel = str(a.get("path", "")).strip()
+            root = Path(getattr(self, "root", ROOT)).resolve()
+            relg = rel.replace("\\", "/")
+            script_sha = None
+            if rel:
+                try:
+                    target = (root / rel).resolve()
+                    if target.is_relative_to(root):
+                        relg = str(target.relative_to(root)).replace("\\", "/")
+                        if target.is_file():
+                            script_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+                except OSError:
+                    script_sha = None
+            return "run:trusted_script", {
+                "path": relg, "script_sha256": script_sha, "script_args": _extra_args_trusted_script(a),
+            }
+        if name == "run" and a.get("action") == "integrer":
+            depot = Path(getattr(self, "root", ROOT)).resolve()
+            return "run:integrer", _contenu_canonique_integrer({}, depot, a)
+        act = a.get("action")
+        outil = f"{name}:{act}" if isinstance(act, str) and act.strip() else str(name)
+        contenu = {
+            k: v for k, v in a.items()
+            if k not in ("accord_id", "_meta", "_provenance", "_tache", "explanation", "_session_id")
+            and not str(k).startswith("_br_")
+        }
+        return outil, contenu
+
     def _get_ring_needed(self, name: str, args: Dict[str, Any]) -> int:
+        # Un accord_id present doit correspondre a (session, outil, sha256 RFC 8785), sinon -99 (fail-closed).
+        if isinstance(args, dict) and args.get("accord_id") is not None:
+            try:
+                outil_acc, contenu_acc = self._contenu_canonique_appel(name, args)
+                ok_acc, _ = verifier_et_consommer_accord_patch(
+                    args.get("accord_id"), _session_courante("", args) or None,
+                    outil_acc, contenu_acc, consommer=False,
+                )
+            except Exception:  # noqa: BLE001 — fail-closed sur accord inexploitable
+                return -99
+            if not ok_acc:
+                return -99
         # Règle d'Or : vérifier forge_tools.min_ring en DB (source de vérité)
         try:
             # Le bareme d'autorisation ne se lit plus dans la base que le compte
@@ -10638,6 +12875,10 @@ class ToolRegistry:
                     # Verrouille par tests/test_bareme_ring_is_active.py (TDD)
                     # et tests/nr/test_sentinelle_de_blocage_nr.py (invariant).
                     return -99
+                if name == "run" and args.get("action") == "integrer":
+                    return min(int(row[0]), 1)
+                if name == "run" and args.get("action") in ("wolfram", "moltbook"):
+                    return min(int(row[0]), 2)
                 return row[0]  # min_ring depuis DB
         except Exception as e:
             import logging as _lg
@@ -10658,6 +12899,8 @@ class ToolRegistry:
         if name == "run":
             if args.get("action") in ("python", "github", "hub_restart"):
                 return 0
+            if args.get("action") in ("wolfram", "moltbook"):
+                return 2
             return 1
         if name in ("trigger_autonomous_evolution", "auto_test", "index_result", "ask_agent", "web_search", "governed_edit"):
             return 1
@@ -10740,8 +12983,16 @@ class ToolRegistry:
             from nokido_agent.app.forge_graph_ppr import ppr
             from nokido_agent.app.forge_graph_linker import GraphLinker
 
-            gl = GraphLinker(db_path=str(self.db_path))
             seed = args.get("seed", "")
+            # 19/11 : un nom de MODULE (l'entree promise par la description) passe par le graphe d'imports. Le scan AST
+            # prend ~2 s : hors de la boucle d'evenements (to_thread). Repli sur les aretes RAG pour un id de fragment.
+            import asyncio as _aio
+            from nokido_agent.app.forge_graph_ppr import voisinage_module
+
+            _vm = await _aio.to_thread(voisinage_module, seed, 20)
+            if _vm.get("top_nodes"):
+                return json.dumps(_vm, ensure_ascii=False)
+            gl = GraphLinker(db_path=str(self.db_path))
             alpha = float(args.get("alpha", 0.85))
             max_iter = int(args.get("max_iter", 50))
             frontier = [seed]
@@ -10761,7 +13012,14 @@ class ToolRegistry:
                     break
             scores = ppr(graph=raw_edges, seed=seed, alpha=alpha, max_iter=max_iter)
             top = sorted(scores.items(), key=lambda x: -x[1])[:20]
-            return json.dumps({"seed": seed, "top_nodes": [{"node": n, "score": s} for n, s in top]})
+            rendu = {"seed": seed, "source": "rag_graph_edges", "top_nodes": [{"node": n, "score": s} for n, s in top]}
+            if len(top) <= 1:
+                # Le germe seul n'est pas une reponse : dire POURQUOI au lieu de le rendre avec un score de 1.0.
+                rendu["top_nodes"] = []
+                rendu["motif"] = ("aucun voisin : %s ; aucune arete non plus dans rag_graph_edges pour ce germe "
+                                  "(cette table attend un id de fragment)"
+                                  % (_vm.get("motif") or "germe absent du graphe d'imports"))
+            return json.dumps(rendu, ensure_ascii=False)
         except Exception as e:
             return json.dumps({"error": str(e)})
 

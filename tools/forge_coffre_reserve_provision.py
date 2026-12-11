@@ -70,6 +70,10 @@ DEDIEES = ("FORGE_ENCRYPT_KEY", "LAFORGE_DB_KEY")
 # signature existante (HS256 reste accepte en transition), donc sans drapeau de rotation.
 NOUVELLES = ("FORGE_PERSONA_HMAC_KEY", "LAFORGE_JWT_ED25519_PRIVE")
 _EXIGE_ROTATION = frozenset({"FORGE_PERSONA_HMAC_KEY"})
+# 2026-12-04 : cle IMPORTEE (lot 3, 9da078b1c) -- cle privee RSA de la GitHub App nokido-agent, generee par GitHub et
+# scellee cote hote par son import ; cet outil ne la genere ni ne la copie jamais. Sans cette decision, l'outil
+# refusait de tourner depuis le 02/12 (« noms reserves non traites »).
+IMPORTEES = ("NOKIDO_AGENT_APP_PRIVATE_KEY",)
 
 
 def _nouvelle_cle_ed25519() -> str:
@@ -326,7 +330,7 @@ def main(argv=None) -> int:
                          "codes d'appariement absents")
     a = ap.parse_args(argv)
 
-    manquants = fs.NOMS_RESERVES - set(COPIES) - set(DEDIEES) - set(NOUVELLES)
+    manquants = fs.NOMS_RESERVES - set(COPIES) - set(DEDIEES) - set(NOUVELLES) - set(IMPORTEES)
     if manquants:
         print(f"REFUS : noms reserves non traites par cet outil : {sorted(manquants)}")
         return 2

@@ -64,9 +64,12 @@ class _CheminJournal(os.PathLike):
 
     def _resoudre(self) -> str:
         try:
-            from forge_db_path import journal_path
-        except ImportError:  # muet-ok: repli EXPLICITE sur le chemin historique
-            return str(ROOT / "RAG" / "embeddings.db")
+            from nokido_agent.app.forge_db_path import journal_path
+        except ImportError:
+            try:
+                from forge_db_path import journal_path
+            except ImportError:  # muet-ok: repli EXPLICITE sur le chemin historique
+                return str(ROOT / "RAG" / "embeddings.db")
         return journal_path(self._journal)
 
     def __fspath__(self) -> str:
@@ -80,6 +83,23 @@ class _CheminJournal(os.PathLike):
 
 
 DB = _CheminJournal("token_usage")
+NETWORK_LOG_DB: os.PathLike | str | None = None
+
+
+def _resoudre_base_network_log(db_usage: str) -> str:
+    """Base portant `network_log` (RAG par defaut, jamais le journal bascule)."""
+    if NETWORK_LOG_DB is not None:
+        return str(NETWORK_LOG_DB)
+    if not isinstance(DB, _CheminJournal):
+        return db_usage
+    try:
+        from nokido_agent.app.forge_db_path import db_path
+    except ImportError:
+        try:
+            from forge_db_path import db_path
+        except ImportError:  # muet-ok: repli EXPLICITE sur le chemin historique
+            return str(ROOT / "RAG" / "embeddings.db")
+    return db_path()
 SNAPSHOT_PATH = ROOT / "data" / "litellm_snapshot.json"
 SNAPSHOT_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 
@@ -370,7 +390,10 @@ def migrer(conn) -> list:
     la seule facon honnete de faire cohabiter l'ancien et le neuf dans la meme
     table -- et le corps ne supprime rien, il marque.
     """
-    from forge_llm_usage_adapters import COLONNES_AJOUTEES  # type: ignore
+    try:
+        from nokido_agent.app.forge_llm_usage_adapters import COLONNES_AJOUTEES
+    except ImportError:
+        from forge_llm_usage_adapters import COLONNES_AJOUTEES  # type: ignore
 
     # CREATION AVANT ALTERATION. Mesure du 2026-09-22, dans la validation qui a
     # PRECEDE la bascule de `sandbox/journaux.switch` : sur une base NEUVE, cette
@@ -423,6 +446,69 @@ def migrer(conn) -> list:
             "CREATE INDEX IF NOT EXISTS idx_token_usage_slot ON token_usage (source, agent_id, ts)")
     conn.commit()
     return ajoutees
+
+
+def _ecrire_alerte_network_log(
+    conn_usage: sqlite3.Connection,
+    db_usage: str,
+    *,
+    agent_id: str,
+    provider: str,
+    model: str,
+    latency_ms: float,
+    session_id: str,
+    status: str,
+    detail: str,
+) -> None:
+    """Ecrit l'alerte TOKENS dans la base qui porte `network_log`, sans jamais perdre l'usage."""
+    cible = _resoudre_base_network_log(db_usage)
+    sql = (
+        "INSERT INTO network_log "
+        "(ts,direction,method,tool,agent,status,channel,meta,provider,model,"
+        " latency_ms,session_id) "
+        "VALUES (datetime('now'),'OUT','llm.call',?,?,?,?,?,?,?,?,?)"
+    )
+    params = (
+        model, agent_id, status, "TOKENS", detail[:200],
+        provider, model, latency_ms, session_id or "",
+    )
+    cible_reelle = os.path.realpath(cible)
+    meme_base = os.path.normcase(cible_reelle) == os.path.normcase(
+        os.path.realpath(db_usage)
+    )
+    if meme_base:
+        try:
+            conn_usage.execute(sql, params)
+            conn_usage.commit()
+        except sqlite3.Error as exc:
+            # L'alerte manque, l'usage est deja ecrit : on le DIT, sans l'emporter.
+            logger.warning(
+                "[token_monitor] alerte TOKENS NON ecrite (%s) dans %s -- usage "
+                "compte quand meme (%s %s %s)",
+                exc, cible, agent_id, model, detail,
+            )
+        return
+    if not Path(cible_reelle).is_file():
+        logger.warning(
+            "[token_monitor] alerte TOKENS NON ecrite (base absente: %s) -- usage "
+            "compte quand meme (%s %s %s)",
+            cible, agent_id, model, detail,
+        )
+        return
+    nl_conn = None
+    try:
+        nl_conn = sqlite3.connect(cible_reelle, timeout=5, isolation_level=None)
+        nl_conn.execute("PRAGMA busy_timeout=5000")
+        nl_conn.execute(sql, params)
+    except sqlite3.Error as exc:
+        logger.warning(
+            "[token_monitor] alerte TOKENS NON ecrite (%s) dans %s -- usage "
+            "compte quand meme (%s %s %s)",
+            exc, cible, agent_id, model, detail,
+        )
+    finally:
+        if nl_conn is not None:
+            nl_conn.close()
 
 
 def log_call(
@@ -515,109 +601,109 @@ def log_call(
     transport = transport or "UNKNOWN"
     measurement_kind = measurement_kind or ("REPORTED" if mesure else "UNKNOWN")
 
-    conn = sqlite3.connect(str(DB), timeout=5)
-    conn.execute("PRAGMA journal_mode=WAL")
-    # Le proprietaire de la table garantit son schema avant d'y ecrire :
-    # sans cela, un appelant qui transmet les compteurs de cache echouerait
-    # sur une base ou les colonnes n'ont jamais ete ajoutees.
+    db_usage = str(DB)
+    conn = sqlite3.connect(db_usage, timeout=5)
     try:
-        migrer(conn)
-    except Exception as _exc:  # noqa: BLE001
-        # PLUS MUET. Un echec de schema precede TOUJOURS un echec d'ecriture, et
-        # le `pass` d'origine faisait disparaitre la cause : l'appelant recevait
-        # ensuite un `no such table` sans savoir POURQUOI la table manquait.
-        # L'INSERT qui suit n'est pas protege : il levera, et c'est voulu --
-        # l'echec du journal ne doit pas pouvoir etre pris pour une ecriture
-        # reussie. Ce que cette ligne ajoute, c'est la CAUSE, pas le refus.
-        logger.error(
-            "[token_monitor] schema de token_usage NON GARANTI sur %s: %r — "
-            "l'ecriture qui suit echouera, et ce message en est la cause",
-            DB, _exc,
-        )
-    conn.execute(
-        "INSERT OR IGNORE INTO token_usage "
-        "(id,agent_id,provider,model,prompt_tokens,completion_tokens,"
-        "total_tokens,cost_usd,latency_ms,source,session_id,meta,"
-        "cache_read_tokens,cache_write_tokens,reasoning_tokens,"
-        "provenance,execution_mode,transport,execution_id,"
-        "parent_execution_id,measurement_kind,measurement_source,"
-        "cost_kind,cost_source,writer_component,served_model,attempts) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            str(uuid.uuid4()),
-            agent_id,
-            provider,
-            model,
-            prompt_tokens,
-            completion_tokens,
-            total,
-            cost,
-            latency_ms,
-            source,
-            session_id,
-            json.dumps(meta or {}),
-            cache_read_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            provenance,
-            execution_mode,
-            transport,
-            execution_id,
-            parent_execution_id,
-            measurement_kind,
-            measurement_source,
-            cost_kind,
-            cost_source,
-            agent_id,
-            served_model,
-            attempts,
-        ),
-    )
-    # Alertes dans network_log.
-    # ⚠️ PORTEE : cette ligne n'est ecrite QUE si un seuil est franchi (cout,
-    # latence ou tokens). Le canal TOKENS ne temoigne donc pas des appels LLM,
-    # seulement des appels ALERTANTS — 184 lignes sur 228 955 au 2026-08-12. Ne
-    # pas le lire comme une couverture du trafic cloud.
-    # `provider`, `model` et `session_id` sont deja sous la main (ils partent
-    # dans la table d'usage juste au-dessus) : les omettre ici privait
-    # network_log de la seule info qui dit CHEZ QUI part un appel, et laissait
-    # `provider` renseigne 30 fois sur 228 955.
-    # Un seuil ne se compare pas a None : un compteur NON MESURE ne doit ni
-    # declencher l'alerte, ni la faire lever.
-    alertant = (
-        (cost is not None and cost > ALERT_COST_PER_CALL_USD)
-        or (latency_ms is not None and latency_ms > ALERT_LATENCY_MS)
-        or (total is not None and total > ALERT_TOKEN_PER_CALL)
-    )
-    # `alerter=False` : l'appelant porte DEJA sa propre alerte, avec ses
-    # propres seuils. Laisser jouer les deux aurait ajoute des lignes a
-    # network_log -- un effet de bord, donc un raccordement non neutre.
-    # L'USAGE D'ABORD. MESURE 2026-09-25 : l'alerte ci-dessous visait `network_log`, table ABSENTE
-    # de la base de journal depuis la bascule du 2026-09-22 ; l'exception tombait AVANT le commit
-    # et emportait l'usage -- les appels les plus gros ou les plus lents n'etaient JAMAIS comptes.
-    conn.commit()
-    if alerter and alertant:
-        status = "WARN"
-        detail = "cost=%s$ lat=%sms tok=%s" % (
-            "?" if cost is None else format(cost, ".4f"),
-            "?" if latency_ms is None else format(latency_ms, ".0f"),
-            "?" if total is None else total,
-        )
+        conn.execute("PRAGMA journal_mode=WAL")
+        # Le proprietaire de la table garantit son schema avant d'y ecrire :
+        # sans cela, un appelant qui transmet les compteurs de cache echouerait
+        # sur une base ou les colonnes n'ont jamais ete ajoutees.
         try:
-            conn.execute(
-                "INSERT INTO network_log "
-                "(ts,direction,method,tool,agent,status,channel,meta,provider,model,"
-                " latency_ms,session_id) "
-                "VALUES (datetime('now'),'OUT','llm.call',?,?,?,?,?,?,?,?,?)",
-                (model, agent_id, status, "TOKENS", detail[:200],
-                 provider, model, latency_ms, session_id or ""),
+            migrer(conn)
+        except Exception as _exc:  # noqa: BLE001
+            # PLUS MUET. Un echec de schema precede TOUJOURS un echec d'ecriture, et
+            # le `pass` d'origine faisait disparaitre la cause : l'appelant recevait
+            # ensuite un `no such table` sans savoir POURQUOI la table manquait.
+            # L'INSERT qui suit n'est pas protege : il levera, et c'est voulu --
+            # l'echec du journal ne doit pas pouvoir etre pris pour une ecriture
+            # reussie. Ce que cette ligne ajoute, c'est la CAUSE, pas le refus.
+            logger.error(
+                "[token_monitor] schema de token_usage NON GARANTI sur %s: %r — "
+                "l'ecriture qui suit echouera, et ce message en est la cause",
+                db_usage, _exc,
             )
-            conn.commit()
-        except sqlite3.OperationalError as exc:
-            # L'alerte manque, l'usage est deja ecrit : on le DIT, sans l'emporter.
-            logger.warning("[token_monitor] alerte TOKENS NON ecrite (%s) dans %s -- usage "
-                           "compte quand meme (%s %s %s)", exc, DB, agent_id, model, detail)
-    conn.close()
+        conn.execute(
+            "INSERT OR IGNORE INTO token_usage "
+            "(id,agent_id,provider,model,prompt_tokens,completion_tokens,"
+            "total_tokens,cost_usd,latency_ms,source,session_id,meta,"
+            "cache_read_tokens,cache_write_tokens,reasoning_tokens,"
+            "provenance,execution_mode,transport,execution_id,"
+            "parent_execution_id,measurement_kind,measurement_source,"
+            "cost_kind,cost_source,writer_component,served_model,attempts) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                str(uuid.uuid4()),
+                agent_id,
+                provider,
+                model,
+                prompt_tokens,
+                completion_tokens,
+                total,
+                cost,
+                latency_ms,
+                source,
+                session_id,
+                json.dumps(meta or {}),
+                cache_read_tokens,
+                cache_write_tokens,
+                reasoning_tokens,
+                provenance,
+                execution_mode,
+                transport,
+                execution_id,
+                parent_execution_id,
+                measurement_kind,
+                measurement_source,
+                cost_kind,
+                cost_source,
+                agent_id,
+                served_model,
+                attempts,
+            ),
+        )
+        # Alertes dans network_log.
+        # ⚠️ PORTEE : cette ligne n'est ecrite QUE si un seuil est franchi (cout,
+        # latence ou tokens). Le canal TOKENS ne temoigne donc pas des appels LLM,
+        # seulement des appels ALERTANTS — 184 lignes sur 228 955 au 2026-08-12. Ne
+        # pas le lire comme une couverture du trafic cloud.
+        # `provider`, `model` et `session_id` sont deja sous la main (ils partent
+        # dans la table d'usage juste au-dessus) : les omettre ici privait
+        # network_log de la seule info qui dit CHEZ QUI part un appel, et laissait
+        # `provider` renseigne 30 fois sur 228 955.
+        # Un seuil ne se compare pas a None : un compteur NON MESURE ne doit ni
+        # declencher l'alerte, ni la faire lever.
+        alertant = (
+            (cost is not None and cost > ALERT_COST_PER_CALL_USD)
+            or (latency_ms is not None and latency_ms > ALERT_LATENCY_MS)
+            or (total is not None and total > ALERT_TOKEN_PER_CALL)
+        )
+        # `alerter=False` : l'appelant porte DEJA sa propre alerte, avec ses
+        # propres seuils. Laisser jouer les deux aurait ajoute des lignes a
+        # network_log -- un effet de bord, donc un raccordement non neutre.
+        # L'USAGE D'ABORD. MESURE 2026-09-25 : l'alerte ci-dessous visait `network_log`, table ABSENTE
+        # de la base de journal depuis la bascule du 2026-09-22 ; l'exception tombait AVANT le commit
+        # et emportait l'usage -- les appels les plus gros ou les plus lents n'etaient JAMAIS comptes.
+        conn.commit()
+        if alerter and alertant:
+            status = "WARN"
+            detail = "cost=%s$ lat=%sms tok=%s" % (
+                "?" if cost is None else format(cost, ".4f"),
+                "?" if latency_ms is None else format(latency_ms, ".0f"),
+                "?" if total is None else total,
+            )
+            _ecrire_alerte_network_log(
+                conn,
+                db_usage,
+                agent_id=agent_id,
+                provider=provider,
+                model=model,
+                latency_ms=latency_ms,
+                session_id=session_id,
+                status=status,
+                detail=detail,
+            )
+    finally:
+        conn.close()
     return cost
 
 
@@ -651,6 +737,9 @@ def daily_report() -> dict:
         "daily_cost_usd": round(daily_cost, 6),
         "cout_partiel": sans_cout > 0,
         "appels_sans_cout": sans_cout,
+        "cout_inconnu_par_executant": {
+            str(r[0]): int(r[2] or 0) for r in rows if r[6] is None
+        },
         "alert": daily_cost > ALERT_DAILY_BUDGET_USD,
         "breakdown": [
             {

@@ -73,19 +73,28 @@ def _env_deno() -> dict:
     return env
 
 
+def _commande(argv: list, deno: str) -> tuple:
+    """05/12 (NR test_deno_check_mode_test_nr) : `test <fichier>` -> `deno test -A <fichier>` (le bac n'execute pas
+    deno, il n'y avait aucune voie gouvernee pour VOIR un test Deno rouge ou vert) ; sinon `deno check <cible>`."""
+    if argv and argv[0] == "test" and len(argv) > 1:
+        cible = os.path.join(ROOT, argv[1])
+        return [deno, "test", "-A", cible], cible
+    cible = os.path.join(ROOT, argv[0] if argv else "proxy_deno/core/supervisor.ts")
+    return [deno, "check", cible], cible
+
+
 def main() -> int:
-    target = sys.argv[1] if len(sys.argv) > 1 else "proxy_deno/core/supervisor.ts"
-    abs_target = os.path.join(ROOT, target)
     deno = _find_deno()
     if not deno:
         print("ERR: deno introuvable parmi", DENO_CANDIDATES)
         return 2
+    cmd, abs_target = _commande(sys.argv[1:], deno)
     print(f"[deno_check] deno={deno}")
-    print(f"[deno_check] target={abs_target}")
+    print(f"[deno_check] target={abs_target} mode={cmd[1]}")
     try:
         r = subprocess.run(
-            [deno, "check", abs_target],
-            capture_output=True, text=True, cwd=ROOT, timeout=120, env=_env_deno(),
+            cmd,
+            capture_output=True, text=True, cwd=ROOT, timeout=300, env=_env_deno(),
         errors="replace")
     except PermissionError as exc:
         # Mesure 2026-10-12 : LaForgeTrusted n'executait plus ~/.deno/bin/deno.exe (WinError 5). `deno upgrade`

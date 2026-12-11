@@ -3,15 +3,15 @@
   "vendored": [
     {
       "path": "app/web_hub/static/alpine.min.js",
-      "composant": "Alpine.js",
+      "composant": "@alpinejs/csp",
       "version": "3.14.8",
       "licence": "MIT",
-      "source": "https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js",
+      "source": "https://registry.npmjs.org/@alpinejs/csp/-/csp-3.14.8.tgz#package/dist/cdn.min.js",
       "licence_texte": [
         "licenses/alpinejs/LICENSE.md"
       ],
-      "sha256": "b600e363d99d95444db54acbfb2deffec9ae792aa99a09229bcda078e5b55643",
-      "bytes": 44758
+      "sha256": "959b0fbeb52ff385b91a253deb1aabf0ec60022de70234afc1000f869eb442bb",
+      "bytes": 45840
     },
     {
       "path": "app/web_hub/static/babel.min.js",
@@ -278,6 +278,9 @@
     "app/web_hub/static/nokido*.js",
     "app/web_hub/static/nokido*.css",
     "app/web_hub/static/laforge-*.css",
-    "app/web_hub/static/laforge-ds/*"
+    "app/web_hub/static/laforge-ds/*",
+    "app/web_hub/static/hub_services_live.js",
+    "app/web_hub/static/service_demand.js",
+    "app/web_hub/static/ui_playground.js"
   ]
 }

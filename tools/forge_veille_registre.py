@@ -34,6 +34,8 @@ API ajoutee depuis le 2026-09-22 (premiere ligne de la docstring de chaque symbo
 - `dossiers_dumps` — `[docs/, <dossiers de l'interrupteur>...]` — docs/ toujours en tete.
 - `nom_fichier_dump` — Nom de fichier du dump d'une veille : `gitingest_veille_<nom>.txt`.
 - `noms_dumps` — Noms de tous les dumps presents, tous dossiers confondus, sans doublon.
+- `ajouter_cibles` — Inscription EXPLICITE de cibles neuves : ordinal a la suite (jamais renumerote), idempotent par `target_id`, `generation_id` recalcule, refus atomique.
+- `main` — CLI `--ajouter <org/nom|url>...` : scripte l'inscription ; refuse (rc=2) SANS rien ecrire.
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 
@@ -330,6 +333,156 @@ def ecrire_registre(chemin, doc: dict) -> Path:
     """Valide AVANT d'ecrire : on ne publie pas un registre qu'on refuserait."""
     valider_registre(doc)
     return ecrire_atomique(chemin, json.dumps(doc, ensure_ascii=False, indent=1))
+
+
+# ── inscription EXPLICITE d'une cible ───────────────────────────────────────
+_HOTE_GITHUB = "https://github.com/"
+
+
+def _repo_depuis_argument(brute) -> str:
+    """`org/nom` ou URL GitHub -> `org/nom`. Refus NOMME, jamais devine.
+
+    Accepter les deux formes evite le piege de l'appelant qui passe l'URL
+    entiere : `url_canonique` la recanoniserait en
+    `https://github.com/https://github.com/...`, un depot qui n'existe pas.
+    Toute autre forme (hote inconnu, chemin profond, valeur vide) est REFUSEE
+    en portant la valeur fautive dans le message.
+    """
+    valeur = str(brute or "").strip()
+    if not valeur:
+        raise RegistreInvalide("cible refusee: valeur vide")
+    if valeur.lower().startswith(_HOTE_GITHUB):
+        valeur = valeur[len(_HOTE_GITHUB):]
+    elif "://" in valeur:
+        raise RegistreInvalide(
+            "cible refusee: %r — hote non GitHub (attendu %s)"
+            % (str(brute), _HOTE_GITHUB))
+    valeur = valeur.strip().strip("/")
+    if valeur.lower().endswith(".git"):
+        valeur = valeur[:-4]
+    if not _RE_REPO.match(valeur):
+        raise RegistreInvalide(
+            "cible refusee: %r — forme attendue `org/nom` ou `%sorg/nom`"
+            % (str(brute), _HOTE_GITHUB))
+    return valeur
+
+
+def ajouter_cibles(registre, urls, source: str) -> dict:
+    """Ajoute des cibles NEUVES a un registre EXISTANT, sans renumeroter.
+
+    Le geste manquait : le consommateur ne traite QUE les cibles du registre,
+    et reecrire le registre par `construire_registre` renumérote les ordinaux —
+    donc fait glisser les lots d'une campagne en cours. Ici :
+
+    - l'ordinal repart de `max(ordinal) + 1` et AUCUN ordinal existant ne bouge
+      (un trou laisse par une cible retiree reste un trou) ;
+    - l'ajout est IDEMPOTENT : une cible deja presente, meme ecrite avec une
+      autre casse ou sous forme d'URL, n'est pas dupliquee (`target_id` prime) ;
+    - `generation_id` et `count` sont RECALCULES puis le document est revalide :
+      on ne rend jamais un registre qu'on refuserait ;
+    - le geste est ATOMIQUE : une URL invalide refuse l'appel ENTIER, sans
+      laisser un registre a moitie enrichi que l'appelant croirait complet.
+
+    `source` nomme qui demande l'inscription (`origine` de chaque cible).
+    """
+    doc = valider_registre(registre)
+    cibles = doc["cibles"]
+
+    demandes = []
+    for brute in urls:
+        repo = _repo_depuis_argument(brute)
+        url = url_canonique(repo)
+        demandes.append((repo, url, target_id(url)))
+
+    par_id = {c["target_id"]: slug for slug, c in cibles.items()}
+    ordinal = max((c["ordinal"] for c in cibles.values()), default=-1)
+    for repo, url, tid in demandes:
+        if tid in par_id:
+            # Meme depot sous une autre casse/forme : rien a faire, et surtout
+            # pas de deuxieme entree qui se disputerait le meme dump.
+            continue
+        slug = slug_affichage(repo)
+        if slug in cibles:
+            slug = "%s__%s" % (slug, tid[:6])
+        ordinal += 1
+        cibles[slug] = {
+            "target_id": tid,
+            "repo": repo,
+            "url": url,
+            "ordinal": ordinal,
+            "priorite": "demande",
+            # Date de l'instantane, pas l'horloge : un registre doit rester
+            # reproductible (meme entree, meme generation_id).
+            "premiere_demande": str(doc.get("generated_at") or "?")[:10],
+            "origine": str(source or "?"),
+            "mentions_owner": 0,
+            "mentions_agent": 0,
+            # `?` et non ABSENT : l'inscription ne regarde AUCUN dump. Dire
+            # ABSENT ferait croire qu'on a verifie le disque et conclu.
+            "etat_ingestion": "?",
+            "detail": "ajoute par %s" % (source or "?"),
+        }
+        par_id[tid] = slug
+
+    doc["count"] = len(cibles)
+    doc["generation_id"] = calcul_generation_id(cibles)
+    return valider_registre(doc)
+
+
+# ── CLI : inscrire sans reecrire ────────────────────────────────────────────
+_REGISTRE_DEFAUT = Path(__file__).resolve().parents[1] / "sandbox" / "veille_targets.json"
+
+
+def _option(args: list, cle: str):
+    """`--cle=valeur` ou `--cle valeur`. Rend None si absent."""
+    for i, a in enumerate(args):
+        if a.startswith(cle + "="):
+            return a.split("=", 1)[1]
+        if a == cle and i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def main(argv=None) -> int:
+    """Inscrit des cibles au registre EXISTANT. Ne cree jamais de registre.
+
+    Sans `--ajouter`, la commande n'invente rien : elle dit l'usage et rend 2.
+    Une cible invalide rend 2 SANS ecrire — le fichier reste l'ancien.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    chemin = _option(args, "--registre") or _REGISTRE_DEFAUT
+    source = _option(args, "--source") or "cli:--ajouter"
+    nouvelles, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--ajouter":
+            i += 1
+            while i < len(args) and not str(args[i]).startswith("--"):
+                nouvelles.append(args[i])
+                i += 1
+            continue
+        if a.startswith("--ajouter="):
+            nouvelles.append(a.split("=", 1)[1])
+        i += 1
+    if not nouvelles:
+        print("usage : forge_veille_registre.py [--registre <chemin>] "
+              "--ajouter <org/nom|url> [<org/nom|url>...] [--source <qui>]")
+        return 2
+    try:
+        doc = charger_registre(chemin)
+        avant = doc["count"]
+        ajouter_cibles(doc, nouvelles, source=source)
+        ecrire_registre(chemin, doc)
+    except (RegistreInvalide, OSError) as exc:
+        print("ARRET (rien ecrit) : %s" % exc)
+        return 2
+    print("registre %s : %d -> %d cible(s), generation %s"
+          % (chemin, avant, doc["count"], doc["generation_id"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
 
 
 # ── etat d'un dump ──────────────────────────────────────────────────────────

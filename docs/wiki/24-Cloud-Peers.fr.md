@@ -1,7 +1,7 @@
 ---
 type: guide
 title: 24 — Pairs cloud (claude.ai, ChatGPT)
-status: draft
+status: deprecated
 resource: repo://docs/wiki/24-Cloud-Peers.fr.md
 generated: {by: claude-code@25d7339de, at: 2026-09-28T16:30:00+02:00}
 sources:
@@ -10,7 +10,7 @@ sources:
   - {resource: "repo://tools/forge_passerelle_pair.py"}
   - {resource: "repo://tools/forge_bridge_oauth.py"}
   - {resource: "repo://tools/forge_bridge_launch.py"}
-empreinte: INCONNUE
+empreinte: 382fb1d7ec9fa92e
 ---
 
 # 24 — Pairs cloud (claude.ai, ChatGPT)
@@ -37,7 +37,7 @@ claude.ai / ChatGPT ──HTTPS──▶ tunnel (Tailscale Funnel) ──▶ 127
 |---|---|---|
 | `etat_corps` | lecture | score de santé, confiance, manques |
 | `point_ssot` | lecture | point SSoT `roadmap` ou `rules` seulement |
-| `recherche_rag` | lecture | recherche RAG bornée aux sources exposables (`https:`, `http:`, `docset:`, `watch:`) — aucun code du dépôt |
+| `recherche_rag` | lecture | recherche RAG bornée selon le ring du pair (`sources_du_ring`). **Exigence** (owner 10/12) : ring ≤ `RING_MAX_VIVANT` (2) = sources publiques (`https:`, `http:`, `docset:`, `watch:`) + leçons ancrées (`session:`) + fiches mémoire (`memory:`) ; ring 3, inconnu, anonyme ou valeur inattendue = sources publiques seules (fail-closed). Tout extrait interne passe `_refus_sujet_prive` AVANT l'envoi : retiré et compté (`retires_sujet_prive`). Aucun code du dépôt, aucune conversation. **Menace** : fuite d'un sujet privé vers un pair cloud. **Preuve** : `tests/nr/test_pair_rag_ring_nr.py` (positif et négatif, base FTS factice) |
 | `journal_commits` | lecture | commits **publiés** sur `origin/alpha` |
 | `derniere_capsule` | lecture | dernière capsule de délibération RecursiveMAS publiée pour les pairs |
 | `proposer_fait` | dépôt | proposition de fait SSoT (`roadmap` / `rules`) → quarantaine |

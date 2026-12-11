@@ -139,10 +139,12 @@ def test_une_consultation_fraiche_laisse_passer(monkeypatch, tmp_path):
     assert rc == 0, "apres une consultation recente, le garde doit se taire"
 
 
-def test_le_garde_ne_bloque_qu_une_fois(monkeypatch, tmp_path):
-    """Un peage permanent se contourne ; un rappel unique s'accepte.
+def test_le_garde_refuse_tant_que_rien_n_est_consulte(monkeypatch, tmp_path):
+    """Owner 23/11 : « garde-fous qui DOIVENT etre INCONTOURNABLES ».
 
-    Le garde marque la cle AVANT de refuser, donc la relance passe.
+    L'ancien garde marquait la cle AVANT de refuser : une simple relance passait
+    sans rien consulter (contournement par repetition). Desormais seule une
+    consultation (introspect compris) leve le refus.
     """
     mod = importlib.import_module("hook_recon_first")
     fichier = tmp_path / "recon_state.json"
@@ -156,9 +158,17 @@ def test_le_garde_ne_bloque_qu_une_fois(monkeypatch, tmp_path):
     assert mod.main() == 2, "premier passage : le garde doit refuser"
 
     monkeypatch.setattr("sys.stdin", io.StringIO(charge))
-    assert mod.main() == 0, (
-        "second passage : le garde a deja dit son mot, il ne doit plus bloquer"
+    assert mod.main() == 2, (
+        "relance SANS consultation : le garde doit refuser encore (incontournable)"
     )
+
+    consult = json.dumps({"tool_name": "mcp__nokido-oauth__introspect",
+                          "tool_input": {"query": "script deux_fois"}})
+    monkeypatch.setattr("sys.stdin", io.StringIO(consult))
+    assert mod.main() == 0, "introspect est une consultation, jamais refusee"
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(charge))
+    assert mod.main() == 0, "apres introspect, la creation passe"
 
 
 def test_le_seuil_de_fraicheur_est_declare(monkeypatch, tmp_path):

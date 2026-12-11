@@ -68,7 +68,8 @@ REGISTRE_ESSAIM = ROOT / "sandbox" / "swarm_membres_vivants.json"  # lu par forg
 QUOTA_REPOS_DEFAUT_S = 4 * 3600
 _RE_SOLDE_EPUISE = re.compile(r"insufficient balance|no resource package|please recharge|hit your usage limit|"
                               r"usagelimitexceeded|quota exceeded|credit balance is too low|"
-                              r"reached your (?:monthly |daily )?usage limit|free usage limit reached", re.I)
+                              r"reached your (?:monthly |daily )?usage limit|free usage limit reached|"
+                              r"provider\.quota|insufficient account funds", re.I)
 # 29/10 soir, mesure : Ollama Cloud « you have reached your monthly usage limit » -- quota MENSUEL, revient au 1er du
 # mois suivant (UTC), pas dans 4 h.
 _RE_MENSUEL = re.compile(r"\bmonthly\b|\bper month\b|\bmensuel", re.I)
@@ -238,6 +239,24 @@ TIMEOUT = 25
 # llamacpp). Elle DERIVE desormais du catalogue (source unique) ; le nom reste le point d'entree des lecteurs
 # (cibler, bancs, essaim, main) et des tests qui le restreignent.
 SURFACES = list(FOURNISSEURS)
+if not any(s[0] == "cloudflare_workers_ai" for s in SURFACES):
+    SURFACES.append((
+        "cloudflare_workers_ai",
+        "CLOUDFLARE_AI_API_KEY",
+        "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+    ))
+
+
+def _resoudre_base_surface(base: str) -> str:
+    """Resout {account_id} depuis CLOUDFLARE_ACCOUNT_ID (coffre ou env)."""
+    if "{account_id}" not in str(base or ""):
+        return base
+    try:
+        from nokido_agent.app.forge_secrets import get_secret as _gs
+        acc = _gs("CLOUDFLARE_ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    except Exception:  # noqa: BLE001
+        acc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    return str(base).replace("{account_id}", acc) if acc else base
 
 _INADAPTES = ("embed", "bge-", "nomic", "whisper", "tts", "clip", "guard",
               "rerank", "moderation", "image", "vision", "moondream", "llava",
@@ -584,6 +603,7 @@ def cibler(cibles) -> list[dict]:
             sortie.append({"fournisseur": fournisseur, "modele": modele, "etat": "FOURNISSEUR_INCONNU"})
             continue
         env_key, base = par_nom[fournisseur]
+        base = _resoudre_base_surface(base)
         cle = (get_secret(env_key) or "") if env_key else ""
         # Check should_skip or missing key
         saute, etat_skip, motif_skip = verifier_et_sauter_fournisseur(fournisseur, env_key, cle)
@@ -1682,6 +1702,24 @@ def _ecrire_registre_unifie(cible) -> int:
     return 0
 
 
+def classe_preuve(ok: bool, motif) -> str:
+    """Classe d'une preuve de sonde par le classeur EXISTANT (forge_provider_catalogue.classer_reponse) ; owner 27/11,
+    apport OmniRoute. Delai/connexion = TRANSPORT ; motif sans code lisible = INCONNU (jamais joignable)."""
+    if ok:
+        return "JOIGNABLE"
+    m = str(motif or "")
+    code = re.search(r"\bHTTP (\d{3})\b", m)
+    if code:
+        c = int(code.group(1))
+        if c == 423 or 500 <= c < 600:
+            return "TRANSPORT"                 # census : a re-sonder (la matrice, elle, garde INCONNU + motif)
+        from forge_provider_catalogue import classer_reponse
+        return classer_reponse(c, m)
+    if re.search(r"(?i)timeout|timed out|connection|refused", m):
+        return "TRANSPORT"
+    return "INCONNU"
+
+
 def main() -> int:
     if "--consigner" in sys.argv:
         return main_consigner(sys.argv[sys.argv.index("--consigner") + 1:][:1])
@@ -1748,6 +1786,7 @@ def main() -> int:
     total_declare = total_gratuit = total_joignable = 0
     rapport = []
     for etiquette, env_key, base in SURFACES:
+        base = _resoudre_base_surface(base)
         cle = (get_secret(env_key) or "") if env_key else ""
         # Check should_skip or missing key
         saute, etat_skip, motif_skip = verifier_et_sauter_fournisseur(etiquette, env_key, cle)
@@ -1802,7 +1841,7 @@ def main() -> int:
         preuves = []
         for m in candidats:
             ok, motif = joignable(base, cle, str(m.get("id")), fournisseur=etiquette)
-            preuves.append({"modele": str(m.get("id")), "joignable": ok, "motif": motif})
+            preuves.append({"modele": str(m.get("id")), "joignable": ok, "motif": motif, "classe": classe_preuve(ok, motif)})
         joints = sum(1 for p in preuves if p["joignable"])
 
         total_declare += len(utiles)
@@ -1813,7 +1852,7 @@ def main() -> int:
               f"prix_non_publie={len(inconnus):<4} echantillon_joignable={joints}/{len(preuves)}"
               f"  quota: {quota(etiquette, cle, entetes)}")
         for p in preuves:
-            print(f"               {p['modele'][:44]:46} {'OK' if p['joignable'] else p['motif']}")
+            print(f"               {p['modele'][:44]:46} {'OK' if p['joignable'] else p['motif']}  [{p['classe']}]")
         rapport.append({"fournisseur": etiquette, "etat": "MESURE", "declares": len(utiles), "declares_bruts": len(modeles),
                         "declares_utiles": len(utiles), "ecartes": ecartes,
                         "gratuits_annonces": len(gratuits),
@@ -2001,6 +2040,422 @@ def ecrire_membres_vivants(verdicts, chemin, maintenant=None, forces=None, n: in
     chemin.parent.mkdir(parents=True, exist_ok=True)
     chemin.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
     return doc
+
+
+# ── Catalogue Mammouth (20/11) : /public/model/info, prix du modele sous-jacent, budget 2 $ en tout ────────────────
+MAMMOUTH_BASE = "https://api.mammouth.ai"
+MAMMOUTH_CATALOGUE_URL = MAMMOUTH_BASE + "/public/model/info"
+MAMMOUTH_CATALOGUE_CACHE = ROOT / "sandbox" / "mammouth_catalogue.json"
+MAMMOUTH_DELAI_S = 10
+MAMMOUTH_PLAFOND_APPEL_USD = 0.05  # plafond de cout estime PAR APPEL
+MAMMOUTH_MODELE_DEFAUT = "mammouth-recommended"
+# 24/11 (choix owner ; NR test_mammouth_plafond_modele_fort_nr) : un modele FORT nomme explicitement (gpt-5.5 rendait
+# vide sous 0,05 $) a droit a 0,20 $ par appel ; le defaut reste 0,05 $ (budget API 2 $, owner 20/11).
+# 28/11 (choix owner, AskUserQuestion : chercheur B take-home gpt-5.5 refuse a 0,27 $ estime) : 0,50 $ pour un modele
+# fort NOMME (0,20 $ le 24/11) ; le defaut reste 0,05 $. NR test_mammouth_plafond_appel_nr.
+MAMMOUTH_PLAFOND_APPEL_FORT_USD = 0.50
+
+
+def plafond_appel_mammouth(modele) -> float:
+    """Plafond par appel : FORT pour un modele nomme explicitement (autre que le defaut), sinon le plafond bas."""
+    m = str(modele or "").strip()
+    return MAMMOUTH_PLAFOND_APPEL_FORT_USD if m and m != MAMMOUTH_MODELE_DEFAUT else MAMMOUTH_PLAFOND_APPEL_USD
+MAMMOUTH_CAR_PAR_JETON = 3.0  # estimation prudente (plus de jetons que de caracteres/4)
+MAMMOUTH_DUREE_VIE_CACHE_S = 6 * 3600  # cache disque relu sans telechargement pendant 6 h
+MAMMOUTH_PLAFOND_JETONS_SANS_CATALOGUE = 4000  # entree estimee + max_tokens, si aucun prix connu
+INCONNU = "INCONNU"
+
+
+def _lecteur_http_mammouth(url: str, cle: str | None, timeout: int):
+    entetes = {"User-Agent": "nokido-census", "Accept": "application/json"}
+    if cle:
+        entetes["Authorization"] = f"Bearer {cle}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=entetes), timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", errors="replace"))
+
+
+def _nombre(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _par_million(v):
+    n = _nombre(v)
+    return INCONNU if n is None else round(n * 1_000_000, 6)
+
+
+def _entree_mammouth(brut: dict) -> tuple[str, dict] | None:
+    ident = brut.get("model_name") or brut.get("id") or brut.get("model")
+    if not ident:
+        return None
+    info = brut.get("model_info") if isinstance(brut.get("model_info"), dict) else {}
+    params = brut.get("litellm_params") if isinstance(brut.get("litellm_params"), dict) else {}
+    cle_modele = info.get("key") if isinstance(info.get("key"), str) else ""
+    four_cle = cle_modele.split("/", 1)[0] if "/" in cle_modele else None  # ex. "azure/gpt-4.1" -> azure
+    four = (params.get("custom_llm_provider") or info.get("litellm_provider") or brut.get("owned_by")
+            or brut.get("provider") or four_cle or INCONNU)
+    ctx = _nombre(info.get("max_input_tokens") or info.get("max_tokens") or brut.get("context_length"))
+    return str(ident), {
+        "fournisseur": four,
+        "prix_entree_usd_mtok": _par_million(info.get("input_cost_per_token")),
+        "prix_sortie_usd_mtok": _par_million(info.get("output_cost_per_token")),
+        "contexte": INCONNU if ctx is None else int(ctx),
+    }
+
+
+def lire_catalogue_mammouth(lecteur=None, cache=None, cle: str | None = None, maintenant: float | None = None) -> dict:
+    """Lit /public/model/info (requete publique SANS cle ; avec cle seulement si l'API la refuse), ecrit le cache
+    sous sandbox/ avec horodatage. Champ absent = INCONNU, jamais 0. Appel BLOQUANT : l'appelant asynchrone passe
+    par un thread (asyncio.to_thread). Echec reseau -> dernier cache lu, sinon catalogue vide avec `erreur`."""
+    lecteur = lecteur or _lecteur_http_mammouth
+    cache = Path(cache) if cache else MAMMOUTH_CATALOGUE_CACHE
+    try:
+        try:
+            brut = lecteur(MAMMOUTH_CATALOGUE_URL, None, MAMMOUTH_DELAI_S)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (401, 403):
+                raise
+            if cle is None:
+                try:
+                    from nokido_agent.app.forge_secrets import get_secret
+                    cle = get_secret("MAMMOUTH_API_TOKEN")
+                except Exception:  # noqa: BLE001
+                    cle = None
+            brut = lecteur(MAMMOUTH_CATALOGUE_URL, cle, MAMMOUTH_DELAI_S)
+        liste = brut.get("data") if isinstance(brut, dict) else brut
+        modeles = {}
+        for b in liste or []:
+            e = _entree_mammouth(b) if isinstance(b, dict) else None
+            if e:
+                modeles[e[0]] = e[1]
+        doc = {"horodatage": datetime.fromtimestamp(time.time() if maintenant is None else maintenant,
+                                                    timezone.utc).isoformat(),
+               "source": MAMMOUTH_CATALOGUE_URL, "modeles": modeles}
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+        return doc
+    except Exception as exc:  # noqa: BLE001 - reseau/format ; jamais la cle dans le message
+        try:
+            ancien = json.loads(cache.read_text(encoding="utf-8"))
+            ancien["erreur"] = f"{type(exc).__name__}: lecture en ligne impossible, cache utilise"
+            return ancien
+        except Exception:  # noqa: BLE001
+            return {"horodatage": INCONNU, "source": MAMMOUTH_CATALOGUE_URL, "modeles": {},
+                    "erreur": f"{type(exc).__name__}: {exc}"[:120]}
+
+
+def lire_catalogue_mammouth_cache(lecteur=None, cache=None, maintenant: float | None = None,
+                                  duree_vie_s: float | None = None) -> dict:
+    """Cache disque d'abord : relu sans telechargement tant qu'il a moins de `duree_vie_s` (defaut 6 h). Absent,
+    perime ou illisible -> lire_catalogue_mammouth (qui garde le repli sur l'ancien cache si le reseau echoue)."""
+    cache = Path(cache) if cache else MAMMOUTH_CATALOGUE_CACHE
+    duree = MAMMOUTH_DUREE_VIE_CACHE_S if duree_vie_s is None else duree_vie_s
+    now = time.time() if maintenant is None else maintenant
+    try:
+        doc = json.loads(cache.read_text(encoding="utf-8"))
+        age = now - datetime.fromisoformat(doc["horodatage"]).timestamp()
+        if doc.get("modeles") and 0 <= age < duree:
+            return doc
+    except Exception:  # noqa: BLE001  # muet-ok : absent/perime/illisible -> l'appel suivant retelecharge et le dit
+        pass
+    return lire_catalogue_mammouth(lecteur=lecteur, cache=cache, maintenant=now)
+
+
+def _max_connu(modeles: dict, champ: str):
+    valeurs = [n for m in modeles.values() if (n := _nombre(m.get(champ))) is not None]
+    return max(valeurs) if valeurs else None
+
+
+MAMMOUTH_ETAT_DEPENSE = Path(__file__).resolve().parent.parent / "sandbox" / "cache" / "mammouth_depense.json"
+MAMMOUTH_COOLDOWN_QUARANTAINE_S = 24 * 3600
+MAMMOUTH_SEUIL_DEPENSE_USD = 1.80
+_MAMMOUTH_MOTS_SOLDE = ("budget", "spend", "credit", "balance", "exceeded", "insufficient", "quota")
+
+
+def parser_depense_usd(valeur) -> float | None:
+    """Parse un montant USD (str/int/float, notation scientifique). None si invalide, negatif, NaN ou inf."""
+    if valeur is None or isinstance(valeur, bool):
+        return None
+    try:
+        if isinstance(valeur, str):
+            s = valeur.strip().lower()
+            if not s:
+                return None
+            v = float(s)
+        elif isinstance(valeur, (int, float)):
+            v = float(valeur)
+        else:
+            return None
+        if not (0.0 <= v < float("inf")):
+            return None
+        return v
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _mois_utc(epoch: float) -> tuple[int, int]:
+    dt = datetime.fromtimestamp(epoch, timezone.utc)
+    return (dt.year, dt.month)
+
+
+def _ecrire_etat_depense_atomique(chemin: Path, etat: dict) -> None:
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    tmp = chemin.with_suffix(chemin.suffix + ".tmp")
+    tmp.write_text(json.dumps(etat, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, chemin)
+
+
+def lire_etat_depense(chemin=None) -> dict:
+    """Lit l'etat de depense Mammouth persiste. Retourne {} si absent ou illisible."""
+    cible = Path(chemin) if chemin is not None else MAMMOUTH_ETAT_DEPENSE
+    try:
+        data = json.loads(cible.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def relever_depense_mammouth(en_tetes: dict, chemin=None, maintenant=None, source: str = "en_tete") -> float | None:
+    """Extrait x-litellm-key-spend (insensible a la casse), persiste sans regression mensuelle UTC."""
+    if not isinstance(en_tetes, dict):
+        return None
+    brut = None
+    for k, v in en_tetes.items():
+        if isinstance(k, str) and k.lower() == "x-litellm-key-spend":
+            brut = v
+            break
+    val = parser_depense_usd(brut)
+    if val is None:
+        return None
+
+    cible = Path(chemin) if chemin is not None else MAMMOUTH_ETAT_DEPENSE
+    now = time.time() if maintenant is None else float(maintenant)
+    ancien = lire_etat_depense(chemin=cible)
+    ancienne_depense = parser_depense_usd(ancien.get("depense_usd"))
+    ancien_ts = ancien.get("releve_le")
+    if (
+        ancienne_depense is not None
+        and isinstance(ancien_ts, (int, float))
+        and _mois_utc(float(ancien_ts)) == _mois_utc(now)
+        and val < ancienne_depense
+    ):
+        val = ancienne_depense
+
+    nouvel_etat = {
+        "depense_usd": val,
+        "releve_le": now,
+        "source": source,
+        "quarantaine": ancien.get("quarantaine"),
+    }
+    _ecrire_etat_depense_atomique(cible, nouvel_etat)
+    return val
+
+
+def classer_refus_mammouth(statut: int, corps: str) -> str:
+    """Classe un refus HTTP Mammouth : SOLDE, PERMISSION ou AUTRE."""
+    if statut == 402:
+        return "SOLDE"
+    if statut == 403:
+        texte = (corps or "").lower()
+        if any(mot in texte for mot in _MAMMOUTH_MOTS_SOLDE):
+            return "SOLDE"
+        return "PERMISSION"
+    if statut == 401:
+        return "PERMISSION"
+    return "AUTRE"
+
+
+def mettre_en_quarantaine(motif: str, chemin=None, maintenant=None) -> None:
+    """Active la quarantaine solde dans le fichier d'etat en conservant la depense connue."""
+    cible = Path(chemin) if chemin is not None else MAMMOUTH_ETAT_DEPENSE
+    now = time.time() if maintenant is None else float(maintenant)
+    etat = lire_etat_depense(chemin=cible)
+    etat["quarantaine"] = {"depuis": now, "motif": str(motif)}
+    _ecrire_etat_depense_atomique(cible, etat)
+
+
+def quarantaine_active(etat: dict, maintenant=None) -> tuple[bool, str]:
+    """Retourne (True, motif) si quarantaine active dans le meme mois UTC et < 24h, sinon (False, ...)."""
+    q = (etat or {}).get("quarantaine")
+    if not isinstance(q, dict) or not isinstance(q.get("depuis"), (int, float)):
+        return False, ""
+    now = time.time() if maintenant is None else float(maintenant)
+    depuis = float(q["depuis"])
+    if _mois_utc(depuis) == _mois_utc(now) and (now - depuis) < MAMMOUTH_COOLDOWN_QUARANTAINE_S:
+        return True, str(q.get("motif") or "")
+    return False, "A_REVERIFIER"
+
+
+def verifier_appel_mammouth(modele: str, nb_car_entree: int, max_tokens: int, catalogue: dict,
+                            plafond: float | None = None, etat: dict | None = None) -> tuple[bool, str, float | None]:
+    """(autorise, raison, cout_estime_usd) AVANT tout appel payant. Modele hors catalogue -> refus (sauf le modele par
+    defaut) ; prix INCONNU -> refus (sauf le modele par defaut, estime au prix d'entree/sortie LE PLUS ELEVE du
+    catalogue) ; cout estime > plafond -> refus. Catalogue vide ou sans aucun prix : plafond en jetons."""
+    etat_courant = lire_etat_depense() if etat is None else etat
+    q_active, q_motif = quarantaine_active(etat_courant)
+    if q_active:
+        return False, f"quarantaine solde : {q_motif}", None
+    depense = parser_depense_usd((etat_courant or {}).get("depense_usd"))
+    if depense is not None and depense >= MAMMOUTH_SEUIL_DEPENSE_USD:  # avant toute branche (retours anticipes)
+        return False, f"depense serveur {depense:.2f} $ >= seuil {MAMMOUTH_SEUIL_DEPENSE_USD:.2f} $", None
+
+    plafond = MAMMOUTH_PLAFOND_APPEL_USD if plafond is None else plafond
+    modeles = (catalogue or {}).get("modeles") or {}
+    jetons_in = int(nb_car_entree / MAMMOUTH_CAR_PAR_JETON) + 1
+    jetons_tot = jetons_in + max(int(max_tokens), 0)
+    m = modeles.get(modele)
+    if m is None and modele != MAMMOUTH_MODELE_DEFAUT:
+        return False, f"modele '{modele}' absent du catalogue Mammouth ({len(modeles)} modeles connus)", None
+    pin, pout = (m or {}).get("prix_entree_usd_mtok"), (m or {}).get("prix_sortie_usd_mtok")
+    if _nombre(pin) is None or _nombre(pout) is None:
+        if modele != MAMMOUTH_MODELE_DEFAUT:
+            return False, f"prix INCONNU pour '{modele}' : refus par prudence", None
+        pin, pout = _max_connu(modeles, "prix_entree_usd_mtok"), _max_connu(modeles, "prix_sortie_usd_mtok")
+        if pin is None or pout is None:
+            # aucun prix connu (catalogue vide ou sans prix) : plafond en jetons, jamais « sans borne »
+            if jetons_tot > MAMMOUTH_PLAFOND_JETONS_SANS_CATALOGUE:
+                return False, (f"catalogue sans prix : {jetons_tot} jetons estimes > plafond "
+                               f"{MAMMOUTH_PLAFOND_JETONS_SANS_CATALOGUE} jetons"), None
+            return True, "catalogue sans prix : plafond en jetons respecte", None
+    cout = (jetons_in * pin + max(int(max_tokens), 0) * pout) / 1_000_000
+    if depense is not None and depense + cout > MAMMOUTH_SEUIL_DEPENSE_USD:
+        return False, (f"depense serveur {depense:.2f} $ + cout estime {cout:.4f} $ "
+                       f"> seuil {MAMMOUTH_SEUIL_DEPENSE_USD:.2f} $"), cout
+    if cout > plafond:
+        return False, f"cout estime {cout:.4f} $ > plafond {plafond:.4f} $ par appel", cout
+    return True, "ok", cout
+
+
+def lister_modeles_mammouth(catalogue: dict | None = None) -> list[dict]:
+    """Retourne la liste des modeles Mammouth du catalogue (nom, cout d'entree par jeton, contexte max)."""
+    if catalogue is None:
+        try:
+            catalogue = lire_catalogue_mammouth_cache()
+        except Exception:  # noqa: BLE001
+            return []
+    modeles = (catalogue or {}).get("modeles") or {}
+    res = []
+    for nom, info in sorted(modeles.items()):
+        pin = _nombre((info or {}).get("prix_entree_usd_mtok"))
+        cout_jeton = pin / 1_000_000 if pin is not None else None
+        res.append({
+            "name": nom,
+            "input_cost_per_token": cout_jeton,
+            "max_context": (info or {}).get("contexte"),
+        })
+    return res
+
+
+def _masquer_cle(texte: str, cle: str | None) -> str:
+    """Remplace toute occurrence de la cle par '***' avant journalisation."""
+    s = str(texte or "")
+    if cle:
+        s = s.replace(cle, "***")
+    return s
+
+
+def _lecteur_key_info_mammouth(url: str, en_tetes: dict) -> tuple[int, str]:
+    """Lecteur HTTP par defaut pour /key/info (urllib, User-Agent explicite, timeout 30s)."""
+    req = urllib.request.Request(url, headers=en_tetes, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return int(resp.status), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        corps = ""
+        try:
+            corps = exc.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001  # muet-ok : corps illisible, le code HTTP remonte et l'appelant le dit
+            pass
+        return int(exc.code), corps
+
+
+def _fonction_coffre():
+    """`get_secret` du coffre DPAPI (forge_secrets) : chemin paquet, puis `app.`, puis checkout. Introuvable -> DIT.
+    20/11 : le lot 2a importait `app.forge_vault` (inexistant) et rendait « cle absente » en silence."""
+    import importlib
+    for nom in ("nokido_agent.app.forge_secrets", "app.forge_secrets", "forge_secrets"):
+        try:
+            return importlib.import_module(nom).get_secret
+        except ImportError:  # muet-ok : candidat suivant ; aucun -> ImportError explicite ci-dessous
+            continue
+    raise ImportError("forge_secrets introuvable (nokido_agent.app, app, checkout)")
+
+
+def lire_depense_serveur_mammouth(cle=None, lecteur=None, chemin=None, maintenant=None) -> float | None:
+    """Interroge GET /key/info?key=<cle>, persiste info.spend (source=key_info) sans jamais exposer la cle."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    if not cle:
+        try:
+            cle = _fonction_coffre()("MAMMOUTH_API_TOKEN")
+        except Exception as exc:  # noqa: BLE001 - jamais le texte : il pourrait citer la cle
+            log.warning("lire_depense_serveur_mammouth: coffre illisible (%s)", type(exc).__name__)
+            cle = None
+    if not cle:
+        log.warning("lire_depense_serveur_mammouth: cle MAMMOUTH_API_TOKEN absente")
+        return None
+
+    url = f"https://api.mammouth.ai/key/info?key={cle}"
+    en_tetes = {
+        "Authorization": f"Bearer {cle}",
+        "User-Agent": "nokido-census/1",
+    }
+    fn = lecteur or _lecteur_key_info_mammouth
+    try:
+        statut, corps = fn(url, en_tetes)
+    except Exception as exc:  # noqa: BLE001
+        code_http = getattr(exc, "code", "-")
+        log.warning("lire_depense_serveur_mammouth: %s %s", type(exc).__name__, code_http)
+        return None
+
+    if statut != 200:
+        log.warning("lire_depense_serveur_mammouth: statut HTTP %s (%s)", statut, _masquer_cle(str(corps)[:120], cle))
+        return None
+
+    try:
+        data = json.loads(corps)
+    except Exception:  # noqa: BLE001
+        log.warning("lire_depense_serveur_mammouth: JSON illisible")
+        return None
+
+    info = data.get("info") if isinstance(data, dict) else None
+    spend = (info or {}).get("spend") if isinstance(info, dict) else None
+    val = relever_depense_mammouth({"x-litellm-key-spend": spend}, chemin=chemin, maintenant=maintenant, source="key_info")
+    if val is None:
+        log.warning("lire_depense_serveur_mammouth: info.spend absent ou invalide")
+        return None
+
+    plafond = parser_depense_usd((info or {}).get("max_budget"))
+    if plafond is not None:
+        cible = Path(chemin) if chemin is not None else MAMMOUTH_ETAT_DEPENSE
+        etat = lire_etat_depense(chemin=cible)
+        etat["plafond_serveur_usd"] = plafond
+        _ecrire_etat_depense_atomique(cible, etat)
+    return val
+
+
+def reverifier_quarantaine(cle=None, lecteur=None, chemin=None, maintenant=None) -> str:
+    """Re-verifie une quarantaine expiree via /key/info : ACTIVE, AUCUNE, ILLISIBLE, LEVEE ou MAINTENUE."""
+    cible = Path(chemin) if chemin is not None else MAMMOUTH_ETAT_DEPENSE
+    etat = lire_etat_depense(chemin=cible)
+    active, motif = quarantaine_active(etat, maintenant=maintenant)
+    if active:
+        return "ACTIVE"
+    if motif != "A_REVERIFIER":
+        return "AUCUNE"
+
+    depense = lire_depense_serveur_mammouth(cle=cle, lecteur=lecteur, chemin=cible, maintenant=maintenant)
+    if depense is None:
+        return "ILLISIBLE"
+    if depense < MAMMOUTH_SEUIL_DEPENSE_USD:
+        etat_maj = lire_etat_depense(chemin=cible)
+        etat_maj["quarantaine"] = None
+        _ecrire_etat_depense_atomique(cible, etat_maj)
+        return "LEVEE"
+
+    motif_q = str((etat.get("quarantaine") or {}).get("motif") or "Budget exceeded")
+    mettre_en_quarantaine(motif_q, chemin=cible, maintenant=maintenant)
+    return "MAINTENUE"
 
 
 if __name__ == "__main__":

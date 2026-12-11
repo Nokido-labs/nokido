@@ -104,6 +104,12 @@ def main() -> int:
     ap.add_argument("--tier", choices=("chaud", "froid", "tout"), default="chaud",
                     help="cible : chaud (defaut, seul tier ou le trigger laisse ecrire), "
                          "froid (refuse par forge_tier_guard), tout")
+    # Bascule owner 17/11 : TEI sur Modal L4 (tools/deploy_modal_bge_m3_tei.py), meme modele,
+    # cout par chunk inferieur a l'A10G/FlagEmbedding. `tei` = ce seul fournisseur.
+    ap.add_argument("--fournisseur", choices=("cloudflare_modal", "tei", "local"),
+                    default="cloudflare_modal",
+                    help="cloudflare_modal (defaut historique), tei (Modal, choix owner 17/11) ou "
+                         "local (:8099, gratuit, aucun envoi cloud : les sujets prives sont vectorises)")
     args = ap.parse_args()
 
     cible = args.n
@@ -113,7 +119,9 @@ def main() -> int:
             cible = par_intention
 
     from nokido_agent.app.forge_db_path import checkpoint_wal, write_retry
-    from nokido_agent.app.forge_embed_router import _cloudflare_call, _modal_call, _modal_url, encode_blob
+    from nokido_agent.app.forge_embed_router import (_cloudflare_call, _modal_call, _modal_tei_call,
+                                                     _modal_tei_cle, _modal_tei_url, _modal_url,
+                                                     encode_blob)
     from nokido_agent.tools.forge_tier_policy import base_rag, hot_tier_clause
 
     # CLOUDFLARE D'ABORD, MODAL EN RELAIS (decision owner 2026-10-01). Les deux servent le meme
@@ -121,45 +129,134 @@ def main() -> int:
     # l'espace de travail (modal_docs guide/budgets : une fois le budget du cycle atteint, Modal
     # arrete ce qui facturerait -- c'etait le « workspace disabled » du 01/10, recharge le jour
     # meme au changement de cycle). On consomme le quotidien, on garde le mensuel en relais.
-    essais = [("cloudflare", lambda t: _cloudflare_call(t, timeout=120.0))]
-    if _modal_url():
-        essais.append(("modal", lambda t: _modal_call(t, timeout=180.0)))
+    if args.fournisseur == "local":
+        # DRAIN LOCAL (owner 17/11, apres epuisement des quotas Modal et Cloudflare).
+        # `declare_embed_wanted` refuse quand une campagne cloud BAT -- et c'est ce script
+        # qui bat : on pose donc l'intention directement, et on la REPOSE a chaque lot
+        # (embed.wanted expire a 900 s ; le cooldown de 300 s borne les ecritures).
+        from nokido_agent.app.forge_embed_router import _llama8099_call, declare_wanted
+
+        def _local(t):
+            declare_wanted("embed.wanted", 300.0, "campagne locale de vectorisation du palier chaud")
+            return _llama8099_call(t, timeout=180.0)
+
+        declare_wanted("embed.wanted", 0.0, "campagne locale de vectorisation du palier chaud")
+        _pret = False
+        for _ in range(60):  # reveil a froid de :8099 par le keeper : jusqu'a 10 min
+            if _llama8099_call(["reveil"], timeout=30.0):
+                _pret = True
+                break
+            declare_wanted("embed.wanted", 60.0, "campagne locale : attente du reveil de :8099")
+            time.sleep(10)
+        if not _pret:
+            print(":8099 toujours injoignable apres 10 min d'intention -- abandon "
+                  "(lire forge_resource_manager : refus RAM ? arbitre ?)", flush=True)
+            return 2
+        essais = [("llama8099", _local)]
+    elif args.fournisseur == "tei":
+        if not (_modal_tei_url() and _modal_tei_cle()):
+            print("URL ou cle TEI absente du coffre -- abandon (deployer par "
+                  "forge_modal_deploy_embed.py --tei)", flush=True)
+            return 2
+        essais = [("modal_tei", lambda t: _modal_tei_call(t, timeout=600.0))]
     else:
-        print("LAFORGE_MODAL_EMBED_URL introuvable (coffre + env) -- Modal ecarte", flush=True)
+        essais = [("cloudflare", lambda t: _cloudflare_call(t, timeout=120.0))]
+        if _modal_url():
+            essais.append(("modal", lambda t: _modal_call(t, timeout=180.0)))
+        else:
+            print("LAFORGE_MODAL_EMBED_URL introuvable (coffre + env) -- Modal ecarte", flush=True)
     actif = None
 
     db = base_rag()
     ro = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=15.0)
     _hot = hot_tier_clause(ro)
     clause = {"chaud": _hot, "froid": "NOT (%s)" % _hot, "tout": "1=1"}[args.tier]
-    total = ro.execute(
-        "SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL AND %s" % clause).fetchone()[0]
+    # `COUNT(*) ... embedding IS NULL` = BALAYAGE de rag_chunks (regle owner 24/10, piege
+    # rappele par hook_recon_first 17/11). Quand la cible est donnee, on ne compte PAS :
+    # la boucle s'arrete d'elle-meme sur « plus rien a vectoriser ».
+    if cible:
+        total = None
+    else:
+        total = ro.execute(
+            "SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL AND %s" % clause).fetchone()[0]
     ro.close()
-    vise = min(cible, total) if cible else total
+    vise = cible if cible else total
     print("base          : %s" % db, flush=True)
     print("tier vise     : %s" % args.tier, flush=True)
-    print("backlog       : %d chunks" % total, flush=True)
+    print("backlog       : %s" % ("non compte (balayage evite, --n donne)" if total is None
+                                  else "%d chunks" % total), flush=True)
     print("cible         : %d chunks (lots de %d)\n" % (vise, args.taille), flush=True)
 
     faits = echecs = 0
     t_debut = time.time()
     garde_faite = False
+    # SUJETS PRIVES (mesure 17/11 job_2a6697ddb8a9) : depuis a1cb3ae90, masquer_pour_cloud
+    # REFUSE un lot entier s'il porte un sujet prive. La requete lit la tete de l'index
+    # partiel idx_emb_null_origin (NULL seulement) : un chunk prive en tete bloquait donc
+    # TOUTE la file (5 lots « vide » en 0,0 s, aucun appel reseau). Chaque texte est trie
+    # avant l'envoi ; les prives sont EXCLUS (restent NULL, pour le drain local) et sautes.
+    from nokido_agent.app.forge_embed_router import masquer_pour_cloud
+
+    exclus: set = set()
+
+    # GARDE D'EXPLAIN (c1102ffc1) : la requete de lot ne doit ni balayer ni trier le backlog.
+    # Mesure 17/11 : un ORDER BY ajoute « pour bien faire » rendait un TEMP B-TREE sur tout le
+    # backlog (curseur rowid de la nuit, puis tri par poids : 1,5 Go lus).
+    from nokido_agent.tools.forge_embed_lot_commun import plan_borne
+
+    _ro = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=15.0)
+    try:
+        print("plan du lot  : %s" % plan_borne(
+            _ro, "SELECT id, text FROM rag_chunks WHERE embedding IS NULL AND %s LIMIT ?" % clause,
+            (args.taille,)), flush=True)
+    except RuntimeError as e:
+        print("REFUS : %s -- campagne non lancee" % e, flush=True)
+        return 3
+    finally:
+        _ro.close()
 
     while faits < vise:
         reste = vise - faits
         n_lot = min(args.taille, reste)
         ro = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=15.0)
-        lignes = ro.execute(
+        brutes = ro.execute(
             "SELECT id, text FROM rag_chunks WHERE embedding IS NULL AND %s LIMIT ?" % clause,
-            (n_lot,)).fetchall()
+            (n_lot + len(exclus),)).fetchall()
         ro.close()
+        lignes = []
+        _exclus_avant = len(exclus)
+        for cid, txt in brutes:
+            if cid in exclus:
+                continue
+            if args.fournisseur != "local" and masquer_pour_cloud(
+                    [(txt or "")[:8000]], "embed_campagne_tri") is None:
+                exclus.add(cid)
+                print("  chunk EXCLU (sujet prive, reste NULL) : %s -- exclus=%d"
+                      % (cid, len(exclus)), flush=True)
+                continue
+            lignes.append((cid, txt))
+        if not lignes and len(exclus) > _exclus_avant:
+            continue  # lot entierement prive et NEUF : relire au-dela des exclus
         if not lignes:
             print("plus rien a vectoriser", flush=True)
             break
 
         textes = [(r[1] or "")[:8000] for r in lignes]
         t0 = time.time()
-        vecs, nom, ko = premier_qui_rend(textes, essais, DIM, actif)
+        # VOIE LONGUE (mesure 17/11 job_4b05c3a3cf82) : sans les ids, :8099 tronquait 54-60
+        # textes sur 64 (lot physique --ubatch-size 1024) SANS les inscrire au registre des
+        # tronques -- vecteurs du seul debut, indiscernables ensuite. Les ids du lot sont
+        # poses comme le fait embed_batch (_IDS_LOT), alignes sur `textes`.
+        _jeton_ids = None
+        if args.fournisseur == "local":
+            from nokido_agent.app.forge_embed_router import _IDS_LOT
+
+            _jeton_ids = _IDS_LOT.set([r[0] for r in lignes])
+        try:
+            vecs, nom, ko = premier_qui_rend(textes, essais, DIM, actif)
+        finally:
+            if _jeton_ids is not None:
+                _IDS_LOT.reset(_jeton_ids)
         dt = time.time() - t0
 
         if not vecs:
@@ -224,7 +321,8 @@ def main() -> int:
         reste_s = (vise - faits) / max(1e-9, deb)
         print("  %6d/%d  %.1f chunks/s  lot %.1fs  ETA %.1f min"
               % (faits, vise, deb, dt, reste_s / 60), flush=True)
-        _battre(faits=faits, vise=vise, debit=round(deb, 2), backlog_froid=total - faits)
+        _battre(faits=faits, vise=vise, debit=round(deb, 2),
+                backlog_froid=(total - faits) if total is not None else None)
         # Rendre la main au disque PENDANT la campagne. Sans cela le WAL ne
         # redescend jamais : le 2026-09-01, une journee d'ingestion l'a porte a
         # 53 Go et sature V: (0 octet libre), jusqu'a `disk I/O error` sur toute
@@ -242,6 +340,12 @@ def main() -> int:
     print("\n=== FIN ===", flush=True)
     print("  vectorises : %d en %.1f min (%.1f chunks/s)"
           % (faits, duree / 60, faits / max(1e-9, duree)), flush=True)
+    # Pas de recomptage final (meme balayage) quand la cible etait donnee : le restant se lit
+    # au snapshot du producteur (forge_memory_availability), pas en reconstruisant l'etat.
+    if total is None:
+        print("  backlog restant (%s) : non compte (balayage evite)" % args.tier, flush=True)
+        _battre(faits=faits, vise=vise, fini=True, backlog_froid=None)
+        return 0
     ro = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=15.0)
     reste = ro.execute(
         "SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL AND %s" % clause).fetchone()[0]

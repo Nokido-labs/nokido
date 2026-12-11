@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 
 from fastapi import FastAPI, Request
 from starlette.responses import JSONResponse
@@ -56,15 +57,31 @@ async def nokido_guard(payload: dict, agent_url: str) -> dict | bool:
     logger.debug("🔍 Inspection du payload sortant...")
 
     # 1. ANALYSE D'INTENTION SÉMANTIQUE (Priorité Absolue pour la Négociation)
+    # Liste BLANCHE (22/11) : `safe` et `degraded_ok` passent ; `requires_negotiation`, tout statut inattendu
+    # et une exception du garde BLOQUENT. Avant, {"status": "error"} (embedding absent) passait en silence.
     try:
         from nokido_agent.app.forge_intent_risk import evaluate_intent
 
         intent_result = evaluate_intent(payload)
-        if intent_result.get("status") == "requires_negotiation":
-            logger.warning(f"⚠️ NÉGOCIATION REQUISE : {intent_result['intent_id']}")
-            return intent_result
+        statut = intent_result.get("status") if isinstance(intent_result, dict) else None
     except Exception as e:
-        logger.error(f"Erreur lors de l'analyse d'intention : {e}")
+        logger.error(f"Erreur lors de l'analyse d'intention (bloquant) : {e}")
+        intent_result, statut = {"status": "error", "message": f"{type(e).__name__}: {str(e)[:200]}"}, None
+
+    if statut not in ("safe", "degraded_ok"):
+        if statut != "requires_negotiation":
+            # Verdict inconnu : UNKNOWN != NO, on demande une negociation au lieu de laisser sortir.
+            intent_result = {
+                "status": "requires_negotiation",
+                "intent_id": f"req_{uuid.uuid4().hex[:6].upper()}",
+                "tool_requested": "unknown",
+                "ai_justification": f"Verdict d'intention inattendu ({statut!r}) : bloque par defaut",
+                "risk_assessment": "unknown_intent_verdict",
+                "verdict_brut": intent_result,
+                "payload": payload,
+            }
+        logger.warning(f"⚠️ NÉGOCIATION REQUISE : {intent_result.get('intent_id')}")
+        return intent_result
 
     # 2. VALIDATION STRUCTURELLE
     requested_tools = payload.get("tools", [])

@@ -111,3 +111,9 @@ GitPython==3.2.1
 ncps==1.0.1
 dspy==3.2.1
 orjson==3.11.9
+
+# Fournisseurs LLM -- 06/12 (diagnostic AGY confirme, job_3cbd1716f900) : google-genai ABSENT de l'env nokido_services
+# (interpreteur des services, config/vars.local.toml) -> `from google import genai` echouait dans le worker de veille
+# (forge_agent_proxy) : gemini, gemini_flash_lite et gemini_gemma hors jeu pour la redaction et le jury des veilles.
+# Version eprouvee dans laforge_py314.
+google-genai==1.74.0

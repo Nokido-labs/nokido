@@ -1,0 +1,8 @@
+{
+  "source": "claude_docs:platform.claude.com/docs/en/api/beta.md (consigne du 08/12/2026)",
+  "modeles": [
+    {"id": "claude-mythos-preview", "fin_de_vie": "2026-06-30", "successeur": "claude-mythos-5"},
+    {"id": "claude-opus-4-5", "fin_de_vie": "2027-01-22", "successeur": "claude-opus-5-5"},
+    {"id": "claude-opus-4-5-20251101", "fin_de_vie": "2027-01-22", "successeur": "claude-opus-5-5"}
+  ]
+}

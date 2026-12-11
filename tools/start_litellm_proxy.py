@@ -38,6 +38,11 @@ def load_keys() -> list[str]:
             "FORGE_MCP_TOKEN",
         ]
         for key in keys:
+            if key == "ANTHROPIC_API_KEY":
+                from nokido_agent.app.forge_cli_harness import api_claude_interdite
+
+                if api_claude_interdite():
+                    continue
             if os.environ.get(key):
                 continue
             for variant in [f"{key}@LaForge", key]:

@@ -53,17 +53,34 @@ def mark_seen(agent: str, meta: dict | None = None) -> None:
         now = time.time()
         if (now - _LAST.get(a, 0.0)) < STAMP_THROTTLE:
             return  # vu recemment (in-process) -> pas une arrivee, throttle l'I/O disque
+        _LAST[a] = now
+        try:
+            boucle = __import__("asyncio").get_running_loop()
+        except RuntimeError:
+            boucle = None
+        if boucle is not None:
+            # 21/11 : appele DANS la boucle du hub, l'I/O disque (1261 ms mesures) part sur l'executeur.
+            boucle.run_in_executor(None, _stamper, a, now, meta)
+        else:
+            _stamper(a, now, meta)  # hors boucle : synchrone, inchange
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_presence.py', 65, exc_info=True)
+
+
+def _stamper(a: str, now: float, meta: dict | None) -> None:
+    """Corps I/O de mark_seen : lecture de l'ancien stamp, ecriture ATOMIQUE (tmp + replace), arrivee."""
+    try:
         prev_age = last_seen(a)  # lecture disque ; None ou > fenetre = ARRIVEE
         arrived = prev_age is None or prev_age > DEFAULT_WINDOW
-        _LAST[a] = now
         _DIR.mkdir(parents=True, exist_ok=True)
-        (_DIR / f"{a}.seen").write_text(
-            json.dumps({"ts": now, **(meta or {})}, ensure_ascii=False), encoding="utf-8"
-        )
+        cible = _DIR / f"{a}.seen"
+        tmp = _DIR / f"{a}.seen.{__import__('threading').get_ident()}.tmp"
+        tmp.write_text(json.dumps({"ts": now, **(meta or {})}, ensure_ascii=False), encoding="utf-8")
+        __import__("os").replace(tmp, cible)
         if arrived:
             _emit_arrival(a)
     except Exception:  # noqa: BLE001
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_presence.py', 65, exc_info=True)
+        __import__("logging").getLogger(__name__).debug("stamp presence non ecrit (%s)", a, exc_info=True)
 
 
 def _registre_clients() -> Path:
@@ -234,6 +251,15 @@ KINDS_INTERLOCUTEURS = frozenset({"cli_agent", "surface", "relay", "hook"})
 LIBELLES_ANONYMES = frozenset({"NO_AUTH", "BAD_TOKEN", "NO_TOKEN", "EXPIRED_OR_INVALID_CAPABILITY_TOKEN"})
 
 
+def ring_journalise(agent, ring):
+    """Ring a ECRIRE dans un journal : un libelle anonyme n'a pas de ring (None), jamais -1 (= ring MAITRE).
+
+    La decision d'auth (`_resolve_ring` -> (-1, "no_auth")) ne change pas ; seul le vocabulaire journalise."""
+    if ring == -1 and str(agent or "").upper() in LIBELLES_ANONYMES:
+        return None
+    return ring
+
+
 def _ts_iso(v) -> float | None:
     """Horodatage du hub (`datetime.now().isoformat()`, heure LOCALE naive) -> epoch ; illisible -> None."""
     try:
@@ -296,7 +322,7 @@ def etat_presence(fenetre_s: int = 900, maintenant: float | None = None, identit
             continue
         i = ids.get(a) or ids.get(alias.get(a, ""), {})
         anonyme = a in LIBELLES_ANONYMES
-        out.append({"agent": a, "nom_reel": nom_reel(a, clients=clients), "age_s": round(max(0.0, age), 1), "ring": e.get("ring", i.get("ring")),
+        out.append({"agent": a, "nom_reel": nom_reel(a, clients=clients), "age_s": round(max(0.0, age), 1), "ring": ring_journalise(a, e.get("ring", i.get("ring"))),
                     "dernier_outil": e.get("last_tool"), "declare": bool(i), "kind": i.get("kind"),
                     "surface": i.get("surface"), "canal": i.get("channel"), "transport": i.get("transport"),
                     "machine": i.get("machine"), "client": e.get("client"), "reseau": e.get("reseau"),

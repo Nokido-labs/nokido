@@ -169,10 +169,22 @@ def _stress() -> tuple:
     CORTISOL_FRUSTRATION = échecs récents (émis par record_route_outcome->punish, l'afferent)."""
     try:
         from nokido_agent.app.forge_endocrine import read as _hr
-        return (float(_hr("CORTISOL_FRUSTRATION") or 0.0),
-                float(_hr("CORTISOL_QUOTA_CLOUD") or 0.0))
+        r = (float(_hr("CORTISOL_FRUSTRATION") or 0.0),
+             float(_hr("CORTISOL_QUOTA_CLOUD") or 0.0))
+        _coupler("observe_signal")  # lecture constatee (expiree/illisible -> 0.0, rien n'est module)
+        return r
     except Exception:  # noqa: BLE001
         return 0.0, 0.0
+
+
+def _coupler(fonction: str) -> None:
+    """Constate au capteur de couplage une LECTURE (observe_signal) ou un EFFET (transduce_signal) de
+    CORTISOL_FRUSTRATION. Ne casse jamais le recepteur qu'il observe."""
+    try:
+        from nokido_agent.app import forge_signal_coupling as _sc
+        getattr(_sc, fonction)("CORTISOL_FRUSTRATION", "forge_orchestration_gate.learn_adjust")
+    except Exception:  # noqa: BLE001
+        pass  # muet-ok : l'observabilite ne casse jamais le recepteur
 
 
 def learn_adjust(decision: Decision, action: Action) -> Decision:
@@ -214,6 +226,8 @@ def learn_adjust(decision: Decision, action: Action) -> Decision:
             return d
             
         _hint = f", cortisol={frustration:.2f}" if frustration > 0 else ""
+        if frustration > 0:
+            _coupler("transduce_signal")  # le seuil abaisse a effectivement reaffecte vers un AUTRE executant
         return Decision(best_lane, _LANE_TARGET[best_lane],
                         f"{d.reason} | APPRIS+ENDOCRINE: {d.lane} p={cur.get('p_success',0.0):.2f}"
                         f"(n={cur.get('n',0)}) déçoit{_hint} -> {best_lane} p={best_p:.2f}",

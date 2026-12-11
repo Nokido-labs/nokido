@@ -420,6 +420,11 @@ _REPLI_DIT: set = set()
 
 
 def _coffre_utilisateur_posix() -> Path:
+    # Nom historique : sert aussi sous Windows depuis le 08/12 (DPAPI portee utilisateur, voir utilisateur_set).
+    if _IS_WIN:
+        base = os.environ.get("LOCALAPPDATA", "")
+        racine = Path(base) if base and os.path.isabs(base) else Path.home() / "AppData" / "Local"
+        return racine / "Nokido" / "coffre_utilisateur.json"
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Nokido" / "coffre_utilisateur.json"
     xdg = os.environ.get("XDG_DATA_HOME", "")
@@ -429,8 +434,6 @@ def _coffre_utilisateur_posix() -> Path:
 
 def _lire_coffre_utilisateur() -> tuple:
     """(cles, lisible) du coffre fichier utilisateur ; absent = lisible et vide (aucun repli n'a encore servi)."""
-    if _IS_WIN:
-        return {}, True
     chemin = _coffre_utilisateur_posix()
     try:
         store = json.loads(chemin.read_text(encoding="utf-8"))
@@ -449,6 +452,43 @@ def _ecrire_coffre_utilisateur(store: dict) -> None:
     chemin = _coffre_utilisateur_posix()
     chemin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _ecrire_posix(chemin, json.dumps(store, indent=1, sort_keys=True), 0o600)
+
+
+def utilisateur_lire(key: str) -> Optional[str]:
+    """Valeur du coffre UTILISATEUR (fichier du compte courant), ou None si le nom n'y est pas.
+
+    Sous Windows chaque valeur est chiffree DPAPI portee UTILISATEUR : illisible des autres comptes et du bac (pas de
+    profil). Un fichier illisible ou une valeur indechiffrable LEVE (UNKNOWN != NO : `_sonder` le dit ILLISIBLE).
+    Remede « secrets reserves lisibles par le bac » (owner 08/12, « 1 et 2 ») ; NR test_coffre_utilisateur_windows_nr.
+    """
+    store, lisible = _lire_coffre_utilisateur()
+    if not lisible:
+        raise OSError("coffre utilisateur illisible")
+    enc = store.get(key)
+    if not enc:
+        return None
+    brut = base64.b64decode(enc)
+    if _IS_WIN:
+        brut = _unprotect(brut)
+    return brut.decode("utf-8")
+
+
+def utilisateur_set(key: str, value: str) -> bool:
+    """Pose `key` dans le coffre UTILISATEUR (DPAPI portee utilisateur sous Windows). True ssi verifie par relecture."""
+    store, lisible = _lire_coffre_utilisateur()
+    if not lisible:
+        print(f"[machine_vault] set {key} REFUSE : coffre utilisateur illisible -- jamais ecrase")
+        return False
+    brut = value.encode("utf-8")
+    if _IS_WIN:
+        brut = _protect(brut, portee_machine=False)
+    store[key] = base64.b64encode(brut).decode("ascii")
+    try:
+        _ecrire_coffre_utilisateur(store)
+        return utilisateur_lire(key) == value
+    except OSError as e:
+        print(f"[machine_vault] set {key} echec sur le coffre utilisateur ({type(e).__name__})")
+        return False
 
 
 def _repli_coffre_utilisateur(key: str, value: str) -> bool:
@@ -644,6 +684,17 @@ def _est_nom_reserve(key: str) -> bool:
     traite comme reserve : une ecriture de secret ne se decide pas sur une ignorance."""
     try:
         from nokido_agent.app.forge_secrets import NOMS_RESERVES
+    except ImportError:
+        # 04/12 (NR test_coffre_nom_reserve_hors_racine_nr) : lance en script hors de la racine du depot, le paquet-pont
+        # `nokido_agent` n'etait pas au sys.path et TOUTE cle passait pour reservee. On retrouve la racine, une fois.
+        import sys as _sys
+        _racine = str(Path(__file__).resolve().parent.parent)
+        if _racine not in _sys.path:
+            _sys.path.insert(0, _racine)
+        try:
+            from nokido_agent.app.forge_secrets import NOMS_RESERVES
+        except Exception:  # noqa: BLE001 - import reellement casse : abstention prudente (reserve)
+            return True
     except Exception:  # noqa: BLE001
         return True
     return key in NOMS_RESERVES

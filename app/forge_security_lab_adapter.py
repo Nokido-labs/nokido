@@ -20,9 +20,12 @@ Lab absent/non configuré = capacité indisponible proprement. Les appelants
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import sys
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 _APP = Path(__file__).resolve().parent
 _ROOT = _APP.parent
@@ -131,24 +134,18 @@ def get_ctf_browser_supervisor_gated():
 
 
 def get_ctf_keywords() -> frozenset:
-    """Mots-clés CTF SI lab autorisé, sinon frozenset() vide (aucune détection offensive)."""
+    """Mots-clés CTF : repli explicite vide (module offensif absent/retiré, arbitrage owner 24/11)."""
     if not lab_authorized():
         return frozenset()
-    _ensure_app_path()
-    _ensure_lab_path()
-    try:
-        return importlib.import_module("forge_ctf_prompts").CTF_KEYWORDS  # lab optionnel
-    except Exception:
-        return frozenset()
+    _log.warning("get_ctf_keywords: module CTF prompts absent/retire (arbitrage owner 24/11) "
+                 "-- repli explicite frozenset()")
+    return frozenset()
 
 
 def get_ctf_system_prompt() -> str:
-    """System prompt offensif CTF SI lab autorisé, sinon "" (prompt neutre)."""
+    """System prompt CTF : repli explicite neutre (module offensif absent/retiré, arbitrage owner 24/11)."""
     if not lab_authorized():
         return ""
-    _ensure_app_path()
-    _ensure_lab_path()
-    try:
-        return importlib.import_module("forge_ctf_prompts").CTF_SYSTEM_PROMPT  # lab optionnel
-    except Exception:
-        return ""
+    _log.warning("get_ctf_system_prompt: module CTF prompts absent/retire (arbitrage owner 24/11) "
+                 "-- repli explicite ''")
+    return ""

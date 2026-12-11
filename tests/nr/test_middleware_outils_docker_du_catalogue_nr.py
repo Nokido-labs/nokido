@@ -77,9 +77,19 @@ def test_catalogue_perime_ne_liste_aucun_outil_docker(monkeypatch):
 
 
 def test_catalogue_frais_liste_les_outils_docker(monkeypatch):
+    """Sur interrupteur seulement : masques par defaut depuis le 16/11 (choix owner, test_docker_tools_list_nr)."""
+    monkeypatch.setenv("LAFORGE_DOCKER_TOOLS_LIST", "1")
     reg = _registre_avec_catalogue(monkeypatch, "FRAIS", ["mcp-find", "code-mode"])
     noms = _noms_liste(reg)
     assert "docker_mcp-find" in noms and "docker_code-mode" in noms
+
+
+def test_catalogue_frais_masque_mais_appel_par_nom_admis(monkeypatch):
+    """16/11 : masque de tools/list, mais le middleware admet toujours l'appel par nom."""
+    monkeypatch.delenv("LAFORGE_DOCKER_TOOLS_LIST", raising=False)
+    reg = _registre_avec_catalogue(monkeypatch, "FRAIS", ["mcp-find"])
+    assert "docker_mcp-find" not in _noms_liste(reg)
+    assert hm.validate_tool_name("docker_mcp-find") == (True, "docker_mcp-find")
 
 
 def test_docker_action_toujours_present_si_perime(monkeypatch):

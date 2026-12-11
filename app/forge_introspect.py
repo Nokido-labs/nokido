@@ -212,6 +212,105 @@ def _fiches_memory(question: str, non_consulte: list, plafond_s: float = _FTS_PA
         return []
 
 
+# G1-G3 (audit Option 4, decision owner 01/12, NR test_anti_oubli_fraicheur_nr) : seuils de fraicheur des emetteurs
+# anti-oubli. Mesure : capture muette 3 mois sans alerte, intent_verifier fige 211 h, census 53 h.
+SEUIL_CAPTURE_H = 24
+SEUIL_VERIFIER_H = 72
+SEUIL_CENSUS_H = 48
+
+
+def ligne_anti_oubli(racine: Path | None = None, maintenant: float | None = None, m2m_db=None) -> str:
+    """UNE ligne si un emetteur anti-oubli est perime, absent ou illisible ; chaine vide si tout est frais.
+
+    Capture des tours (dernier `conversation.turn` de la base M2M, par rowid couvert par l'index method : jamais un
+    balayage), registre de l'intent_verifier et census des organes (mtime). Une source qu'on n'a pas pu lire est DITE
+    ILLISIBLE : le silence n'est jamais rendu comme « sain »."""
+    import sqlite3 as _sq
+    import time as _t
+    from datetime import datetime as _dt
+    from datetime import timezone as _tz
+
+    r = Path(racine or ROOT)
+    now = float(maintenant if maintenant is not None else _t.time())
+    alertes: list = []
+    try:
+        if m2m_db is None:
+            try:
+                from nokido_agent.app.forge_db_path import m2m_path  # noqa: PLC0415
+            except ImportError:
+                from app.forge_db_path import m2m_path  # noqa: PLC0415
+            m2m_db = m2m_path()
+        if not Path(m2m_db).exists():
+            raise FileNotFoundError(str(m2m_db))
+        con = _sq.connect("file:%s?mode=ro" % Path(m2m_db).as_posix(), uri=True, timeout=3)
+        try:
+            rid = con.execute("SELECT max(rowid) FROM agent_messages WHERE method='conversation.turn'").fetchone()[0]
+            ts = (con.execute("SELECT created_at FROM agent_messages WHERE rowid=?", (rid,)).fetchone()[0]
+                  if rid is not None else None)
+        finally:
+            con.close()
+        if ts is None:
+            alertes.append("capture : AUCUN tour enregistre")
+        else:
+            d = _dt.fromisoformat(str(ts).replace("Z", "+00:00"))
+            d = d if d.tzinfo else d.replace(tzinfo=_tz.utc)
+            age = (now - d.timestamp()) / 3600
+            if age > SEUIL_CAPTURE_H:
+                alertes.append("capture muette depuis %.0f h" % age)
+    except Exception as e:  # noqa: BLE001 - dit, jamais tu
+        alertes.append("capture ILLISIBLE (%s)" % type(e).__name__)
+    for nom, rel, seuil in (("intent_verifier", "sandbox/demandes_verifiees.json", SEUIL_VERIFIER_H),
+                            ("census", "sandbox/workspace/organ_map_full.json", SEUIL_CENSUS_H)):
+        try:
+            age = (now - (r / rel).stat().st_mtime) / 3600
+            if age > seuil:
+                alertes.append("%s fige depuis %.0f h (> %d h)" % (nom, age, seuil))
+        except FileNotFoundError:
+            alertes.append("%s : artefact ABSENT" % nom)
+        except OSError as e:
+            alertes.append("%s ILLISIBLE (%s)" % (nom, type(e).__name__))
+    if not alertes:
+        return ""
+    return "[anti-oubli] " + " ; ".join(alertes) + " -- audit docs/AUDIT_OPTION4_NOKIDO_OUBLIE_20261201.md"
+
+
+def _dette_digestion(base: Path | None = None) -> str:
+    """Une ligne si des veilles sont `ingere_non_digere`, vide sinon (toutes surfaces via introspect).
+
+    Si `base` est fourni (ex. fixture de test), ouvre uniquement cette base SQLite en lecture seule
+    sans jamais toucher a `%NOKIDO_DATA%\embeddings.db`.
+    """
+    try:
+        try:
+            from nokido_agent.app.forge_watch_agent import ligne_dette_digestion  # noqa: PLC0415
+        except ImportError:
+            from app.forge_watch_agent import ligne_dette_digestion  # noqa: PLC0415
+        if base is not None:
+            p = Path(base)
+            if not p.is_file():
+                return ""
+            conn = sqlite3.connect(str(p), timeout=2.0)
+            try:
+                return ligne_dette_digestion(conn=conn) or ""
+            finally:
+                conn.close()
+        return ligne_dette_digestion() or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _anergie_pipelines(vitalite_path: Path | None = None, jour: str | None = None) -> str:
+    """Une ligne si un pipeline officiel est ANERGIQUE ou CASSE, vide sinon (toutes surfaces via introspect)."""
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import ligne_anergie_pipelines  # noqa: PLC0415
+        except ImportError:
+            from app.forge_pipelines_gate import ligne_anergie_pipelines  # noqa: PLC0415
+        return ligne_anergie_pipelines(vitalite_path=vitalite_path, jour=jour) or ""
+    except Exception as e:  # noqa: BLE001 - l'organe muet se NOMME, il ne se tait pas
+        return "[pipelines] vitalite non evaluee (%s)" % type(e).__name__
+
+
 def _memoire_active(query: str, budget_chars: int = _BUDGET_MEMOIRE_ACTIVE) -> str:
     """Projection de la memoire de travail pour CETTE question (geste 2b du 8/11).
 
@@ -272,9 +371,10 @@ def _veille(question: str, non_consulte: list, base: Path | None = None, plafond
             limite = time.monotonic() + min(reste, _FTS_PAR_TERME_S)
             con.set_progress_handler(lambda limite=limite: time.monotonic() > limite, 1000)
             try:
-                sources = [r[0] for r in con.execute(_SQL_POINTEURS, (requete,))]
-            except sqlite3.OperationalError as exc:
-                if "interrupted" in str(exc):
+                from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+                sources = [r[0] for r in executer_fts_classe(con, _SQL_POINTEURS, (requete,))]
+            except sqlite3.DatabaseError as exc:  # 03/12 : 'malformed' = DatabaseError, pas OperationalError -> levait
+                if isinstance(exc, sqlite3.OperationalError) and "interrupted" in str(exc):
                     coupes.append(t)
                 else:
                     non_consulte.append({"organe": _ORGANE_VEILLE, "raison": "illisible : %s" % str(exc)[:80]})
@@ -580,10 +680,29 @@ def _voisinage(seeds: list, non_consulte: list, k: int = 4) -> dict:
                 for n, sc in top_k(cumul, k + len(presents))
                 if n not in presents and sc > 1e-9][:k]
 
+    # UNE marche sur les deux types d'arete (19/11, NR test_graph_ppr_marche_unique_nr). Les deux marches ci-dessus
+    # restent (un agent veut savoir ce dont le sujet depend ET ce qui depend de lui), mais deux modules FRERES --
+    # meme dependance, ou meme importeur -- ne sont joignables par aucune des deux. Banc, moitie tenue a part :
+    # 53,1 % -> 57,0 % de touche@5, 71,9 % -> 84,4 % de bons voisins dans les 200 premiers. Les imports restent
+    # diriges : chaque voisin dit son sens. Des aretes « freres » explicites n'apportaient rien (mesure), non posees.
+    proches: list = []
+    try:
+        from nokido_agent.app.forge_graph_ppr import classer as _classer_noms, ppr_multi  # noqa: PLC0415
+
+        deux_sens = {n: sorted(set(aval[n]) | set(amont[n])) for n in aval}
+        r = ppr_multi(deux_sens, presents, max_iter=40, tol=1e-6)
+        directs_aval = {c for s in presents for c in aval[s]}
+        directs_amont = {c for s in presents for c in amont[s]}
+        for nom in _classer_noms(r["scores"], k, sauf=presents):
+            sens = "+".join(x for x, ens in (("amont", directs_amont), ("aval", directs_aval)) if nom in ens)
+            proches.append({"module": nom, "score": round(r["scores"][nom], 4), "sens": sens or "indirect"})
+    except Exception as exc:  # noqa: BLE001 - la marche unique est un plus : son echec se DIT, les deux sens restent
+        non_consulte.append({"organe": "voisinage structurel (marche unique)", "raison": type(exc).__name__})
+
     return {"graphe": {"noeuds": len(aval),
                        "aretes": sum(len(v) for v in aval.values())},
             "seeds": presents,
-            "aval": _classer(aval), "amont": _classer(amont)}
+            "aval": _classer(aval), "amont": _classer(amont), "proches": proches}
 
 
 def _enquetes(question: str, non_consulte: list, index_path: Path) -> list:
@@ -802,6 +921,8 @@ def introspect(query: str, budget_tokens: int = 2000,
     corps = _corps(graines, query, non_consulte)
     fiches = _fiches_memory(query, non_consulte)
     memoire = _memoire_active(query)
+    dette_veille = _dette_digestion(base=base_rag)
+    anergie_pipes = _anergie_pipelines()
 
     # Organes volontairement hors du v1 : les NOMMER, sinon leur absence se lit
     # comme une reponse complete.
@@ -832,6 +953,10 @@ def introspect(query: str, budget_tokens: int = 2000,
         "enquetes_consultation": dict(_META_ENQUETES) or {"index": "non consulte"},
         "non_consulte": non_consulte,
     }
+    if dette_veille:
+        res["dette_digestion_veilles"] = dette_veille
+    if anergie_pipes:
+        res["anergie_pipelines"] = anergie_pipes
     # Avant le sacrifice : il vide ces listes EN PLACE, et « retire par le budget » se lisait
     # ensuite « n'existe pas » (mesure 2026-11-05, 2 symboles et 5 procedures retires, verdict d'absence).
     procedures_vues = list(procedures)
@@ -840,6 +965,18 @@ def introspect(query: str, budget_tokens: int = 2000,
     estime = len(json.dumps(res, ensure_ascii=False)) // 4
     res["budget"] = {"demande": budget_tokens, "estime": estime,
                      "tronque": False, "retire": {}}
+    # 01/12 (NR test_gate_cognitif_rognage_budget_nr) : le hub note la consultation sur le rendu ROGNE ; un module trouve
+    # puis retire ne couvrait plus son domaine -> gate cognitif « PERIMEE » 3 fois apres introspect + sweep. Les chemins
+    # vus AVANT le rognage restent rendus ici (la regle « seuls les domaines RENDUS comptent » tient).
+    _vus_avant_rognage: list = []
+    for _m in res.get("modules_trouves") or []:
+        if isinstance(_m, dict) and _m.get("chemin") and _m["chemin"] not in _vus_avant_rognage:
+            _vus_avant_rognage.append(_m["chemin"])
+    for _s in res.get("symboles_trouves") or []:
+        for _df in (_s.get("definitions") or []) if isinstance(_s, dict) else []:
+            if isinstance(_df, dict) and _df.get("file") and _df["file"] not in _vus_avant_rognage:
+                _vus_avant_rognage.append(_df["file"])
+    res["budget"]["vus"] = _vus_avant_rognage[:20]
     # ORDRE DE SACRIFICE, du plus contextuel au plus decisif. `enquetes_anterieures`
     # y entre le 2026-08-31 : elle en etait ABSENTE, donc une section INTRONQUABLE
     # et de taille variable affamait celle que le commentaire d'origine pretendait
@@ -1055,8 +1192,35 @@ def noter_consultation(agent: str, question: str = "", resultat=None) -> None:
             for df in (s.get("definitions") or []) if isinstance(s, dict) else []:
                 if isinstance(df, dict):
                     sources.append(str(df.get("file") or ""))
+    if isinstance(resultat, dict):
+        # chemins vus avant le rognage par budget (introspect, NR test_gate_cognitif_rognage_budget_nr)
+        sources.extend(str(f) for f in ((resultat.get("budget") or {}).get("vus") or []))
     for m in _domaines_de(" ".join(sources)):
         doms[m] = e["derniere"]
+    # 28/11 (NR test_citer_un_module_dans_la_question_ne_prouve_pas_la_consultation) : `isinstance(resultat, dict)`
+    # ne prouvait pas un RENDU -- {"fichiers_procedures": []} couvrait le module cite par la question.
+    # Rendu = au moins une cle de TROUVAILLE non vide (memoire_active, injectee par le hook a chaque appel, n'en est pas).
+    a_rendu = isinstance(resultat, dict) and (bool(sources) or any(resultat.get(k) for k in (
+        "symboles_trouves", "modules_trouves", "litteraux_trouves", "procedures_connues",
+        "fichiers_procedures", "fiches_memory", "enquetes_anterieures", "veille_et_lecons")))
+    # Defaut 26/11 : un module reel nomme par la question mais sans symbole rendu (module recent, non indexe) laissait
+    # le domaine PERIME malgre un introspect frais. Un nom ne couvre le domaine que si le fichier EXISTE dans app/ ou
+    # tools/ ET que la consultation a rendu un resultat : un nom invente ou un appel sans rendu ne couvre rien.
+    if a_rendu:
+        e["rendu"] = e["derniere"]  # 09/12 : horodate d'une consultation qui a RENDU (preuve d'absence sans nom cite)
+    if isinstance(resultat, dict):
+        # 28/11 (choix owner, NR test_gate_cognitif_creation_absence_prouvee_nr) : un module NEUF ne pouvait jamais
+        # etre couvert (ni rendu ni existant) -> toute creation etait refusee. Une consultation qui REND un resultat
+        # sans citer le module, pour un fichier absent, PROUVE son absence : elle couvre la CREATION (anti-doublon fait).
+        absences = e.get("absences") if isinstance(e.get("absences"), dict) else {}
+        rendus = _domaines_de(" ".join(sources))
+        for m in _domaines_de(question):
+            if (ROOT / "tools" / (m + ".py")).is_file() or (ROOT / "app" / (m + ".py")).is_file():
+                if a_rendu:  # module EXISTANT : un rendu vide ne le couvre pas (revue Codex 17/10)
+                    doms[m] = e["derniere"]
+            elif m not in rendus:
+                absences[m] = e["derniere"]
+        e["absences"] = dict(sorted(absences.items(), key=lambda kv: kv[1])[-100:])
     if len(doms) > 300:  # borne : les domaines les plus anciens partent au-dela de 300 par agent
         for k in sorted(doms, key=doms.get)[: len(doms) - 300]:
             del doms[k]
@@ -1143,6 +1307,15 @@ def _consultation_du_domaine(agent: str, chemin: str) -> dict:
     return consultation_du_domaine(agent, chemin)
 
 
+def _absence_fraiche(agent: str, dom: str, ttl: float = TTL_CONSULTATION_S) -> bool:
+    """Vrai si CET agent a, depuis `ttl`, une consultation qui a rendu un resultat sans jamais citer `dom` (absent)."""
+    try:
+        ts = ((_lire_trace().get(str(agent or "INCONNU").upper()) or {}).get("absences") or {}).get(str(dom).lower())
+        return bool(ts) and (time.time() - float(ts)) <= ttl
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def verdict_cognitif(agent: str, rel: str, contenu: str) -> str | None:
     """Gate COGNITIF (phase 2 cote hub, owner 17/10) : un symbole neuf, ou un fichier cree, dans app/ ou tools/ sans
     consultation de CE domaine par CET agent depuis 1 h. Mesure 17/10 : trois fonctions ajoutees dans des modules jamais
@@ -1159,6 +1332,25 @@ def verdict_cognitif(agent: str, rel: str, contenu: str) -> str | None:
     if c.get("vu"):
         return None
     dom = Path(str(rel).replace("\\", "/")).stem
+    # 28/11 (choix owner, NR test_gate_cognitif_creation_absence_prouvee_nr) : la CREATION d'un module neuf etait
+    # impossible (ni rendu ni existant). Elle passe si une consultation FRAICHE de CET agent a prouve l'ABSENCE du module
+    # (noter_consultation -> absences) ET si le contenu porte le protocole de creation (CLAUDE.md §3 : __FORGE_COLOR__
+    # + « Pourquoi » l'existant ne convient pas). Citer un nom ne suffit toujours pas (revue Codex 17/10).
+    # 09/12 : le delegue formule une question SANS nommer le module neuf -> aucune absence notee, creation refusee a
+    # jamais. Cause prouvee (b). Une consultation FRAICHE qui a RENDU un resultat sans jamais couvrir `dom` (sinon
+    # c.vu) prouve aussi l'absence d'un fichier qui n'existe ni dans app/ ni dans tools/ du depot. Fail-closed : sans
+    # consultation rendue, ou si le module existe deja, rien ne change.
+    def _rendu_frais() -> bool:
+        try:
+            ts = (_lire_trace().get(str(agent or "INCONNU").upper()) or {}).get("rendu")
+            return bool(ts) and (time.time() - float(ts)) <= TTL_CONSULTATION_S
+        except (OSError, ValueError, TypeError):
+            return False
+
+    _existe = (ROOT / "app" / (dom + ".py")).is_file() or (ROOT / "tools" / (dom + ".py")).is_file()
+    if creation and not _existe and (_absence_fraiche(agent, dom) or _rendu_frais()) and "__FORGE_COLOR__" in str(contenu or "") \
+            and "pourquoi" in str(contenu or "").lower():
+        return None
     quoi = ("creation de %s" % rel) if creation else (
         "%d symbole(s) neuf(s) dans %s : %s" % (len(nouveaux), rel, ", ".join(sorted(nouveaux)[:5])))
     return ("COGNITIF : %s sans consultation du domaine %s par %s (%s) -- `introspect` sur ce domaine puis "

@@ -38,7 +38,12 @@ for _p in (ROOT, ROOT / "app", ROOT / "tools"):  # ROOT : amorce du namespace no
 
 from nokido_agent.tools.forge_endpoint_commun import catalogue, lire, plus_petits  # noqa: E402
 
-SORTIE = ROOT / "sandbox" / "agentic_roles.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees(), repli sur la racine du code
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    def _racine_donnees():
+        return ROOT
+SORTIE = _racine_donnees() / "sandbox" / "agentic_roles.json"
 TIMEOUT = 40
 PAR_FOURNISSEUR = 2
 

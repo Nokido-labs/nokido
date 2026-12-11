@@ -25,3 +25,18 @@ for _p in (str(ROOT), str(ROOT / "app"), str(ROOT / "tools")):
 
 def test_le_module_se_charge():
     assert importlib.import_module("gemini_cli_daemon") is not None
+
+
+def test_journal_fichier_refuse_ne_bloque_pas_le_chargement(monkeypatch):
+    # NR 05/12 (job_2518a26ec767) : depuis le bac, logs/gemini_cli_daemon.log refuse l'ecriture
+    # -> PermissionError a l'import. Le module doit se charger, journal fichier signale absent.
+    import logging.handlers as _lh
+
+    def _refus(*a, **k):
+        raise PermissionError(13, "Permission denied (simule)")
+    monkeypatch.setattr(_lh, "RotatingFileHandler", _refus)
+    sys.modules.pop("gemini_cli_daemon", None)
+    try:
+        assert importlib.import_module("gemini_cli_daemon") is not None
+    finally:
+        sys.modules.pop("gemini_cli_daemon", None)

@@ -30,3 +30,4 @@ ne RÉINVENTE jamais ça en natif :
   peut gouverner. Côté Claude Code, le hook `forge_tool_gate` deny ces écritures
   natives (flag `LAFORGE_THIN_CLIENT_ENFORCE`) ; les clients hook-less l'appliquent
   par DISCIPLINE (cette règle) — leur natif n'est pas interceptable.
+- **Intégration sur alpha** → `run{action:"integrer", sha, fichiers, tests, sujet?, allow_critical?}` : passe la porte `forge_merge_gate` sous le compte owner (`--tests` obligatoire, `allow_critical` réservé au ring 0). JAMAIS `git cherry-pick` natif pour intégrer.

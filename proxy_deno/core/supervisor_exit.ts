@@ -12,13 +12,16 @@
 
 export interface CodesSortie {
   INSTANCE_DEJA_VIVANTE: number;
+  // 19/11 : l'organe s'endort parce qu'une PROTHESE (Docker...) est retiree par politique. Dormant, pas mort.
+  PROTHESE_RETIREE: number;
 }
 
 export const CODES_SORTIE_DEFAUT: CodesSortie = {
   INSTANCE_DEJA_VIVANTE: 75,
+  PROTHESE_RETIREE: 69,
 };
 
-export type TypeSortie = "instance_deja_vivante" | "echec_rapide" | "sortie";
+export type TypeSortie = "instance_deja_vivante" | "prothese_retiree" | "echec_rapide" | "sortie";
 
 /**
  * Fonction pure classant la sortie d'un processus supervisé.
@@ -26,11 +29,14 @@ export type TypeSortie = "instance_deja_vivante" | "echec_rapide" | "sortie";
 export function classerSortie(
   code: number | null,
   elapsedMs: number,
-  codes: { INSTANCE_DEJA_VIVANTE: number },
+  codes: CodesSortie,
   seuilRapideMs: number,
-): "instance_deja_vivante" | "echec_rapide" | "sortie" {
+): TypeSortie {
   if (code !== null && code === codes.INSTANCE_DEJA_VIVANTE) {
     return "instance_deja_vivante";
+  }
+  if (code !== null && code === codes.PROTHESE_RETIREE) {
+    return "prothese_retiree";
   }
   if (elapsedMs < seuilRapideMs) {
     return "echec_rapide";
@@ -48,8 +54,12 @@ export function chargerCodesSortie(chemin: string): CodesSortie {
     const raw = Deno.readTextFileSync(chemin);
     const parsed = JSON.parse(raw);
     const val = Number(parsed?.INSTANCE_DEJA_VIVANTE);
+    const prothese = Number(parsed?.PROTHESE_RETIREE);
     if (Number.isInteger(val)) {
-      return { INSTANCE_DEJA_VIVANTE: val };
+      return {
+        INSTANCE_DEJA_VIVANTE: val,
+        PROTHESE_RETIREE: Number.isInteger(prothese) ? prothese : CODES_SORTIE_DEFAUT.PROTHESE_RETIREE,
+      };
     }
   } catch {
     // Repli silencieux et robuste sur le contrat par défaut

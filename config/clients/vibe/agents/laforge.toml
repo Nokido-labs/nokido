@@ -21,7 +21,9 @@ system_prompt_id = "laforge"
 # vérifié coûte plus cher que le sous-doter une semaine (cf. `_ring_note` dans
 # config/agent_identities.json). Le mode `yolo` d'un autre client du parc a déjà été
 # consigné comme CRITIQUE dans docs/CLI_ATTACK_SURFACE.md — ne pas rejouer ça ici.
-safety = "neutral"
+# 27/11 : Vibe 3.1.5 interdit `safety` a un agent (« it is ignored ») ; ce qui tourne sans demander releve
+# desormais de la POLITIQUE D'APPROBATION globale. L'intention ci-dessus (outils soumis a approbation) reste
+# a verifier sur cette politique : tant que ce n'est pas fait, elle n'est PAS prouvee.
 agent_type = "agent"
 
 # ── overrides : fusionnés en DEEP_MERGE par-dessus la configuration ──────────

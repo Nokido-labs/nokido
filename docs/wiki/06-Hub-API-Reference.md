@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 06 — Hub API reference
-status: draft
+status: stable
 resource: repo://docs/wiki/06-Hub-API-Reference.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 4a77a3cee21025a9
 ---
 
 # 06 — Hub API reference
@@ -137,7 +137,8 @@ Hub state & utilities.
 #### `task`
 Task lifecycle.
 - `action`: `assign|claim|result|status`
-- `task_id`, `job_id`, `description`, `agent`, `intent`, `priority`, `result`.
+- `task_id`, `job_id`, `description`, `agent`, `intent`, `priority`, `result`, `depend_de[]`, `remplace`, `motif`.
+- Reassignment (`assign` with `remplace=<task_id>` and a mandatory `motif`): the replaced task becomes `superseded`, both tasks are linked, and the journal is chained. A superseded task delivers nothing: the executor and the merge gate refuse its output.
 - Calling `action=status` without `task_id` returns an overview of active delegations across agents (commit 25a07462d). See [25 — What's New](25-Whats-New.md).
 
 #### `event`

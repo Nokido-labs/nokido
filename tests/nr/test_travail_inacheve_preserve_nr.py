@@ -49,7 +49,9 @@ def _wt(tmp_path):
 
 
 def test_session_en_echec_mais_travail_present_est_committe_inacheve(tmp_path, monkeypatch):
-    monkeypatch.setattr(E, "_env_git", lambda: _ENV)
+    # 23/11 (CI lot 1a) : `_env_git(agent="")` est appele AVEC l'agent depuis `_committer_pour_agent` --
+    # la doublure sans parametre rendait « commit executeur ECHOUE (TypeError) ». Signature reelle, meme comportement.
+    monkeypatch.setattr(E, "_env_git", lambda agent="": _ENV)
     wt = _wt(tmp_path)
     (wt / "nouveau.py").write_text("y = 2\n", encoding="utf-8")
     note = E._preserver_livraison(False, str(wt), "job_x", "erreur ACP OpenCode (TimeoutError)", "NEMOTRON", frozenset())
@@ -59,8 +61,9 @@ def test_session_en_echec_mais_travail_present_est_committe_inacheve(tmp_path, m
 
 
 def test_commit_refuse_n_est_jamais_dit_preserve(tmp_path, monkeypatch):
-    monkeypatch.setattr(E, "_env_git", lambda: {**os.environ, "GIT_AUTHOR_NAME": "", "GIT_COMMITTER_NAME": "",
-                                                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    monkeypatch.setattr(E, "_env_git", lambda agent="": {**os.environ, "GIT_AUTHOR_NAME": "",
+                                                         "GIT_COMMITTER_NAME": "", "GIT_CONFIG_GLOBAL": os.devnull,
+                                                         "GIT_CONFIG_NOSYSTEM": "1"})
     wt = _wt(tmp_path)
     (wt / "nouveau.py").write_text("y = 2\n", encoding="utf-8")
     note = E._preserver_livraison(False, str(wt), "job_x", "erreur", "NEMOTRON", frozenset())
@@ -68,14 +71,14 @@ def test_commit_refuse_n_est_jamais_dit_preserve(tmp_path, monkeypatch):
 
 
 def test_session_en_echec_sans_travail_ne_committe_rien(tmp_path, monkeypatch):
-    monkeypatch.setattr(E, "_env_git", lambda: _ENV)
+    monkeypatch.setattr(E, "_env_git", lambda agent="": _ENV)
     wt = _wt(tmp_path)
     assert E._preserver_livraison(False, str(wt), "job_x", "erreur", "NEMOTRON", frozenset()) is None
     assert _git("log", "--oneline", cwd=wt).count("\n") == 0
 
 
 def test_session_reussie_inchangee(tmp_path, monkeypatch):
-    monkeypatch.setattr(E, "_env_git", lambda: _ENV)
+    monkeypatch.setattr(E, "_env_git", lambda agent="": _ENV)
     wt = _wt(tmp_path)
     (wt / "b.py").write_text("z = 3\n", encoding="utf-8")
     note = E._preserver_livraison(True, str(wt), "job_x", '{"commit_message":"feat: b"}', "NEMOTRON", frozenset())

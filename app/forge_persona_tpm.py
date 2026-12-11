@@ -718,6 +718,19 @@ class ClePersonaIndisponible(RuntimeError):
 
 
 # ── Fallback HMAC (clé locale persistée) ──────────────────────────────────────
+# RFC 7518 3.2 / CRYPTO-HMAC-KEYLEN-001 (matrice R10) : meme minimum que web_hub/auth.py.
+_MIN_CLE_HMAC = 32
+
+
+def _cle_assez_longue(cle: bytes, origine: str) -> bytes:
+    """Une cle HMAC persona de moins de 32 octets est REFUSEE (jamais de repli)."""
+    if len(cle) < _MIN_CLE_HMAC:
+        raise ClePersonaIndisponible(
+            f"clé persona trop courte ({origine} : {len(cle)} octets < {_MIN_CLE_HMAC}, RFC 7518 3.2) -- "
+            "rotation : tools/forge_coffre_reserve_provision.py --rotation-persona")
+    return cle
+
+
 def _hmac_key() -> bytes:
     """Clé HMAC persona : guichet (nom RÉSERVÉ, coffre réservé lu d'abord), puis fichier.
 
@@ -729,10 +742,12 @@ def _hmac_key() -> bytes:
     """
     env = get_secret("FORGE_PERSONA_HMAC_KEY")
     if env:
-        return env.encode()
+        return _cle_assez_longue(env.encode(), "coffre")
     try:
         if _HMAC_KEY_FILE.exists():
-            return _HMAC_KEY_FILE.read_bytes()
+            return _cle_assez_longue(_HMAC_KEY_FILE.read_bytes(), "fichier")
+    except ClePersonaIndisponible:
+        raise
     except Exception as exc:
         raise ClePersonaIndisponible(
             f"clé persona illisible pour ce compte ({type(exc).__name__}) -- "

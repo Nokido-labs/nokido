@@ -18,7 +18,8 @@ if str(ROOT / "tools") not in sys.path:
 P = pytest.importorskip("forge_pair_mcp")
 
 LECTURE = {"etat_corps", "point_ssot", "recherche_rag", "journal_commits", "derniere_capsule", "lire_document",
-           "suivre", "lire_reponses", "lire_annexe", "lire_vivant"}
+           "suivre", "lire_reponses", "lire_annexe", "lire_vivant",
+           "carte_organes", "chercher_code"}  # 18/11 : decouverte du ring 2 (decision owner), lecture seule
 DEPOTS = {"proposer_fait", "deposer_fragment", "envoyer_message", "soumettre_tache"}
 
 

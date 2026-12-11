@@ -96,6 +96,31 @@ def cos(a, b) -> float:
     return num / (da * db)
 
 
+def plan_borne(conn, sql: str, args=()) -> list[str]:
+    """Refuse une requete dont le plan BALAYE (SCAN) ou TRIE le backlog (USE TEMP B-TREE).
+
+    Mesure 17/11 (job_a080a7ab1ad3) : un garde qui ne refusait que SCAN a laisse passer
+    « ORDER BY epistemic_weight » -- plan reel SEARCH idx_rag_chunks_active + USE TEMP B-TREE
+    FOR ORDER BY, soit le tri de tous les chunks actifs (1,5 Go lus). Meme motif que le curseur
+    ORDER BY rowid ajoute puis retire la meme nuit. Rend le plan accepte (pour le journal).
+    """
+    import re
+
+    plan = [r[-1] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, args)]
+    for p in plan:
+        if "TEMP B-TREE" in p:
+            raise RuntimeError("plan refuse (TEMP B-TREE, tri du backlog) : %s" % plan)
+        if p.startswith("SCAN"):
+            # Seul le parcours d'un index PARTIEL est borne par construction (ex. les seules
+            # lignes embedding IS NULL) ; tout autre SCAN parcourt la table ou un index complet.
+            m = re.search(r"USING (?:COVERING )?INDEX (\w+)", p)
+            table = p.split()[1] if len(p.split()) > 1 else ""
+            partiels = {r[1] for r in conn.execute("PRAGMA index_list(%s)" % table) if r[4]} if table else set()
+            if not m or m.group(1) not in partiels:
+                raise RuntimeError("plan refuse (SCAN hors index partiel) : %s" % plan)
+    return plan
+
+
 def echantillon_vectorise(n: int, dire=print,
                           lu_max: int = 400) -> list[tuple[str, str, list[float]]]:
     """Chunks DEJA vectorises : (id, texte, vecteur en base). Selection INDEXEE et bornee.

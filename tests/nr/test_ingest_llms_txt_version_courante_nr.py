@@ -173,7 +173,7 @@ def test_le_point_d_entree_ecarte_les_agregats_et_le_dit(monkeypatch, capsys):
     vues = {}
     monkeypatch.setattr(m, "recuperer_index", lambda url, timeout=30: index)
 
-    def _capturer(pages, domain, pause, timeout, paralleles=None):
+    def _capturer(pages, domain, pause, timeout, paralleles=None, **_k):  # fiche= (mode fiche-lien, 17/11)
         vues["pages"] = [u for _t, u in pages]
         return {"pages_total": len(pages)}
     monkeypatch.setattr(m, "ingerer", _capturer)

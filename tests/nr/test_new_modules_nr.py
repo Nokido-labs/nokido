@@ -335,7 +335,8 @@ class TestForgeHotIngest:
 
     def test_build_human_meta_ring(self):
         from forge_hot_ingest import _build_human_meta, HUMAN_RING, HUMAN_TRUST
-        m = _build_human_meta("test.pdf", "tui_drop")
+        # contrat : TRUSTED seulement si l'owner est l'AUTEUR (defaut = tiers, test_hot_ingest_garde_injection_nr)
+        m = _build_human_meta("test.pdf", "tui_drop", auteur_owner=True)
         assert m["ring"] == HUMAN_RING   # 2 = TRUSTED
         assert m["trust_score"] == HUMAN_TRUST
         assert m["cove_skip"] is True
@@ -343,8 +344,9 @@ class TestForgeHotIngest:
 
     def test_build_human_meta_author(self):
         from forge_hot_ingest import _build_human_meta, HUMAN_AUTHOR
-        m = _build_human_meta("x")
+        m = _build_human_meta("x", auteur_owner=True)
         assert m["author"] == HUMAN_AUTHOR
+        assert _build_human_meta("x")["author"] == "tiers"  # defaut : contenu tiers, jamais signe owner
         assert len(m["verified_by"]) == 1
         assert m["verified_by"][0]["check"] == "human_validation"
 

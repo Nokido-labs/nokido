@@ -1,5 +1,22 @@
 # Nokido — AGENTS.md (instructions agent, tool-agnostic)
 
+> **Hiérarchie des points d'entrée.** Ce fichier est l'entrée GÉNÉRIQUE de tout agent.
+> 1. `RULES_SHARED.md` = socle unique, s'applique à tous.
+> 2. `CLAUDE.md` (Claude Code) et `GEMINI.md` (AGY CLI) ne valent QUE pour leur binaire.
+> 3. Agent non listé ici : `RULES_SHARED.md`, puis la section « Clone froid » ci-dessous si le hub ne répond pas.
+> Vocabulaire propre au projet : `docs/GLOSSAIRE.md`.
+
+## Clone froid — runtime absent (pas de hub :8766, pas de base RAG)
+
+Un clone pour contribuer n'a ni hub ni RAG. Les règles qui les supposent se DÉGRADENT, elles ne se violent pas :
+- `introspect` / `rag` / `forge_retrieval_sweep` → `rg` sur le dépôt + carte `sandbox/workspace/organ_map_full.json`
+  et `docs/wiki/20-Modules-Reference.md` (anti-dup inchangé : chercher avant de créer).
+- `governed_edit` → édition ordinaire, puis `pre-commit run` (ruff, gitleaks) avant commit.
+- `blackboard_read_zone tree_locks` → sans objet ; la coordination passe par la PR.
+- `run` / `run_job` → `pytest -m unit` (suites hermétiques) ; les suites `integration` exigent le runtime.
+- Ne PAS éditer `RULES_SHARED.md` hors runtime : son bloc M2M est généré (`tools/forge_m2m_emanate.py`).
+- Les états de session (quota, messages) vivent dans le hub, jamais dans un fichier versionné.
+
 @RULES_SHARED.md
 @docs/RULES_CLIENTS_SANS_HOOKS.md
 

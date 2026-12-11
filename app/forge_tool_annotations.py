@@ -115,6 +115,7 @@ _TABLE: Dict[str, _T] = {
     "forge_spawn_swarm": (False, True, False, False, "edition map-reduce multi-fichiers"),
     "github": (False, True, False, True, "operations sur un depot distant : pousse, ecrit, supprime"),
     "governed_edit": (False, True, False, False, "ecrit dans un fichier du depot : ecrase le contenu vise"),
+    "conseiller": (False, False, False, True, "demande un avis a un fournisseur tiers : consomme du quota, n'ecrit rien"),
     "hub": (False, True, False, False, "administration du hub, redemarrage compris"),
     "loop_orchestrate": (False, True, False, False, "boucle d'orchestration : execute des actions arbitraires"),
     "manage_forge_lifecycle": (False, True, False, False, "demarre et arrete des organes"),

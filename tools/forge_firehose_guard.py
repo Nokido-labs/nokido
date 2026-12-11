@@ -110,10 +110,13 @@ def scan(files: list[str]) -> list[str]:
             continue
         if ext == ".py":
             warns.extend(_subprocess_sans_errors(rel, "\n".join(lines)))
+        # 17/11 : un CREATE TABLE de TEST (base :memory: ou temporaire) ne grossit pas en production ; l'accuser
+        # (2e6e2d90b, deux NR) apprenait a ignorer ce garde. Seule cette regle s'efface sous tests/.
+        sous_tests = "tests" in Path(rel.replace("\\", "/")).parts
         for i, ln in enumerate(lines, 1):
             if ext in (".ts", ".js") and _RE_DENO_WHOLE.search(ln):
                 warns.append(f"{rel}:{i} {_RE_DENO_WHOLE.search(ln).group(1)} = lecture fichier ENTIER en RAM -> OOM si firehosé (seek/stream)")
-            m = _RE_CREATE_TABLE.search(ln)
+            m = None if sous_tests else _RE_CREATE_TABLE.search(ln)
             if m:
                 tbl = m.group(1)
                 if tbl.lower() not in ("if",) and tbl not in retention:

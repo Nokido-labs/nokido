@@ -64,7 +64,7 @@
 </header>
 <div class="wrap">
   <div class="col left">
-    <div class="view" id="chatView"><div id="chat"><div class="empty" id="chat-empty">en attente de messages…</div></div></div>
+    <div class="view" id="chatView"><div id="chat"><div class="empty" id="chat-empty" title="source : /api/swarm/stream (miroir sandbox/reflexion.jsonl du bus swarm)">en attente de courrier postal (topic=postal : postal_queued / postal_delivered / postal_acked, via /api/swarm/stream) — le rejeu initial reprend les 30 derniers courriers du miroir ; rien ici = aucun courrier dans le miroir, ou flux déconnecté (voir l'état à droite du titre)</div></div></div>
     <div class="view" id="schemaView"><svg id="graph" viewBox="0 0 620 460" preserveAspectRatio="xMidYMid meet"></svg></div>
   </div>
   <div class="col right">
@@ -77,6 +77,7 @@
   </div>
 </div>
 <script>
+const esc = s => String(s ?? "").replace(/[&<>'"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;","\"":"&quot;"}[c]));
 const SVGNS="http://www.w3.org/2000/svg";
 const AGENTS={
   CLAUDE:{role:"CLI souverain",ring:1,ch:"STDIO_CLAUDE"}, CLAUDE_AUTO:{role:"agent autonome",ring:1,ch:"STDIO_CLAUDE"},
@@ -85,7 +86,19 @@ const AGENTS={
   NOKIDO:{role:"CENTRE intelligence",ring:0,ch:"INTERNAL_HUB"},
 };
 const COL={CLAUDE:"#58a6ff",CLAUDE_AUTO:"#79c0ff",GEMINI:"#a371f7",GEMINI_AUTO:"#d2a8ff",SWARM:"#3fb950",COPILOT:"#f0883e",HUB:"#d29922",NOKIDO:"#e3b341"};
-function meta(n){ n=(n||"?").toUpperCase(); return AGENTS[n]||{role:"agent",ring:"?",ch:""}; }
+// 23/11 owner « ring ? » : un nom hors liste codée était résolu sans les ALIAS du registre (claude_cli, agy…).
+// Résolution : nom exact, puis alias du registre live ; sinon le ring est ILLISIBLE (inconnu ≠ aucun droit).
+const ALIAS={};
+// 23/11 : ring_registre = {NOM|ALIAS: ring} servi par /api/agents (config/agent_identities.json) ; non_agents = topics (M2M…) -> « — ».
+let RING_REG={}, NON_AGENTS=["M2M","POSTAL","REASONING"];
+function meta(n){ n=(n||"?").toUpperCase(); const k=AGENTS[n]?n:ALIAS[n];
+  const m=Object.assign({role:"agent",ring:"ILLISIBLE",ch:""}, AGENTS[k]||{});
+  if(NON_AGENTS.includes(n)) m.ring="—"; else if(RING_REG[n]!=null) m.ring=RING_REG[n];
+  // 08/12 owner « ring ? » : un pair cloud signe PAIR:<etiquette> qu'il choisit lui-meme (mesure : ni client_id
+  // OAuth ni nom de config/pairs_rings.json). Son ring ne se PROUVE pas par le libelle : le dire, jamais deviner.
+  else if(/^PAIR:/.test(n)){ m.ring="NON_RELIE"; m.role="pair cloud (étiquette auto-déclarée)"; }
+  return m; }
+function heure(ts){ const n=Number(ts); return (ts!=null&&isFinite(n)&&n>0)?new Date(n*1000).toLocaleTimeString('fr-FR'):"--:--:--"; }
 function color(n){ return COL[(n||"").toUpperCase()]||"#8b949e"; }
 const STATUS={postal_queued:"queued",postal_delivered:"delivered",postal_acked:"acked"};
 const TK={queued:"⏳ en gare",delivered:"✓ livré",acked:"✓✓ accusé reçu"};
@@ -100,6 +113,8 @@ function show(v){ mode=v; chatV.style.display=v==="chat"?"block":"none"; schemaV
 
 /* ---- CHAT ---- */
 function onMsg(d){
+  // 23/11 : les evenements postal_* (forge_message_frame/forge_postal) portent de/a/sujet, pas from/to/body.
+  if(d.from==null&&d.de!=null) d.from=d.de; if(d.to==null&&d.a!=null) d.to=d.a; if(d.body==null&&d.sujet!=null) d.body=d.sujet;
   const e=document.getElementById("chat-empty"); if(e)e.remove();
   if(!d.id) d.id="x"+Math.random();
   if(!msgById[d.id]){ msgById[d.id]=d; msgOrder.push(d.id); } else Object.assign(msgById[d.id],d);
@@ -108,11 +123,11 @@ function onMsg(d){
 function renderChat(){
   chatEl.innerHTML=msgOrder.map(id=>{ const m=msgById[id]; const me=(m.from||"").toUpperCase()==="CLAUDE";
     const st=m.status||"queued";
-    return `<div class="bubble ${me?'me':'them'}" style="border-left-color:${color(m.from)}">`+
-      `<div class="bh"><span class="av" style="background:${color(m.from)}">${(m.from||'?')[0]}</span>`+
-      `<b>${m.from}</b><span class="rl">${meta(m.from).role} · r${meta(m.from).ring} · ${m.channel||meta(m.from).ch}</span></div>`+
-      `<div class="bc">${(m.body||'').replace(/</g,'&lt;')}</div>`+
-      `<div class="bf">→ <b>${m.to}</b> · <span class="tk ${st}">${TK[st]||st}</span>${m.in_reply_to?' · ↳ fil':''}</div></div>`;
+    return `<div class="bubble ${me?'me':'them'}" style="border-left-color:${esc(color(m.from))}">`+
+      `<div class="bh"><span class="av" style="background:${esc(color(m.from))}">${esc((m.from||'?')[0])}</span>`+
+      `<b>${esc(m.from||'?')} → ${esc(m.to||'?')}</b><span class="rl">${esc(meta(m.from).role)} · r${esc(meta(m.from).ring)} · ${esc(m.channel||meta(m.from).ch)}</span></div>`+
+      `<div class="bc">${esc(m.body||'')}</div>`+
+      `<div class="bf">${esc(heure(m._ts))} → <b>${esc(m.to)}</b> · <span class="tk ${esc(st)}">${esc(TK[st]||st)}</span>${m.in_reply_to?' · ↳ fil':''}</div></div>`;
   }).join("");
   chatEl.scrollTop=chatEl.scrollHeight;
 }
@@ -131,9 +146,9 @@ function renderGraph(){
            `<text x="${(x1+x2)/2}" y="${(y1+y2)/2-3}" fill="#6e7681" font-size="7" text-anchor="middle">${e.n}</text>`;
   }).join("");
   const Nn=Object.entries(nodes).map(([n,p])=>{ const m=meta(n);
-    return `<g><circle cx="${p.x}" cy="${p.y}" r="22" fill="#1c2230" stroke="${color(n)}" stroke-width="2"/>`+
-      `<text x="${p.x}" y="${p.y-1}" text-anchor="middle" fill="#c9d1d9" font-size="8.5" font-weight="600">${n.slice(0,9)}</text>`+
-      `<text x="${p.x}" y="${p.y+9}" text-anchor="middle" fill="#8b949e" font-size="6">r${m.ring}·${(m.ch||'').slice(0,7)}</text></g>`;
+    return `<g><circle cx="${p.x}" cy="${p.y}" r="22" fill="#1c2230" stroke="${esc(color(n))}" stroke-width="2"/>`+
+      `<text x="${p.x}" y="${p.y-1}" text-anchor="middle" fill="#c9d1d9" font-size="8.5" font-weight="600">${esc(n.slice(0,9))}</text>`+
+      `<text x="${p.x}" y="${p.y+9}" text-anchor="middle" fill="#8b949e" font-size="6">r${esc(m.ring)}·${esc((m.ch||'').slice(0,7))}</text></g>`;
   }).join("");
   graph.innerHTML=`<defs><marker id="arr" markerWidth="9" markerHeight="9" refX="4" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#3bb2d0"/></marker></defs>${E}${Nn}`;
 }
@@ -150,24 +165,25 @@ function touch(name,action,snippet){ if(!name)return; name=String(name).toUpperC
   if(!agents[name])agents[name]={name,n:0}; const a=agents[name]; a.act=action||a.act; if(snippet)a.last=snippet; a.n++; a.t=Date.now(); renderAgents(); }
 function renderAgents(){ const e=document.getElementById("agents-empty"); if(e)e.remove();
   agentsEl.innerHTML=Object.values(agents).sort((x,y)=>y.t-x.t).map(a=>{ const m=meta(a.name),live=(Date.now()-a.t)<20000;
-    return `<div class="agent ${live?'live':''}"><span class="n">${a.n}</span><div class="name">${a.name} ${live?'🟢':''}</div>`+
-      `<div class="meta">${m.role} · ring ${m.ring} · ${m.ch}</div><div class="act">▸ ${a.act||'—'}</div>`+(a.last?`<div class="last">« ${a.last} »</div>`:'')+`</div>`;
+    return `<div class="agent ${live?'live':''}"><span class="n">${a.n}</span><div class="name">${esc(a.name)} ${live?'🟢':''}</div>`+
+      `<div class="meta">${esc(m.role)} · ring ${esc(m.ring)} · ${esc(m.ch)}</div><div class="act">▸ ${esc(a.act)||'—'}</div>`+(a.last?`<div class="last">« ${esc(a.last)} »</div>`:'')+`</div>`;
   }).join(""); }
 function renderSwarm(ev){ const e=document.getElementById("swarm-empty"); if(e)e.remove(); const d=ev.data||{};
   let body; if(d.prompt) body='📤 prompt headless : '+d.prompt; else if(d.response) body='📥 réponse : '+d.response;
   else body=Object.entries(d).filter(([k])=>k!=="agent").map(([k,v])=>`${k}=${String(v).slice(0,40)}`).join(" · ")||'appelé par CLAUDE';
   const div=document.createElement("div"); div.className="sw";
-  div.innerHTML=`<span class="k">${ev.kind}</span>${d.agent?(' · <b>'+d.agent+'</b>'):''}<div class="d">${(body||'').replace(/</g,'&lt;').slice(0,280)}</div>`;
+  div.innerHTML=`<span class="k">${esc(ev.kind)}</span>${d.agent?(' · <b>'+esc(d.agent)+'</b>'):''}<div class="d">${esc(String(body||'').slice(0,280))}</div>`;
   swarmEl.insertBefore(div,swarmEl.firstChild); while(swarmEl.children.length>12)swarmEl.removeChild(swarmEl.lastChild); }
-function pushLog(ev){ const t=new Date().toTimeString().slice(0,8),d=ev.data||{}; const div=document.createElement("div"); div.className="ev";
-  let line; if(ev.kind in STATUS) line=`<b>${d.from}</b>→<b>${d.to}</b> ${(d.body||'').slice(0,46)}`;
-  else line=`<b>${d.agent||d.from||ev.topic}</b> ${Object.keys(d).slice(0,2).map(k=>k+'='+String(d[k]).slice(0,20)).join(' ')}`;
-  div.innerHTML=`${t} <span class="k">${ev.kind}</span> ${line}`; logEl.insertBefore(div,logEl.firstChild);
+// 23/11 : heure de l'ÉVÉNEMENT (ev.ts, epoch s, heure locale) et non celle du rejeu (13:19:41 sur toutes les lignes).
+function pushLog(ev){ const t=ev.ts!=null?heure(ev.ts):"--:--:--",d=ev.data||{}; const div=document.createElement("div"); div.className="ev";
+  let line; if(ev.kind in STATUS) line=`<b>${esc(d.from)}</b>→<b>${esc(d.to)}</b> ${esc(String(d.body||'').slice(0,46))}`;
+  else line=`<b>${esc(d.agent||d.from||ev.topic)}</b> ${Object.keys(d).slice(0,2).map(k=>esc(k)+'='+esc(String(d[k]).slice(0,20))).join(' ')}`;
+  div.innerHTML=`${t} <span class="k">${esc(ev.kind)}</span> ${line}`; logEl.insertBefore(div,logEl.firstChild);
   while(logEl.children.length>120)logEl.removeChild(logEl.lastChild); }
 
 function handle(ev){
   pushLog(ev); const d=ev.data||{};
-  if(ev.kind in STATUS){ d.status=STATUS[ev.kind]; onMsg(d); edge(d.from,d.to); flow(d.from,d.to);
+  if(ev.kind in STATUS){ d.status=STATUS[ev.kind]; d._ts=ev.ts; onMsg(d); edge(d.from,d.to); flow(d.from,d.to);
     touch(d.from,"envoi → "+(d.to||''),d.body); touch(d.to,"réception",d.body); if(mode==="schema")renderGraph(); }
   else if(ev.kind==="agent_op"){ touch(d.agent,d.action||"opère",d.from?("courrier de "+d.from):""); edge(d.from||"HUB",d.agent); if(mode==="schema")renderGraph(); }
   else if(ev.topic==="swarm"||/swarm|agent_/.test(ev.kind)){ renderSwarm(ev); const ag=d.agent||"SWARM"; touch(ag,ev.kind,d.prompt||d.task||"");
@@ -180,13 +196,19 @@ function connect(){ const es=new EventSource("/api/swarm/stream");
   es.onmessage=(e)=>{ try{handle(JSON.parse(e.data));}catch(_){}}; }
 // Registre LIVE (reco audit Gemini) : remplace le AGENTS hardcodé par les vraies métadonnées
 // (ring/canal = registre source de vérité ; rôles curés gardés ; nouveaux agents auto-ajoutés).
-fetch('/api/agents').then(r=>r.json()).then(d=>{ if(d&&d.ok) for(const[n,m] of Object.entries(d.agents||{})){
-  if(!AGENTS[n]) AGENTS[n]={role:(m.transport||'agent'),ring:m.ring,ch:m.channel};
-  else { AGENTS[n].ring=m.ring; AGENTS[n].ch=m.channel; } }
-  registre(d&&d.ok, d&&d.ok ? "" : (d&&d.error)||"réponse sans ok"); renderAgents(); })
+// 08/12 : un 401 n'est pas un registre indisponible, c'est une SESSION EXPIREE (JWT TTL 1 h) : le dire.
+fetch('/api/agents').then(r=>{ if(r.status===401) throw new Error("SESSION_EXPIREE"); return r.json(); }).then(d=>{ if(d&&d.ok){ RING_REG=d.ring_registre||{}; if(Array.isArray(d.non_agents)) NON_AGENTS=d.non_agents; }
+  if(d&&d.ok) for(const[n,m] of Object.entries(d.agents||{})){
+  if(!AGENTS[n]) AGENTS[n]={role:(m.transport||'agent'),ring:(m.ring!=null?m.ring:"ILLISIBLE"),ch:m.channel};
+  else { AGENTS[n].ring=(m.ring!=null?m.ring:"ILLISIBLE"); AGENTS[n].ch=m.channel; }
+  for(const a of (m.aliases||[])) if(!ALIAS[String(a).toUpperCase()]) ALIAS[String(a).toUpperCase()]=n; }
+  registre(d&&d.ok, d&&d.ok ? "" : (d&&d.error)||"réponse sans ok"); renderAgents(); if(msgOrder.length)renderChat(); if(mode==="schema")renderGraph(); })
   .catch(e=>registre(false, String(e)));
 // Echec du registre live = le DIRE : les rings/canaux affichés viennent alors de la liste codée ci-dessus.
 function registre(live, raison){ const el=document.getElementById("registre");
+  if(!live && String(raison).includes("SESSION_EXPIREE")){
+    el.innerHTML = '<a href="/auth/login?next=/postal" style="color:inherit">session expirée : se reconnecter (rings non lus)</a>';
+    el.className = "conn off"; el.title = "/api/agents : 401, session expirée"; return; }
   el.textContent = live ? "registre : live" : "registre : liste locale (live indisponible)";
   el.className = "conn " + (live ? "on" : "off"); el.title = live ? "/api/agents" : ("/api/agents : " + raison); }
 connect(); setInterval(renderAgents,5000);

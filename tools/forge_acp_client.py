@@ -155,9 +155,8 @@ class SessionBusyError(RuntimeError):
     pass
 
 
-def _journal_caviarde(on_log):
-    """Enveloppe `on_log` : le stderr d'un agent dont l'environnement porte FORGE_TOKEN_<INSTANCE> passe par le
-    redacteur EXISTANT avant tout journal (RED7, 19/10)."""
+def _redacteur():
+    """Redacteur EXISTANT (forge_log_redact.redact) ; absent -> identite DITE sur stderr, jamais muette."""
     try:
         from nokido_agent.tools.forge_log_redact import redact
     except ImportError:
@@ -167,6 +166,13 @@ def _journal_caviarde(on_log):
             def redact(t):  # muet-ok : redacteur absent DIT sur stderr, le journal reste utile
                 sys.stderr.write("[acp] redacteur INDISPONIBLE -- journaux ACP en clair\n")
                 return t
+    return redact
+
+
+def _journal_caviarde(on_log):
+    """Enveloppe `on_log` : le stderr d'un agent dont l'environnement porte FORGE_TOKEN_<INSTANCE> passe par le
+    redacteur EXISTANT avant tout journal (RED7, 19/10)."""
+    redact = _redacteur()
     return lambda m: on_log(redact(str(m)))
 
 
@@ -196,6 +202,7 @@ class ACPClient:
         self._lock = threading.Lock()
         self._inbox = queue.Queue()
         self._chunks = []         # texte agent accumule pour le prompt courant
+        self._notes_diag = []     # notifications d'erreur/avertissement pour diagnostic si rendu vide
         self._alive = True
         self._busy_sessions = set()
         self.derniere_session = {}     # derniere reponse session/new (modeles disponibles)
@@ -260,7 +267,7 @@ class ACPClient:
 
     def _mort(self, cause=""):
         """Message d'un agent mort ou injoignable : code de sortie + dernieres lignes de stderr."""
-        fin = " | ".join(list(self._stderr_fin)[-5:])
+        fin = _redacteur()(" | ".join(list(self._stderr_fin)[-5:]))  # le message finit en base : jamais de secret
         return f"agent ACP mort ou injoignable (rc={self.proc.poll()}){cause} ; stderr : {fin or '(vide)'}"
 
     def _send(self, obj):
@@ -374,6 +381,21 @@ class ACPClient:
         # `None` accepte la forme adapter loopback (type implicite = texte).
         if kind in ("agent_message_chunk", "agent_message", None):
             self._chunks.extend(_texts(upd.get("content")))
+        elif (isinstance(kind, str) and ("error" in kind.lower() or "warn" in kind.lower())) or \
+                str(upd.get("level") or "").lower() in ("error", "warn", "warning") or \
+                upd.get("error") or params.get("error"):
+            err_obj = upd.get("error") or params.get("error")
+            if isinstance(err_obj, dict):
+                note_txt = err_obj.get("message") or err_obj.get("code") or json.dumps(err_obj, ensure_ascii=False)
+            elif err_obj:
+                note_txt = str(err_obj)
+            else:
+                note_txt = (upd.get("message") or upd.get("text") or upd.get("reason")
+                            or " ".join(_texts(upd.get("content"))).strip())
+            if note_txt:
+                self._notes_diag.append(str(note_txt).strip())
+                if len(self._notes_diag) > 10:
+                    self._notes_diag = self._notes_diag[-10:]
 
     # ---- pompe synchrone ----
     def _pump_until(self, target_id, timeout, silence_max=None):
@@ -391,11 +413,15 @@ class ACPClient:
                 obj = self._inbox.get(timeout=min(remaining, 1.0, silence_max or 1.0))
             except queue.Empty:
                 if not self._alive and self.proc.poll() is not None:
-                    raise RuntimeError("agent ACP termine prematurement")
+                    raise RuntimeError(self._mort(", termine prematurement"))
                 continue
             signe = time.monotonic()
             if obj is None:
-                raise RuntimeError("flux agent ferme")
+                try:  # laisser sortir le processus : rc et derniere ligne de stderr arrivent juste apres la fermeture
+                    self.proc.wait(timeout=2)
+                except Exception:  # muet-ok : rc=None reste dit par _mort
+                    pass
+                raise RuntimeError(self._mort(", flux agent ferme"))
             rid = obj.get("id")
             if "method" in obj and rid is None:
                 self._handle_note(obj)
@@ -447,13 +473,33 @@ class ACPClient:
             self._busy_sessions.add(sid)
         try:
             self._chunks = []
+            self._notes_diag = []
             res = self.request("session/prompt", {
                 "sessionId": sid,
                 "prompt": [{"type": "text", "text": text}],
             }, timeout=timeout)
-            rep = {"text": "".join(self._chunks).strip(), "stopReason": res.get("stopReason")}
-            if isinstance(res.get("usage"), dict):
-                rep["usage"] = res["usage"]  # lecture/ecriture du cache : seule mesure d'economie ; absent = inconnu
+            texte = "".join(self._chunks).strip()
+            stop_reason = res.get("stopReason")
+            usage = res.get("usage") if isinstance(res.get("usage"), dict) else None
+            if not texte:
+                red = _redacteur()
+                notes_raw = " | ".join(self._notes_diag[-5:]) if self._notes_diag else "aucune"
+                notes_red = red(notes_raw)
+                max_notes = 400
+                if len(notes_red) > max_notes:
+                    coupe = len(notes_red) - max_notes
+                    notes_red = f"{notes_red[:max_notes]}... (+{coupe} car. coupes)"
+                usage_str = json.dumps(usage, ensure_ascii=False) if usage is not None else "non fourni"
+                if len(usage_str) > 200:
+                    coupe_u = len(usage_str) - 200
+                    usage_str = f"{usage_str[:200]}... (+{coupe_u} car. coupes)"
+                texte = red(
+                    f"[ACP vide] stopReason={stop_reason} ; fragments={len(self._chunks)} ; "
+                    f"notes={notes_red} ; usage={usage_str}"
+                )
+            rep = {"text": texte, "stopReason": stop_reason}
+            if usage is not None:
+                rep["usage"] = usage  # lecture/ecriture du cache : seule mesure d'economie ; absent = inconnu
             return rep
         finally:
             with self._lock:

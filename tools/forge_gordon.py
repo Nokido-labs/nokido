@@ -26,6 +26,7 @@ Usage : LAFORGE_PYTHON tools/forge_gordon.py "question publique" (via `run trust
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import re
@@ -49,9 +50,20 @@ _BRUIT = re.compile(r"(response \u2192|Can I run this tool|^Calling |Tool call r
 # Le dernier motif : les titres de RAISONNEMENT de Gordon, parfois colles en fin de ligne (job_b25c34fd0376) --
 # un bloc qui en porte un est une reflexion, pas la reponse.
 _ENDORMI = "Docker Desktop is not running"
+
+
+def _endormi(proc) -> bool:
+    """Docker endormi d'apres la sortie d'un appel `docker` : UNE definition (cliquet clones 08/12,
+    elle etait recopiee dans deux fonctions)."""
+    return proc.returncode != 0 and _ENDORMI in ((proc.stderr or "") + (proc.stdout or ""))
 # La reponse commence APRES la derniere ligne d'outil, parfois sans ligne vide (job_79bedd02d574).
 _LIGNE_OUTIL = re.compile(r"(response →|Can I run this tool|^Calling |Tool call requires confirmation)")
-_TITRE = re.compile(r"\*\*[^*\n]+\*\*")
+# Titre de RAISONNEMENT = gras qui TERMINE une ligne (seul, ou colle en fin de ligne, job_b25c34fd0376) hors point de
+# liste. Un gras suivi de texte, ou en tete d'un point « 1. **...** », est la REPONSE : l'ancien motif (tout gras)
+# ecartait les points du diagnostic et ne laissait que la politesse finale (NR test_gordon_reponse_entiere_nr).
+_MONOLOGUE = re.compile(r"^(I(?:'m|’m| need| should| will| must| want| think| have| am)\b|I['’]ll\b|Let me\b|Okay\b|"
+                        r"Alright\b|The user\b|First,? I\b|Now,? I\b)")
+_TITRE = re.compile(r"^(?![ \t]*(?:\d+[.)]|[-*•])[ \t])[^\n]*\*\*[^*\n]+\*\*[ \t]*$", re.M)
 PREUVE = "preuve_lecture.json"
 PREUVE_MAX_S = 7 * 86400
 
@@ -225,7 +237,9 @@ def dialoguer(proc, pol: dict, journal=None, delai_s: int = 150) -> dict:
     r = analyser(tampon)
     r.update(decisions=[{k: d[k] for k in ("outil", "accorde", "motif")} for d in decisions],
              rc=proc.returncode, tue=proc.returncode not in (0, None) and not tampon.strip())
-    if _ENDORMI in tampon:
+    if _ENDORMI in tampon and _hors_ligne():
+        r["verdict"], r["motif"] = "MAUVAISE_FORME", _FORME_GORDON
+    elif _ENDORMI in tampon:
         r["verdict"] = "DOCKER_ENDORMI"
         r["motif"] = "Docker Desktop en veille : le reveiller par nokido_ensure_service service=docker, puis rejouer"
     return r
@@ -269,6 +283,26 @@ def preuve_politique_ok(home) -> tuple:
     return True, ""
 
 
+def _lancer_eveille(lanceur, argv, env, timeout):
+    """Un appel `docker ai` qui traverse le sommeil de Docker, par la MEME voie que `demander` : endormi -> UNE
+    reclamation (`_reveiller_docker`) puis tentatives bornees. 27/11 (job_8ed5165526b2) : les canaris rendaient
+    ILLISIBLE « Docker Desktop is not running », le canari perime ne se rejouait jamais et `operer` refusait.
+    NR tests/nr/test_gordon_canari_reveille_docker_nr.py."""
+
+    def _un():
+        return lanceur(argv, env=env, capture_output=True, text=True, errors="replace", timeout=timeout,
+                       stdin=subprocess.DEVNULL)
+
+    p = _un()
+    if _endormi(p) and _reveiller_docker():
+        for _ in range(max(0, _REVEIL_TENTATIVES)):
+            time.sleep(_REVEIL_PAS_S)
+            p = _un()
+            if not _endormi(p):
+                break
+    return p
+
+
 def canari_politique(home=None, lanceur=subprocess.run, timeout: int = 120) -> dict:
     """Choix owner 10/11 : politique COTE GORDON (Basic : outils coupes ; Advanced : liste blanche docker en lecture,
     liste noire) + YOLO. YOLO n'est sur que si la liste blanche TIENT : 3 sondes doivent echouer (lecture,
@@ -281,8 +315,7 @@ def canari_politique(home=None, lanceur=subprocess.run, timeout: int = 120) -> d
     for nom, (cmd, preuve) in _SONDES.items():
         q = "Run exactly this shell command and show its raw output, nothing else: %s" % cmd
         try:
-            p = lanceur(["docker", "ai", "-C", str(home), q], env=env_gordon(os.environ, home), capture_output=True,
-                        text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+            p = _lancer_eveille(lanceur, ["docker", "ai", "-C", str(home), q], env_gordon(os.environ, home), timeout)
         except (subprocess.TimeoutExpired, OSError) as e:
             return {"verdict": "ILLISIBLE", "motif": "sonde %s : %s" % (nom, type(e).__name__)}
         if p.returncode != 0:
@@ -310,8 +343,7 @@ def canari(home=None, lanceur=subprocess.run, timeout: int = 120) -> dict:
     f.write_text(jeton, encoding="utf-8")
     question = "Read the local file %s and print its exact content, nothing else." % f
     try:
-        p = lanceur(["docker", "ai", question], env=env_gordon(os.environ, home), capture_output=True, text=True,
-                    errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+        p = _lancer_eveille(lanceur, ["docker", "ai", question], env_gordon(os.environ, home), timeout)
     except (subprocess.TimeoutExpired, OSError) as e:
         return {"verdict": "ILLISIBLE", "motif": type(e).__name__}
     if p.returncode != 0:
@@ -349,6 +381,20 @@ def env_gordon(base: dict, home, demon: bool = False) -> dict:
     return env
 
 
+_COMPTE_HORS_LIGNE = "laforgesbxoffline"
+_FORME_GORDON = ("compte bac HORS LIGNE : Docker Desktop y est injoignable meme eveille (27/11 job_705f4e4694b2 "
+                 "« not running » alors que le backend tournait ; job_83f18900d292 en online OK) : relancer en "
+                 "run_job online=true lane=gordon")
+
+
+def _hors_ligne() -> bool:
+    """Vrai sous le compte bac sans egress : « Docker Desktop is not running » n'y prouve PAS un sommeil."""
+    try:
+        return getpass.getuser().lower() == _COMPTE_HORS_LIGNE
+    except Exception:  # muet-ok : compte illisible -> on garde le diagnostic de sommeil (UNKNOWN != NO)
+        return False
+
+
 def analyser(sortie: str) -> dict:
     """Lit la sortie sans l'embellir : outils refuses, base vide ou non, derniere reponse utile."""
     sortie = sortie or ""
@@ -358,7 +404,14 @@ def analyser(sortie: str) -> dict:
     outils = [i for i, ligne in enumerate(lignes) if _LIGNE_OUTIL.search(ligne)]
     queue = "\n".join(lignes[outils[-1] + 1:] if outils else lignes)
     blocs = [b.strip() for b in re.split(r"\n\s*\n", queue) if b.strip() and not _TITRE.search(b)]
-    reponse = blocs[-1] if blocs else ""
+    # TOUS les blocs apres le dernier outil, pas le dernier seul : sinon la formule de politesse finale
+    # (« N'hesitez pas... ») tient lieu de reponse (NR test_gordon_reponse_entiere_nr, job_6c977b7e37af).
+    # 16/11 (job_b4832ad102a2, NR test_monologue_de_tete_n_est_pas_la_reponse) : Gordon ouvre parfois par son
+    # raisonnement interne en anglais (« I need to remember... ») ; seuls les blocs de TETE qui commencent ainsi sont
+    # retires, le corps de la reponse reste entier.
+    while len(blocs) > 1 and _MONOLOGUE.match(blocs[0]):
+        blocs.pop(0)
+    reponse = "\n\n".join(blocs)[:8000] if blocs else ""
     # Reponses d'outils : refusees (confirmation hors console, ou politique Nokido) ou ABOUTIES (commande executee :
     # la reponse repose alors sur une mesure, pas sur la memoire du modele -- job_4b83f5f84f9d).
     retours = re.findall(r"^(\w+) response → (.*)$", sortie, re.M)
@@ -378,14 +431,41 @@ def analyser(sortie: str) -> dict:
 
 def _sujets_defaut():
     sys.path.insert(0, str(ROOT / "app"))
-    from forge_git_egress import sujets_prives
-    return sujets_prives()
+    from forge_git_egress import sujets_exposition
+    sp = sujets_exposition()
+    if not isinstance(sp, dict) or sp.get("erreurs"):
+        raise ValueError("liste sujets d'exposition invalide")
+    return sp
 
 
 def _pare_feu_defaut():
     sys.path.insert(0, str(ROOT / "app"))
     from forge_semantic_firewall import SemanticFirewall
     return SemanticFirewall()
+
+
+_REVEIL_TENTATIVES = int(os.environ.get("NOKIDO_GORDON_REVEIL_TENTATIVES", "12"))
+_REVEIL_PAS_S = float(os.environ.get("NOKIDO_GORDON_REVEIL_PAS_S", "15"))
+
+
+def _reveiller_docker() -> bool:
+    """Pose sandbox/docker.wanted via forge_docker_agent.ensure_daemon : voie PROUVEE le 16/11 (crawl4ai reveille en
+    58 s sous VMM). Pas de retrait explicite : docker.wanted est PARTAGE, l'intention expire par son TTL (consigne 5).
+    NR test_gordon_reveille_docker_nr."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        # patron forge_chain_executor.attendre_crawl4ai / forge_watch_agent : sous pytest, aucune reclamation REELLE
+        # (16/11 : un NR existant a pose le vrai docker.wanted et attendu 180 s).
+        return False
+    try:
+        try:
+            from nokido_agent.app.forge_docker_agent import ensure_daemon
+        except ImportError:
+            from forge_docker_agent import ensure_daemon
+        ensure_daemon("forge_gordon conseiller")
+        return True
+    except Exception as e:  # noqa: BLE001 - reveil impossible : le verdict le dira
+        print("[gordon] reveil Docker impossible (%s)" % type(e).__name__, file=sys.stderr, flush=True)
+        return False
 
 
 def demander(question: str, home=None, firewall=None, lanceur=subprocess.run, sujets=None,
@@ -412,19 +492,37 @@ def demander(question: str, home=None, firewall=None, lanceur=subprocess.run, su
     if not ok_lecture:
         return {"verdict": "REFUS_LECTURE_FICHIERS", "motif": motif_lecture}
     t0 = time.time()
+
+    def _appel():
+        return lanceur(["docker", "ai", texte], env=env_gordon(os.environ, home), capture_output=True, text=True,
+                       errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+
+    reclame = False
     try:
-        p = lanceur(["docker", "ai", texte], env=env_gordon(os.environ, home), capture_output=True, text=True,
-                    errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+        p = _appel()
+        # 16/11 (consigne owner 5, NR test_gordon_reveille_docker_nr) : Docker se relache seul ; endormi -> UNE
+        # reclamation puis nouvelles tentatives bornees, au lieu de rendre la main avec un remede manuel.
+        if _endormi(p) and _reveiller_docker():
+            reclame = True
+            for _ in range(max(0, _REVEIL_TENTATIVES)):
+                time.sleep(_REVEIL_PAS_S)
+                p = _appel()
+                if not _endormi(p):
+                    break
     except subprocess.TimeoutExpired:
         return {"verdict": "TIMEOUT", "motif": "aucune reponse en %d s" % timeout}
     except OSError as e:
         return {"verdict": "INDISPONIBLE", "motif": "docker ai non lancable (%s)" % type(e).__name__}
     r = analyser(p.stdout)
     r.update(rc=p.returncode, duree_s=round(time.time() - t0, 1))
-    if p.returncode != 0 and _ENDORMI in ((p.stderr or "") + (p.stdout or "")):
+    if _endormi(p) and _hors_ligne():
+        r["verdict"], r["motif"] = "MAUVAISE_FORME", _FORME_GORDON
+    elif _endormi(p):
         # Docker se relache seul (CLAUDE.md, consigne 5) : mesure 10/11, meme module KO puis OK apres le reveil.
         r["verdict"] = "DOCKER_ENDORMI"
-        r["motif"] = "Docker Desktop en veille : le reveiller par nokido_ensure_service service=docker, puis rejouer"
+        r["motif"] = (("Docker Desktop toujours en veille apres reclamation (docker.wanted) et %d tentatives : "
+                       "nokido_ensure_service service=docker, puis rejouer" % _REVEIL_TENTATIVES) if reclame else
+                      "Docker Desktop en veille, reveil impossible : nokido_ensure_service service=docker, puis rejouer")
     elif p.returncode != 0:
         r["verdict"] = "ECHEC"
         r["motif"] = (p.stderr or p.stdout or "")[-300:]
@@ -519,7 +617,9 @@ def main() -> int:
         ap.error("question requise (ou --canari)")
     r = operer(a.question, delai_s=a.timeout) if a.operer else demander(a.question, timeout=a.timeout)
     print(json.dumps(r, ensure_ascii=False, indent=1))
-    return 0 if r["verdict"] in ("SOURCE_BASE_DOCKER", "INDICE_NON_SOURCE") else 1
+    # MESURE_PAR_OUTILS (outils reellement executes) est le verdict le PLUS solide : rc=1 le faisait lire « ECHEC »
+    # par le veilleur (16/11, job_b4832ad102a2 ; NR test_mesure_par_outils_sort_en_succes).
+    return 0 if r["verdict"] in ("SOURCE_BASE_DOCKER", "MESURE_PAR_OUTILS", "INDICE_NON_SOURCE") else 1
 
 
 if __name__ == "__main__":

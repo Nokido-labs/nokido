@@ -87,6 +87,11 @@ _GARDES = audit.GARDES
 #: test : soit une route est nee, soit une garde a disparu.
 SANS_GARDE_CONNUS = {
     "watch_jobs_api": "chaine d'agents, ecrit RAG -- cf test_ecriture_rag_chemins_connus_nr",
+    # 2026-11-13 (CLAUDE, revue contradictoire) : verifie dans le code. La route GET /api/rag/stats
+    # n'a jamais eu de garde ; elle comptait la base, elle lit desormais l'instantane health.
+    "rag_stats": "LECTURE SEULE : importe forge_health_diagnostic pour son seul lecteur "
+                 "lire_stats_rag_instantane (read_text d'un JSON) ; les capacites vues sont celles du "
+                 "module (run_cycle ecrit SON instantane), jamais appelees par la route",
     # 2026-10-30 (CLAUDE, rouge preexistant releve par le lot HubClient) : verifies dans le code.
     "acp_jwks": "PUBLIC par nature : JWK Set (RFC 7517/8037) de la cle PUBLIQUE Ed25519 des jobs ACP "
                 "(forge_acp_hub.jwks : composante x seule, jamais d) -- pas une garde absente",
@@ -114,6 +119,15 @@ SANS_GARDE_CONNUS = {
     "resource_state": "resource_manager porte execute_process -- A INSTRUIRE",
     "sandbox_runtimes": "DECIDEE PUBLIC/NONE le 2026-09-24 (forge_authz_shadow.DECLARE) : liste "
                         "statique, non-mutation prouvee par test_routes_organes_authentifiees_nr",
+    "health": "LECTURE SEULE : sonde de sante /health, importe forge_health._npu_counters "
+              "(compteurs en memoire uniquement, aucune mutation)",
+    # 2026-12-04 (CLAUDE, code relu) : deux routes nees sans garde PAR CONCEPTION.
+    "disque_services_ep": "LECTURE SEULE sans jeton, comme /health (choix owner 04/12, eaa414466) : "
+                          "forge_resource_manager.lire_photo_couts_disque rend noms de service et debits, "
+                          "aucun secret, aucune mutation",
+    "_oauth_token_route": "POINT D'EMISSION DE JETON (RFC 8693, app.forge_oauth_route.oauth_token) : "
+                          "s'authentifie par le jeton presente dans la requete ; une garde bearer "
+                          "rendrait l'emission impossible",
 }
 
 

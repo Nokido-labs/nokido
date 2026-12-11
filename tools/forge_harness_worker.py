@@ -73,10 +73,50 @@ def _heartbeat(**extra):
     beat_daemon("harness_worker", **extra)
 
 
+# 21/11 (revue integrateur du lot P Codex) : l'env d'un job va a l'enfant, donc LISTE BLANCHE. Seules les cles de PROFIL de
+# slot passent, et seulement si la valeur est un chemin resolu SOUS sandbox/profils_headless/ (jamais NODE_OPTIONS, PATH,
+# PYTHONPATH... qui feraient executer du code sous le compte du worker). NR : tests/nr/test_harness_env_job_liste_blanche_nr.py
+_CLES_ENV_PROFIL = frozenset({"CODEX_HOME", "MAMMOUTH_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+                              "GEMINI_CLI_HOME", "ANTIGRAVITY_CLI_HOME"})
+# 21/11 : MEME source que forge_task_executor._PROFILS_HEADLESS (LAFORGE_PROFILS_HEADLESS) -- sinon la liste blanche du
+# harness rejetterait les profils de l'executeur des que la variable est posee.
+_PROFILS_HEADLESS = Path(os.environ.get("LAFORGE_PROFILS_HEADLESS",
+                                        str(Path(__file__).resolve().parent.parent / "sandbox" / "profils_headless")))
+
+
+def _env_job_filtre(job):
+    """{cle: valeur} admis de job['env'], ou None. Cle hors liste blanche, valeur non textuelle, caractere de controle ou
+    chemin resolu hors sandbox/profils_headless/ -> ecarte (journalise)."""
+    env = job.get("env") if isinstance(job, dict) else None
+    if not isinstance(env, dict):
+        return None
+    base = _PROFILS_HEADLESS.resolve()
+    admis = {}
+    for cle, val in env.items():
+        ok = cle in _CLES_ENV_PROFIL and isinstance(val, str) and not any(c in val for c in "\r\n\x00")
+        if ok:
+            try:
+                p = Path(val).resolve()
+                ok = p == base or base in p.parents
+            except (OSError, ValueError):
+                ok = False
+        if ok:
+            admis[cle] = val
+        else:
+            try:
+                import logging
+                logging.getLogger(__name__).warning("[harness] env du job ecarte : cle %r", str(cle)[:40])
+            except Exception:  # noqa: BLE001 - muet-ok : journalisation seule
+                pass
+    return admis or None
+
+
 def process_job(job):
     """Drive one agent job via the harness, under a watchdog. Returns
     {ok, output, screen, backend} or {ok: False, error}. A hanging agent is
-    kill-tree'd at the deadline so the worker loop never wedges."""
+    kill-tree'd at the deadline so the worker loop never wedges.
+    job["_annulation"] (pose par _run_pending) : marqueur `<job>.cancel` d'une tache remplacee ; son apparition
+    coupe l'arbre de CE job seul."""
     _bootstrap()
     from nokido_agent.app.forge_cli_harness import harness_for, kill_tree
     agent = job.get("agent", "")
@@ -84,8 +124,11 @@ def process_job(job):
     interactive = job.get("mode") == "interactive"
     has_send = job.get("send") is not None
     timeout = float(job.get("timeout", 120))
+    # 21/11 (consigne P) : "env" du job (ex. CODEX_HOME du profil de slot) va au SEUL enfant (env_extra).
+    env_job = _env_job_filtre(job)
     h = harness_for(agent, args=args, interactive=interactive, stdin_devnull=not has_send,
-                    cwd=job.get("cwd") or None)
+                    cwd=job.get("cwd") or None, **({"env_extra": env_job} if env_job else {}))
+    annulation = job.get("_annulation")
     result = {}
 
     def _drive():
@@ -118,7 +161,16 @@ def process_job(job):
 
     t = threading.Thread(target=_drive, daemon=True)
     t.start()
-    t.join(timeout + 15)  # hard wall-clock: job timeout + grace for start/stop
+    echeance = time.time() + timeout + 15  # hard wall-clock: job timeout + grace for start/stop
+    while t.is_alive() and time.time() < echeance:
+        t.join(min(1.0, max(0.0, echeance - time.time())))
+        if annulation is not None and t.is_alive() and Path(annulation).exists():
+            pid = getattr(getattr(h._b, "proc", None), "pid", None)
+            if pid:     # pas encore lance : on reessaie au tour suivant
+                kill_tree(pid)
+                t.join(5)
+                return {"ok": False, "annule": True, "error": "annule : tache remplacee",
+                        "output": result.get("output", ""), "backend": getattr(h, "backend", "?")}
     if t.is_alive():
         # Wedged: kill the agent process tree so the drive thread unblocks; the
         # worker loop continues regardless.
@@ -163,11 +215,16 @@ def _run_pending():
                 _poser_veto(jf.stem, float(job.get("timeout") or 600) + _CHIEN_MARGE_JOB_S)
             except Exception:  # noqa: BLE001
                 _log().warning("veto de sommeil non pose pour %s", jf.stem, exc_info=True)
+            annulation = jf.with_suffix(".cancel")
             batteur.start()
             _armer_chien(float(job.get("timeout") or 600) + _CHIEN_MARGE_JOB_S)
             t0 = time.time()
             _log().info("job %s demarre (agent=%s, timeout=%s)", jf.stem, job.get("agent"), job.get("timeout"))
-            res = process_job(job)
+            if annulation.exists():
+                res = {"ok": False, "annule": True, "error": "annule : tache remplacee, job non lance"}
+            else:
+                job["_annulation"] = str(annulation)     # toujours le notre : jamais celui du fichier job
+                res = process_job(job)
             _log().info("job %s fini en %.0f s (agent=%s, ok=%s)", jf.stem, time.time() - t0, job.get("agent"),
                         res.get("ok"))
         except Exception as e:  # noqa: BLE001
@@ -249,10 +306,16 @@ def _fichier_chien():
 
 
 def _armer_chien(delai_s):
-    """(Re)arme le vidage des piles de tous les fils si personne ne rearme avant `delai_s`."""
+    """(Re)arme le vidage des piles de tous les fils si personne ne rearme avant `delai_s`.
+
+    Diagnostic seulement : un journal de piles inaccessible (compte sans droit sur logs/) est DIT, jamais fatal. Sans
+    cela chaque job echouait en PermissionError avant meme de lire son annulation."""
     import faulthandler
     faulthandler.cancel_dump_traceback_later()
-    faulthandler.dump_traceback_later(delai_s, repeat=False, file=_fichier_chien())
+    try:
+        faulthandler.dump_traceback_later(delai_s, repeat=False, file=_fichier_chien())
+    except OSError as exc:
+        _log().warning("chien de garde NON arme (%s) : un blocage ne laissera pas de piles", type(exc).__name__)
 
 
 def _watch(interval=3.0):

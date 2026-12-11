@@ -204,6 +204,9 @@ class InboxRegistry:
         q = self.get_queue(frame.to_agent)
         try:
             q.put_nowait(frame)
+            kind = "postal_acked" if frame.action == "ack" else "postal_queued"
+            status = "acked" if frame.action == "ack" else "queued"
+            _emit_postal_frame(kind, frame, status)
             return True
         except asyncio.QueueFull:
             return False
@@ -215,7 +218,10 @@ class InboxRegistry:
         """
         q = self.get_queue(agent_id)
         try:
-            return await asyncio.wait_for(q.get(), timeout=timeout)
+            frame = await asyncio.wait_for(q.get(), timeout=timeout)
+            if frame is not None:
+                _emit_postal_frame("postal_delivered", frame, "delivered")
+            return frame
         except asyncio.TimeoutError:
             return None
 
@@ -313,6 +319,33 @@ def make_task_frame(
     return frame
 
 
+def _emit_postal_frame(kind: str, frame: MessageFrame, status: str) -> None:
+    """Émet un événement postal_* sur le bus pour une trame M2M (best-effort).
+
+    23/11 (revue Claude de la livraison AGY job_058e2984) : import ABSOLU (le relatif `.forge_postal` echouait hors
+    paquet et l'echec etait avale -> NR rouge) ; le sujet ne porte que l'INTENT ou l'action, jamais le texte libre
+    de la trame (contenu possiblement prive, page publique)."""
+    try:
+        try:
+            from nokido_agent.app.forge_postal import _emit as postal_emit
+        except ImportError:
+            from forge_postal import _emit as postal_emit  # type: ignore[no-redef]
+
+        sujet = str(frame.intent or frame.action or "")[:200]
+        postal_emit(
+            kind,
+            {
+                "id": frame.frame_id,
+                "de": frame.from_agent,
+                "a": frame.to_agent,
+                "sujet": sujet,
+                "status": status,
+            },
+        )
+    except Exception:  # noqa: BLE001 - muet-ok : affichage best-effort, ne casse jamais l'envoi d'une trame
+        __import__("logging").getLogger(__name__).debug("emission postale de trame impossible", exc_info=True)
+
+
 def make_reply_frame(
     original: MessageFrame,
     result: Any,
@@ -320,6 +353,7 @@ def make_reply_frame(
     text: str = "",
 ) -> MessageFrame:
     """Construit une réponse à une enveloppe reçue."""
+    _emit_postal_frame("postal_acked", original, "acked")
     return MessageFrame(
         from_agent=original.to_agent,
         to_agent=original.from_agent,

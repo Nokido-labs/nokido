@@ -572,6 +572,8 @@ def _verdict_fonctionnel(data) -> tuple:
         return None, "payload illisible"
     portees = [data] + [v for v in data.values() if isinstance(v, dict)]
     for src in portees:
+        if src.get("sonde") == "ILLISIBLE":  # 08/12 : echec de transport, pas un organe mort
+            return None, "sonde ILLISIBLE (%s)" % (src.get("sonde_cause") or "cause inconnue")
         for cle, val in src.items():
             if cle.lower() in _CLES_UP_HORS_ORGANE:
                 continue
@@ -845,13 +847,41 @@ def _ports_desactives() -> set:
     return _PORTS_DESACTIVES
 
 
+def _ports_endormis(statuts: dict | None = None) -> set:
+    """Ports des services que le SUPERVISEUR declare `sleeping` (mis en sommeil par la regulation, non reveilles faute
+    d'intention : etat VOULU). 2/12 : NokidoGraphExplorer endormi a 22:01 (machine saturee) compte « DOWN » (-3).
+    La propriete se DEMANDE a l'organe (/supervisor/status) ; registre illisible = ensemble VIDE, on n'excuse rien.
+    `stopped` n'est PAS excuse ici : arret et crash s'y confondent. NR : tests/nr/test_service_endormi_par_superviseur_nr.py."""
+    import re as _re  # noqa: PLC0415
+
+    if statuts is None:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8765/supervisor/status", timeout=4) as r:
+                statuts = {n: (s or {}).get("status")
+                           for n, s in (json.loads(r.read()).get("services") or {}).items()}
+        except Exception:  # noqa: BLE001 - muet-ok : registre illisible = aucune excuse (ensemble vide)
+            return set()
+    if not statuts:
+        return set()
+    try:
+        _txt = (ROOT / "proxy_deno" / "core" / "services.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    out: set = set()
+    for _bloc in _txt.split("[[service]]")[1:]:
+        _m = _re.search(r'^\s*name\s*=\s*"([^"]+)"', _bloc, _re.M)
+        if _m and statuts.get(_m.group(1)) == "sleeping":
+            out |= {int(p) for p in _re.findall(r"^\s*port\s*=\s*(\d+)", _bloc, _re.M)}
+    return out
+
+
 def _penalite_services_http(svcs: dict) -> dict:
     """Pur sur le resultat de la sonde. Un service DESACTIVE par politique est liste a part, sans penalite ; au repos
     (on-demand) idem ; une vraie panne reste penalisee (15 critique, 3 sinon)."""
     _off = [n for n, s in svcs.items() if not s.get("up")]
     desactives = [n for n in _off if svcs[n].get("desactive")]
     reste = [n for n in _off if n not in desactives]
-    idle = [n for n in reste if _on_demand_idle(n)]
+    idle = [n for n in reste if svcs[n].get("endormi") or _on_demand_idle(n)]
     down = [n for n in reste if n not in idle]
     critical_down = [n for n in down if n in _CRITIQUES_HTTP]
     points = 15 * len(critical_down) if critical_down else 3 * len(down)
@@ -914,6 +944,12 @@ def audit_services_http() -> dict:
         _m = _re.search(r":(\d+)/", _url)
         if not (res.get(_nom) or {}).get("up") and _m and int(_m.group(1)) in _desact:
             res[_nom]["desactive"] = True
+    # 2/12 : un service muet que le superviseur declare `sleeping` est AU REPOS (regulation), pas en panne.
+    _dorm = _ports_endormis()
+    for _nom, _url in targets.items():
+        _m = _re.search(r":(\d+)/", _url)
+        if not (res.get(_nom) or {}).get("up") and _m and int(_m.group(1)) in _dorm:
+            res[_nom]["endormi"] = True
     return res
 
 
@@ -1119,11 +1155,15 @@ def _interpreteur_laforge_present(declare: str | None = None) -> bool | None:
     if declare:
         return _chemin_interprete(Path(declare), courant)
 
+    # Sous un venv (env isole du lock, rejeu 8908d1923), `sys.executable` vit hors de miniforge3 : le second temoin
+    # est l'interpreteur de BASE du venv, qui porte reellement cette ligne. Hors venv, les deux sont identiques.
+    base = getattr(sys, "_base_executable", None)
     candidats: list[Path] = []
-    for parent in courant.parents:
-        if parent.name.lower() == "miniforge3":
-            candidats.append(parent / "python.exe")
-            break
+    for temoin in (courant, Path(base) if base else courant):
+        for parent in temoin.parents:
+            if parent.name.lower() == "miniforge3":
+                candidats.append(parent / "python.exe")
+                break
     candidats.append(Path.home() / "miniforge3" / "python.exe")
 
     indetermine = False
@@ -1406,6 +1446,11 @@ def audit_journal_timestamps(root: Path | None = None) -> dict:
     # .fin) -- pas des journaux d'organes. Ecartees ET COMPTEES (un filtre qui ecarte le DIT).
     sorties = 0
     chiffres = 0
+    # 2/12 (owner « 100/100 », mesure job_a9697113b311) : 45 des 46 « sans date » restants n'etaient pas des journaux
+    # d'organes -- 25 instantanes logs/docker_crash/<AAAAMMJJ_HHMMSS>/ (dates par leur DOSSIER), 15 transcripts de CLI
+    # tiers (sandbox/profils_headless), 5 copies d'executeurs (sandbox/sauvegardes_executeurs). Ecartes ET COMPTES.
+    dates_par_dossier = 0
+    _date_dossier = _re.compile(r"(?<!\d)20\d{6}[_-]\d{4,6}(?!\d)")
     for sub in ("logs", "sandbox"):
         d = root / sub
         if not d.is_dir():
@@ -1423,8 +1468,10 @@ def audit_journal_timestamps(root: Path | None = None) -> dict:
                 dirs[:] = []
                 continue
             _rel = Path(racine).relative_to(root).as_posix() + "/"
-            _sortie = (_rel.startswith(("sandbox/jobs/", "sandbox/harness_jobs/", "sandbox/workspace/"))
+            _sortie = (_rel.startswith(("sandbox/jobs/", "sandbox/harness_jobs/", "sandbox/workspace/",
+                                        "sandbox/profils_headless/", "sandbox/sauvegardes_executeurs/"))
                        or _rel.startswith("sandbox/ci_"))
+            _dossier_date = bool(_date_dossier.search(_rel))
             for nom in fichiers:
                 p = Path(racine) / nom
                 if p.suffix not in (".log", ".jsonl", ".err"):
@@ -1436,6 +1483,9 @@ def audit_journal_timestamps(root: Path | None = None) -> dict:
                     continue
                 if _sortie:
                     sorties += 1
+                    continue
+                if _dossier_date:
+                    dates_par_dossier += 1
                     continue
                 _rel_p = _rel + nom
                 if _rel_p in _JOURNAUX_CHIFFRES_DATES_DEDANS:
@@ -1469,7 +1519,7 @@ def audit_journal_timestamps(root: Path | None = None) -> dict:
     undated.sort(key=lambda r: -r["size_mb"])
     return {"scanned": scanned, "undated": undated[:20], "undated_count": len(undated),
             "copies_de_depot_elaguees": elagues, "illisibles": illisibles, "sorties_de_run_ecartees": sorties,
-            "chiffres_dates_dedans": chiffres}
+            "chiffres_dates_dedans": chiffres, "dates_par_dossier": dates_par_dossier}
 
 
 def audit_host_vitals() -> dict:
@@ -1567,7 +1617,7 @@ def _on_demand_idle(name: str) -> bool:
         return False  # illisible : on s'abstient, on n'excuse pas une vraie panne
 
 
-def audit_identification(fenetre_h: int = 1) -> dict:
+def audit_identification(fenetre_h: int = 1, db=None) -> dict:
     """Qui appelle le hub, et combien d'appelants restent ANONYMES.
 
     Mesure du 2026-08-04 : 114 406 rejets `ERR:401` sur 257 278 evenements, soit
@@ -1585,7 +1635,7 @@ def audit_identification(fenetre_h: int = 1) -> dict:
 
     anonymes = {"no_auth", "bad_token", "no_token",
                 "expired_or_invalid_capability_token"}
-    db = _P(__file__).resolve().parent.parent / "RAG" / "embeddings.db"
+    db = _P(db) if db else _P(__file__).resolve().parent.parent / "RAG" / "embeddings.db"
     out: dict = {"lisible": False, "fenetre_h": fenetre_h}
     if not db.exists():
         out["raison"] = "journal absent : %s" % db
@@ -1601,11 +1651,15 @@ def audit_identification(fenetre_h: int = 1) -> dict:
     # -5 minutes et -1 heure rendaient le MEME compte, 1572 contre 1573. Un decalage
     # de fuseau ne fait pas planter une requete, il elargit la fenetre en silence et
     # melange des evenements d'avant un correctif avec ceux d'apres.
+    # 2/12 (score sante, NR tests/nr/test_identification_fenetre_iso_nr.py) : la borne SQLite datetime(...) a un ESPACE,
+    # l'ecrivain un 'T' ; en comparaison de chaines 'T' > ' ', donc toute ligne DU JOUR passait : la fenetre d'1 h
+    # couvrait la journee (2 rejets de 09 h 36 comptes au bilan de 21 h 32). C'est aussi ce qui rendait egales les bornes
+    # -5 min et -1 h le 05/08, attribue alors au seul fuseau. Borne calculee au format de l'ecrivain, en heure locale.
     try:
-        borne = "-%d hours" % fenetre_h
+        borne = (datetime.now() - timedelta(hours=fenetre_h)).isoformat(timespec="milliseconds")
         par_agent = dict(c.execute(
             "SELECT COALESCE(agent,'<null>'), COUNT(*) FROM network_log "
-            "WHERE ts > datetime('now', 'localtime', ?) GROUP BY 1", (borne,)).fetchall())
+            "WHERE ts > ? GROUP BY 1", (borne,)).fetchall())
         total = sum(par_agent.values())
         n_anon = sum(v for k, v in par_agent.items() if k in anonymes)
         # QUI, pas seulement COMBIEN : le journal resout port -> pid a l'instant du
@@ -1613,7 +1667,7 @@ def audit_identification(fenetre_h: int = 1) -> dict:
         # posterieure croise deux fenetres temporelles et accuse a tort.
         emetteurs: dict = {}
         for (meta,) in c.execute(
-                "SELECT meta FROM network_log WHERE ts > datetime('now', 'localtime', ?) "
+                "SELECT meta FROM network_log WHERE ts > ? "
                 "AND agent IN (%s) AND meta IS NOT NULL LIMIT 200"
                 % ",".join("?" * len(anonymes)), (borne, *sorted(anonymes))):
             try:
@@ -1755,6 +1809,102 @@ def _lignes_examens(examens: dict) -> list:
     return lignes
 
 
+# SONDE D'INTERFACE (consigne N10, owner 23/11) : « pourquoi Nokido ne se rend pas compte que ca bug ? ».
+# Les sondes ci-dessus regardent le TRANSPORT ; `/hub` repondait 200 avec 40 EvalError et `/ctf/` 200 en figeant le
+# navigateur. Le verdict APPLICATIF vient de `tools/forge_ui_campaign.py --sonde` (planifie par le circadien, bloc
+# NREM1 de supervisor.ts) ; on le LIT ici, on ne le refait pas. Fraicheur : 48 h, la meme borne que les autres examens
+# NREM1 (le circadien tient lui-meme sa dette a 48 h) -- aucun seuil neuf. Au-dela : STALE, jamais sain.
+SONDE_INTERFACE = SANDBOX / "ui_campaign" / "sonde_interface.json"
+SONDE_FRAICHEUR_H = 48
+_SONDE_PRODUCTEUR = "tools/forge_ui_campaign.py --sonde (circadien NREM1)"
+
+
+def audit_sonde_interface(chemin: Path | None = None, maintenant: float | None = None) -> dict:
+    """Etat du dernier verdict de sonde : VERT · ROUGE · STALE · ABSENT · ILLISIBLE · INDISPONIBLE · AUTH_FAILURE ·
+    INDETERMINE. Seul VERT frais est sain (`sonde_saine`) ; un silence n'est jamais lu comme « rien a signaler »."""
+    p = Path(chemin or SONDE_INTERFACE)
+    t = time.time() if maintenant is None else maintenant
+    out: dict = {"fichier": str(p), "producteur": _SONDE_PRODUCTEUR, "fraicheur_h": SONDE_FRAICHEUR_H,
+                 "rouges": [], "pages_rouges": []}
+    try:
+        if not p.exists():
+            out["etat"] = "ABSENT"
+            return out
+        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        ts = data.get("ts")
+        ts = float(ts) if isinstance(ts, (int, float)) else p.stat().st_mtime
+    except (OSError, ValueError, AttributeError) as e:
+        out["etat"] = "ILLISIBLE"
+        out["raison"] = ("%s: %s" % (type(e).__name__, e))[:120]
+        return out
+    out["age_h"] = round((t - ts) / 3600, 2)
+    out["verdict_lu"] = data.get("verdict")
+    if out["age_h"] > SONDE_FRAICHEUR_H:
+        out["etat"] = "STALE"
+        return out
+    verdict = str(data.get("verdict") or "ILLISIBLE")
+    out["etat"] = verdict if verdict in ("VERT", "ROUGE", "INDISPONIBLE", "AUTH_FAILURE", "INDETERMINE") else "ILLISIBLE"
+    if data.get("raison"):
+        out["raison"] = str(data["raison"])[:200]
+    rouges = [str(r) for r in (data.get("rouges") or [])]
+    out["rouges"] = rouges
+    out["pages_rouges"] = [{"route": pg.get("route"), "verdict": pg.get("verdict"), "statut": pg.get("statut"),
+                            "erreur": str((pg.get("erreurs") or [""])[0])[:300]}
+                           for pg in (data.get("pages") or [])
+                           if isinstance(pg, dict) and pg.get("route") in rouges]
+    return out
+
+
+def sonde_saine(sonde: dict) -> bool:
+    return (sonde or {}).get("etat") == "VERT"
+
+
+def lignes_sonde_interface(sonde: dict) -> list:
+    """Lignes de lacune, SANS age (la soif hache le texte : un age mouvant ferait une lesion neuve par cycle)."""
+    etat = (sonde or {}).get("etat")
+    if etat == "VERT":
+        return []
+    if etat == "ROUGE":
+        return ["⚠ Sonde d'interface ROUGE : %s %s — %s" % (pr["route"], pr["verdict"], pr["erreur"][:120])
+                for pr in sonde.get("pages_rouges") or []] or ["⚠ Sonde d'interface ROUGE : %s" % sonde.get("rouges")]
+    if etat == "STALE":
+        return ["~ Examen PÉRIMÉ : sonde d'interface STALE au-dela des %d h — remede : rejouer %s"
+                % (SONDE_FRAICHEUR_H, _SONDE_PRODUCTEUR)]
+    return ["~ Sonde d'interface %s (%s) — ni saine ni malade, non jugee — remede : rejouer %s"
+            % (etat, sonde.get("raison") or "aucun verdict", _SONDE_PRODUCTEUR)]
+
+
+def alerter_sonde_interface(sonde: dict) -> dict:
+    """Tout rouge -> une alerte par page au canal owner existant (`forge_critical_events.alerter_owner`, lu par le
+    hook de demarrage `tools/claude_session_start.alerte_registre_owner`). Non-VERT non rouge -> une alerte d'etat.
+    Le silence de 24 h par sujet est celui du canal : pas de second anti-bruit ici. Rend {sujet: emise|silence|...}."""
+    rendus: dict = {}
+    etat = (sonde or {}).get("etat")
+    if etat == "VERT":
+        return rendus
+    try:
+        _app = str(Path(__file__).resolve().parent)
+        if _app not in sys.path:
+            sys.path.insert(0, _app)
+        import forge_critical_events as _ce
+    except Exception as e:  # noqa: BLE001 - l'alerte perdue se DIT
+        import logging as _lg
+
+        _lg.getLogger(__name__).error("[diagnostic] alertes de sonde PERDUES (canal illisible : %s)", type(e).__name__)
+        return {"_canal": "echec"}
+    if etat == "ROUGE":
+        for pr in sonde.get("pages_rouges") or [{"route": r, "verdict": "ROUGE", "statut": None, "erreur": ""}
+                                                for r in sonde.get("rouges") or []]:
+            detail = "%s %s (HTTP %s) : %s" % (pr["route"], pr["verdict"], pr.get("statut"), pr.get("erreur") or "?")
+            rendus[pr["route"]] = _ce.alerter_owner("sonde_ui:%s" % pr["route"], "error", detail,
+                                                    emetteur="sonde_interface")
+        return rendus
+    detail = "sonde d'interface %s (%s) : l'interface n'est PAS jugee saine — rejouer %s" % (
+        etat, sonde.get("raison") or ("age %s h" % sonde.get("age_h")), _SONDE_PRODUCTEUR)
+    rendus["_etat"] = _ce.alerter_owner("sonde_ui:etat", "warn", detail, emetteur="sonde_interface")
+    return rendus
+
+
 def audit_meta_sante() -> dict:
     """Le diagnostic est-il en etat de diagnostiquer ?
 
@@ -1823,6 +1973,26 @@ def organes_morts(workers: dict) -> list[dict]:
             and h.get("intention_fraiche") is True]
 
 
+def _classement_partage(workers: dict) -> dict:
+    """{worker: statut par cause} des pouls non vivants ; {} si illisible (on n'exempte alors personne)."""
+    muets = {n: h for n, h in (workers or {}).items() if h.get("alive") is False and h.get("age_s")}
+    if not muets:
+        return {}
+    try:
+        try:
+            from app.web_hub import diag_causes  # noqa: PLC0415
+        except ImportError:  # compat paquet installe
+            from nokido_agent.app.web_hub import diag_causes  # noqa: PLC0415
+
+        faits = diag_causes.collecter_faits()
+        return {n: diag_causes.classer_statut(n, h, faits)["statut"] for n, h in muets.items()}
+    except Exception as e:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).warning(
+            "[health] classement par cause ILLISIBLE (%s: %s) | consequence : des organes endormis "
+            "peuvent etre dits « censes tourner »", type(e).__name__, str(e)[:120])
+        return {}
+
+
 def compute_score_and_gaps(audit: dict) -> tuple[int, list[str]]:
     """Score 0-100 + lacunes prioritaires."""
     gaps: list[str] = []
@@ -1835,34 +2005,56 @@ def compute_score_and_gaps(audit: dict) -> tuple[int, list[str]]:
     # les compter en dette faisait annoncer 736 272 manquants la ou 109 053
     # etaient actionnables — puis recommander un remede impuissant sur le reste.
     _pending = rag.get("vector_pending")
+    _pen, _g = _penalite_vecteur(rag)
+    score -= _pen
+    gaps.extend(_g)
+    if (rag.get("duplicate_hashes_echantillon") or 0) > 0:
+        score -= 5
+        gaps.append(f"⚠ {rag['duplicate_hashes_echantillon']} hash dupliqués dans l'échantillon "
+                    f"({rag.get('doublons_statut', 'échantillon')})")
+    # Examens des AUTRES organes (2026-09-25) : lus, dates, NON BLOQUANTS (cf. _lignes_examens).
+    # REBRANCHE 23/11 : les lacunes sont produites ICI ; l'extraction de _compute_score_suite
+    # (5e17361c8, 16/11) avait emporte ce raccord avec elle.
+    gaps.extend(_lignes_examens(audit.get("examens")))
+    return _compute_score_suite(audit, score, gaps)
+
+
+def _penalite_vecteur(rag: dict) -> tuple[int, list[str]]:
+    """Penalite de la dette de vectorisation. Pure (NR test_diagnostic_dette_vecteur_incoherente_nr)."""
+    score, gaps = 0, []
+    _pending = rag.get("vector_pending")
     _refuse = rag.get("vector_refused")
     _lexical = rag.get("lexical_available")
     if _pending is None:
         # Ventilation indisponible : on ne sait pas ce que recouvre le brut, donc
         # on le DIT au lieu de le lire comme une dette entiere.
-        score -= 5
+        score += 5
         gaps.append(
             f"~ {rag['non_vectorized']} chunks sans embedding, ventilation PENDING/REFUSED "
             f"indisponible ({rag.get('ventilation')}) — deficit reel non mesurable ici"
         )
+    # RETRACTATION 16/11 : `non_vectorized` est une FENETRE (20 000 derniers rowid), jamais comparable a la dette
+    # de la ventilation -- la branche « incoherente » de 5e17361c8 masquait une dette reelle. NR
+    # test_diagnostic_dette_vecteur_incoherente_nr.
     elif _pending > 200_000:
-        score -= 20
+        score += 20
         gaps.append(
             f"⚠ {_pending} chunks EN ATTENTE de vecteur — relancer forge_rag_warmup "
-            f"(sur {rag['non_vectorized']} sans embedding, {_refuse} sont refuses "
+            f"(fenetre recente : {rag['non_vectorized']} sans embedding ; {_refuse} sont refuses "
             f"par forge_tier_guard et n'en auront jamais)"
         )
     elif _pending > 20_000:
-        score -= 5
+        score += 5
         gaps.append(
             f"~ {_pending} chunks en attente de vecteur (rebuild partiel souhaitable) ; "
             f"{_refuse} refuses par politique, {_lexical} couverts en lexical"
         )
-    if (rag.get("duplicate_hashes_echantillon") or 0) > 0:
-        score -= 5
-        gaps.append(f"⚠ {rag['duplicate_hashes_echantillon']} hash dupliqués dans l'échantillon "
-                    f"({rag.get('doublons_statut', 'échantillon')})")
+    return score, gaps
 
+
+def _compute_score_suite(audit: dict, score: int, gaps: list[str]) -> tuple[int, list[str]]:
+    """Suite de compute_score_and_gaps apres le bloc RAG (decoupe 16/11, sans changement de logique)."""
+    rag = audit["rag_chunks"]  # noqa: F841 - locale de l'ancien corps, gardee pour la suite
     # Biblio populated
     biblio = audit["biblio"]
     if biblio["topics_total"] == 0:
@@ -1891,12 +2083,16 @@ def compute_score_and_gaps(audit: dict) -> tuple[int, list[str]]:
     # capteurs. On consulte donc l'etat DECLARE avant d'accuser.
     workers = audit["workers_heartbeat"]
     _exempts, _pourquoi_exempt = _daemons_au_repos_declare()
+    # MEME classement que /dashboard/diag (08/12) : un endormi n'est pas « cense tourner ».
+    _classes = _classement_partage(workers)
+    _silencieux = {n for n, s in _classes.items() if s in ("DÉSACTIVÉ", "ENDORMI", "VIVANT")}
     # `declare` : voir le commentaire de `audit_workers_heartbeat`. Les organes
     # DECOUVERTS par enumeration du disque sont audites mais n'entrent pas dans le
     # calcul du score tant qu'ils n'ont pas ete instruits — ils sont rapportes a part.
     dead = [n for n, h in workers.items()
             if h.get("present") and h.get("alive") is False and n not in _exempts
-            and h.get("declare", True) and h.get("fini") is not True]   # FINI n'est pas mort (20/10)
+            and h.get("declare", True) and h.get("fini") is not True    # FINI n'est pas mort (20/10)
+            and n not in _silencieux]
     repos = [n for n, h in workers.items()
              if h.get("present") and h.get("alive") is False and n in _exempts]
     _hb_illisibles = [n for n, h in workers.items()
@@ -1933,7 +2129,12 @@ def compute_score_and_gaps(audit: dict) -> tuple[int, list[str]]:
                         if h.get("alive") is False and h.get("orphelin") is True)
     _muets = sorted(n for n, h in workers.items()
                     if h.get("alive") is False and h.get("eteint_par_decision") is not True
-                    and h.get("fini") is not True and h.get("orphelin") is not True)
+                    and h.get("fini") is not True and h.get("orphelin") is not True
+                    and n not in _silencieux)
+    _au_repos = sorted(n for n, h in workers.items()
+                       if h.get("alive") is False and _classes.get(n) in ("DÉSACTIVÉ", "ENDORMI"))
+    if _au_repos:
+        gaps.append("· Silence classé (désactivé ou endormi, cf. /dashboard/diag) : %s" % _au_repos[:12])
     if _orphelins:
         gaps.append("· Pouls ORPHELIN(S) (aucun service declare, agent « * » : residu, pas un organe "
                     "cense tourner) : %s" % _orphelins[:12])
@@ -1972,6 +2173,10 @@ def compute_score_and_gaps(audit: dict) -> tuple[int, list[str]]:
     # depuis 44 heures. `daemon_up: false` y est donc l'état VOULU, et l'accuser
     # aurait fabriqué un faux positif de plus.
     _organe_mort = organes_morts(workers)
+    _sondes_illisibles = [(n, h.get("fonctionnel_motif")) for n, h in workers.items()
+                          if h.get("alive") and str(h.get("fonctionnel_motif") or "").startswith("sonde ILLISIBLE")]
+    if _sondes_illisibles:
+        gaps.append(f"~ Organe NON MESURABLE (ni vivant ni mort établi) : {_sondes_illisibles}")
     _organe_au_repos = [n for n, h in workers.items()
                         if h.get("alive") and h.get("fonctionnel") is False
                         and h.get("intention_fraiche") is False]
@@ -2093,8 +2298,8 @@ def compute_score_and_gaps(audit: dict) -> tuple[int, list[str]]:
                 f"⚠ Dérive registre/socket : {[(d['service'], d['registry_pid'], d['listening_pids']) for d in _drift]}"
             )
 
-    # Examens des AUTRES organes (2026-09-25) : lus, dates, NON BLOQUANTS (cf. _lignes_examens).
-    gaps.extend(_lignes_examens(audit.get("examens")))
+    # Examens des AUTRES organes : poses par compute_score_and_gaps depuis le rebranchement
+    # 23/11 — les lacunes naissent la ou le score est calcule, pas au milieu de la suite.
 
     # Méta-santé : ce que le diagnostic sait de sa PROPRE portée. Aucune de ces lignes
     # ne retire de point — elles qualifient le score, elles ne le remplacent pas. Un
@@ -2565,10 +2770,16 @@ def run_cycle() -> dict:
         "identification": audit_identification(),
         "meta_sante": audit_meta_sante(),
         "examens": audit_examens(),
+        # Verdict APPLICATIF de l'interface (consigne N10) : lu, jamais refait ; perime = STALE, jamais sain.
+        "sonde_interface": audit_sonde_interface(),
     }
     conn.close()
 
     score, gaps = compute_score_and_gaps(audit)
+    # Lignes NON penalisantes (comme les examens) : nommees au rapport, sans toucher au score tant que leur bruit
+    # n'est pas mesure. L'alerte, elle, part tout de suite par le canal owner.
+    gaps = list(gaps) + lignes_sonde_interface(audit["sonde_interface"])
+    audit["sonde_interface"]["alertes"] = alerter_sonde_interface(audit["sonde_interface"])
     audit["score"] = score
     # Le score et sa confiance voyagent ENSEMBLE : un consommateur qui lit l'un sans
     # l'autre traite une estimation comme une mesure.
@@ -2592,6 +2803,7 @@ def run_cycle() -> dict:
         # consommateur ne pouvait agir dessus. Lu par
         # `forge_homeostasis_orchestrator._algedonic_signals`.
         "organes_morts": organes_morts(audit["workers_heartbeat"]),
+        "sonde_interface": audit["sonde_interface"].get("etat"),
         "hormones_released": [h["hormone"] for h in audit["hormones_released"]],
         "json": str(OUT_JSON),
         "report": str(report_path),
@@ -2624,14 +2836,57 @@ def main() -> int:
             import logging as _lg
             _lg.getLogger(__name__).warning("[diagnostic] pid du daemon NON PUBLIE (%s)", type(e).__name__)
 
+    from nokido_agent.app import forge_heartbeat as _hb
+
+    cad = _hb.Cadence("health_diagnostic", cycle_s=args.interval)
+
     while True:
-        out = run_cycle()
+        if not cad.tour():
+            cad.dormir()
+            continue
+        try:
+            out = run_cycle()
+        except Exception as exc:  # noqa: BLE001
+            cad.cycle_termine(ok=False, note=f"cycle KO ({type(exc).__name__})")
+            if not args.daemon:
+                return 4
+            cad.dormir()
+            continue
+        cad.cycle_termine(ok=True, note=f"score={out['score']}/100 gaps={out['gaps_count']}")
         print(f"[health] score={out['score']}/100 gaps={out['gaps_count']}", flush=True)
         print(f"  -> JSON   : {out['json']}", flush=True)
         print(f"  -> Report : {out['report']}", flush=True)
         if not args.daemon:
             return 0
-        time.sleep(args.interval)
+        cad.dormir()
+
+
+def lire_stats_rag_instantane(chemin=None):
+    """Stats RAG de l'instantane ecrit par ce module (OUT_JSON), avec leur SOURCE et leur AGE.
+
+    Lecteur unique des routes qui affichent ces chiffres (hub :8766, web hub :7400) : elles
+    servent l'instantane au lieu de compter `rag_chunks`, car RULES_SHARED interdit tout
+    balayage de la base vivante (owner 24/10 ; revue du 2026-11-13). Rend None si
+    l'instantane est absent, illisible ou incomplet : l'appelant le dit, il ne rabat jamais
+    sur 0. Un age illisible reste None (inconnu), pas zero.
+    """
+    from datetime import datetime
+
+    try:
+        d = json.loads(Path(chemin or OUT_JSON).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    rc = d.get("rag_chunks") if isinstance(d, dict) else None
+    if not isinstance(rc, dict) or rc.get("total") is None or rc.get("non_vectorized") is None:
+        return None
+    try:
+        age = round((datetime.now() - datetime.fromisoformat(str(d.get("ts")))).total_seconds())
+    except (TypeError, ValueError):
+        age = None
+    return {"total": rc["total"], "no_embedding": rc["non_vectorized"],
+            "domains": [{"name": x.get("domain"), "chunks": x.get("count")}
+                        for x in (rc.get("top_domains") or []) if isinstance(x, dict)],
+            "domaines_partiels": True, "source": "instantane phase health", "age_s": age}
 
 
 if __name__ == "__main__":

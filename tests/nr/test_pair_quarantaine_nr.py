@@ -105,8 +105,10 @@ def test_deliberer_ecrit_la_capsule_et_la_renvoie_au_pair(q, monkeypatch):
     assert quar.approuver(ident)["ok"] and lances == [ident]
 
     async def faux_debat(objectif, contrainte, participants, rounds, latent=False):
-        assert latent is True and "cache" in objectif
-        return {"objective": objectif, "rounds": rounds, "verdict": "ADOPTE", "mode": "latent-relay",
+        # doctrine owner 05/12 : deliberation = grand modele, donc non latent
+        assert latent is False and "cache" in objectif
+        return {"objective": objectif, "rounds": rounds, "verdict": "ADOPTE", "mode": "text-cloud",
+                "n_repondus": 2, "n_structures": 2,
                 "transcript": [], "synthesis": "CONSENSUS: oui", "captured_intents": [],
                 "deliberation": {"tour": 1, "axes": {}, "tensions": [], "acquis": []}}
 

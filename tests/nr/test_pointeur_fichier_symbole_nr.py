@@ -26,7 +26,10 @@ def wt(tmp_path):
 
 
 @pytest.mark.parametrize("ref", ["outils_nr/module_temoin.py::f", "outils_nr/module_temoin.py:2",
-                                 "outils_nr/module_temoin.py#L1-L2", "outils_nr/module_temoin.py::Classe.methode"])
+                                 "outils_nr/module_temoin.py#L1-L2", "outils_nr/module_temoin.py::Classe.methode",
+                                 # 16/11 (job_a5beda9e, AGY) : `fichier.py:symbole` (un seul deux-points) jugé
+                                 # « fichier declare absent » alors que le fichier etait modifie et commite.
+                                 "outils_nr/module_temoin.py:f", "outils_nr/module_temoin.py:Classe.methode"])
 def test_un_suffixe_de_symbole_ou_de_ligne_ne_rend_pas_le_fichier_absent(wt, ref):
     assert T._artefact_declare_absent('{"pointer_ref": "%s"}' % ref, wt) is None
 

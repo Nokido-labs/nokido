@@ -1,0 +1,30 @@
+{
+  "eval_set_id": "basic_tools",
+  "name": "Basic tool trajectory evalset",
+  "eval_cases": [
+    {
+      "eval_id": "read_readme",
+      "query": "Find the README file and read it",
+      "expected_tool_uses": [
+        {"tool_name": "glob", "args": {"pattern": "**/README.md"}},
+        {"tool_name": "read", "args": {"path": "README.md"}}
+      ],
+      "reference": "The project README describes Nokido."
+    },
+    {
+      "eval_id": "search_then_read",
+      "query": "Search for 'evalset' in the repo and read the matching file",
+      "expected_tool_uses": [
+        {"tool_name": "grep", "args": {"pattern": "evalset"}},
+        {"tool_name": "read", "args": {"path": "tools/forge_replay_bench.py"}}
+      ],
+      "reference": "Evalset support added."
+    },
+    {
+      "eval_id": "no_tools",
+      "query": "What is 2+2?",
+      "expected_tool_uses": [],
+      "reference": "4"
+    }
+  ]
+}

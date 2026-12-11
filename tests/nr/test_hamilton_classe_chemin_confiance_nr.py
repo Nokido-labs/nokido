@@ -30,15 +30,32 @@ def test_spawn_as_trusted_transmet_sa_classe(monkeypatch):
 
 
 def test_les_deux_appels_critiques_du_registre_declarent_leur_classe():
+    # 23/11 : la fenetre fixe de 12 lignes avant l'appel ne voyait plus la commande (ensure_service a gagne
+    # ~35 lignes entre `cmd = ...` et l'appel : agent, origine, environnement, traceparent). On relie chaque
+    # appel a SA commande : l'argument litteral, ou la derniere affectation `cmd = ...` de la meme fonction.
     src = (RACINE / "app" / "forge_mcp_registry.py").read_text(encoding="utf-8")
-    lignes = src.splitlines()
+    arbre = ast.parse(src)
     vus = {}
-    for n in ast.walk(ast.parse(src)):
-        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "spawn_as_trusted":
-            voisinage = "\n".join(lignes[max(0, n.lineno - 12):n.lineno])
+    for fonction in ast.walk(arbre):
+        if not isinstance(fonction, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        affectations = sorted(
+            (n.lineno, ast.get_source_segment(src, n.value) or "")
+            for n in ast.walk(fonction)
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "cmd" for t in n.targets)
+        )
+        for n in ast.walk(fonction):
+            if not (isinstance(n, ast.Call) and getattr(n.func, "id", None) == "spawn_as_trusted" and n.args):
+                continue
+            a0 = n.args[0]
+            if isinstance(a0, ast.Name) and a0.id == "cmd":
+                avant = [seg for ligne, seg in affectations if ligne < n.lineno]
+                commande = avant[-1] if avant else ""
+            else:
+                commande = ast.get_source_segment(src, a0) or ""
             for cle in ("--service {svc} --state", "--ensure-daemon"):
-                if cle in voisinage:
+                if cle in commande:
                     kw = {k.arg: getattr(k.value, "value", None) for k in n.keywords}
-                    vus[cle] = kw.get("classe")
+                    vus.setdefault(cle, set()).add(kw.get("classe"))
     assert set(vus) == {"--service {svc} --state", "--ensure-daemon"}, vus
-    assert all(v == "CRITIQUE" for v in vus.values()), vus
+    assert all(classes == {"CRITIQUE"} for classes in vus.values()), vus

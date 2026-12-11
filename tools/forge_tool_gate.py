@@ -26,10 +26,13 @@ from __future__ import annotations
 __FORGE_COLOR__ = "immunitaire/guard : gate unifie des appels d'outils cross-CLI"  # organe declare le 2026-09-06 (audit de raccordement)
 
 import json
+import logging
 import os
 import re
 import sys
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "app") not in sys.path:
@@ -423,6 +426,34 @@ def decide(cli: str, agent: str, tool_name: str, tool_args: dict, ring: int | No
                            "permissions) refusée. Un agent ne réécrit pas les gardes qui "
                            "le contraignent. Demande le changement à l'owner, en nommant "
                            "le fichier, la ligne et la raison.")}
+
+    # 1.quinquies GATE DE DIGESTION DE VEILLE (owner 25/11) — meme coeur unique que le hub
+    # (`forge_watch_agent.verifier_gate_digestion`), zero duplication.
+    try:
+        try:
+            from nokido_agent.app.forge_watch_agent import verifier_gate_digestion as _vgd
+        except ImportError:
+            from app.forge_watch_agent import verifier_gate_digestion as _vgd
+        ok_dig, motif_dig = _vgd(tool_name, tool_args, agent=agent or cli)
+        if not ok_dig:
+            return {"action": "block", "target": "hub:app/forge_watch_agent.py", "ring": ring,
+                    "enforce": "hard", "reason": motif_dig}
+    except Exception as exc:  # noqa: BLE001 - ne jamais bricker un CLI hors contexte Nokido
+        logger.debug("digestion gate indisponible (%s): %s", type(exc).__name__, exc)
+
+    # 1.sexies GATE PIPELINES OFFICIELS (owner 23/11) — registre unique `config/pipelines_officiels.json`,
+    # meme coeur que `hook_capability_gate` et `forge_hub_gate` : refuse UNE fois avec pointeur officiel.
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import verifier_contournement_pipeline as _vcp
+        except ImportError:
+            from app.forge_pipelines_gate import verifier_contournement_pipeline as _vcp
+        ok_pipe, motif_pipe = _vcp(tool_name, tool_args, agent=agent or cli, session=session)
+        if not ok_pipe:
+            return {"action": "block", "target": "config/pipelines_officiels.json", "ring": ring,
+                    "enforce": "hard", "reason": motif_pipe}
+    except Exception as exc:  # noqa: BLE001 - ne jamais bricker un CLI hors contexte Nokido
+        logger.debug("pipelines gate indisponible (%s): %s", type(exc).__name__, exc)
 
     # 2. DÉPORT souverain : web/search/read selon politique dynamique
     if kind == "web":

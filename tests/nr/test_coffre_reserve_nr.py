@@ -98,6 +98,9 @@ def fs(mv, tmp_path, monkeypatch):
     monkeypatch.setattr(s, "_dotenv", lambda k: None)
     for k in (NOM, ORDINAIRE):
         monkeypatch.delenv(k, raising=False)
+    # Toutes les couches sont simulees ICI : le coffre factice de la session (COF-1 etendu aux noms reserves le 08/12)
+    # passerait devant elles et masquerait ce que ce test juge.
+    monkeypatch.delenv("NOKIDO_COFFRE_TEST_DIR", raising=False)
     yield s, machine
     s._vider_observations()
     s.invalidate_cache()
@@ -106,6 +109,14 @@ def fs(mv, tmp_path, monkeypatch):
 def _journal(s) -> list:
     p = Path(s._JOURNAL_RESERVES)
     return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def _dernier(s, cle) -> dict:
+    """Derniere ligne DU NOM : le journal est commun au processus (lecture concurrente de
+    forge_jwt_router mesuree au pre-vol du 14/11), la derniere ligne du fichier n'est pas la sienne."""
+    lignes = [e for e in _journal(s) if e.get("cle") == cle]
+    assert lignes, "aucune ligne de journal pour %s" % cle
+    return lignes[-1]
 
 
 # --- 1. portee de scellement -----------------------------------------------------
@@ -206,7 +217,7 @@ def test_get_secret_lit_le_coffre_reserve_d_abord_pour_un_nom_reserve(mv, fs):
     assert mv.reserve_set(NOM, "valeur-reservee")
     assert s.get_secret(NOM) == "valeur-reservee"
     assert s.observees()[NOM]["source"] == "coffre_reserve"
-    dernier = _journal(s)[-1]
+    dernier = _dernier(s, NOM)
     assert (dernier["cle"], dernier["source"], dernier["coffre_reserve"]) == (
         NOM, "coffre_reserve", "TROUVE")
 
@@ -216,9 +227,24 @@ def test_coffre_reserve_refuse_repli_sur_le_coffre_machine_et_le_journal_le_dit(
     machine[NOM] = "valeur-machine"
     monkeypatch.setattr(mv, "reserve_lire", lambda k: (None, mv.RESERVE_ACCES_REFUSE))
     assert s.get_secret(NOM) == "valeur-machine"
-    dernier = _journal(s)[-1]
+    dernier = _dernier(s, NOM)
     # Exactement la lecture que l'etape 2b casserait : elle doit etre lisible au journal.
     assert (dernier["source"], dernier["coffre_reserve"]) == ("coffre", "ACCES_REFUSE")
+
+
+def test_une_lecture_concurrente_d_un_autre_nom_ne_masque_pas_la_ligne_du_nom(mv, fs, monkeypatch):
+    """NR 2026-11-14 (pre-vol job_78ff0afe59db, journal tmp relu) : 5 ms apres la lecture du test,
+    `forge_jwt_router` (thread d'un test anterieur, meme pid) a lu HUB_JWT_SECRET et ecrit sa ligne au
+    MEME journal ; la derniere ligne n'etait plus celle du nom -> (None, None). Le journal des noms
+    reserves est commun au processus : on lit la derniere ligne DU NOM, jamais la derniere du fichier."""
+    s, machine = fs
+    machine[NOM] = "valeur-machine"
+    monkeypatch.setattr(mv, "reserve_lire", lambda k: (None, mv.RESERVE_ACCES_REFUSE))
+    assert s.get_secret(NOM) == "valeur-machine"
+    s.get_secret("HUB_JWT_SECRET")   # la lecture concurrente mesuree, rejouee sans thread
+    assert _journal(s)[-1]["cle"] != NOM, "la course n'est pas reproduite : le NR ne prouve rien"
+    dernier = _dernier(s, NOM)
+    assert (dernier["cle"], dernier["source"], dernier["coffre_reserve"]) == (NOM, "coffre", "ACCES_REFUSE")
 
 
 def test_reserve_illisible_et_rien_ailleurs_vaut_ILLISIBLE_pas_ABSENT(mv, fs, monkeypatch):
@@ -490,7 +516,7 @@ def _fakes(o, monkeypatch):
 def test_l_outil_couvre_exactement_les_noms_reserves(fs):
     s, _ = fs
     o = _outil()
-    assert set(o.COPIES) | set(o.DEDIEES) | set(o.NOUVELLES) == set(s.NOMS_RESERVES)
+    assert set(o.COPIES) | set(o.DEDIEES) | set(o.NOUVELLES) | set(o.IMPORTEES) == set(s.NOMS_RESERVES)
 
 
 def test_l_outil_refuse_hors_system_et_n_ecrit_rien(mv, fs, monkeypatch, capsys):

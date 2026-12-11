@@ -48,6 +48,11 @@ DEFAULT_DAILY_BUDGETS = {
     "ollama": float("inf"),  # local
     "lmstudio": float("inf"),  # local
     "llamacpp": float("inf"),  # local
+    # 19/11 : les embedders LOCAUX portent d'autres noms dans forge_embed_router (llama8099 = :8099, brain_worker = NPU).
+    # Absents d'ici, ils tombaient sur le plafond par defaut : « daily budget exhausted (101980/100000) », routeur muet,
+    # porte de l'import Kaggle a 0 comparaison. NR test_budget_embedders_locaux_illimites_nr.
+    "llama8099": float("inf"),  # local
+    "brain_worker": float("inf"),  # local
 }
 
 # Limites par minute (rate limits API typiques)
@@ -63,6 +68,15 @@ DEFAULT_RPM_LIMITS = {
     "cloudflare": 100,
     "sambanova": 10,
 }
+
+
+# Seuil d'alerte (fraction du plafond journalier). Alerte seule : ne bloque aucun appel.
+SOFT_BUDGET_RATIO = 0.8
+
+
+def _cle(provider: str, model: str = "") -> str:
+    """Cle de cooldown, en chaine : l'etat est persiste en JSON."""
+    return f"{provider}::{model}" if model else provider
 
 
 class BudgetManager:
@@ -82,9 +96,10 @@ class BudgetManager:
         self.usage_daily: dict[str, int] = defaultdict(int)
         self.usage_today_date: str = ""
         self.recent_calls: dict[str, deque] = defaultdict(lambda: deque(maxlen=100))
-        self.cooldowns: dict[str, float] = {}  # provider -> until_timestamp
+        self.cooldowns: dict[str, float] = {}  # provider ou provider::model -> until_timestamp
         self.error_streaks: dict[str, int] = defaultdict(int)
         self._load()
+        self._rollover_if_new_day()
 
     # --- Persist ---
 
@@ -134,7 +149,7 @@ class BudgetManager:
             now = time.time()
 
             # 1. Cooldown actif ?
-            until = self.cooldowns.get(provider, 0)
+            until = max(self.cooldowns.get(provider, 0), self.cooldowns.get(_cle(provider, model), 0))
             if until > now:
                 return False, f"cooldown {int(until - now)}s remaining"
 
@@ -162,7 +177,10 @@ class BudgetManager:
             self._rollover_if_new_day()
             now = time.time()
             total = tokens_in + tokens_out
+            avant = self.soft_budget_alert(provider)
             self.usage_daily[provider] += total
+            if not avant and self.soft_budget_alert(provider):
+                logger.warning(f"{provider} soft budget atteint ({self.usage_daily[provider]} tokens)")
             self.recent_calls[provider].append(now)
 
             if ok:
@@ -177,11 +195,20 @@ class BudgetManager:
 
             self._save()
 
-    def cooldown(self, provider: str, duration_s: int = 60, reason: str = ""):
-        """Force cooldown manuel (ex: 429 detect)."""
+    def soft_budget_alert(self, provider: str) -> bool:
+        """True quand l'usage du jour atteint SOFT_BUDGET_RATIO du plafond (jamais si illimite)."""
         with self._state_lock:
-            self.cooldowns[provider] = time.time() + duration_s
-            logger.info(f"manual cooldown {provider} {duration_s}s: {reason}")
+            budget = DEFAULT_DAILY_BUDGETS.get(provider, 100_000)
+            if budget == float("inf"):
+                return False
+            return self.usage_daily.get(provider, 0) >= budget * SOFT_BUDGET_RATIO
+
+    def cooldown(self, provider: str, duration_s: int = 60, reason: str = "", model: str = ""):
+        """Force cooldown manuel (ex: 429 detect). Avec `model`, seul ce modele est ecarte."""
+        with self._state_lock:
+            cle = _cle(provider, model)
+            self.cooldowns[cle] = time.time() + duration_s
+            logger.info(f"manual cooldown {cle} {duration_s}s: {reason}")
             self._save()
 
     def available_providers(self) -> list[str]:

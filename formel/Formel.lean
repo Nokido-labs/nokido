@@ -22,3 +22,5 @@ import Formel.DurableWorkflow
 #print axioms Formel.DurableWorkflow.thm2_divergence_si_autre_entree
 #print axioms Formel.DurableWorkflow.thm2_divergence_ni_replay_ni_reexec
 #print axioms Formel.DurableWorkflow.thm2_equivalence_replay
+
+-- Les autres modules de Formel/ sont construits par les globs du lakefile, sans import depuis cette racine.

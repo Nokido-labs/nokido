@@ -180,13 +180,7 @@ def process_documents():
         conn.commit()
         docs_processed += 1
 
-    # Rebuild FTS
-    try:
-        conn.execute("INSERT INTO rag_fts(rag_fts) VALUES('rebuild')")
-        conn.commit()
-        print("[OK] FTS rebuilt")
-    except Exception as e:
-        print(f"[WARN] FTS: {e}")
+    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
 
     conn.close()
     print(f"\nDocs processed : {docs_processed}")

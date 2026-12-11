@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 08 — Vault & secrets
-status: draft
+status: deprecated
 resource: repo://docs/wiki/08-Vault-and-Secrets.fr.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 92b7d76511a55898
 ---
 
 # 08 — Vault & secrets
@@ -116,6 +116,8 @@ python tools/forge_vault_seed_agent_tokens.py --verify
 # 4. Ajouter clés providers via UI :
 #    http://127.0.0.1:8766/admin/providers
 ```
+
+> Les clés HMAC doivent faire au moins **32 octets** (RFC 7518 §3.2). Hors du hub, `forge_auth_jwt` et `forge_persona_tpm` refusent une clé plus courte.
 
 ## 🔁 Rotation
 

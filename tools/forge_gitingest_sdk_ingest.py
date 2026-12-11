@@ -225,17 +225,7 @@ def ingest_file(path: Path, conn: sqlite3.Connection, pendant=None,
                 inserted += 1
                 if pendant is not None and inserted % tous_les == 0:
                     pendant()
-                # Sync rag_fts pour recherche BM25 immédiate (sinon le chunk reste
-                # invisible tant que l'embedding NPU n'est pas calculé). Pattern =
-                # anchor_solution (forge_self_correction). FTS5 standalone.
-                try:
-                    conn.execute(
-                        "INSERT INTO rag_fts (chunk_id, text, source, domain) "
-                        "VALUES (?, ?, ?, 'sdk_gitingest')",
-                        (chunk_id, chunk, source),
-                    )
-                except Exception:
-                    __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_gitingest_sdk_ingest.py', 226, exc_info=True)
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
             else:
                 skipped += 1
 

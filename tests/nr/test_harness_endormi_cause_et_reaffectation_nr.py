@@ -47,7 +47,7 @@ def test_candidat_eligible_refuse_voie_harness_si_pouls_perime(tmp_path, monkeyp
     monkeypatch.setattr(T, "_executeur_suspendu", lambda a: False)
     monkeypatch.setattr(T, "_opencode_hors_quota", lambda a: False)
     monkeypatch.setattr(T, "statut_coupe_circuit", lambda a, **kw: ("CLOSED", ""))
-    monkeypatch.setattr(T, "surface_est_indisponible", lambda a: None)
+    monkeypatch.setattr(T, "surface_est_indisponible", lambda agent, maintenant=None: None)
 
     # MISTRAL et CLAUDE_HEADLESS passent par le harness -> ineligibles
     assert T._candidat_eligible("MISTRAL") is False
@@ -77,7 +77,7 @@ def test_reaffectation_ne_choisit_pas_voie_harness_si_pouls_perime(tmp_path, mon
     monkeypatch.setattr(T, "_executeur_suspendu", lambda a: False)
     monkeypatch.setattr(T, "_opencode_hors_quota", lambda a: False)
     monkeypatch.setattr(T, "statut_coupe_circuit", lambda a, **kw: ("CLOSED", ""))
-    monkeypatch.setattr(T, "surface_est_indisponible", lambda a: None)
+    monkeypatch.setattr(T, "surface_est_indisponible", lambda agent, maintenant=None: None)
 
     task = {"id": "job_115ff28d", "agent": "OPENCODE_DEFAUT3", "description": "audit code"}
     # Ordre de repli proposant MISTRAL (voie harness tombee) puis ANTIGRAVITY

@@ -22,7 +22,8 @@ Trois sorties sont donc emises -- fin (`.rc` present), GEL (le journal cesse de
 grossir), DEPASSEMENT. Et jamais `kill -0` : sous Git Bash il interroge la table
 de PID MSYS, pas Windows, et a deja declare morte une CI bien vivante.
 
-  LAFORGE_PYTHON tools/forge_job_watch_cli.py --job job_xxx [--gel-s 900]
+  LAFORGE_PYTHON tools/forge_job_watch_cli.py --job job_xxx [--gel-s 300]
+  LAFORGE_PYTHON tools/forge_job_watch_cli.py --delegations --listen --de <AGENT>   (PUSH, `ecouter_delegations`)
 
 API ajoutee depuis le 2026-09-22 (premiere ligne de la docstring de chaque symbole) :
 - `lire_bilan` — Etat GRADUE d'un job fini : ECHEC · ARRET_GARDE · VIDE · DECLARE · TERMINE_NON_VERIFIE · INCONNU. Jamais VERIFIED.
@@ -34,6 +35,7 @@ API ajoutee depuis le 2026-09-22 (premiere ligne de la docstring de chaque symbo
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 from pathlib import Path
@@ -64,9 +66,26 @@ def _sauvegarder_etat_json(etat_dict: dict, chemin_json=None):
               file=sys.stderr)
 
 
+def _succes_et_a_revoir(vue, gels_vus, echecs_vus) -> tuple:
+    """(nombre de succes, ids a revoir) d'un lot. 21/11 (NR test_guet_barriere_a_revoir_nr) : liste BLANCHE -- n'est
+    reussi qu'un `done` dont la livraison canonique est SUCCESS ; tout autre `done` hors gels et echecs (A_REVOIR,
+    PARTIEL, [ILLISIBLE]...) est A REVOIR, ni succes ni echec. L'ancien compte (tout `done` hors echecs) annoncait
+    reussie une livraison illisible."""
+    succes, a_revoir = 0, []
+    for t in vue or []:
+        tid = t.get("task_id")
+        if (t.get("statut") or "") != "done" or tid in gels_vus or tid in echecs_vus:
+            continue
+        if _livraison(t.get("result"), "done") == "SUCCESS":
+            succes += 1
+        else:
+            a_revoir.append(tid)
+    return succes, sorted(a_revoir)
+
+
 def _formater_ligne_barriere(termines: int, echecs: list[str], gels: list[str],
-                             expire: bool, pointeur: str, hub_redemarre=None) -> str:
-    """Produit UNE seule ligne JSON de 500 caracteres au plus."""
+                             expire: bool, pointeur: str, hub_redemarre=None, a_revoir=None) -> str:
+    """Produit UNE seule ligne JSON de 500 caracteres au plus. `a_revoir` n'apparait que non vide (format inchange)."""
     import json
     d = {
         "termines": int(termines),
@@ -76,6 +95,8 @@ def _formater_ligne_barriere(termines: int, echecs: list[str], gels: list[str],
         "pointeur": str(pointeur),
         "hub_redemarre": list(hub_redemarre) if hub_redemarre else [],
     }
+    if a_revoir:
+        d["a_revoir"] = [_id_court(x) for x in a_revoir]
     ligne = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
     if len(ligne) > 500:
         d["pointeur"] = d["pointeur"][:100] + "..."
@@ -83,12 +104,41 @@ def _formater_ligne_barriere(termines: int, echecs: list[str], gels: list[str],
     if len(ligne) > 500:
         d["echecs"] = d["echecs"][:10]
         d["gels"] = d["gels"][:10]
+        if "a_revoir" in d:
+            d["a_revoir"] = d["a_revoir"][:10]
         ligne = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
     return ligne[:500]
 
 
 TACHES = ROOT / "sandbox" / "tasks.db"
-_TERMINAUX = ("done", "failed", "error", "cancelled", "timeout")
+_TERMINAUX = ("done", "completed", "failed", "error", "cancelled", "timeout")
+_MARQUE_DEBUT_BILAN = "=== BILAN DE RENDU "
+_MARQUE_FIN_BILAN = "=== FIN BILAN ==="
+
+
+def _extraire_bilan_rendu(result_txt: str | None) -> str | None:
+    """Extrait le bilan de rendu automatique d'un tasks.result (texte en tete ou JSON {bilan: ...})."""
+    if not result_txt:
+        return None
+    txt = str(result_txt)
+    s = txt.lstrip()
+    if s.startswith("{"):
+        try:
+            import json
+            obj = json.loads(s)
+            if isinstance(obj, dict) and isinstance(obj.get("bilan"), str) and obj["bilan"].strip():
+                return obj["bilan"].strip()
+        except Exception:  # noqa: BLE001 - pas du JSON : lecture texte ci-dessous
+            pass
+    i = txt.find(_MARQUE_DEBUT_BILAN)
+    if i < 0:
+        i = txt.find("BILAN DE RENDU ")
+    if i < 0:
+        return None
+    j = txt.find(_MARQUE_FIN_BILAN, i)
+    if j >= 0:
+        return txt[i:j + len(_MARQUE_FIN_BILAN)].strip()
+    return txt[i:].strip()
 
 
 def _etat_tache(task_id: str, db=None):
@@ -119,9 +169,17 @@ def _etat_tache(task_id: str, db=None):
                 (task_id,)).fetchone()
         finally:
             c.close()
-    except Exception:  # noqa: BLE001 — muet-ok : l'appelant recoit None et le DIT
+    except Exception as e:  # noqa: BLE001 — muet-ok : l'appelant recoit None et le DIT (_CAUSE_ILLISIBLE)
+        global _CAUSE_ILLISIBLE
+        _CAUSE_ILLISIBLE = "%s: %s" % (type(e).__name__, str(e)[:120])
         return None, 0, None, None
+    if not ligne:
+        _CAUSE_ILLISIBLE = "id absent de %s" % chemin.name
     return (ligne[0], ligne[1], ligne[2], ligne[3]) if ligne else (None, 0, None, None)
+
+
+# 29/11 (NR test_veilleur_tache_illisible_dit_nr) : derniere cause d'un statut illisible, DITE par surveiller_tache.
+_CAUSE_ILLISIBLE = None
 
 
 def _est_echec_delegue(statut: str | None, cause_echec: str | None = None, result=None) -> bool:
@@ -130,7 +188,7 @@ def _est_echec_delegue(statut: str | None, cause_echec: str | None = None, resul
     """
     if statut in ("failed", "error", "cancelled", "timeout"):
         return True
-    if statut == "done":
+    if statut in ("done", "completed"):
         if cause_echec:
             return True
         if result:
@@ -140,6 +198,29 @@ def _est_echec_delegue(statut: str | None, cause_echec: str | None = None, resul
             if _livraison(result, statut) == "FAILURE":
                 return True
     return False
+
+
+def _tache_devant(task_id: str, db=None) -> "str | None":
+    """Id d'une AUTRE tache `running` du meme agent : la tache `pending` attend son tour (EN_FILE), elle n'est pas
+    figee. None = rien devant (ou illisible) : le gel reste a juger. 27/11 : 3 explorateurs du panel AGY dits FIGEE
+    apres 15 min de file. NR : tests/nr/test_veilleur_tache_en_file_nr.py."""
+    import sqlite3
+    chemin = Path(db) if db else TACHES
+    if not chemin.exists():
+        return None
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % chemin.as_posix(), uri=True, timeout=3)
+        try:
+            ligne = c.execute("SELECT agent FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if not ligne or not ligne[0]:
+                return None
+            autre = c.execute("SELECT id FROM tasks WHERE agent = ? AND status = 'running' AND id != ? LIMIT 1",
+                              (ligne[0], task_id)).fetchone()
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001 — muet-ok : None = rien de prouve devant, le gel reste juge et dit
+        return None
+    return str(autre[0]) if autre else None
 
 
 def _progres_tache(task_id: str, db=None):
@@ -188,9 +269,123 @@ def _pouls_executeur(task_id: str, dossier: Path):
     return None
 
 
+def _depend_de_tache(task_id: str, db=None):
+    """Entrees de la colonne `depend_de` (liste JSON d'ids) : [] si absente/vide, None si illisible.
+
+    19/11 : une tache pending qui attend sa dependance n'est pas FIGEE. Illisible n'est pas « sans dependance »."""
+    import json as _json
+    import sqlite3
+    chemin = Path(db) if db else TACHES
+    if not chemin.exists():
+        return None
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % chemin.as_posix(), uri=True, timeout=3)
+        try:
+            colonnes = {r[1] for r in c.execute("PRAGMA table_info(tasks)")}
+            if "depend_de" not in colonnes:
+                return []
+            ligne = c.execute("SELECT depend_de FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001 -- muet-ok : None = ILLISIBLE, dit par l'appelant
+        return None
+    if ligne is None:
+        return None
+    if not ligne[0]:
+        return []
+    try:
+        entrees = _json.loads(ligne[0])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(entrees, list):
+        return None
+    return [str(x) for x in entrees]
+
+
+_ENTREES_PERDUES = ("failed", "error", "cancelled", "timeout")
+
+
+def _evaluer_dependances(task_id: str, db, maintenant: float, suivi: dict, gel_s: int, dossier_pouls):
+    """(verdict, cible, detail) pour une tache pending. Verdicts :
+    LIBRE (rien ne la retient) · ATTENTE (entrees running/pending qui progressent) · PERDUE (une entree
+    echouee, evenement terminal) · GEL_DEP (entree sans progres au-dela du seuil) · ILLISIBLE (on ne conclut pas).
+    `suivi` : {entree: (progres_vu, depuis)} -- le meme principe que le gel de la tache elle-meme."""
+    entrees = _depend_de_tache(task_id, db)
+    if entrees is None:
+        return ("ILLISIBLE", task_id, "depend_de illisible dans tasks.db")
+    attente, illisibles = [], []
+    for dep in entrees:
+        statut_dep = _etat_tache(dep, db)[0]
+        if statut_dep == "done":
+            continue
+        if statut_dep in _ENTREES_PERDUES:
+            return ("PERDUE", dep, statut_dep)
+        if statut_dep is None:
+            illisibles.append(dep)
+            continue
+        prog = _progres_tache(dep, db)
+        if dep not in suivi or suivi[dep][0] != prog or _pouls_executeur(dep, dossier_pouls) is not None:
+            suivi[dep] = (prog, maintenant)
+        depuis = suivi[dep][1]
+        if maintenant - depuis > gel_s:
+            return ("GEL_DEP", dep, "%s, progres inchanges depuis %d min" % (statut_dep, int((maintenant - depuis) / 60)))
+        attente.append((dep, statut_dep, int((maintenant - depuis) / 60)))
+    if illisibles:
+        return ("ILLISIBLE", illisibles[0], "statut de la dependance illisible")
+    if attente:
+        return ("ATTENTE", attente, "")
+    return ("LIBRE", None, "")
+
+
+_JOURNAUX = ROOT / "logs"
+# Owner 27/11 : DeepSeek puis MiMo ont touche leur limite gratuite (-32603) et tourne de modele sans qu'une ligne
+# ne remonte -- `--task` ne lisait que le statut. Evenements du journal d'executeur qui changent la suite :
+_EVT_JOURNAL = (r"(?i)limite gratuite|INDISPONIBLE|modele suivant|\b429\b|-32603|rate.?limit|quota|tour \d+/\d+|"
+                r"timeout|erreur|exception|refus|coupe-circuit")
+_EVT_PAR_TOUR = 5
+
+
+def _agent_tache(task_id: str, db=None):
+    """Agent proprietaire de la tache, None si illisible (jamais un agent invente)."""
+    import sqlite3
+    chemin = Path(db) if db else TACHES
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % chemin.as_posix(), uri=True, timeout=3)
+        try:
+            ligne = c.execute("SELECT agent FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001 — muet-ok : sans agent, pas de journal suivi, et rien n'est affirme
+        return None
+    return ligne[0] if ligne and ligne[0] else None
+
+
+def _lignes_neuves(chemin: Path, position: int):
+    """(lignes ajoutees depuis `position`, nouvelle position). Journal tronque/tourne : repart de 0. Absent : ([], 0)."""
+    try:
+        taille = chemin.stat().st_size
+    except OSError:
+        return [], 0
+    if taille < position:
+        position = 0
+    if taille == position:
+        return [], position
+    try:
+        with chemin.open("rb") as f:
+            f.seek(position)
+            brut = f.read(taille - position)
+    except OSError:
+        return [], position
+    fin = brut.rfind(b"\n")
+    if fin < 0:
+        return [], position          # ligne en cours d'ecriture : attendre sa fin
+    texte = brut[:fin + 1].decode("utf-8", errors="replace")
+    return texte.splitlines(), position + fin + 1
+
+
 def surveiller_tache(task_id: str, gel_s: int, max_s: int, intervalle: int,
                      ecrire=print, db=None, horloge=time.time, dormir=time.sleep, pouls_dir=None,
-                     barriere: bool = False, etat_json=None) -> int:
+                     barriere: bool = False, etat_json=None, journaux_dir=None) -> int:
     """Surveille une TACHE M2M (`tasks.db`) comme `surveiller` suit un job.
 
     POURQUOI. Une reponse deposee dans l'inbox ne REVEILLE PAS la boucle du
@@ -215,13 +410,38 @@ def surveiller_tache(task_id: str, gel_s: int, max_s: int, intervalle: int,
     dernier_changement = debut
     dossier_pouls = Path(pouls_dir) if pouls_dir else (Path(db).parent if db else TACHES.parent)
     dernier_pouls_emis = debut - _POULS_EMISSION_S
+    suivi_dep, blocage_dit = {}, None   # progres des entrees attendues ; derniere attente annoncee
+    agent = _agent_tache(task_id, db)
+    journal = (Path(journaux_dir) if journaux_dir else _JOURNAUX) / ("task_executor_%s.log" % agent.lower()) \
+        if agent else None
+    pos_journal = _lignes_neuves(journal, 0)[1] if journal else 0   # le PASSE du journal n'est pas un evenement
+    cle_journal, evt_journal, evt_vus = task_id[:24], re.compile(_EVT_JOURNAL), set()
     if not barriere and vu is not None:
         ecrire("TACHE %s statut=%s — un statut dit ce que l'agent AFFIRME ; "
                "l'effet se lit sur l'ARTEFACT vise" % (task_id, vu))
+    # 29/11 (NR test_veilleur_tache_illisible_dit_nr) : 30 min de SILENCE sur D1 / essais / H1 -- un statut illisible
+    # ne produisait aucune ligne. UNKNOWN n'est pas du silence : il se dit, au depart puis a chaque periode de pouls.
+    dernier_illisible_emis = debut
+    if not barriere and vu is None:
+        ecrire("TACHE %s statut ILLISIBLE au depart (%s) — ni absent ni en cours prouve : ne pas conclure"
+               % (task_id, _CAUSE_ILLISIBLE or "cause inconnue"))
 
     while True:
         statut, taille, cause_echec, result_txt = _etat_tache(task_id, db)
         maintenant = horloge()
+
+        if journal is not None and not barriere:
+            neuves, pos_journal = _lignes_neuves(journal, pos_journal)
+            emises = 0
+            for ligne in neuves:
+                if cle_journal in ligne and evt_journal.search(ligne) and ligne not in evt_vus:
+                    evt_vus.add(ligne)
+                    if emises < _EVT_PAR_TOUR:
+                        ecrire("TACHE %s JOURNAL %s : %s" % (cle_journal, agent, ligne.strip()[:260]))
+                    emises += 1
+            if emises > _EVT_PAR_TOUR:
+                ecrire("TACHE %s JOURNAL %s : +%d evenement(s) non affiches ce tour (%s)"
+                       % (cle_journal, agent, emises - _EVT_PAR_TOUR, journal))
 
         progres = _progres_tache(task_id, db)
         if progres is not None and progres != progres_vu:
@@ -235,6 +455,11 @@ def surveiller_tache(task_id: str, gel_s: int, max_s: int, intervalle: int,
                 ecrire("TACHE %s EN COURS — pouls de l'executeur : travail depuis %d min (statut %s) ; "
                        "un pouls DECLARE, pas un effet" % (task_id, int(pouls / 60), vu if vu is not None
                                                             else "ILLISIBLE"))
+
+        if statut is None and not barriere and maintenant - dernier_illisible_emis >= _POULS_EMISSION_S:
+            dernier_illisible_emis = maintenant
+            ecrire("TACHE %s statut toujours ILLISIBLE (%s) — ne pas conclure"
+                   % (task_id, _CAUSE_ILLISIBLE or "cause inconnue"))
 
         if statut is not None and statut != vu:
             vu, dernier_changement = statut, maintenant
@@ -267,7 +492,52 @@ def surveiller_tache(task_id: str, gel_s: int, max_s: int, intervalle: int,
                 ecrire("TACHE %s TERMINALE statut=%s — ne pas conclure sur OK_DONE : "
                        "l'ARTEFACT tranche (mesure 2026-09-22 : un done/SUCCESS "
                        "n'avait rien produit)" % (task_id, statut))
+                bilan = _extraire_bilan_rendu(result_txt)
+                if bilan:
+                    ecrire(bilan)
             return 0
+
+        if vu == "pending":
+            verdict, cible, detail = _evaluer_dependances(task_id, db, maintenant, suivi_dep, gel_s, dossier_pouls)
+            if verdict == "PERDUE":
+                if barriere:
+                    ecrire(_formater_ligne_barriere(termines=0, echecs=[task_id], gels=[], expire=False,
+                                                    pointeur=str(db or TACHES) + "#" + task_id))
+                else:
+                    ecrire("TACHE %s -- dependance perdue : l'entree %s est %s, la tache ne partira pas"
+                           % (task_id, _id_court(cible), detail))
+                return 0
+            if verdict == "GEL_DEP":
+                if barriere:
+                    ecrire(_formater_ligne_barriere(termines=0, echecs=[], gels=[task_id], expire=False,
+                                                    pointeur=str(db or TACHES) + "#" + task_id))
+                else:
+                    ecrire("TACHE %s FIGEE — son entree %s est sans progres (%s)"
+                           % (task_id, _id_court(cible), detail))
+                return 0
+            if verdict in ("ATTENTE", "ILLISIBLE"):
+                # Attendre n'est pas figer : le gel de la tache elle-meme ne se conclut pas pendant l'attente.
+                dernier_changement = maintenant
+                # une ligne par CHANGEMENT d'attente (entree, statut) : pas une ligne par tour
+                signature = (verdict, str([(d, s) for d, s, _m in cible]) if verdict == "ATTENTE" else str(detail))
+                if signature != blocage_dit and not barriere:
+                    if verdict == "ATTENTE":
+                        ecrire("TACHE %s BLOQUEE_PAR_DEPENDANCE -- attend %s"
+                               % (task_id, ", ".join("%s (%s, progres il y a %d min)" % (_id_court(d), s, m)
+                                                    for d, s, m in cible)))
+                    else:
+                        ecrire("TACHE %s BLOQUEE_PAR_DEPENDANCE -- dependance ILLISIBLE (%s) : ne pas conclure"
+                               % (task_id, detail))
+                blocage_dit = signature
+            else:
+                devant = _tache_devant(task_id, db)
+                if devant:
+                    dernier_changement = maintenant   # attendre son tour derriere l'agent n'est pas figer
+                    signature = ("EN_FILE", devant)
+                    if signature != blocage_dit and not barriere:
+                        ecrire("TACHE %s EN_FILE -- l'agent traite %s ; attendre son tour n'est pas figer"
+                               % (task_id, _id_court(devant)))
+                    blocage_dit = signature
 
         if maintenant - dernier_changement > gel_s:
             if barriere:
@@ -323,6 +593,9 @@ _BILANS = (_re.compile(r"TOTAL\s+(\d+)\s+chunks"),
            _re.compile(r"=== RAG : \+(\d+) chunks"),
            # bilan JSON de tools/forge_ingest_github_repo.py (« index.inserted ») -- lu « sans bilan » le 18/10
            _re.compile(r'"inserted":\s*(\d+)'))
+# 30/11 (NR test_job_watch_bilan_reactives_nr) : `"reactives": N` (correctif 70bc063e9) S'AJOUTE au bilan d'ingestion ;
+# lu seul comme dernier bilan, une reactivation de 89 chunks passait pour « VIDE(0) » (job_4ca261a8c216).
+_BILAN_REACTIVES = _re.compile(r'"reactives":\s*(\d+)')
 # Le bilan d'une CI (`tools/ci_local.py`) est sa ligne `[preuve]`, calculee sur le JUnit. Mesure
 # 2026-09-26 : la CI de reference job_e073b2edba52 (12 496 executes, 0 echec, SUITE_COMPLETE)
 # annoncee ECHEC -- 13 Traceback IMPRIMES par des tests qui passent, et faute de bilan
@@ -491,11 +764,16 @@ def lire_bilan(texte: str, rc: str) -> dict:
             m = motif.search(l)
             if m:
                 dernier_bilan, n_chunks = i, int(m.group(1))
+        m_r = _BILAN_REACTIVES.search(l)
+        if m_r and n_chunks is not None:
+            dernier_bilan, n_chunks = i, n_chunks + int(m_r.group(1))
         if _BILAN_DECLARE.match(l):
             i_declare, ligne_declare = i, l.strip()
     i_preuve, preuve, ligne_preuve = _preuve_ci(lignes)
     non_vides = [l.strip() for l in lignes if l.strip()]
-    arret = [l for l in non_vides[-_QUEUE_ARRET:] if "ARRET" in l]
+    # 22/11 : mot entier (ARRET, ARRET_<X>, ARRETEE) -- « ARRETE-TOI » cite dans un rapport n'est pas un garde
+    # (NR test_une_demande_citee_arrete_toi_n_est_pas_un_arret_de_garde).
+    arret = [l for l in non_vides[-_QUEUE_ARRET:] if _re.search(r"\bARRET(?:EE|_[A-Z]+)?\b", l)]
     if arret:
         return {"etat": "ARRET_GARDE", "motif": arret[-1][:240]}
     # 11/11, job_470dcd142930 : pre-vol VERT annonce « bilan ECHEC ». La trace reseau de pip-audit (gate UNKNOWN,
@@ -628,7 +906,8 @@ def _lignes_resultat(texte: str, plafond: int = PLAFOND_RESULTAT) -> str:
 
 def surveiller(job: str, gel_s: int, max_s: int, intervalle: int, ecrire=print,
                jobs_dir=None, horloge=time.time, dormir=time.sleep, activite=None,
-               barriere: bool = False, etat_json=None) -> int:
+               barriere: bool = False, etat_json=None, battement_s: int = 0,
+               depart_job: float | None = None) -> int:
     """Surveille un job. `jobs_dir`/`horloge`/`dormir` existent pour le NR.
 
     Une constante figee a l'import ne se redirige pas : sans ce parametre, le
@@ -645,6 +924,7 @@ def surveiller(job: str, gel_s: int, max_s: int, intervalle: int, ecrire=print,
     dernier_progres = debut
     activite = activite or _activite_arbre
     act_ref, arbre_dit = None, False
+    dernier_battement = None
 
     while True:
         if rc.exists():
@@ -702,6 +982,13 @@ def surveiller(job: str, gel_s: int, max_s: int, intervalle: int, ecrire=print,
         if act is not None:
             act_ref = act
 
+        # DECOMPTE (owner 08/12 « tu peux pas afficher un decompte de temps dans monitor ? ») : l'ecoule se compte
+        # depuis le DEPART DU JOB (creation de son journal), jamais depuis le debut de la veille, et l'heure vient de
+        # l'horloge -- pas d'une estimation. NR test_job_watch_battement_nr.
+        if battement_s and not barriere and (dernier_battement is None or maintenant - dernier_battement >= battement_s):
+            dernier_battement = maintenant
+            ecrire(_ligne_battement(job, log, maintenant, depart_job, debut))
+
         if barriere:
             _sauvegarder_etat_json({
                 "mode": "job",
@@ -744,6 +1031,22 @@ def surveiller(job: str, gel_s: int, max_s: int, intervalle: int, ecrire=print,
         dormir(intervalle)
 
 
+def _ligne_battement(job, log, maintenant, depart_job, debut):
+    """Une ligne de decompte : heure locale, ecoule depuis le depart du job, derniere ligne du journal."""
+    depart, source = depart_job, "job"
+    if depart is None:
+        try:
+            depart = log.stat().st_ctime   # Windows : date de CREATION du journal = depart du job
+        except OSError:
+            depart, source = debut, "veille"   # journal pas encore cree : dit, pas deguise
+    ecoule = max(0, int(maintenant - depart))
+    texte, _ = _queue_du_journal(log)
+    derniere = next((l.strip() for l in reversed((texte or "").splitlines()) if l.strip()), "(journal vide)")
+    return "[%s] JOB %s en cours depuis %d min %d s (depart %s %s) | %s" % (
+        time.strftime("%H:%M:%S", time.localtime(maintenant)), job, ecoule // 60, ecoule % 60, source,
+        time.strftime("%H:%M:%S", time.localtime(depart)), derniere[:160])
+
+
 def _ecouteur_hub(port: int = 8766):
     """(pid, create_time) du processus en LISTEN sur `port` ; None si personne ; "ILLISIBLE" si refusé."""
     try:
@@ -784,12 +1087,22 @@ def _boot_atteint_journal(t_min: float, t_max: float | None = None):
         lignes = JOURNAL_ORDRES.read_text(encoding="utf-8", errors="replace").splitlines()[-300:]
     except OSError:  # muet-ok : journal illisible = pas de preuve ; l'ecouteur et la borne max_s tranchent
         return None
-    for ligne in reversed(lignes):
+    # 23/11 (owner « tu devrais capter seul les reboot ») : l'`atteint` de l'ordre PRECEDENT, encore dans la fenetre,
+    # etait pris pour la relance attendue (faux « HUB RELANCE pid=2708 » x2). Seul l'atteint de l'ordre de
+    # redemarrage le plus recemment DEPOSE prouve la relance. NR test_veille_hub_restart_ordre_courant_nr.
+    evts = []
+    for ligne in lignes:
         try:
-            e = json.loads(ligne)
+            evts.append(json.loads(ligne))
         except ValueError:  # muet-ok : ligne tronquee ignoree, les autres preuves restent lues
             continue
-        if e.get("evenement") == "atteint" and e.get("action") in ("restart", "restart-hub"):
+    redem = [e for e in evts if e.get("action") in ("restart", "restart-hub")]
+    deposes = [e for e in redem if e.get("evenement") == "depose"]
+    courant = deposes[-1].get("id") if deposes else None
+    for e in reversed(redem):
+        if courant is not None and e.get("id") != courant:
+            continue
+        if e.get("evenement") == "atteint":
             p = e.get("preuve") or {}
             boot = float(p.get("boot_hub_ts") or 0)
             if boot >= t_min and (t_max is None or boot <= t_max):
@@ -812,14 +1125,20 @@ def surveiller_hub_restart(max_s: int, intervalle: int, port: int = 8766,
         vu = _ecouteur_hub(port)
         if vu != "ILLISIBLE":
             illisible_seul = False
-        if isinstance(vu, tuple) and vu[1] >= t0 - 2 and _hub_sain(port):
+        ne_pendant_la_veille = isinstance(vu, tuple) and vu[1] >= t0 - 2
+        if ne_pendant_la_veille and _hub_sain(port):
             print("HUB RELANCE pid=%s ne=%+.0fs apres le debut de la veille : constater l'effet du nouveau code"
                   % (vu[0], vu[1] - t0), flush=True)
             return 0
         # Second observateur (10/11) : ecouteur ILLISIBLE (hub sous un autre compte) -> l'evenement `atteint` du
         # journal des ordres, ecrit par le hub NEUF, avec /health sain.
-        if not isinstance(vu, tuple):
+        # 20/11 (ordre-ffe482879887) : le Oui au tray peut PRECEDER le demarrage de la veille -> hub neuf ne avant
+        # t0, ecouteur LISIBLE, jamais vu. La voie du journal s'ouvre donc aussi a un ecouteur ne avant la veille,
+        # a condition que les deux observateurs nomment le MEME pid (sinon ils se contredisent : rien de prouve).
+        if not ne_pendant_la_veille:
             j = _boot_atteint_journal(t0 - _FENETRE_ORDRE_S, _horloge() + 5)
+            if isinstance(vu, tuple) and j and str(j[0]) != str(vu[0]):
+                j = None
             if j and _hub_sain(port):
                 print("HUB RELANCE pid=%s (journal des ordres : atteint, boot %+.0fs) : constater l'effet du nouveau "
                       "code" % (j[0], j[1] - t0), flush=True)
@@ -835,6 +1154,69 @@ def surveiller_hub_restart(max_s: int, intervalle: int, port: int = 8766,
         _dormir(intervalle)
 
 
+def _module_veille():
+    """forge_watch_agent porte la base, la lecture des etapes et le verdict : on le reutilise (pas de second systeme)."""
+    racine = Path(__file__).resolve().parents[1]
+    for p in (str(racine.parent), str(racine), str(racine / "app")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        from nokido_agent.app import forge_watch_agent as wa
+    except Exception:  # noqa: BLE001 - arbre sans paquet nokido_agent
+        import forge_watch_agent as wa
+    return wa
+
+
+def _etat_veille(wa, db, chain_id) -> tuple:
+    """(verdict, step, status, n_stored) d'une chaine, lu en mode=ro ; verdict `indetermine` si illisible,
+    `absente` si la ligne watch_jobs n'existe pas (une purge efface aussi : absente n'est pas echouee)."""
+    import sqlite3
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % Path(db).as_posix(), uri=True, timeout=5)
+    except Exception:  # noqa: BLE001
+        return ("indetermine", "", "", 0)
+    try:
+        row = conn.execute("SELECT status, step, n_stored FROM watch_jobs WHERE id=?", (chain_id,)).fetchone()
+        if row is None:
+            return ("absente", "", "", 0)
+        stored = int(row[2] or 0)
+        return (wa.verdict_chaine(wa._nodes_du_job(conn, chain_id), stored), row[1] or "", row[0] or "", stored)
+    except Exception:  # noqa: BLE001 - illisible n'est ni vide ni echoue
+        return ("indetermine", "", "", 0)
+    finally:
+        conn.close()
+
+
+def surveiller_veilles(ids, max_s, intervalle, gel_s, db=None, ecrire=None, horloge=time.time,
+                       dormir=time.sleep) -> int:
+    """Monitor gratuit des chaines de veille (owner 16/11). Une ligne par CHANGEMENT d'etat ; rend 0 quand
+    toutes ont un verdict terminal, 1 a l'expiration (verdicts en cours cites), une ligne GEL apres gel_s muets."""
+    ecrire = ecrire or (lambda s: print(s, flush=True))
+    wa = _module_veille()
+    db = db or str(wa.DB)
+    t0 = horloge()
+    vus, dernier, gel_dit = {}, t0, False
+    while True:
+        etats = {i: _etat_veille(wa, db, i) for i in ids}
+        for i, e in etats.items():
+            if e != vus.get(i):
+                ecrire("VEILLE %s verdict=%s step=%s status=%s stored=%d" % (i, *e))
+                vus[i], dernier, gel_dit = e, horloge(), False
+        if all(e[0] not in ("en_cours", "indetermine") for e in etats.values()):
+            ecrire("BILAN veilles " + " ".join("%s=%s(%d)" % (i, e[0], e[3]) for i, e in etats.items())
+                   + " -- verdict deduit des etapes ; le contenu se lit dans biblio_raw et le RAG")
+            return 0
+        if horloge() - t0 >= max_s:
+            ecrire("EXPIRE veilles apres %ds : " % max_s
+                   + " ".join("%s=%s/%s" % (i, e[0], e[1]) for i, e in etats.items()))
+            return 1
+        if not gel_dit and horloge() - dernier >= gel_s:
+            ecrire("GEL veilles : aucun changement depuis %ds (satiete RAM ? consommateur NokidoWatchAgent ?)"
+                   % int(horloge() - dernier))
+            gel_dit = True
+        dormir(intervalle)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # `--job` et `--task` s'excluent : un seul sujet par surveillance. Sans
@@ -848,10 +1230,16 @@ def main(argv=None) -> int:
                        help="suit les delegations du demandeur (tasks.db) : transitions et gels")
     cible.add_argument("--hub-restart", action="store_true",
                        help="apres un ordre restart-hub : rend la main quand un NOUVEAU hub ecoute :8766 et repond")
-    ap.add_argument("--gel-s", "--gel", type=int, default=900,
+    cible.add_argument("--veille", metavar="WJ_IDS",
+                       help="chaines de veille approfondie wj_a[,wj_b] : changements d'etat, verdict final")
+    ap.add_argument("--listen", action="store_true",
+                    help="avec --delegations : PUSH par subscriptions/listen, repli sondage")
+    ap.add_argument("--gel-s", "--gel", type=int, default=300,
                     help="silence (journal, ou progression d'une delegation) au-dela duquel on declare un GEL")
     ap.add_argument("--max-s", "--max", type=int, default=4800, help="borne dure")
     ap.add_argument("--intervalle", type=int, default=20)
+    ap.add_argument("--battement", type=int, default=0, metavar="S",
+                    help="--job : toutes les S secondes, heure + ecoule depuis le depart du job + derniere ligne")
     ap.add_argument("--de", default=None,
                     help="demandeur : filtre sur from_agent (insensible a la casse)")
     ap.add_argument("--une-fois", action="store_true",
@@ -863,6 +1251,17 @@ def main(argv=None) -> int:
     ap.add_argument("--flux", action="store_true",
                     help="mode flux : conserve ou force l'ancien flux d'evenements ligne par ligne")
     a = ap.parse_args(argv)
+    if a.listen:
+        if not a.delegations or a.barriere or a.une_fois:
+            print("REFUS : --listen va avec --delegations seul (ni --barriere ni --une-fois)")
+            return 2
+        return ecouter_delegations(db=a.db, de=a.de, gel_s=a.gel_s, max_s=a.max_s, intervalle=a.intervalle)
+    if a.veille:
+        ids = [x for x in a.veille.split(",") if x]
+        if not ids or any(not _re.fullmatch(r"wj_[0-9a-f]+", x) for x in ids):
+            print("REFUS : --veille attend des identifiants wj_<hex> separes par des virgules")
+            return 2
+        return surveiller_veilles(ids, a.max_s, a.intervalle, a.gel_s, db=a.db)
     if a.hub_restart:
         return surveiller_hub_restart(max_s=min(a.max_s, 900), intervalle=min(a.intervalle, 5))
     if a.delegations:
@@ -886,7 +1285,7 @@ def main(argv=None) -> int:
         return surveiller_tache(a.task, a.gel_s, a.max_s, a.intervalle, db=a.db,
                                 barriere=mode_barriere)
     return surveiller(a.job, a.gel_s, a.max_s, a.intervalle,
-                      barriere=mode_barriere)
+                      barriere=mode_barriere, battement_s=max(0, a.battement))
 
 
 # ── SUIVI DES DELEGATIONS (owner 22/10) ──────────────────────────────────────
@@ -1009,7 +1408,8 @@ def _lire_taches(db=None, maintenant=None, de=None, statuts=None, limite=_LIMITE
             return [], "table `tasks` sans `id` (%s)" % chemin
         if de and "from_agent" not in colonnes:
             return [], "colonne `from_agent` absente : filtre `de` inapplicable (%s)" % chemin
-        vues = ("id", "agent", "status", "from_agent", "created_at", "progress_at", "reaffectations", "result", "cause_echec")
+        vues = ("id", "agent", "status", "from_agent", "created_at", "progress_at", "reaffectations", "result",
+                "cause_echec", "lourdeur", "motif_attente")
         dispo = [c for c in vues if c in colonnes]
         requete = "SELECT %s FROM tasks" % ", ".join(dispo)
         params = []
@@ -1036,16 +1436,19 @@ def _lire_taches(db=None, maintenant=None, de=None, statuts=None, limite=_LIMITE
     taches = []
     for ligne in lignes:
         d = dict(zip(dispo, ligne))
+        st_val = d.get("status")
         taches.append({
             "task_id": d.get("id"),
             "agent": d.get("agent"),
-            "statut": d.get("status"),
+            "statut": st_val,
             "de": d.get("from_agent"),
             "age_s": _age_s(maintenant, d.get("created_at")),
             "depuis_progres_s": _age_s(maintenant, d.get("progress_at")),
             "reaffectations": _nb_reaffectations(d.get("reaffectations")),
             "result": d.get("result"),
             "cause_echec": d.get("cause_echec"),
+            "lourdeur": d.get("lourdeur"),
+            "motif_attente": d.get("motif_attente") if st_val == "pending" else None,
         })
     return taches, None
 
@@ -1198,13 +1601,18 @@ def _ligne_vue(t):
         agent_aff = nom_lisible(agent_brut) if agent_brut != "?" else "?"
     except Exception:  # noqa: BLE001  # muet-ok : repli identifiant brut
         agent_aff = agent_brut
-    return "%s %s %s age=%s progres=%s reaff=%s" % (
+    base = "%s %s %s age=%s progres=%s reaff=%s" % (
         _id_court(t.get("task_id")),
         agent_aff,
         t.get("statut") or "?",
         ("%ds" % age) if age is not None else "INCONNU",
         ("%ds" % prog) if prog is not None else "INCONNU",
         str(reaff) if reaff is not None else "INCONNU")
+    if t.get("lourdeur"):
+        base += " lourdeur=%s" % t["lourdeur"]
+    if t.get("motif_attente") and (t.get("statut") or "") == "pending":
+        base += " | %s" % t["motif_attente"]
+    return base
 
 
 def _ligne_gel(a):
@@ -1317,6 +1725,15 @@ def suivre_delegations(db=None, de=None, gel_s=900, max_s=4800, intervalle=20,
             else:
                 # La premiere lecture POSE la reference : sans elle, tout serait NOUVELLE.
                 reference = True
+                if barriere and vue and not de:
+                    # 18/11 : une barriere SANS --de (toute la base, autres agents en vol) est restee muette 30 min :
+                    # son lot ne finit qu'avec TOUS les agents. Ce piege seul est DIT ; avec --de, le contrat
+                    # « une seule ligne JSON » de la barriere reste intact (test_watch_hub_restart_nr).
+                    # NR tests/nr/test_veille_delegations_barriere_annonce_nr.py
+                    en_vol = sum(1 for t in vue if (t.get("statut") or "") in _EN_VOL)
+                    ecrire("DELEGATIONS barriere SANS --de : %d tache(s) de toute la base suivies, %d en vol -- le lot "
+                           "ne finira qu'avec TOUS les agents (ou a %d s) ; donner --de <demandeur> ou --flux" % (
+                               len(vue), en_vol, int(max_s)))
             etat = apres
 
             nouvelles_alertes = alertes_gel(vue, gel_s, deja)
@@ -1339,7 +1756,7 @@ def suivre_delegations(db=None, de=None, gel_s=900, max_s=4800, intervalle=20,
                 if nb_term == nb_total:
                     # Tout le lot est termine
                     # Un job gele ou un echec n'est jamais annonce comme termine
-                    term_succes = sum(1 for t in vue if (t.get("statut") or "") == "done" and t.get("task_id") not in gels_vus and t.get("task_id") not in echecs_vus)
+                    term_succes, a_revoir = _succes_et_a_revoir(vue, gels_vus, echecs_vus)
                     ligne = _formater_ligne_barriere(
                         termines=term_succes,
                         echecs=sorted(echecs_vus),
@@ -1347,6 +1764,7 @@ def suivre_delegations(db=None, de=None, gel_s=900, max_s=4800, intervalle=20,
                         expire=False,
                         pointeur=str(chemin),
                         hub_redemarre=hub_redemarres,
+                        a_revoir=a_revoir,
                     )
                     ecrire(ligne)
                     return 0
@@ -1363,7 +1781,7 @@ def suivre_delegations(db=None, de=None, gel_s=900, max_s=4800, intervalle=20,
 
         if maintenant - debut > max_s:
             if barriere:
-                term_succes = sum(1 for t in vue if (t.get("statut") or "") == "done" and t.get("task_id") not in gels_vus and t.get("task_id") not in echecs_vus) if vue else 0
+                term_succes, a_revoir = _succes_et_a_revoir(vue, gels_vus, echecs_vus)
                 ligne = _formater_ligne_barriere(
                     termines=term_succes,
                     echecs=sorted(echecs_vus),
@@ -1371,12 +1789,154 @@ def suivre_delegations(db=None, de=None, gel_s=900, max_s=4800, intervalle=20,
                     expire=True,
                     pointeur=str(chemin),
                     hub_redemarre=hub_redemarres,
+                    a_revoir=a_revoir,
                 )
                 ecrire(ligne)
             else:
                 ecrire("DELEGATIONS : fin de veille apres %d s -- a re-armer" % int(maintenant - debut))
             return 0
         dormir(intervalle)
+
+
+# ── VEILLE EN PUSH (owner 08/12) ─────────────────────────────────────────────
+# UN flux `subscriptions/listen` sur nokido://taches. La notification est un SIGNAL : on RELIT la ressource, puis les
+# lignes se deduisent de tasks.db (sa source) -- la ressource ne porte ni `result` ni `from_agent` et ecarte les taches
+# terminales de sa liste vivante. NR : tests/nr/test_job_watch_listen_nr.py
+
+_PUSH_URL = "http://127.0.0.1:8766/mcp"
+_PUSH_URI = "nokido://taches"
+_PUSH_ESSAIS = 3             # ouvertures de flux avant de rester sur le sondage
+_PUSH_DELAI_LECTURE_S = 120  # le hub bat au plus toutes les 45 s : au-dela, le flux est coupe
+
+
+class _PushIndisponible(Exception):
+    """Cause redigee ICI : la seule dont le texte est affiche (jamais celui d'une exception tierce)."""
+
+
+def _poster_hub(methode: str, params: dict, delai: int):
+    import json
+    import os
+    import urllib.request
+
+    racine = str(ROOT)
+    if racine not in sys.path:
+        sys.path.insert(0, racine)
+    from nokido_agent.app.forge_hub_client import entetes_organe
+
+    entetes = entetes_organe(os.environ.get("NOKIDO_IDENTITE") or "CLAUDE")
+    entetes["Accept"] = "application/json, text/event-stream"
+    corps = json.dumps({"jsonrpc": "2.0", "id": 1, "method": methode, "params": params}).encode()
+    return urllib.request.urlopen(urllib.request.Request(_PUSH_URL, data=corps, headers=entetes, method="POST"),
+                                  timeout=delai)
+
+
+def _ouvrir_flux_hub():
+    """Lignes du flux SSE `subscriptions/listen`."""
+    filtre = {"notifications": {"resourceSubscriptions": [_PUSH_URI]}}
+    with _poster_hub("subscriptions/listen", filtre, _PUSH_DELAI_LECTURE_S) as r:
+        for brut in r:
+            yield brut.decode("utf-8", "replace")
+
+
+def _relire_taches_hub() -> dict:
+    import json
+
+    with _poster_hub("resources/read", {"uri": _PUSH_URI}, 15) as r:
+        d = json.loads(r.read())
+    if "error" in d:
+        raise _PushIndisponible("lecture de %s refusee (%s)" % (_PUSH_URI, d["error"].get("code")))
+    return json.loads(d["result"]["contents"][0]["text"])
+
+
+def _cause_push(e: Exception, indisponible: type | None = None) -> str:
+    """Cause lisible d'un echec de voie push ; `indisponible` = classe de l'appelant (forge_tui_textual),
+    une seule definition (cliquet clones 08/12)."""
+    if isinstance(e, indisponible or _PushIndisponible):
+        return str(e)
+    code = getattr(e, "code", None)
+    return "HTTP %d" % code if isinstance(code, int) else type(e).__name__
+
+
+def ecouter_delegations(db=None, de=None, gel_s=300, max_s=4800, intervalle=20, ecrire=None, horloge=time.time,
+                        dormir=time.sleep, ouvrir_flux=None, relire=None) -> int:
+    """`--delegations --listen` : memes lignes que le sondage en flux, declenchees par le hub.
+
+    Flux refuse, coupe ou ressource absente : « PUSH indisponible : <cause> », puis sondage ; apres `_PUSH_ESSAIS`
+    echecs sans notification servie, sondage seul. Le gel est juge ici, a chaque trame recue."""
+    import json
+
+    ecrire = ecrire or _ecrire_ligne
+    ouvrir_flux = ouvrir_flux or _ouvrir_flux_hub
+    relire = relire or _relire_taches_hub
+    debut = horloge()
+    etat, deja = None, set()
+    illisible = echecs = 0
+
+    def lire(dire_transitions=True):
+        nonlocal etat, illisible
+        vue, motif = _lire_taches(db=db, maintenant=horloge(), de=de, limite=_LIMITE_DEFAUT)
+        if motif:
+            illisible += 1
+            if illisible in (1, 10):
+                ecrire("DELEGATIONS : %s -- une delegation pourrait etre en vol sans etre vue" % motif)
+            return
+        illisible = 0
+        if dire_transitions:
+            apres = {t["task_id"]: {"agent": t.get("agent"), "statut": t.get("statut"), "result": t.get("result")}
+                     for t in vue}
+            if etat is not None:   # la premiere lecture POSE la reference
+                for e in transitions(etat, apres):
+                    ecrire(ligne_evenement(e))
+            etat = apres
+        for a in alertes_gel(vue, gel_s, deja):
+            ecrire(_ligne_gel(a))
+
+    def expire():
+        return horloge() - debut > max_s
+
+    def relire_ressource():
+        lu = relire().get("etat")
+        if lu != "FRAIS":
+            raise _PushIndisponible("ressource %s %s" % (_PUSH_URI, lu))
+        lire()
+
+    lire()
+    while not expire() and echecs < _PUSH_ESSAIS:
+        try:
+            for brut in ouvrir_flux():
+                trame = brut.strip()
+                if trame.startswith("data:") or trame.startswith("{"):
+                    msg = json.loads(trame[5:] if trame.startswith("data:") else trame)
+                    methode, params = msg.get("method"), msg.get("params") or {}
+                    if "error" in msg:
+                        raise _PushIndisponible("refus JSON-RPC %s" % msg["error"].get("code"))
+                    if methode == "notifications/subscriptions/acknowledged":
+                        if _PUSH_URI not in (params.get("notifications") or {}).get("resourceSubscriptions", []):
+                            raise _PushIndisponible("ressource non honoree (%s : droits insuffisants ou absente)"
+                                                    % _PUSH_URI)
+                        relire_ressource()   # rattrape ce qui a change avant l'abonnement
+                    elif methode == "notifications/resources/updated" and params.get("uri") == _PUSH_URI:
+                        relire_ressource()
+                        echecs = 0
+                lire(dire_transitions=False)
+                if expire():
+                    break
+            else:
+                raise _PushIndisponible("flux clos par le hub")
+        except Exception as e:  # noqa: BLE001 -- toute panne du flux est DITE puis couverte par le sondage
+            echecs += 1
+            ecrire("PUSH indisponible : %s -- repli sondage %d s" % (_cause_push(e), intervalle))
+            if echecs < _PUSH_ESSAIS:
+                dormir(intervalle)
+                lire()
+
+    if echecs >= _PUSH_ESSAIS and not expire():
+        ecrire("PUSH abandonne apres %d echecs : sondage seul toutes les %d s" % (echecs, intervalle))
+        while not expire():
+            dormir(intervalle)
+            lire()
+    ecrire("DELEGATIONS : fin de veille apres %d s -- a re-armer" % int(horloge() - debut))
+    return 0
 
 
 if __name__ == "__main__":

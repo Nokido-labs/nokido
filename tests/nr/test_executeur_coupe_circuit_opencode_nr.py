@@ -93,7 +93,8 @@ def test_repos_reaffecte_hors_famille_opencode(monkeypatch, tmp_path):
     task = {"id": "job_cc", "agent": "OPENCODE_GPTOSS", "description": "[opencode] tache S"}
     # meme si l'appelant passe un ordre 100 % OpenCode, l'executeur en repos sort de la famille
     vers = m._reaffecter(task, "PANNE FOURNISSEUR : -32603", ordre=m._OPENCODE_ECRITURE)
-    assert vers in ("CLAUDE_HEADLESS", "MISTRAL"), vers
+    assert vers in ("ANTIGRAVITY", "MISTRAL", "CLAUDE_HEADLESS_OAUTH"), vers
+    assert vers != "CLAUDE_HEADLESS", vers
     row = sqlite3.connect(str(db)).execute("SELECT agent, reaffectations FROM tasks WHERE id='job_cc'").fetchone()
     assert row[0] == vers and json.loads(row[1])[-1]["de"] == "OPENCODE_GPTOSS"
 
@@ -109,8 +110,9 @@ def test_une_cible_en_repos_n_est_jamais_choisie(monkeypatch, tmp_path):
     m.enregistrer_panne_fournisseur("OPENCODE_GLM", PANNE_GLM)
     m.enregistrer_panne_fournisseur("OPENCODE_GLM", PANNE_SILENCE)
     task = {"id": "job_cc", "agent": "CODEX", "description": "[opencode] tache S"}
-    vers = m._reaffecter(task, "quota", ordre=("OPENCODE_GLM", "CLAUDE_HEADLESS"))
-    assert vers == "CLAUDE_HEADLESS", vers
+    # 30/11 : Claude headless jamais en repli (_JAMAIS_EN_REPLI) -> receveur neutre
+    vers = m._reaffecter(task, "quota", ordre=("OPENCODE_GLM", "ANTIGRAVITY_GCP"))
+    assert vers == "ANTIGRAVITY_GCP", vers
     assert sqlite3.connect(str(db)).execute("SELECT agent FROM tasks WHERE id='job_cc'").fetchone()[0] == vers
 
 
@@ -153,7 +155,8 @@ def test_taille_M_ou_L_sans_demande_explicite_pas_opencode(monkeypatch, tmp_path
     for t in ("M", "L"):
         ordre = m._palier_par_defaut(t, ecrit=True)
         assert ordre and not any(a.startswith("OPENCODE") for a in ordre), (t, ordre)
-        assert ordre[0] == "CLAUDE_HEADLESS"
+        assert ordre[-1] == "CLAUDE_HEADLESS_OAUTH"
+        assert "CLAUDE_HEADLESS" not in ordre
         assert any(a.startswith("OPENCODE") for a in m._palier_par_defaut(t, ecrit=True, explicite=True))
     assert any(a.startswith("OPENCODE") for a in m._palier_par_defaut("S", ecrit=True))
     # depuis la consigne : taille declaree ou M par defaut ; [opencode] = demande explicite

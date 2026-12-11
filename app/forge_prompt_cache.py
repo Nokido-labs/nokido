@@ -86,11 +86,11 @@ def build_cached_messages(thread_messages: list[dict], new_message: str) -> list
         msgs.append({"role": "user", "content": new_message})
         return msgs
 
-    # Cacher tout sauf le dernier message utilisateur
+    # Point d'arret sur le DERNIER message de l'historique, quel que soit son role : le fil finit par `assistant`
+    # (constat D), l'ancien test `role == "user"` ne se declenchait jamais.
     msgs = []
     for i, m in enumerate(thread_messages):
-        if i == len(thread_messages) - 1 and m["role"] == "user":
-            # Avant-dernier user message : on peut le cacher
+        if i == len(thread_messages) - 1 and isinstance(m.get("content"), str):
             content = [{"type": "text", "text": m["content"], "cache_control": {"type": "ephemeral"}}]
             msgs.append({"role": m["role"], "content": content})
         else:

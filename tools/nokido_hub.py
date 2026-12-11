@@ -1,9 +1,10 @@
 """
-nokido_hub.py Ã¢â‚¬â€� Nokido Hub v18.3 | Network Monitor redesign
+nokido_hub.py — Hub MCP central de Nokido (:8766, service NokidoMCP) : outils, ressources, gardes et journal.
 =============================================================
-v18.2 : UI /forge/network entiÃƒÂ¨rement redesignÃƒÂ©e
-  - mÃƒÂªme ADN visuel que forge_feed.html (monospace, #0d1117, grille)
-  - agents identifiÃƒÂ©s avec badges colorÃƒÂ©s + canal STDIO/HUB/CLOUD
+v18.3 | Network Monitor redesign
+v18.2 : UI /forge/network entièrement redesignée
+  - même ADN visuel que forge_feed.html (monospace, #0d1117, grille)
+  - agents identifiés avec badges colorés + canal STDIO/HUB/CLOUD
   - timeline rÃƒÂ©cent en haut avec tri horodatÃƒÂ©
   - vue graphe D3 pour ÃƒÂ©changes collab (sÃƒÂ©lection mode collaboration)
   - panneau logs avec accÃƒÂ¨s direct mcp_audit.log (tail live)
@@ -610,6 +611,12 @@ def _log_network(
     if agent in ("local",) and (tool in ("poll", None)) and (latency_ms or 0) < 5:
         return {}
     ts = _dt.now().isoformat(timespec="milliseconds")
+    try:  # un refus anonyme ne s'ecrit jamais « ring -1 » (ring MAITRE) : ring absent
+        from nokido_agent.tools.forge_presence import ring_journalise
+        ring = ring_journalise(agent, ring)
+    except Exception:  # noqa: BLE001  # muet-ok : repli local, meme regle
+        if ring == -1 and str(agent or "").upper() in ("NO_AUTH", "BAD_TOKEN", "NO_TOKEN"):
+            ring = None
     # Résolution du canal de provenance
     _channel = channel or _resolve_channel(agent, request)
     # Métadonnées enrichies selon le canal
@@ -691,6 +698,7 @@ def _log_network(
         "method": method,
         "tool": tool,
         "agent": agent,
+        "agent_label": _libelle_agent(agent),
         "ring": ring,
         "latency_ms": latency_ms,
         "status": status,
@@ -829,8 +837,20 @@ def _zmq_nudge_embed(n: int = 1) -> None:
             "passage du drain", type(_e).__name__, str(_e)[:90])
 
 
+def _libelle_agent(agent):
+    """23/11 owner : un client OAuth porte son NOM (registre des identites) dans /forge/network."""
+    try:
+        from nokido_agent.app.forge_network_logger import libelle_agent
+        return libelle_agent(agent)
+    except Exception:  # noqa: BLE001 - muet-ok : sans registre lisible, l'id brut reste affiche
+        return agent
+
+
 def _sse_broadcast(event: dict):
-    data = f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+    # 23/11 (owner : « on ne voit toujours rien sur /forge/network ») : la page ne lit que
+    # {"type":"event","event":{...}} ; un evenement NU etait ignore en silence. Un message deja type passe tel quel.
+    charge = event if (isinstance(event, dict) and "type" in event) else {"type": "event", "event": event}
+    data = f"data: {json.dumps(charge, ensure_ascii=False, default=str)}\n\n"
     dead = []
     with _SSE_LOCK:
         for q in _SSE_CLIENTS:
@@ -974,8 +994,100 @@ def _load_agent_tokens() -> dict[str, str]:
     return tokens
 
 
-_AGENT_TOKENS = _load_agent_tokens()
-_boot_probe("agent tokens charges (vault DPAPI)")
+class _JetonsAgentsRafraichis(dict):
+    """Jetons d'agents relus au coffre au plus toutes les `ttl_s` secondes, EN PLACE, a la lecture.
+
+    Audit secu 08/12 (secrets/agent-tokens-no-reload, CONFIRME) : `_AGENT_TOKENS` etait charge UNE fois au boot ;
+    un jeton d'agent retire ou tourne au coffre restait accepte jusqu'au restart du hub. Tous les lecteurs existants
+    (`.values()`, `.get()`, `in`, `[]`, `.items()`) declenchent desormais la relecture si elle est perimee, sans
+    etre modifies. Coffre illisible (exception) : on GARDE l'etat connu et on le DIT (UNKNOWN != NO, la
+    disponibilite du hub ne tombe pas sur une panne du coffre) ; un coffre LISIBLE qui ne porte plus un jeton le
+    retire aussitot. NR tests/nr/test_jetons_agents_rafraichis_nr.py.
+    """
+
+    def __init__(self, chargeur, ttl_s: float = 60.0, horloge=None, relecteur=None):
+        import time as _t_jetons
+
+        horloge = horloge or _t_jetons.monotonic
+        super().__init__(chargeur())
+        self._chargeur, self._ttl, self._horloge = chargeur, float(ttl_s), horloge
+        self._lu_a = horloge()
+        self._en_vol = False
+        # Escalade coagulation 08/12 21:29 (logs/loop_lag.log, lag 1900 ms, choix owner « Corriger + restart-hub ») :
+        # la relecture tournait SUR la boucle du hub (dispatch -> _resolve_ring -> values()). Par defaut elle part
+        # dans un thread ; un lecteur rend l'etat connu sans attendre. Les NR passent un relecteur synchrone.
+        self._relecteur = relecteur or self._en_fond
+
+    @staticmethod
+    def _en_fond(fn):
+        import threading as _th_jetons
+
+        _th_jetons.Thread(target=fn, name="jetons-agents-relecture", daemon=True).start()
+
+    def _rafraichir_si_perime(self):
+        if self._en_vol or self._horloge() - self._lu_a < self._ttl:
+            return
+        self._lu_a = self._horloge()
+        self._en_vol = True
+        try:
+            self._relecteur(self._relire)
+        except Exception as e:  # noqa: BLE001 - thread impossible : etat connu garde, dit
+            self._en_vol = False
+            import logging as _lg_jetons
+
+            _lg_jetons.getLogger("forge.hub").warning("[jetons-agents] relecture non lancee (%s) : etat connu "
+                                                      "conserve", type(e).__name__)
+
+    def _relire(self):
+        try:
+            try:
+                neufs = self._chargeur()
+            except Exception as e:  # noqa: BLE001 - voir la docstring
+                import logging as _lg_jetons
+
+                _lg_jetons.getLogger("forge.hub").warning("[jetons-agents] relecture du coffre impossible (%s) : "
+                                                          "etat connu conserve", type(e).__name__)
+                return
+            if not isinstance(neufs, dict):
+                return
+            # Jamais clear() : un lecteur concurrent (boucle) verrait un instant une table VIDE -> 401 a tort.
+            dict.update(self, neufs)
+            for k in [k for k in dict.keys(self) if k not in neufs]:
+                dict.pop(self, k, None)
+        finally:
+            self._en_vol = False
+
+    def values(self):
+        self._rafraichir_si_perime()
+        return super().values()
+
+    def items(self):
+        self._rafraichir_si_perime()
+        return super().items()
+
+    def keys(self):
+        self._rafraichir_si_perime()
+        return super().keys()
+
+    def get(self, k, d=None):
+        self._rafraichir_si_perime()
+        return super().get(k, d)
+
+    def __getitem__(self, k):
+        self._rafraichir_si_perime()
+        return super().__getitem__(k)
+
+    def __contains__(self, k):
+        self._rafraichir_si_perime()
+        return super().__contains__(k)
+
+    def __iter__(self):
+        self._rafraichir_si_perime()
+        return super().__iter__()
+
+
+_AGENT_TOKENS = _JetonsAgentsRafraichis(_load_agent_tokens)
+_boot_probe("agent tokens charges (vault DPAPI, relus toutes les 60 s)")
 
 # ── JWT Router ───────────────────────────────────────────────────────────
 try:
@@ -1325,8 +1437,20 @@ def _resolve_ring(request) -> tuple[int, str]:
         return _ech[0], _ech[1]
 
     if not HUB_TOKEN:
-        # Installation neuve : pas de maitre, mais un jeton d'agent DERIVE se prouve sans lui (parcours
-        # paquet 3 OS du 13/10 : EDITOR seme et charge, chaque requete au ring 3). Sans preuve : inchange.
+        # Installation neuve : un jeton OAuth RFC 9068 (at+jwt ES256) reste verifie par son autorite ;
+        # sinon, un jeton d'agent DERIVE se prouve sans maitre (parcours paquet 3 OS du 13/10).
+        if auth.lower().startswith("bearer "):
+            _p_sans_m = auth[7:].strip().split(".")
+            if len(_p_sans_m) == 3:
+                try:
+                    import base64 as _b64_sm
+                    import json as _js_sm
+                    _h_sm = _js_sm.loads(_b64_sm.urlsafe_b64decode(_p_sans_m[0] + "=" * (-len(_p_sans_m[0]) % 4)))
+                    if isinstance(_h_sm, dict) and _h_sm.get("typ") == "at+jwt" and _h_sm.get("alg") == "ES256":
+                        return _resoudre_jwt_standard(_p_sans_m)
+                except Exception as _e_sm:  # noqa: BLE001 - non at+jwt : repli sur ring_sans_maitre (journalise)
+                    logger.debug("[auth] jeton 3 segments non at+jwt sans maitre (%s) : repli ring_sans_maitre",
+                                 type(_e_sm).__name__)
         from nokido_agent.app.forge_auth_tokens import ring_sans_maitre
         return ring_sans_maitre(auth, local, _AGENT_TOKENS, _agent_ring, _ring_local_sans_preuve)
 
@@ -1735,8 +1859,12 @@ main{flex:1;overflow:hidden;display:flex;flex-direction:column}
 
 /* ── NETWORK TABLE ── */
 #timeline{flex:1;overflow-y:auto}
-.ev-hdr,.ev-row{display:grid;grid-template-columns:64px 24px 72px 88px 80px 38px 50px 1fr;gap:4px;align-items:center;padding:5px 16px;font-size:11px}
+.ev-hdr,.ev-row{display:grid;grid-template-columns:var(--evcols,64px 24px 72px 88px 80px 38px 50px 1fr);gap:4px;align-items:center;padding:5px 16px;font-size:11px}
 .ev-hdr{font-size:10px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;background:rgba(0,0,0,.3);position:sticky;top:0;z-index:5;border-bottom:1px solid var(--border)}
+.ev-hdr>span,.ev-row>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev-hdr>span{position:relative}
+.ev-grip{position:absolute;right:-3px;top:0;bottom:0;width:7px;cursor:col-resize;z-index:6}
+.ev-grip:hover,.ev-grip.on{background:var(--primary)}
 .ev-row{border-bottom:1px solid rgba(255,255,255,.03);cursor:pointer;transition:.1s}
 .ev-row:hover{background:var(--surface)}
 .ev-row.sel{background:rgba(99,102,241,.08);border-left:2px solid var(--primary)}
@@ -1859,27 +1987,24 @@ main{flex:1;overflow:hidden;display:flex;flex-direction:column}
 </div>
 
 <nav>
-  <div class="tab active" onclick="st('network',this)"><span class="tab-icon">&#9711;</span>Network</div>
-  <div class="tab" onclick="st('mail',this)"><span class="tab-icon">&#128236;</span>Mail &amp; Agents</div>
-  <div class="tab" onclick="st('dialog',this)"><span class="tab-icon">&#9654;</span>Dialogue LLM</div>
-  <div class="tab" onclick="st('organism',this)"><span class="tab-icon">&#9898;</span>Organisme</div>
-  <div class="tab" onclick="st('commgraph',this)"><span class="tab-icon">&#9854;</span>Flux</div>
-  <div class="tab" onclick="st('doc',this)"><span class="tab-icon">&#9633;</span>Doc Organes</div>
-  <div class="tab" onclick="st('logs',this)"><span class="tab-icon">&#9632;</span>Audit Log</div>
-  <div class="tab" onclick="st('settings',this)"><span class="tab-icon">&#9881;</span>Settings</div>
+  <a class="tab" href="/forge/onglet/reseau" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="tab-icon">&#9711;</span>Network</a>
+  <a class="tab" href="http://127.0.0.1:7400/postal" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="tab-icon">&#128236;</span>Conversations</a>
+  <a class="tab" href="/forge/onglet/dialogue" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="tab-icon">&#9654;</span>Dialogue LLM</a>
+  <a class="tab" href="/forge/onglet/organisme" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="tab-icon">&#9898;</span>Organisme</a>
+  <a class="tab" href="/forge/onglet/flux" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="tab-icon">&#9854;</span>Flux</a>
+  <a class="tab" href="/forge/onglet/doc-organes" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="tab-icon">&#9633;</span>Doc Organes</a>
+  <a class="tab" href="/forge/onglet/journal" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="tab-icon">&#9632;</span>Audit Log</a>
+  <div class="tab active" onclick="st('settings',this)"><span class="tab-icon">&#9881;</span>Settings</div>
 </nav>
 
 <main>
 
-<!-- MAIL & AGENTS (regroupé : interface postale facteur/secrétaire + Chat/Schéma/essaim) -->
-<div class="panel" id="panel-mail"><div class="empty">Conversations &amp; Agents vivent sur le portail :7400, qui interdit d'etre encadre (CSP frame-ancestors). <a href="/forge/postal" target="_blank" rel="noopener">Ouvrir dans un onglet</a></div></div>
-
 <!-- NETWORK -->
-<div class="panel active" id="panel-network">
+<div class="panel" id="panel-network">
   <div class="bar">
     <select id="fDir"><option value="">Direction</option><option>IN</option><option>OUT</option></select>
-    <select id="fChan"><option value="">Canal</option><option>STDIO_CLAUDE</option><option>GEMINI_OAUTH</option><option>INTERNAL</option><option>CLOUD</option></select>
-    <select id="fAgent"><option value="">Agent</option><option>CLAUDE</option><option>GEMINI</option><option>HUB</option><option>SYSTEM</option></select>
+    <select id="fChan"><option value="">Canal</option></select>
+    <select id="fAgent"><option value="">Agent</option></select>
     <input id="fTxt" type="text" placeholder="Rechercher dans les events...">
     <button class="btn" id="btnP" onclick="togglePause()">Pause</button>
     <button class="btn danger" onclick="clrEvt()">Clear</button>
@@ -1930,9 +2055,10 @@ main{flex:1;overflow:hidden;display:flex;flex-direction:column}
   <div class="bar">
     <button class="btn" onclick="renderOrganism()">Refresh</button>
     <span style="color:var(--text-muted)">Homogenese anthropomorphique - flux cognitifs temps reel</span>
-    <span class="cnt"><span id="orgSt" style="color:var(--ok);font-weight:600">VIVANT</span></span>
+    <span class="cnt"><span id="orgSt" style="color:var(--text-muted);font-weight:600" title="/api/network/organism">lecture...</span></span>
   </div>
   <div class="org-wrap"><svg id="org-svg" viewBox="0 0 900 550" xmlns="http://www.w3.org/2000/svg"></svg></div>
+  <div id="orgLive" style="max-height:34%;overflow-y:auto;padding:6px 12px;border-top:1px solid rgba(255,255,255,.06);font-size:11px"><div class="empty">Organes reels (superviseur) : lecture...</div></div>
 </div>
 
 <!-- FLUX GRAPH -->
@@ -1973,7 +2099,7 @@ main{flex:1;overflow:hidden;display:flex;flex-direction:column}
 </div>
 
 <!-- SETTINGS -->
-<div class="panel" id="panel-settings">
+<div class="panel active" id="panel-settings">
   <div class="settings-body">
     <div class="ssec"><h3>Hub</h3>
       <div class="srow"><div><div class="slbl">Endpoint MCP</div></div><code style="font-size:10px;color:#a7c7e7;font-family:Consolas">127.0.0.1:8766/mcp</code></div>
@@ -2060,7 +2186,13 @@ function startStream(){
   es.onmessage=e=>{if(paused)return;try{const d=JSON.parse(e.data);if(d.type==='event')addEv(d.event);}catch{}};
   es.onerror=()=>{setDot(false);setTimeout(startStream,4000);};
 }
-function addEv(ev){events.unshift(ev);if(events.length>1000)events.pop();updStats(ev);render();}
+function addEv(ev){events.unshift(ev);optAdd('fChan',ev.channel);optAdd('fAgent',ev.agent,ev.agent_label);if(events.length>1000)events.pop();updStats(ev);render();planCommGraph();}
+// 23/11 owner « etat vivant sur flux » : re-rendu du Flux a chaque evenement, borne a 1/s, seulement onglet actif et page visible (Refresh reste en secours).
+let _cgT=null,_cgLast=0;
+function planCommGraph(){
+  const p=document.getElementById('panel-commgraph');if(!p||!p.classList.contains('active')||document.visibilityState!=='visible'||_cgT)return;
+  _cgT=setTimeout(()=>{_cgT=null;_cgLast=Date.now();renderCommGraph();},Math.max(0,1000-(Date.now()-_cgLast)));
+}
 function updStats(ev){
   stats.tot++;if(ev.status==='ERR')stats.err++;
   if(ev.latency_ms)stats.lats.push(ev.latency_ms);
@@ -2091,6 +2223,8 @@ function updTok(){
 }
 
 // RENDER NETWORK
+// 23/11 owner « n'affiche pas tous les canaux » : listes figees perimees (STDIO_CLAUDE, GEMINI_OAUTH...) -> remplies par ce qui est OBSERVE.
+function optAdd(id,v,txt){if(!v)return;const s=document.getElementById(id);if(!s||[...s.options].some(o=>o.value===v))return;const o=document.createElement('option');o.value=v;o.textContent=txt||v;s.appendChild(o);}
 function filt(){const f={dir:document.getElementById('fDir').value,chan:document.getElementById('fChan').value,agent:document.getElementById('fAgent').value,txt:(document.getElementById('fTxt').value||'').toLowerCase()};
   return events.filter(ev=>(!f.dir||ev.direction===f.dir)&&(!f.chan||(ev.channel||'').includes(f.chan))&&(!f.agent||ev.agent===f.agent)&&(!f.txt||JSON.stringify(ev).toLowerCase().includes(f.txt)));}
 function render(){
@@ -2113,7 +2247,7 @@ function render(){
     return`<div class="ev-row${ev.status==='ERR'?' err':''}${selEv===i?' sel':''}" onclick="showPay(${i})">
       <span style="color:var(--text-muted)">${t}</span>
       ${dir}
-      <span class="pill ${agPill(ag)}">${ag}</span>
+      <span class="pill ${agPill(ag)}" title="${ag}">${ev.agent_label||ag}</span>
       <span style="font-weight:500">${ev.tool||ev.method||''}</span>
       <span style="color:var(--text-muted);font-size:10px">${chan}</span>
       ${ring}
@@ -2122,6 +2256,26 @@ function render(){
     </div>`;
   }).join('');
 }
+// 23/11 owner : colonnes de la timeline AJUSTABLES a la souris (poignee par en-tete, largeurs memorisees par navigateur).
+(function(){
+  const hdr=document.querySelector('.ev-hdr'); if(!hdr) return;
+  const KEY='nokido_ev_cols_v1', cells=[...hdr.children].slice(0,-1);
+  let w=cells.map(c=>0);
+  try{const s=JSON.parse(localStorage.getItem(KEY)||'null'); if(Array.isArray(s)&&s.length===cells.length) w=s.map(x=>+x||0);}catch(e){}
+  const apply=()=>{ if(w.some(x=>x>0)) document.documentElement.style.setProperty('--evcols',
+    cells.map((c,i)=>(w[i]>0?w[i]:Math.round(c.getBoundingClientRect().width))+'px').join(' ')+' 1fr'); };
+  cells.forEach((c,i)=>{ const g=document.createElement('i'); g.className='ev-grip'; g.title='Glisser pour ajuster la colonne';
+    g.addEventListener('click',e=>e.stopPropagation());
+    g.addEventListener('mousedown',e=>{ e.preventDefault(); e.stopPropagation();
+      if(!w.every(x=>x>0)) w=cells.map(x=>Math.round(x.getBoundingClientRect().width));
+      const x0=e.clientX, w0=w[i]; g.classList.add('on');
+      const mv=ev=>{ w[i]=Math.max(24,w0+ev.clientX-x0); apply(); };
+      const up=()=>{ document.removeEventListener('mousemove',mv); document.removeEventListener('mouseup',up); g.classList.remove('on');
+        try{localStorage.setItem(KEY,JSON.stringify(w));}catch(e){} };
+      document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up); });
+    c.appendChild(g); });
+  apply();
+})();
 function showPay(i){selEv=i;const ev=filt()[i];
   document.getElementById('payP').classList.add('vis');
   document.getElementById('payId').textContent=`${ev.agent||'?'} · ${ev.tool||''} · ${(ev.ts||'').slice(11,19)}`;
@@ -2179,7 +2333,7 @@ async function loadDialog(){
   // sont CONFIDENTIELLES au classement du chantier auth : jamais publiees sans authentification
   // sur :8766 (la page les lisait par SQL brut via /mcp). Lecture seule authentifiee : le portail.
   const list=document.getElementById('dialogList');
-  if(list&&!list.querySelector('.bubble'))list.innerHTML='<div class="empty">Conversations inter-agents : contenu CONFIDENTIEL, lecture seule authentifiee sur le portail :7400. <a href="/forge/postal" target="_blank" rel="noopener">Ouvrir</a></div>';
+  if(list&&!list.querySelector('.bubble'))list.innerHTML='<div class="empty">Conversations inter-agents : contenu CONFIDENTIEL, lecture seule authentifiee sur le portail :7400.</div>';
 }
 document.getElementById('dInput').addEventListener('keydown',e=>{if(e.key==='Enter')sendMsg();});
 
@@ -2189,12 +2343,16 @@ async function loadMood(){
   // `run action=python` envoye au hub depuis le navigateur.
   try{const r=await fetch('/api/network/mood',{signal:AbortSignal.timeout(10_000)});
   const m=await r.json();if(!r.ok||m.error)throw new Error('humeur indisponible (HTTP '+r.status+')');
-  document.getElementById('me').textContent=Math.round(m.e*100)+'%';
-  document.getElementById('mc').textContent=Math.round(m.c*100)+'%';
-  document.getElementById('mf').textContent=m.f.toFixed(1)+'h';
-  document.getElementById('mi').textContent=Math.round(m.ia*100)+'%';
-  document.getElementById('mtout').textContent=Math.round(m.timeout||30);
-  document.getElementById('mts').textContent=(m.ts||'').slice(11,19)+' ';
+  // 23/11 owner « ca affiche encore indisponible » : #mtout n'existe pas dans la page -> TypeError -> catch -> INDISPONIBLE
+  // alors que l'humeur etait servie (console : Cannot set properties of null). Un champ absent ne casse plus le badge.
+  const _set=(id,v)=>{const el=document.getElementById(id);if(el)el.textContent=v;};
+  _set('me',Math.round(m.e*100)+'%');
+  _set('mc',Math.round(m.c*100)+'%');
+  _set('mf',m.f.toFixed(1)+'h');
+  _set('mi',Math.round(m.ia*100)+'%');
+  _set('mtout',Math.round(m.timeout||30));
+  // 23/11 owner « decalage d'heure UTC vs heure machine » : ts est en UTC (+00:00) -> heure LOCALE de la machine.
+  _set('mts',(m.ts?new Date(m.ts).toLocaleTimeString('fr-FR'):'')+' ');
   const st=document.getElementById('mst');
   st.textContent=m.stressed?'STRESSE':m.idle?'IDLE':'VIVANT';
   st.className='mood-status'+(m.stressed?' stress':'');
@@ -2204,10 +2362,14 @@ async function loadMood(){
 // ORGANISM
 function renderOrganism(){
   const svg=document.getElementById('org-svg');
-  const e_=parseFloat(document.getElementById('me').textContent)||80;
-  const ia_=parseFloat(document.getElementById('mi').textContent)||0;
-  const eF=e_/100,iaF=ia_/100;
-  const cC=eF>0.5?'#6366f1':'#fbbf24';const iC=iaF>0.5?'#ef4444':'#22c55e';
+  loadOrganism();
+  // 23/11 : humeur illisible = ILLISIBLE (gris), plus une energie inventee a 80 %.
+  const e_=parseFloat(document.getElementById('me').textContent);
+  const ia_=parseFloat(document.getElementById('mi').textContent);
+  const eOk=!isNaN(e_),iaOk=!isNaN(ia_);
+  const eF=eOk?e_/100:0,iaF=iaOk?ia_/100:0;
+  const cC=!eOk?'#6c6c8d':eF>0.5?'#6366f1':'#fbbf24';const iC=!iaOk?'#6c6c8d':iaF>0.5?'#ef4444':'#22c55e';
+  const humeurTxt=!eOk?'ILLISIBLE':eF>0.7?'VIVANT':'STRESSE',humeurCol=!eOk?'#6c6c8d':eF>0.5?'#22c55e':'#ef4444';
   svg.innerHTML=`
   <defs>
     <filter id="glow"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
@@ -2309,12 +2471,36 @@ function renderOrganism(){
   <!-- STATUS BAR -->
   <rect x="50" y="500" width="800" height="30" rx="4" fill="rgba(0,0,0,0.3)" stroke="rgba(255,255,255,0.06)"/>
   <text x="70" y="519" fill="#6c6c8d" font-size="9" font-family="Inter">Organisme:</text>
-  <text x="130" y="519" fill="${eF>0.5?'#22c55e':'#ef4444'}" font-size="9" font-weight="600" font-family="Inter">${eF>0.7?'VIVANT':'STRESSE'}</text>
+  <text x="130" y="519" fill="${humeurCol}" font-size="9" font-weight="600" font-family="Inter">${humeurTxt}</text>
   <text x="200" y="519" fill="#6c6c8d" font-size="9" font-family="Inter">Energy:</text>
-  <text x="242" y="519" fill="${cC}" font-size="9" font-weight="600" font-family="Inter">${Math.round(eF*100)}%</text>
-  <text x="290" y="519" fill="#6c6c8d" font-size="9" font-family="Inter">Immune:</text>
-  <text x="336" y="519" fill="${iC}" font-size="9" font-weight="600" font-family="Inter">${Math.round(iaF*100)}%</text>
+  <text x="242" y="519" fill="${cC}" font-size="9" font-weight="600" font-family="Inter">${eOk?Math.round(eF*100)+'%':'ILLISIBLE'}</text>
+  <text x="310" y="519" fill="#6c6c8d" font-size="9" font-family="Inter">Immune:</text>
+  <text x="356" y="519" fill="${iC}" font-size="9" font-weight="600" font-family="Inter">${iaOk?Math.round(iaF*100)+'%':'ILLISIBLE'}</text>
+  <text x="440" y="519" fill="#6c6c8d" font-size="9" font-family="Inter">schema = carte curee ; etat reel des organes ci-dessous (superviseur)</text>
   `;
+}
+// 23/11 owner « etat vivant sur organisme » : etat REEL des organes (superviseur) par /api/network/organism,
+// lecture seule, scalaires. Superviseur muet = ILLISIBLE (jamais « eteint » ni « sain »).
+async function loadOrganism(){
+  const live=document.getElementById('orgLive'),st=document.getElementById('orgSt');if(!live||!st)return;
+  const escH=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const COLS={running:'#22c55e',sleeping:'#60a5fa',stopped:'#ef4444',degraded:'#fbbf24',quarantine:'#ef4444',starting:'#fbbf24',restarting:'#fbbf24',disabled:'#6c6c8d',ILLISIBLE:'#a4a6ba'};
+  let d;
+  try{const r=await fetch('/api/network/organism',{signal:AbortSignal.timeout(8_000)});d=await r.json();}
+  catch(e){d={lisible:false,motif:String(e.message||e)};}
+  const h=new Date().toLocaleTimeString('fr-FR');
+  if(!d||!d.lisible){
+    st.textContent='ILLISIBLE';st.style.color='#a4a6ba';st.title='superviseur : '+((d&&d.motif)||'reponse illisible')+' · lu a '+h;
+    live.innerHTML=`<div class="empty">Etat des organes ILLISIBLE (${escH((d&&d.motif)||'reponse illisible')}) · lu a ${h}</div>`;return;}
+  const c=d.compte||{};
+  st.textContent=Object.entries(c).map(([k,n])=>k+' '+n).join(' · ')+(d.alertes?' · '+d.alertes+' alerte(s)':'');
+  st.style.color=d.alertes?'var(--err)':'var(--ok)';st.title='superviseur · lu a '+h;
+  const org=(d.organes||[]).slice().sort((a,b)=>(!!b.alerte-!!a.alerte)||(b.essentiel-a.essentiel)||String(a.nom).localeCompare(b.nom));
+  live.innerHTML=`<div style="color:var(--text-muted);margin-bottom:4px">Organes reels (${org.length}) · lu a ${h}</div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:4px">`+
+    org.map(o=>`<div style="border:1px solid ${o.alerte?'rgba(239,68,68,.5)':'rgba(255,255,255,.06)'};border-left:3px solid ${COLS[o.etat]||'#a4a6ba'};border-radius:4px;padding:3px 6px" title="${escH(o.intention||'intention non declaree')}${o.alerte?' | ALERTE : '+escH(o.alerte):''}">`+
+      `<b>${escH(o.nom)}</b>${o.essentiel?' <span style="color:#ffd670">&#9733;</span>':''} <span style="color:${COLS[o.etat]||'#a4a6ba'};font-weight:600">${escH(o.etat)}</span>`+
+      (o.redemarrages?` <span style="color:var(--text-muted)">&#8635;${o.redemarrages}</span>`:'')+
+      `<div style="color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escH(o.alerte?'⚠ '+o.alerte:(o.intention||'—'))}</div></div>`).join('')+'</div>';
 }
 
 // COMM GRAPH
@@ -2337,12 +2523,15 @@ function renderCommGraph(){
     const mx=(pF.x+pT.x)/2,my=(pF.y+pT.y)/2;
     h+=`<text x="${mx}" y="${my}" text-anchor="middle" fill="${col}" font-size="10" font-family="Inter" font-weight="600">${v.n}</text>`;
   });
+  // 23/11 : noeud nomme par agent_label (nom du client OAuth, registre des identites) ; id brut en infobulle.
+  const escH=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const lbl={};events.forEach(e=>{if(e.agent&&e.agent_label&&!lbl[e.agent])lbl[e.agent]=e.agent_label;});
   agents.forEach(a=>{const p=pos[a];if(!p)return;
     const col=agC(a);const cnt=events.filter(e=>e.agent===a).length;
-    const r2=22+Math.min(12,cnt/4);
-    h+=`<circle cx="${p.x}" cy="${p.y}" r="${r2}" fill="rgba(99,102,241,0.08)" stroke="${col}" stroke-width="1.5" filter="url(#g2)"/>
-      <text x="${p.x}" y="${p.y-2}" text-anchor="middle" fill="${col}" font-size="10" font-weight="600" font-family="Inter">${a}</text>
-      <text x="${p.x}" y="${p.y+11}" text-anchor="middle" fill="${col}" font-size="10" font-family="Inter">${cnt}</text>`;
+    const r2=22+Math.min(12,cnt/4);const nom=lbl[a]||a;
+    h+=`<g><title>${escH(a)}</title><circle cx="${p.x}" cy="${p.y}" r="${r2}" fill="rgba(99,102,241,0.08)" stroke="${col}" stroke-width="1.5" filter="url(#g2)"/>
+      <text x="${p.x}" y="${p.y-2}" text-anchor="middle" fill="${col}" font-size="10" font-weight="600" font-family="Inter">${escH(nom.length>18?nom.slice(0,17)+'…':nom)}</text>
+      <text x="${p.x}" y="${p.y+11}" text-anchor="middle" fill="${col}" font-size="10" font-family="Inter">${cnt}</text></g>`;
   });
   svg.innerHTML=h;
 }
@@ -2437,11 +2626,12 @@ async function resetFlags(){const r=await fetch('/api/mcp/flags',{method:'POST',
 // INIT
 async function loadHistory(){
   try{const r=await fetch('/api/network/history?limit=300');const d=await r.json();
-  (d.events||[]).reverse().forEach(e=>addEv(e));}catch{}
+  // 23/11 : l'API rend une LISTE (ancienne -> recente) ; lire d.events seul jetait tout l'historique en silence.
+  (Array.isArray(d)?d:(d.events||[]).reverse()).forEach(e=>addEv(e));}catch{}
 }
 setInterval(loadMood,30000);
 setInterval(()=>{if(document.getElementById('panel-organism').classList.contains('active'))renderOrganism();},15000);
-loadStatus();loadHistory();loadMood();startStream();renderDoc();
+loadStatus();loadHistory();loadMood();startStream();renderDoc();loadMCPServers();
 </script></body></html>"""
 
 # Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬Ã¢â€�â‚¬
@@ -2678,10 +2868,26 @@ async def watch_create_api(request):
         _wapp = str(_wo.path.join(_wo.path.dirname(__file__), "..", "app"))
         if _wapp not in _ws.path:
             _ws.path.insert(0, _wapp)
-        from nokido_agent.app.forge_watch_agent import create_job as _cjob
+        from nokido_agent.app.forge_watch_agent import (
+            create_job as _cjob,
+            verifier_gate_digestion as _gate_digest,
+        )
 
+        ok_gate, motif_gate = _gate_digest("watch_create", body, agent=agent)
+        if not ok_gate:
+            return JSONResponse(
+                {"ok": False, "verdict": "ingere_non_digere", "error": motif_gate},
+                status_code=403,
+            )
         job_id = _cjob(theme, idea_id=idea_id, agent=agent)
         return JSONResponse({"ok": True, "job_id": job_id, "theme": theme})
+    except ValueError as ve:
+        msg = str(ve)
+        code = 403 if ("ingere_non_digere" in msg or "GATE_DIGESTION_REFUSE" in msg) else 400
+        return JSONResponse(
+            {"ok": False, "verdict": "ingere_non_digere" if code == 403 else "invalid", "error": msg},
+            status_code=code,
+        )
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -3049,7 +3255,16 @@ async def _build_app():
     from starlette.routing import Route
 
     async def health(request: Request):
-        return JSONResponse({"status": "ok", "version": "18.3", "ts": _dt.now().isoformat()})
+        corps = {"status": "ok", "version": "18.3", "ts": _dt.now().isoformat()}
+        # Compteurs de demande NPU : vivent dans CE processus, illisibles ailleurs.
+        # Jamais d'exception qui casse /health : bloc ILLISIBLE avec motif.
+        try:
+            from nokido_agent.app.forge_health import _npu_counters
+
+            corps["npu_counters"] = _npu_counters()
+        except Exception as e:
+            corps["npu_counters"] = {"etat": "ILLISIBLE", "motif": f"{type(e).__name__}: {e}"}
+        return JSONResponse(corps)
 
     async def health_liveness(request: Request):
         """LIVENESS — le processus repond-il ? Rien d'autre.
@@ -3422,6 +3637,43 @@ async def _build_app():
             pass
         _write_agent_presence(agent_hdr, ring, client=client_ip)
 
+        raw_body = None
+        _json_invalide = False
+        try:
+            raw_body = await request.json()
+        except Exception:
+            _json_invalide = True
+        try:
+            _msgs_obs = raw_body if isinstance(raw_body, list) else (
+                [raw_body] if isinstance(raw_body, dict) else []
+            )
+            for _m_obs in _msgs_obs:
+                if isinstance(_m_obs, dict) and _m_obs.get("method") == "initialize":
+                    _p_obs = _m_obs.get("params") if isinstance(_m_obs.get("params"), dict) else {}
+                    _ci_obs = _p_obs.get("clientInfo") if isinstance(_p_obs.get("clientInfo"), dict) else {}
+                    _nom_obs = _ci_obs.get("name")
+                    _ver_obs = _ci_obs.get("version")
+                    if not _nom_obs:
+                        _mp_obs = _p_obs.get("_meta")
+                        if isinstance(_mp_obs, dict) and isinstance(
+                            _mp_obs.get("io.modelcontextprotocol/clientInfo"), dict
+                        ):
+                            _nom_obs = _mp_obs["io.modelcontextprotocol/clientInfo"].get("name")
+                            if not _ver_obs:
+                                _ver_obs = _mp_obs["io.modelcontextprotocol/clientInfo"].get("version")
+                    _nom_s = (
+                        str(_nom_obs).strip()[:120].replace("\n", " ").replace("\r", " ") if _nom_obs else ""
+                    ) or "?"
+                    _ver_s = (
+                        str(_ver_obs).strip()[:60].replace("\n", " ").replace("\r", " ") if _ver_obs else ""
+                    ) or "?"
+                    logger.info(
+                        "[mcp/initialize] clientInfo=%s version=%s authentifie=%s",
+                        _nom_s, _ver_s, "oui" if ring >= 0 else "non",
+                    )
+        except Exception:  # noqa: BLE001 - muet-ok : observation pre-auth ne casse jamais /mcp
+            pass
+
         if ring < 0:
             _log_network(
                 "IN",
@@ -3444,149 +3696,171 @@ async def _build_app():
                 _entetes_401 = {}
             return JSONResponse({"error": "Unauthorized"}, status_code=401, headers=_entetes_401)
 
-        try:
-            body = await request.json()
-            body_str = json.dumps(body, ensure_ascii=False)
-            _mw_ok, body, _mw_err = validate_mcp_body(body)
-            if not _mw_ok:
-                return JSONResponse({"error": _mw_err}, status_code=400)
-            
-            # ── INGRESS ADAPTER (Qualification Dynamique) ──
-            adapter = get_ingress_adapter()
-            if adapter:
-                old_ring = ring
-                ring = adapter.qualify_session(agent_hdr, body.get("method", ""), body.get("params", {}), ring)
-                if ring != old_ring:
-                    logger.info(f"[ingress] Session ring adjusted: {old_ring} -> {ring} (agent={agent_hdr})")
-        except:
+        if _json_invalide:
             return JSONResponse({"error": "Invalid JSON"}, status_code=400)
 
-        method = body.get("method", "")
-        bid = body.get("id")
-        try:  # 31/10 (accord owner) : ce que le client DECLARE (protocole, capacites, session) -- mesure, noms seuls
-            from nokido_agent.app.forge_mcp_elicitation import observer_requete as _obs_req
-            _obs_req(agent_hdr, request.headers, body)
-        except Exception:  # noqa: BLE001 - muet-ok : une mesure ne casse jamais une requete
-            pass
-
-        # MCP 2026-07-28 (lot 1 additif ; docs ingerees streamable-http.md / basic/index.md) :
-        # validation STRICTE des en-tetes miroirs SEULEMENT si la requete annonce 2026+ ;
-        # un client 2025-11-25 ne passe par aucune branche de ce bloc.
-        from nokido_agent.app.forge_mcp_protocole import (
-            annonce_2026 as _annonce26, declared_depuis_meta as _declared_meta,
-            habiller_tools_list as _habiller_tl, resultat_discover as _res_discover,
-            valider_requete as _valider26)
-        _refus26 = _valider26(request.headers, body)
-        if _refus26 is not None:
-            return JSONResponse(
-                {"jsonrpc": "2.0", "id": bid,
-                 "error": {"code": _refus26[1], "message": _refus26[2],
-                           **({"data": _refus26[3]} if len(_refus26) > 3 else {})}},
-                status_code=_refus26[0])
-        _est26 = _annonce26(request.headers, body)
-        if _est26:
-            # identite : clientInfo.name -> `declared` (prioritaire sur LaForge-Agent-Name),
-            # JAMAIS `principal` (reste le jeton verifie).
+        async def _traiter_message(raw_msg, msg_ring: int, en_lot: bool = False):
             try:
-                from nokido_agent.app.forge_trace_context import set_actor as _set_actor26
+                _mw_ok, body, _mw_err = validate_mcp_body(raw_msg)
+                if not _mw_ok:
+                    if not en_lot:
+                        return 400, {"error": _mw_err}, {}, None
+                    _eid = raw_msg.get("id") if isinstance(raw_msg, dict) else None
+                    return 200, {"jsonrpc": "2.0", "id": _eid,
+                                 "error": {"code": -32600, "message": "; ".join(str(e) for e in _mw_err)}}, {}, None
+                body_str = json.dumps(body, ensure_ascii=False)
 
-                _decl26 = _declared_meta(body, declared_agent)
-                if _decl26 != declared_agent:
-                    _ach, _atr, _amc = _agent_meta(agent_hdr)
-                    _set_actor26(agent_hdr, principal=principal, declared=_decl26, ring=ring,
-                                 channel=_ach, transport=_atr, machine=_amc,
-                                 transport_signale=_transport_signale(request),
-                                 client_process=_client_process(request))
-            except Exception:  # muet-ok : contexte d'acteur = observabilite
+                # ── INGRESS ADAPTER (Qualification Dynamique) ──
+                adapter = get_ingress_adapter()
+                if adapter:
+                    old_ring = msg_ring
+                    msg_ring = adapter.qualify_session(agent_hdr, body.get("method", ""), body.get("params", {}), msg_ring)
+                    if msg_ring != old_ring:
+                        logger.info(f"[ingress] Session ring adjusted: {old_ring} -> {msg_ring} (agent={agent_hdr})")
+            except Exception:
+                return 400, {"error": "Invalid JSON"}, {}, None
+
+            method = body.get("method", "")
+            bid = body.get("id")
+            try:  # 31/10 (accord owner) : ce que le client DECLARE (protocole, capacites, session) -- mesure, noms seuls
+                from nokido_agent.app.forge_mcp_elicitation import observer_requete as _obs_req
+                _obs_req(agent_hdr, request.headers, body)
+            except Exception:  # noqa: BLE001 - muet-ok : une mesure ne casse jamais une requete
                 pass
 
-        # ITEM 14 — enrichir IN avec tool name si tools/call
-        _in_tool = None
-        if method == "tools/call":
-            try:
-                _in_tool = body.get("params", {}).get("name")
-            except Exception:  # muet-ok : corps non-dict, aucun nom d'outil a lire
-                pass
-        _log_network(
-            "IN",
-            method=method,
-            tool=_in_tool,
-            agent=agent_hdr,
-            ring=ring,
-            payload_in=body_str[:800],
-            client_ip=client_ip,
-            request=request,
-        )
-
-        # Notifications JSON-RPC (notifications/*, ou requête sans id) : AUCUNE réponse JSON-RPC
-        # (spec MCP). rmcp strict (codex) envoie notifications/initialized APRÈS initialize ->
-        # y répondre une ERROR -32601 cassait le handshake -> codex désactivait nokido.
-        # 202 vide = conforme. Fix rmcp-strict 2026-06-16.
-        if method.startswith("notifications/") or bid is None:
-            from starlette.responses import Response as _Resp
-
-            return _Resp(status_code=202)
-
-        # Reponse du CLIENT a une requete du hub (elicitation, 2026-09-26) : aucune `method`,
-        # un `id`. Elle ne resout que la demande de SA session et de SON agent.
-        try:
-            from nokido_agent.app.forge_mcp_elicitation import est_reponse_client as _est_rep
-        except Exception:  # noqa: BLE001 - module illisible : le hub sert quand meme
-            _est_rep = None
-        if _est_rep is not None and _est_rep(body):
-            from starlette.responses import Response as _Resp
-            from nokido_agent.app.forge_mcp_elicitation import recevoir_reponse as _rr
-
-            _ok_rep, _pourquoi = _rr(body, request.headers.get("Mcp-Session-Id", ""), agent_hdr)
-            logger.info("[mcp/elicitation] reponse client id=%s acceptee=%s (%s)",
-                        str(bid)[:60], _ok_rep, _pourquoi)
-            return _Resp(status_code=202 if _ok_rep else 400)
-
-        if method == "initialize":
-            # Echo la protocolVersion demandée par le client (rmcp négocie sa version ; hardcoder
-            # 2025-03-26 cassait si codex envoyait une version différente).
-            # NEGOCIATION (2026-09-24, veille lot_B_20) : l'echo AVEUGLE acquiescait a
-            # n'importe quelle version. Spec MCP : la version demandee si supportee,
-            # sinon la plus recente supportee — et le client decide. Logique pure et
-            # testee dans app/forge_mcp_protocole.py (NR test_mcp_protocole_nr).
+            # MCP 2026-07-28 (lot 1 additif ; docs ingerees streamable-http.md / basic/index.md) :
+            # validation STRICTE des en-tetes miroirs SEULEMENT si la requete annonce 2026+ ;
+            # un client 2025-11-25 ne passe par aucune branche de ce bloc.
             from nokido_agent.app.forge_mcp_protocole import (
-                INSTRUCTIONS_SERVEUR as _consignes, negocier_version as _negocier)
-            _pv, _pv_avert = _negocier((body.get("params") or {}).get("protocolVersion"))
-            if _pv_avert:
-                logger.warning("[mcp/initialize] %s", _pv_avert)
-            # QUI SUPPORTE QUOI — mesure, pas supposition (2026-08-20).
-            # La spec 2026-07-28 introduit `elicitation` : le SERVEUR peut demander
-            # une confirmation a l'utilisateur (`elicitation/create`, pattern MRTR).
-            # Ce serait la bonne place pour « confirmer l'irreversible » : la garde
-            # emanerait du hub au lieu de dependre de la politesse de chaque client.
-            # MAIS elle n'a d'effet que si le CLIENT declare la capability — sinon le
-            # serveur doit rendre `MissingRequiredClientCapabilityError` (-32021).
-            # Le hub recevait deja ces capabilities et les JETAIT : on ne pouvait pas
-            # savoir si un client saurait repondre. On les journalise donc, sans rien
-            # changer au handshake. Quand un client declarera `elicitation`, ce log le
-            # dira — et l'implementation cessera d'etre un pari.
-            try:
-                _cp = (body.get("params") or {})
-                _ci = _cp.get("clientInfo") or {}
-                _cc = _cp.get("capabilities") or {}
-                logger.info(
-                    "[mcp/initialize] client=%s v=%s protocole=%s capabilities=%s",
-                    _ci.get("name", "?"), _ci.get("version", "?"), _pv,
-                    sorted(_cc.keys()) or "aucune",
-                )
-            except Exception:  # noqa: BLE001 - muet-ok : un log ne casse jamais un handshake
-                pass
-            # Elicitation (2026-09-26) : l'id rendu ici est celui que le client renverra ;
-            # ses capacites y sont attachees pour savoir, au tools/call, s'il sait repondre.
-            _mcp_sid = __import__("uuid").uuid4().hex
-            try:
-                from nokido_agent.app.forge_mcp_elicitation import enregistrer_session as _es
+                annonce_2026 as _annonce26, declared_depuis_meta as _declared_meta,
+                habiller_tools_call as _habiller_tc, habiller_tools_list as _habiller_tl,
+                resultat_discover as _res_discover, valider_requete as _valider26)
+            _refus26 = _valider26(request.headers, body)
+            if _refus26 is not None:
+                return _refus26[0], {
+                    "jsonrpc": "2.0", "id": bid,
+                    "error": {"code": _refus26[1], "message": _refus26[2],
+                              **({"data": _refus26[3]} if len(_refus26) > 3 else {})}
+                }, {}, None
+            _est26 = _annonce26(request.headers, body)
+            if _est26:
+                # identite : clientInfo.name -> `declared` (prioritaire sur LaForge-Agent-Name),
+                # JAMAIS `principal` (reste le jeton verifie).
+                try:
+                    from nokido_agent.app.forge_trace_context import set_actor as _set_actor26
 
-                _es(_mcp_sid, _ci.get("name", "?"), _pv, _cc)
-            except Exception as _e_es:  # noqa: BLE001 - un registre ne casse jamais un handshake
-                logger.warning("[mcp/initialize] registre d'elicitation non ecrit : %s", _e_es)
-            return JSONResponse(
-                {
+                    _decl26 = _declared_meta(body, declared_agent)
+                    if _decl26 != declared_agent:
+                        _ach, _atr, _amc = _agent_meta(agent_hdr)
+                        _set_actor26(agent_hdr, principal=principal, declared=_decl26, ring=msg_ring,
+                                     channel=_ach, transport=_atr, machine=_amc,
+                                     transport_signale=_transport_signale(request),
+                                     client_process=_client_process(request))
+                except Exception:  # muet-ok : contexte d'acteur = observabilite
+                    pass
+
+            # ITEM 14 — enrichir IN avec tool name si tools/call
+            _in_tool = None
+            if method == "tools/call":
+                try:
+                    _in_tool = body.get("params", {}).get("name")
+                except Exception:  # muet-ok : corps non-dict, aucun nom d'outil a lire
+                    pass
+            _log_network(
+                "IN",
+                method=method,
+                tool=_in_tool,
+                agent=agent_hdr,
+                ring=msg_ring,
+                payload_in=body_str[:800],
+                client_ip=client_ip,
+                request=request,
+            )
+
+            # Notifications JSON-RPC (notifications/*, ou requête sans id) : AUCUNE réponse JSON-RPC
+            # (spec MCP). rmcp strict (codex) envoie notifications/initialized APRÈS initialize ->
+            # y répondre une ERROR -32601 cassait le handshake -> codex désactivait nokido.
+            # 202 vide = conforme. Fix rmcp-strict 2026-06-16.
+            if method.startswith("notifications/") or bid is None:
+                return 202, None, {}, None
+
+            # Reponse du CLIENT a une requete du hub (elicitation, 2026-09-26) : aucune `method`,
+            # un `id`. Elle ne resout que la demande de SA session et de SON agent.
+            try:
+                from nokido_agent.app.forge_mcp_elicitation import est_reponse_client as _est_rep
+            except Exception:  # noqa: BLE001 - module illisible : le hub sert quand meme
+                _est_rep = None
+            if _est_rep is not None and _est_rep(body):
+                from nokido_agent.app.forge_mcp_elicitation import recevoir_reponse as _rr
+
+                _ok_rep, _pourquoi = _rr(body, request.headers.get("Mcp-Session-Id", ""), agent_hdr)
+                logger.info("[mcp/elicitation] reponse client id=%s acceptee=%s (%s)",
+                            str(bid)[:60], _ok_rep, _pourquoi)
+                return (202 if _ok_rep else 400), None, {}, None
+
+            if method == "initialize":
+                # Echo la protocolVersion demandée par le client (rmcp négocie sa version ; hardcoder
+                # 2025-03-26 cassait si codex envoyait une version différente).
+                # NEGOCIATION (2026-09-24, veille lot_B_20) : l'echo AVEUGLE acquiescait a
+                # n'importe quelle version. Spec MCP : la version demandee si supportee,
+                # sinon la plus recente supportee — et le client decide. Logique pure et
+                # testee dans app/forge_mcp_protocole.py (NR test_mcp_protocole_nr).
+                from nokido_agent.app.forge_mcp_protocole import (
+                    INSTRUCTIONS_SERVEUR as _consignes, negocier_version as _negocier)
+                from nokido_agent.app import forge_mcp_ressources as _res_caps
+                _cp = body.get("params") if isinstance(body.get("params"), dict) else {}
+                _ci = _cp.get("clientInfo") if isinstance(_cp.get("clientInfo"), dict) else {}
+                _cc = _cp.get("capabilities") if isinstance(_cp.get("capabilities"), dict) else {}
+                _pv, _pv_avert = _negocier(_cp.get("protocolVersion"))
+                if _pv_avert:
+                    logger.warning("[mcp/initialize] %s", _pv_avert)
+                # QUI SUPPORTE QUOI — mesure, pas supposition (2026-08-20).
+                # La spec 2026-07-28 introduit `elicitation` : le SERVEUR peut demander
+                # une confirmation a l'utilisateur (`elicitation/create`, pattern MRTR).
+                # Ce serait la bonne place pour « confirmer l'irreversible » : la garde
+                # emanerait du hub au lieu de dependre de la politesse de chaque client.
+                # MAIS elle n'a d'effet que si le CLIENT declare la capability — sinon le
+                # serveur doit rendre `MissingRequiredClientCapabilityError` (-32021).
+                # Le hub recevait deja ces capabilities et les JETAIT : on ne pouvait pas
+                # savoir si un client saurait repondre. On les journalise donc, sans rien
+                # changer au handshake. Quand un client declarera `elicitation`, ce log le
+                # dira — et l'implementation cessera d'etre un pari.
+                try:
+                    logger.info(
+                        "[mcp/initialize] client=%s v=%s protocole=%s capabilities=%s",
+                        _ci.get("name", "?"), _ci.get("version", "?"), _pv,
+                        sorted(_cc.keys()) or "aucune",
+                    )
+                except Exception:  # noqa: BLE001 - muet-ok : un log ne casse jamais un handshake
+                    pass
+                # S1 (21/11) : une identite OAUTH_ vue depuis deux surfaces (jeton copie ?). SIGNAL de defense en
+                # profondeur, pas un controle d'auth : clientInfo.name est declare (falsifiable) ; le controle conforme
+                # est DPoP (RFC 9449, S2). Refus toujours accompagne d'une alerte owner.
+                try:
+                    from app import forge_oauth_clients as _oc
+
+                    _nom_ci = _ci.get("name")
+                    if not _nom_ci:
+                        _meta_cp = _cp.get("_meta")
+                        if isinstance(_meta_cp, dict) and isinstance(_meta_cp.get("io.modelcontextprotocol/clientInfo"), dict):
+                            _nom_ci = _meta_cp["io.modelcontextprotocol/clientInfo"].get("name")
+                    if not _nom_ci and str(principal).startswith("OAUTH_"):
+                        logger.warning("[mcp/initialize] %s sans clientInfo.name : observe", principal)
+                    _ok_s1, _msg_s1 = _oc.lier_identite_surface(principal, _nom_ci)
+                    if not _ok_s1:
+                        return 401, {"jsonrpc": "2.0", "id": bid, "error": {"code": -32001, "message": _msg_s1}}, {}, None
+                except Exception as _e_s1:  # noqa: BLE001 - signal : une panne de liaison ne ferme pas le hub
+                    logger.warning("[mcp/initialize] liaison identite/surface non evaluee (%s)", type(_e_s1).__name__)
+                # Elicitation (2026-09-26) : l'id rendu ici est celui que le client renverra ;
+                # ses capacites y sont attachees pour savoir, au tools/call, s'il sait repondre.
+                _mcp_sid = __import__("uuid").uuid4().hex
+                try:
+                    from nokido_agent.app.forge_mcp_elicitation import enregistrer_session as _es
+
+                    _es(_mcp_sid, _ci.get("name", "?"), _pv, _cc)
+                except Exception as _e_es:  # noqa: BLE001 - un registre ne casse jamais un handshake
+                    logger.warning("[mcp/initialize] registre d'elicitation non ecrit : %s", _e_es)
+                return 200, {
                     "jsonrpc": "2.0",
                     "id": bid,
                     "result": {
@@ -3594,162 +3868,247 @@ async def _build_app():
                         # Nom AFFICHE aux clients MCP (owner 16/10 : Vibe montrait « LaForge-Hub », reliquat d'avant
                         # le renommage). Les clients identifient le serveur par la cle de leur propre config.
                         "serverInfo": {"name": "Nokido-Hub", "version": "18.3"},
-                        "capabilities": {"tools": {}},
+                        # 03/12 (choix owner « Ajouter au hub ») : ressources MCP + subscriptions/listen
+                        # (app/forge_mcp_ressources.py). listChanged False : catalogue fixe, aucun signal promis en vain.
+                        # 04/12 : source UNIQUE partagee avec server/discover (le client 2026 lit discover).
+                        "capabilities": _res_caps.CAPACITES_SERVEUR,
                         # Consignes COURTES (veille lot_B_15) : elles entrent dans le
                         # prompt de chaque session cliente, a chaque tour.
                         "instructions": _consignes,
                     },
-                },
                 # Streamable HTTP MCP : émet Mcp-Session-Id pour les clients rmcp STRICTS
                 # (codex CLI) qui exigent une session pour enchaîner la notif `initialized`.
                 # Claude/Gemini (stateless) ignorent ce header. Hub stateless = id non tracké.
-                headers={"Mcp-Session-Id": _mcp_sid},
-            )
+                }, {"Mcp-Session-Id": _mcp_sid}, None
 
-        if method == "tools/list":
-            from nokido_agent.app.forge_mcp_registry import get_registry
+            if method == "tools/list":
+                from nokido_agent.app.forge_mcp_registry import get_registry
 
-            return JSONResponse(
-                {
+                return 200, {
                     "jsonrpc": "2.0",
                     "id": bid,
-                    "result": _habiller_tl(get_registry().get_tool_list(ring=ring, agent=agent_hdr), _est26),
-                }
-            )
+                    "result": _habiller_tl(get_registry().get_tool_list(ring=msg_ring, agent=agent_hdr), _est26),
+                }, {}, None
 
-        if method == "server/discover":
-            from nokido_agent.app.forge_mcp_protocole import INSTRUCTIONS_SERVEUR as _consignes_d
+            # 03/12 (choix owner « Ajouter au hub ») : ressources MCP 2026-07-28. Logique et autorisation PAR URI dans
+            # app/forge_mcp_ressources.py (NR test_mcp_ressources_listen_nr) ; ici, l'aiguillage seulement.
+            if method in ("resources/list", "resources/read", "resources/templates/list"):
+                from nokido_agent.app import forge_mcp_ressources as _res
 
-            return JSONResponse(
-                {"jsonrpc": "2.0", "id": bid,
-                 "result": _res_discover({"tools": {}}, "Nokido-Hub", "18.3", _consignes_d)})
+                _rp = body.get("params") if isinstance(body.get("params"), dict) else {}
+                if method == "resources/list":
+                    _rr = _res.lister(msg_ring)
+                elif method == "resources/templates/list":
+                    _rr = {"resourceTemplates": []}
+                elif method == "resources/read":
+                    _rr = _res.lire(str(_rp.get("uri") or ""), msg_ring)
+                    if _rr is None:
+                        return 200, {"jsonrpc": "2.0", "id": bid, "error": {
+                            "code": -32002, "message": "Resource not found", "data": {"uri": str(_rp.get("uri"))[:200]}}}, {}, None
+                return 200, {"jsonrpc": "2.0", "id": bid,
+                             "result": _res.habiller_resultat(method, _rr, _est26)}, {}, None
 
-        if method == "tools/call":
-            params = body.get("params", {})
-            name = params.get("name", "")
-            args = _args_avec_provenance(name, params.get("arguments", {}), request)
-            accept = request.headers.get("Accept", "")
-            use_sse = "text/event-stream" in accept and name in {
-                "web_search",
-                "web_search_rag",
-                "ask_gemini",
-                "ask_claude",
-                "ask_agent",
-                "agent_debate",
-                "trigger_autonomous_evolution",
-                # Tâches locales longues : heartbeat SSE -> survit au timeout bridge.
-                "ask",
-                "run",
-                "orchestrate",
-                "loop_orchestrate",
-                "research_agent",
-            }
-            if not use_sse and "text/event-stream" in accept:
-                try:
-                    from nokido_agent.app.forge_mcp_elicitation import sse_requis as _sse_requis
+            if method == "subscriptions/listen":
+                from starlette.responses import StreamingResponse as _SR_listen
 
-                    use_sse = _sse_requis(name, args)
-                except Exception:  # noqa: BLE001 - muet-ok : sans le module, liste historique
-                    pass
-            if use_sse:
+                from nokido_agent.app import forge_mcp_ressources as _res
 
-                async def sse_gen():
-                    # Ouverture = COMMENTAIRE SSE, jamais un `data:` hors JSON-RPC : le client
-                    # MCP valide chaque `data:` comme un message JSON-RPC et rejetait l'ancien
-                    # evenement de progression a chaque appel (2026-09-26,
-                    # tools/forge_patch_hub_sse_conforme.py). Premier octet immediat conserve.
-                    yield ": progress running\n\n"
-                    # Heartbeat : exécute le tool en tâche de fond, émet un ping SSE
-                    # (commentaire ': ping', ignoré du client) toutes les 15s tant
-                    # qu'il tourne -> garde la connexion vivante pour une inférence
-                    # locale longue (sinon le bridge coupe à ~30s d'inactivité).
-                    # asyncio.shield = le timeout du ping ne cancel pas le tool.
-                    # Elicitation (2026-09-26) : le tool tourne avec un CANAL ; ses requetes
-                    # vers le client (`elicitation/create`) partent dans ce flux, entre les
-                    # pings du heartbeat (15 s). Module illisible : boucle historique.
-                    try:
-                        from nokido_agent.app.forge_mcp_elicitation import (
-                            Canal as _Canal, flux as _flux, lancer_avec_canal as _lancer)
-                    except Exception:  # noqa: BLE001
-                        _Canal = None
-                    if _Canal is not None:
-                        _canal = _Canal(request.headers.get("Mcp-Session-Id", ""), agent_hdr)
-                        _tk = _lancer(_tool_call(name, args, ring, agent=agent_hdr), _canal)
-                        async for _evt in _flux(_tk, _canal):
-                            yield _evt
-                        r2 = _tk.result()
-                    else:
-                        _tk = asyncio.ensure_future(_tool_call(name, args, ring, agent=agent_hdr))
-                        while True:
-                            try:
-                                r2 = await asyncio.wait_for(asyncio.shield(_tk), timeout=15.0)
-                                break
-                            except asyncio.TimeoutError:
-                                yield ": ping\n\n"
-                    # Lifecycle hook : inject [HOOK:INBOX] si unread pour cet agent
-                    r2 = lifecycle_wrap(agent_hdr, ring, name, session_id, r2)
-                    lat2 = round((time.monotonic() - t0) * 1000, 1)
-                    ie2 = str(r2).startswith(("ERR", "SECURITY", "SECRET GUARD"))
-                    _log_network(
-                        "OUT",
-                        method=method,
-                        tool=name,
-                        agent=agent_hdr,
-                        ring=ring,
-                        latency_ms=lat2,
-                        status="ERR" if ie2 else "OK",
-                        payload_in=json.dumps(args, ensure_ascii=False)[:800],
-                        payload_out=str(r2)[:800],
-                        client_ip=client_ip,
-                        request=request,
-                    )
-                    pl = json.dumps(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": bid,
-                            "result": {"content": [{"type": "text", "text": r2}]},
-                        }
-                    )
-                    yield "data: " + pl + "\n\n"
-
-                return StreamingResponse(
-                    sse_gen(),
+                _filtre = _res.analyser_filtre(body.get("params") if isinstance(body.get("params"), dict) else None)
+                if _filtre is None:
+                    return 200, {"jsonrpc": "2.0", "id": bid, "error": {
+                        "code": -32602,
+                        "message": "Invalid params: 'notifications' is required and must be a valid SubscriptionFilter"}}, {}, None
+                logger.info("[mcp/listen] %s ring=%s demande=%s", agent_hdr, msg_ring,
+                            (_filtre.get("resourceSubscriptions") or [])[:10])
+                return 200, None, {}, _SR_listen(
+                    _res.flux_listen(bid, _filtre, msg_ring, {"name": "Nokido-Hub", "version": "18.3"}),
                     media_type="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
                 )
-            res = await _tool_call(name, args, ring, agent=agent_hdr)
-            # Lifecycle hook : inject [HOOK:INBOX] si unread pour cet agent
-            res = lifecycle_wrap(agent_hdr, ring, name, session_id, res)
-            latency = round((time.monotonic() - t0) * 1000, 1)
-            is_err = str(res).startswith(("ERR", "SECURITY", "SECRET GUARD"))
-            _log_network(
-                "OUT",
-                method=method,
-                tool=name,
-                agent=agent_hdr,
-                ring=ring,
-                latency_ms=latency,
-                status="ERR" if is_err else "OK",
-                payload_in=json.dumps(args, ensure_ascii=False)[:800],
-                payload_out=str(res)[:800],
-                client_ip=client_ip,
-                request=request,
-            )
-            return JSONResponse(
-                {
+
+            if method == "server/discover":
+                from nokido_agent.app.forge_mcp_protocole import INSTRUCTIONS_SERVEUR as _consignes_d
+                from nokido_agent.app import forge_mcp_ressources as _res
+
+                # 04/12 : discover annoncait {"tools": {}} seul ; le client v2.4.0 en 2026 y lit ses capacites
+                # (resources=null, ecoute abandonnee). Meme source qu'initialize.
+                return 200, {
+                    "jsonrpc": "2.0", "id": bid,
+                    "result": _res_discover(_res.CAPACITES_SERVEUR, "Nokido-Hub", "18.3", _consignes_d),
+                }, {}, None
+
+            if method == "tools/call":
+                params = body.get("params", {})
+                name = params.get("name", "")
+                args = _args_avec_provenance(name, params.get("arguments", {}), request)
+                accept = request.headers.get("Accept", "")
+                use_sse = (not en_lot) and "text/event-stream" in accept and name in {
+                    "web_search",
+                    "web_search_rag",
+                    "ask_gemini",
+                    "ask_claude",
+                    "ask_agent",
+                    "agent_debate",
+                    "trigger_autonomous_evolution",
+                    # Tâches locales longues : heartbeat SSE -> survit au timeout bridge.
+                    "ask",
+                    "run",
+                    "orchestrate",
+                    "loop_orchestrate",
+                    "research_agent",
+                }
+                if (not en_lot) and (not use_sse) and "text/event-stream" in accept:
+                    try:
+                        from nokido_agent.app.forge_mcp_elicitation import sse_requis as _sse_requis
+
+                        use_sse = _sse_requis(name, args)
+                    except Exception:  # noqa: BLE001 - muet-ok : sans le module, liste historique
+                        pass
+                if use_sse:
+
+                    async def sse_gen():
+                        # Ouverture = COMMENTAIRE SSE, jamais un `data:` hors JSON-RPC : le client
+                        # MCP valide chaque `data:` comme un message JSON-RPC et rejetait l'ancien
+                        # evenement de progression a chaque appel (2026-09-26,
+                        # tools/forge_patch_hub_sse_conforme.py). Premier octet immediat conserve.
+                        yield ": progress running\n\n"
+                        # Heartbeat : exécute le tool en tâche de fond, émet un ping SSE
+                        # (commentaire ': ping', ignoré du client) toutes les 15s tant
+                        # qu'il tourne -> garde la connexion vivante pour une inférence
+                        # locale longue (sinon le bridge coupe à ~30s d'inactivité).
+                        # asyncio.shield = le timeout du ping ne cancel pas le tool.
+                        # Elicitation (2026-09-26) : le tool tourne avec un CANAL ; ses requetes
+                        # vers le client (`elicitation/create`) partent dans ce flux, entre les
+                        # pings du heartbeat (15 s). Module illisible : boucle historique.
+                        try:
+                            from nokido_agent.app.forge_mcp_elicitation import (
+                                Canal as _Canal, flux as _flux, lancer_avec_canal as _lancer)
+                        except Exception:  # noqa: BLE001
+                            _Canal = None
+                        _mrtr_ir = None
+                        if _Canal is not None:
+                            # 07/12 MRTR 2026-07-28 (NR test_mrtr_confirmation_owner_nr) : contexte copie dans la tache
+                            from nokido_agent.app import forge_mcp_elicitation as _eli_s
+                            _mrtr_s = _eli_s.ouvrir_mrtr(agent_hdr, name, params, _est26)
+                            _canal = _Canal(request.headers.get("Mcp-Session-Id", ""), agent_hdr)
+                            try:
+                                _tk = _lancer(_tool_call(name, args, msg_ring, agent=agent_hdr), _canal)
+                                async for _evt in _flux(_tk, _canal):
+                                    yield _evt
+                                r2 = _tk.result()
+                            finally:
+                                _eli_s.fermer_mrtr(_mrtr_s)
+                            _mrtr_ir = _eli_s.resultat_mrtr(_mrtr_s)
+                        else:
+                            _tk = asyncio.ensure_future(_tool_call(name, args, msg_ring, agent=agent_hdr))
+                            while True:
+                                try:
+                                    r2 = await asyncio.wait_for(asyncio.shield(_tk), timeout=15.0)
+                                    break
+                                except asyncio.TimeoutError:
+                                    yield ": ping\n\n"
+                        # Lifecycle hook : inject [HOOK:INBOX] si unread pour cet agent
+                        r2 = lifecycle_wrap(agent_hdr, msg_ring, name, session_id, r2)
+                        lat2 = round((time.monotonic() - t0) * 1000, 1)
+                        ie2 = str(r2).startswith(("ERR", "SECURITY", "SECRET GUARD"))
+                        _log_network(
+                            "OUT",
+                            method=method,
+                            tool=name,
+                            agent=agent_hdr,
+                            ring=msg_ring,
+                            latency_ms=lat2,
+                            status="ERR" if ie2 else "OK",
+                            payload_in=json.dumps(args, ensure_ascii=False)[:800],
+                            payload_out=str(r2)[:800],
+                            client_ip=client_ip,
+                            request=request,
+                        )
+                        pl = json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": bid,
+                                # MCP 2026-07-28 : resultType obligatoire (opencode.log 27/11)
+                                "result": _mrtr_ir if _mrtr_ir else _habiller_tc(r2, _est26),
+                            }
+                        )
+                        yield "data: " + pl + "\n\n"
+
+                    return 200, None, {}, StreamingResponse(
+                        sse_gen(),
+                        media_type="text/event-stream",
+                        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                    )
+                # 07/12 MRTR 2026-07-28 (NR test_mrtr_confirmation_owner_nr) : confirmer_owner y lit le contexte
+                try:
+                    from nokido_agent.app import forge_mcp_elicitation as _eli_d
+                except Exception:  # noqa: BLE001 - muet-ok : sans le module, pas de MRTR (repli tray)
+                    _eli_d = None
+                _mrtr_d = _eli_d.ouvrir_mrtr(agent_hdr, name, params, _est26) if _eli_d is not None else None
+                try:
+                    res = await _tool_call(name, args, msg_ring, agent=agent_hdr)
+                finally:
+                    if _eli_d is not None:
+                        _eli_d.fermer_mrtr(_mrtr_d)
+                _mrtr_ir_d = _eli_d.resultat_mrtr(_mrtr_d) if _eli_d is not None else None
+                # Lifecycle hook : inject [HOOK:INBOX] si unread pour cet agent
+                res = lifecycle_wrap(agent_hdr, msg_ring, name, session_id, res)
+                latency = round((time.monotonic() - t0) * 1000, 1)
+                is_err = str(res).startswith(("ERR", "SECURITY", "SECRET GUARD"))
+                _log_network(
+                    "OUT",
+                    method=method,
+                    tool=name,
+                    agent=agent_hdr,
+                    ring=msg_ring,
+                    latency_ms=latency,
+                    status="ERR" if is_err else "OK",
+                    payload_in=json.dumps(args, ensure_ascii=False)[:800],
+                    payload_out=str(res)[:800],
+                    client_ip=client_ip,
+                    request=request,
+                )
+                return 200, {
                     "jsonrpc": "2.0",
                     "id": bid,
-                    "result": {"content": [{"type": "text", "text": res}]},
-                }
-            )
+                    # MCP 2026-07-28 : resultType obligatoire (opencode.log 27/11)
+                    "result": _mrtr_ir_d if _mrtr_ir_d else _habiller_tc(res, _est26),
+                }, {}, None
 
-        # JSON-RPC notifications have no id — must NOT return a response (MCP spec)
-        if bid is None:
-            return Response(status_code=200)
+            # JSON-RPC notifications have no id — must NOT return a response (MCP spec)
+            if bid is None:
+                return 200, None, {}, None
 
-        return JSONResponse(
-            {"jsonrpc": "2.0", "id": bid, "error": {"code": -32601, "message": "Method not found"}}
-        )
+            return 200, {"jsonrpc": "2.0", "id": bid, "error": {"code": -32601, "message": "Method not found"}}, {}, None
+
+        if isinstance(raw_body, list):
+            if not raw_body:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: empty batch"}},
+                    status_code=400,
+                )
+            batch_out = []
+            batch_headers: dict[str, str] = {}
+            for _item in raw_body:
+                _st, _pl, _hdrs, _ = await _traiter_message(_item, ring, en_lot=True)
+                if _st == 401 and _pl is not None:
+                    return JSONResponse(_pl, status_code=401)
+                if _st >= 400 and _pl is not None:
+                    return JSONResponse(_pl, status_code=_st)
+                if _hdrs:
+                    batch_headers.update(_hdrs)
+                if _pl is not None:
+                    batch_out.append(_pl)
+            if not batch_out:
+                return Response(status_code=202, headers=batch_headers or None)
+            return JSONResponse(batch_out, headers=batch_headers or None)
+
+        _st, _pl, _hdrs, _sse = await _traiter_message(raw_body, ring, en_lot=False)
+        if _sse is not None:
+            return _sse
+        if _pl is None:
+            return Response(status_code=_st, headers=_hdrs or None)
+        return JSONResponse(_pl, status_code=_st, headers=_hdrs or None)
 
     async def mcp_get(request: Request):
         # Streamable HTTP MCP : canal serveur->client (SSE GET). Hub STATELESS (pas de push
@@ -3778,10 +4137,15 @@ async def _build_app():
     def _claude_cfg_path() -> Path:
         "claude_desktop_config.json au home OWNER (user), pas systemprofile (fix 500 sandbox)."
         import os as _os
+        try:  # decouverte (MSIX Claude_* puis Roaming) : l'identifiant de paquet ecrit en dur a change (audit GUI 23/11)
+            from forge_claude_desktop_sync import chemin_config_claude_desktop as _decouvrir
+            _trouve = _decouvrir()
+        except ImportError as _exc:
+            print("[mcp_config] decouverte indisponible (%s), chemin historique" % _exc, file=sys.stderr)
+            _trouve = None
+        if _trouve is not None:
+            return _trouve
         _sub = r"AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json"
-        for _h in (_os.environ.get("LAFORGE_CLAUDE_HOME", ""), r"%USERPROFILE%", _os.path.expanduser("~")):
-            if _h and _os.path.isfile(_os.path.join(_h, _sub)):
-                return Path(_os.path.join(_h, _sub))
         return Path(_os.path.join(r"%USERPROFILE%", _sub))
 
     async def mcp_config_get(request: Request):
@@ -3790,6 +4154,11 @@ async def _build_app():
         import json as _json
 
         cfg_path = _claude_cfg_path()
+        if not cfg_path.is_file():
+            # Audit GUI 23/11 : fichier absent -> 500 au clic Refresh de /forge/network. Absent n'est pas une panne :
+            # l'etat se DIT (ABSENT), la liste est vide, aucun chemin de l'owner n'est relaye.
+            return JSONResponse({"servers": [], "etat": "ABSENT",
+                                 "raison": "claude_desktop_config.json introuvable (Claude Desktop absent ou deplace)"})
         try:
             data = _json.loads(cfg_path.read_text(encoding="utf-8"))
             result = []
@@ -3990,55 +4359,41 @@ async def _build_app():
     # chaque enregistrement. Accuser « trois scans » etait la meme faute que
     # designer trois coupables pour un seul : on n'avait pas ISOLE.
     #
-    # `chars` n'est pas supprime. On ne retire pas une mesure parce qu'elle est
-    # chere : on cesse de l'imposer a qui ne la demande pas. `?chars=1` refait
-    # le calcul complet. Et une valeur non mesuree vaut `None`, JAMAIS 0 --
-    # « zero caractere » serait un chiffre faux et indetectable en aval.
+    # 2026-11-13 (revue contradictoire ; RULES_SHARED, owner 24/10 : « les balayages
+    # massifs du RAG sont inadmissibles, il y a des index pour ca ») : la route ne
+    # touche plus la base du tout. Les comptes ci-dessus restaient des parcours
+    # d'index entiers a chaque appel (17 s a froid mesures cote web hub le 25/09), et
+    # `?chars=1` relisait chaque ligne. Elle sert l'instantane de la phase health par
+    # le lecteur que partage le web hub, avec sa source et son age ; sans instantane,
+    # rien n'est mesure et c'est dit. Une valeur non mesuree vaut `None`, JAMAIS 0.
     def rag_stats(request):
-        import sqlite3 as _sq
+        """Stats RAG servies depuis l'instantane de la phase health, jamais comptees en base.
 
+        Meme lecteur que le web hub (forge_health_diagnostic.lire_stats_rag_instantane) :
+        total, vecteurs absents, domaines du dernier bilan, avec leur source et leur age.
+        Sans instantane lisible, rien n'est mesure et c'est dit : None, jamais 0.
+        """
         try:
             import tiktoken as _tk
 
             _tk.get_encoding("cl100k_base")
             tk_ok = True
-        except:
+        except Exception:
             tk_ok = False
-        conn = _sq.connect(str(Path(__file__).resolve().parent.parent / "RAG" / "embeddings.db"))
+        motif = "aucune mesure (instantane health absent)"
         try:
-            _veut_chars = str(request.query_params.get("chars", "")).lower() in (
-                "1", "true", "oui", "yes")
-            if _veut_chars:
-                doms = conn.execute(
-                    "SELECT domain,COUNT(*),SUM(LENGTH(text)) FROM rag_chunks GROUP BY domain ORDER BY 2 DESC LIMIT 40"
-                ).fetchall()
-            else:
-                doms = [
-                    (d, n, None)
-                    for d, n in conn.execute(
-                        "SELECT domain,COUNT(*) FROM rag_chunks GROUP BY domain ORDER BY 2 DESC LIMIT 40"
-                    ).fetchall()
-                ]
-            tot = conn.execute("SELECT COUNT(*) FROM rag_chunks").fetchone()[0]
-            noe = conn.execute("SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL").fetchone()[0]
-        finally:
-            # La connexion fuyait sur toute exception : trois scans longs sur une
-            # base verrouillee sont precisement la ou une erreur survient.
-            conn.close()
-        return JSONResponse(
-            {
-                "total": tot,
-                "no_embedding": noe,
-                "tiktoken_ok": tk_ok,
-                # `chars` vaut None quand il n'a pas ete mesure. Le rabattre sur
-                # 0 ferait lire « ce domaine ne contient aucun caractere ».
-                "domains": [{"name": d, "chunks": n, "chars": c} for d, n, c in doms],
-                "chars_mesures": _veut_chars,
-                "chars_note": None if _veut_chars else (
-                    "non mesure (scan de 87 s sur 27 Go) -- ajouter ?chars=1 "
-                    "pour l'obtenir ; None signifie INCONNU, pas zero"),
-            }
-        )
+            from nokido_agent.app.forge_health_diagnostic import lire_stats_rag_instantane
+
+            corps = lire_stats_rag_instantane()
+        except Exception as e:  # lecteur indisponible : non mesure, et dit
+            corps, motif = None, f"aucune mesure (lecteur indisponible : {type(e).__name__})"
+        if corps is None:
+            corps = {"total": None, "no_embedding": None, "domains": [], "source": motif, "age_s": None}
+        corps["tiktoken_ok"] = tk_ok
+        if str(request.query_params.get("chars", "")).lower() in ("1", "true", "oui", "yes"):
+            corps["chars_note"] = ("non servi : la somme des longueurs relit chaque ligne de la base "
+                                   "(interdit, RULES_SHARED owner 24/10) ; None = INCONNU, pas zero")
+        return JSONResponse(corps)
 
     async def rag_tokenize(request):
         try:
@@ -4061,15 +4416,15 @@ async def _build_app():
             return JSONResponse({"error": str(e)}, status_code=400)
 
     async def rag_ui(request):
-        # Dedup Phase 6 (2026-07-03) : GUI humaine = web_hub :7400 (stylee, verte).
-        # :8766 = API/MCP/agent -> page dupliquee redirigee ; API /api/* restent ici.
-        return Response(status_code=302, headers={"Location": "http://127.0.0.1:7400/rag"})
+        # Dedup Phase 6 (2026-07-03) + N2 (2026-11-23) : GUI humaine = portail :7400.
+        # :8766 = Technique/API/MCP -> redirection 308 directe vers la canonique :7400.
+        return Response(status_code=308, headers={"Location": "http://127.0.0.1:7400/rag"})
 
     async def hub_index(request):
-        """Landing page :8766/ — liste les UI dispos avec liens. Evite le 404."""
+        """Landing page :8766/ — page Technique (outils propres au hub uniquement)."""
         html = """<!doctype html><html lang="fr" data-theme="dark"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nokido Hub :8766</title>
+<title>Nokido Hub :8766 — Technique</title>
 <link rel="icon" type="image/svg+xml" href="/static/nokido-favicon.svg">
 <!-- Design system Nokido (claude design) - source unique de tokens. -->
 <link rel="stylesheet" href="/static/laforge-tokens.css">
@@ -4098,20 +4453,17 @@ async def _build_app():
        padding:2px 6px;border-radius:var(--radius-sm);font-size:var(--text-xs)}
 </style></head>
 <body>
-<div class="lf-top"><img src="/static/nokido-mark.svg" alt="Nokido" width="32" height="32" style="vertical-align:middle"><h1>Nokido Hub MCP</h1><code>:8766</code></div>
+<div class="lf-top"><img src="/static/nokido-mark.svg" alt="Nokido" width="32" height="32" style="vertical-align:middle"><h1>Nokido Hub Technique</h1><code>:8766</code></div>
 <p class="lf-sub">Endpoint MCP : <code>POST /mcp</code> avec Bearer FORGE_TOKEN_&lt;AGENT&gt;.</p>
-<h2>UI graphiques</h2>
-<a href="/forge/rag">RAG Dashboard</a>
-<a href="/forge/rag-stream">RAG Stream SSE</a>
+<a class="ext" href="http://127.0.0.1:7400/" style="font-weight:600;margin-bottom:var(--space-6)">&larr; Portail Nokido (:7400)</a>
+<h2>Outils techniques du hub</h2>
 <a href="/forge/network">Network log live</a>
-<a href="/forge/debate">Inter-LLM Debate</a>
-<a href="/forge/swarm">Swarm 5 specialists</a>
-<a href="/forge/postal">Conversations & Agents live</a>
-<a href="/forge/graph">Knowledge Graph</a>
+<a href="/forge/rings">Rings &amp; identites</a>
 <a href="/forge/watch">Watch jobs board</a>
-<a href="http://127.0.0.1:7400/forge/feed">Event Feed (audit)</a>
-<a href="/admin/providers">LLM Providers Admin</a>
-<h2>API / endpoints utiles</h2>
+<a href="/forge/recon">Recon Silo</a>
+<a class="ext" href="http://127.0.0.1:7400/providers" target="_blank" rel="noopener">Fournisseurs LLM (:7400)</a>
+<a href="/forge/rag-stream">RAG Stream SSE</a>
+<h2>API / endpoints JSON</h2>
 <a href="/health">/health</a>
 <a href="/api/rag/stats">/api/rag/stats</a>
 <a href="/api/services/list">/api/services/list</a>
@@ -4120,8 +4472,7 @@ async def _build_app():
 <a href="/api/swarm/health">/api/swarm/health</a>
 <a href="/api/loops/status">/api/loops/status</a>
 <a href="/api/graph/proprioception">/api/graph/proprioception</a>
-<h2>Portail Web (auth-protected)</h2>
-<a class="ext" href="http://127.0.0.1:7400/" target="_blank" rel="noopener">Hub Web :7400 (anatomy, feed, RBAC, launcher)</a>
+<h2>Autres services</h2>
 <a class="ext" href="http://127.0.0.1:7500/" target="_blank" rel="noopener">netcfg-agent :7500</a>
 <a class="ext" href="http://127.0.0.1:7401/health" target="_blank" rel="noopener">Deno WebHub :7401</a>
 <script>
@@ -4132,32 +4483,12 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
         return HTMLResponse(html)
 
     async def debate_ui(request):
-        """Inter-LLM debate viz : 3 panels (ollama/groq/cerebras) en parallele.
-
-        AUCUN jeton servi (19/10) : la route est anonyme, injecter le jeton CLAUDE
-        le donnait a tout processus local. La page le demande a l'ouverture."""
-        try:
-            html_path = (
-                Path(__file__).resolve().parent.parent / "app" / "web_hub" / "llm_debate.html"
-            )
-            html = html_path.read_text(encoding="utf-8")
-            html = html.replace("__LAFORGE_BEARER__", "")
-            return HTMLResponse(html)
-        except Exception as e:
-            return JSONResponse({"error": str(e)}, status_code=500)
+        """Redirige 308 vers la page canonique :7400/forge/debate (lot N2, 2026-11-23)."""
+        return Response(status_code=308, headers={"Location": "http://127.0.0.1:7400/forge/debate"})
 
     async def graph_viz_ui(request):
-        """Knowledge graph viz : vis-network rendu de /api/graph/proprioception.
-        AUCUN jeton servi (19/10, route anonyme) : la page le demande a l'ouverture."""
-        try:
-            html_path = (
-                Path(__file__).resolve().parent.parent / "app" / "web_hub" / "graph_viz.html"
-            )
-            html = html_path.read_text(encoding="utf-8")
-            html = html.replace("__LAFORGE_BEARER__", "")
-            return HTMLResponse(html)
-        except Exception as e:
-            return JSONResponse({"error": str(e)}, status_code=500)
+        """Redirige 308 vers le relais canonique :7400/graph/ (NokidoGraphExplorer :7420, lot N2, 2026-11-23)."""
+        return Response(status_code=308, headers={"Location": "http://127.0.0.1:7400/graph/"})
 
     async def recon_demo_ui(request):
         """Recon Silo workflow viz : pipeline 6-step animation (ARP/nmap/nuclei/LLM/RAG)."""
@@ -4221,18 +4552,22 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
         return FileResponse(p, media_type="font/woff2" if fname.endswith(".woff2") else "font/woff")
 
     async def swarm_ui(request):
-        """Swarm parallel specialists viz : 5 panels asynchrones (PLANNER /
-        CODER / TESTER / REVIEWER / DOCS) avec progress bars + typewriter."""
-        # Dedup Phase 6 (2026-07-03) : GUI humaine = web_hub :7400 (stylee, verte).
-        # :8766 = API/MCP/agent -> page dupliquee redirigee ; API /api/* restent ici.
-        return Response(status_code=302, headers={"Location": "http://127.0.0.1:7400/swarm"})
+        """Redirige 308 vers la page canonique :7400/swarm (lot N2, 2026-11-23)."""
+        return Response(status_code=308, headers={"Location": "http://127.0.0.1:7400/swarm"})
 
     async def postal_ui(request):
-        """Vue LIVE : conversation postale (facteur/secrétaire) + agents/pools en activité.
-        Réutilise la SSE /api/swarm/stream (forge_swarm_bus, topics postal+swarm)."""
-        # Dedup Phase 6 (2026-07-03) : GUI humaine = web_hub :7400 (stylee, verte).
-        # :8766 = API/MCP/agent -> page dupliquee redirigee ; API /api/* restent ici.
-        return Response(status_code=302, headers={"Location": "http://127.0.0.1:7400/postal"})
+        """Redirige 308 vers la page canonique :7400/postal (lot N2, 2026-11-23)."""
+        return Response(status_code=308, headers={"Location": "http://127.0.0.1:7400/postal"})
+
+    _ONGLETS_7400 = {"reseau": "/forge/reseau", "dialogue": "/forge/dialogue", "organisme": "/forge/organisme",
+                     "flux": "/forge/flux", "doc-organes": "/forge/doc-organes", "journal": "/forge/journal"}
+
+    async def onglet_ui(request):
+        """Onglets de /forge/network -> 308 vers leur page canonique :7400 (lot M, 2026-11-24)."""
+        cible = _ONGLETS_7400.get(request.path_params.get("slug", ""))
+        if cible is None:
+            return Response(status_code=404)
+        return Response(status_code=308, headers={"Location": "http://127.0.0.1:7400" + cible})
 
     async def organs_ep(request):
         """Census RÉEL des organes (remplace le Doc Organes hardcodé) : lit organ_map_full.json
@@ -4301,10 +4636,39 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
             },
         )
 
+    def _appel_navigateur_etranger(request) -> bool:
+        """Vrai si la requete vient d'une page d'un AUTRE site (navigateur) SANS porteur valide, meme par le loopback.
+
+        Audit secu 08/12 (hub/anonymous-run-routes, CONFIRME ; correctif accorde par l'owner) : les trois routes
+        `run` exemptent le loopback sans jeton ; une page web quelconque ouverte chez l'owner pouvait les declencher
+        par un POST `text/plain` (pas de preflight CORS) -- fan-out LLM reel mesure, et `ctf_run` passe par le bridge
+        exegol. Les pages du hub sont de MEME origine : `Origin` = l'hote servi. `Sec-Fetch-Site` cross-site/same-site
+        ou une `Origin` d'un autre hote = refus. Sans en-tete (curl, script local) : inchange.
+        Verrouille par tests/nr/test_hub_run_routes_origine_etrangere_nr.py.
+        """
+        auth = request.headers.get("authorization", "")
+        tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if tok and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN])):
+            return False
+        sfs = (request.headers.get("sec-fetch-site", "") or "").strip().lower()
+        if sfs in ("cross-site", "same-site"):
+            return True
+        origine = (request.headers.get("origin", "") or "").strip().lower()
+        if not origine:
+            return False
+        hote = (request.headers.get("host", "") or "").strip().lower()
+        return origine == "null" or origine.split("://", 1)[-1].rstrip("/") != hote
+
+    def _refus_origine_etrangere(request, route: str):
+        _journaliser_refus_admin(request, "", "%s_origine_etrangere" % route)
+        return JSONResponse({"ok": False, "error": "unauthorized (origine etrangere)"}, status_code=401)
+
     async def swarm_run(request: Request):
         """Fan-out multi-LLM RÉEL côté serveur (aucune démo simulée) : chaque
         rôle = un appel `ask` réel à un provider, événements poussés live sur
         /api/swarm/stream. Résultats ET erreurs réels — jamais scriptés."""
+        if _appel_navigateur_etranger(request):
+            return _refus_origine_etrangere(request, "swarm_run")
         auth = request.headers.get("authorization", "")
         tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         valid = bool(tok) and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN]))
@@ -4336,7 +4700,10 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
         try:
             body = await request.json()
         except Exception:
-            body = {}
+            # Audit 08/12 : un corps illisible lancait la DEMO par defaut en fan-out reel (4 fournisseurs).
+            return JSONResponse({"ok": False, "error": "corps JSON requis"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "corps JSON objet requis"}, status_code=400)
         task = str(body.get("task") or "").strip() or (
             "Conçois un endpoint FastAPI GET /fib/{n} (fibonacci mémoïsé) : plan, code, tests, revue sécurité."
         )
@@ -4384,6 +4751,8 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
     async def recon_run(request: Request):
         """Recon RÉEL : lance `research_agent` (SearXNG → LLM → RAG ingest) et
         pousse les résultats RÉELS sur le bus (topic=recon). Aucune simulation."""
+        if _appel_navigateur_etranger(request):
+            return _refus_origine_etrangere(request, "recon_run")
         auth = request.headers.get("authorization", "")
         tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         valid = bool(tok) and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN]))
@@ -4472,6 +4841,8 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
                              solve_ctf émet ses propres events ctf_step/ctf_flag.
           - pwn           : recon binaire RÉELLE dans Exegol (file/checksec/ltrace
                              via le bridge exegol). Aucune simulation."""
+        if _appel_navigateur_etranger(request):
+            return _refus_origine_etrangere(request, "ctf_run")
         auth = request.headers.get("authorization", "")
         tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         valid = bool(tok) and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN]))
@@ -4753,6 +5124,17 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
             # (interrupteur sandbox/m2m.switch) ; `conn` reste la base du RAG.
             from nokido_agent.app.forge_db_path import open_m2m as _open_m2m
             _m2m = _open_m2m(timeout=5)
+            _bulk_payload = {
+                "text": f"[GEMINI][BULK-IMPORT] {inserted} liens importés (linkgopher). "
+                f"Total unverified={total_unverified}. "
+                f"Lance: biblio action=list status_filter=unverified quand disponible."
+            }
+            try:
+                from nokido_agent.app.forge_m2m_protocol import estampiller_phase
+                _bulk_payload = estampiller_phase(_bulk_payload)
+            except Exception as _e_ph:  # noqa: BLE001
+                __import__("logging").getLogger(__name__).debug(
+                    "[m2m] phase non estampillee (%s) | consequence: message biblio sans phase", type(_e_ph).__name__)
             _m2m.execute(
                 "INSERT OR IGNORE INTO agent_messages"
                 "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
@@ -4763,13 +5145,7 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
                     "agt_gemini",
                     mid,
                     "tool.hub.arg.message",
-                    _j.dumps(
-                        {
-                            "text": f"[GEMINI][BULK-IMPORT] {inserted} liens importés (linkgopher). "
-                            f"Total unverified={total_unverified}. "
-                            f"Lance: biblio action=list status_filter=unverified quand disponible."
-                        }
-                    ),
+                    _j.dumps(_bulk_payload),
                     "unread",
                     now,
                 ),
@@ -4914,6 +5290,16 @@ Retourne exactement ce JSON:
             notif_id = "qnt_" + hashlib.md5(f"{uid}{now}".encode()).hexdigest()[:10]
             from nokido_agent.app.forge_db_path import open_m2m as _open_m2m   # scission M2M : base des messages, pas celle du RAG
             _m2m = _open_m2m(timeout=5)
+            _qual_payload = {
+                "text": f"[BROWSER][QUALIFY-DONE] {title[:60]} → domain:{domain} tags:[{tags_str}] "
+                f"relevance:{relevance:.2f} url:{url[:60]}"
+            }
+            try:
+                from nokido_agent.app.forge_m2m_protocol import estampiller_phase
+                _qual_payload = estampiller_phase(_qual_payload)
+            except Exception as _e_ph:  # noqa: BLE001
+                __import__("logging").getLogger(__name__).debug(
+                    "[m2m] phase non estampillee (%s) | consequence: message browser sans phase", type(_e_ph).__name__)
             _m2m.execute(
                 "INSERT OR IGNORE INTO agent_messages"
                 "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
@@ -4924,12 +5310,7 @@ Retourne exactement ce JSON:
                     "agt_gemini",
                     notif_id,
                     "tool.hub.arg.message",
-                    _j.dumps(
-                        {
-                            "text": f"[BROWSER][QUALIFY-DONE] {title[:60]} → domain:{domain} tags:[{tags_str}] "
-                            f"relevance:{relevance:.2f} url:{url[:60]}"
-                        }
-                    ),
+                    _j.dumps(_qual_payload),
                     "unread",
                     now,
                 ),
@@ -5695,19 +6076,7 @@ Retourne exactement ce JSON:
                         "superieure a la couverture reelle",
                         src, type(e).__name__, str(e)[:80])
         con.commit()
-        try:
-            cur.execute("INSERT INTO rag_fts(rag_fts) VALUES('rebuild')")
-            con.commit()
-        except Exception as e:  # noqa: BLE001
-            import logging as _lg
-
-            # Le lexical PRIME dans la recherche. Un index non reconstruit sert
-            # l'ANCIEN texte sans jamais lever d'erreur — mesure du 2026-07-29 :
-            # lexical mort sur 99,5 % du corpus, invisible pendant des semaines.
-            _lg.getLogger("forge.hub").error(
-                "[ingest] reconstruction FTS ECHOUEE (%s: %s) | consequence: la "
-                "recherche lexicale sert un index PERIME sur ce qui vient d'etre "
-                "ingere, sans erreur visible", type(e).__name__, str(e)[:100])
+        # rag_fts : indexe par les triggers rag_fts_* (contenu externe, docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
         con.close()
         return {"files": len(files), "chunks_inserted": inserted, "domain": domain}
 
@@ -5850,7 +6219,11 @@ Retourne exactement ce JSON:
             try:
                 from nokido_agent.app.forge_auth_jwt import verify_token
 
-                claims = verify_token(tok, required_scope=required_scope)
+                # Audit secu 08/12 (hub/admin-jwt-no-scope, CONFIRME) : sans portee demandee par l'appelant,
+                # `verify_token(..., None)` acceptait TOUT JWT valide -- un JWT etroit (rag:query, JWT utilisateur)
+                # ouvrait /mcp/batch et toute route admin sans portee, executees en ring 0. Une route admin sans
+                # portee exige desormais la portee ADMIN. NR tests/nr/test_admin_jwt_portee_obligatoire_nr.py.
+                claims = verify_token(tok, required_scope=required_scope or "admin:*")
                 if claims is not None:
                     return True
                 _journaliser_refus_admin(request, tok, "jwt_scope", required_scope)
@@ -6029,7 +6402,8 @@ Retourne exactement ce JSON:
         # HORS DE LA BOUCLE : le controle mesure et libere (gel de 567 s en 7 jours, 2026-10-01).
         import asyncio as _asyncio
 
-        adm = await _asyncio.to_thread(admettre_lancement, params["script"], params["online"], params["lane"])
+        adm = await _asyncio.to_thread(admettre_lancement, params["script"], params["online"], params["lane"],
+                                       params.get("rss_cap_mb"))   # CI-RAM-ADMISSION-004 : poids declare
         if not adm.get("ok"):
             # 503 : refus de CAPACITE, pas une faute d'appel -- reessayer plus tard ou ailleurs.
             return JSONResponse(adm, status_code=503)
@@ -6113,6 +6487,16 @@ Retourne exactement ce JSON:
         # 409 quand un pid a resiste : le code HTTP doit dire la verite, pas rassurer.
         _code = 200 if (res.get("ok") or res.get("dry_run")) else 409
         return JSONResponse(res, status_code=_code)
+
+    async def disque_services_ep(request):
+        """04/12 (choix owner « route hub en lecture », workflow Nod) : E/S disque par service, photo du tick de
+        forge_resource_manager. Lecture seule sans jeton (comme /health) : noms de service et debits, aucun secret.
+        L'etat OK / STALE / ILLISIBLE voyage avec les valeurs ; un lecteur ne conclut jamais d'une valeur seule."""
+        try:
+            from nokido_agent.app import forge_resource_manager as _rm
+            return JSONResponse(_rm.lire_photo_couts_disque())
+        except Exception as _e:  # noqa: BLE001
+            return JSONResponse({"etat": "ILLISIBLE", "motif": type(_e).__name__, "services": {}}, status_code=503)
 
     async def admin_heap(request):
         """Qui tient la memoire du hub ? Parcours du tas BORNE, en LECTURE SEULE.
@@ -6347,7 +6731,8 @@ Retourne exactement ce JSON:
         # Phase 29 step 2 : propager traceparent header W3C pour correlation
         # cross-process Python hub <-> Deno supervisor.
         url = _SUPERVISOR_URL.rstrip("/") + path
-        _headers = {}
+        # 02/12 : le hub se NOMME (journal des ordres du superviseur) -- ses ordres etaient journalises « ? ».
+        _headers = {"LaForge-Agent-Name": "HUB"}
         # 2b-2 (2026-09-28) : jeton superviseur lu au GUICHET d'abord. TRANSITION jusqu'a
         # 2b-7 : le hub HERITE son environnement du superviseur, donc la valeur de
         # l'environnement est celle que le superviseur accepte aujourd'hui. Sur 401 avec
@@ -6463,6 +6848,16 @@ Retourne exactement ce JSON:
         _refus = _exiger_identite(request)
         if _refus is not None:
             return _refus
+        # 24/11 (owner « Portee dediee ») : un jeton ECHANGE (RFC 8693) doit porter `resource:request` (RFC 6750 §3.1) ;
+        # le Bearer statique garde le chemin d'avant. NR tests/nr/test_portee_resource_request_rfc_nr.py.
+        try:
+            from nokido_agent.app.forge_token_exchange import refus_portee as _refus_portee
+            _err_portee = _refus_portee("resource:request")
+        except Exception:  # noqa: BLE001 - muet-ok : module illisible = chemin d'avant (l'identite est deja exigee)
+            _err_portee = None
+        if _err_portee:
+            return JSONResponse({"ok": False, "error": _err_portee, "scope": "resource:request"}, status_code=403,
+                                headers={"WWW-Authenticate": 'DPoP error="insufficient_scope", scope="resource:request"'})
         try:
             corps = await request.json()
         except Exception:  # noqa: BLE001
@@ -6485,6 +6880,16 @@ Retourne exactement ce JSON:
             return _refus
         r = await _sup_call("GET", "/supervisor/status")
         return JSONResponse(r)
+
+    async def network_organism(request):
+        """Etat VIVANT des organes pour l'onglet Organisme de /forge/network (owner 23/11), LECTURE SEULE.
+        `/api/services/list` exige une identite que la page n'a pas : ici, meme patron que `network_mood`,
+        SCALAIRES seulement (nom, etat, intention, alerte) -- ni pid, ni commande, ni port, ni chemin.
+        Superviseur muet = `lisible: False` + motif (503) : la page affiche ILLISIBLE, jamais « eteint »."""
+        from nokido_agent.app.forge_organisme_vivant import lire_organes
+
+        r = lire_organes(await _sup_call("GET", "/supervisor/status", timeout=3.0))
+        return JSONResponse(r, status_code=200 if r["lisible"] else 503)
 
     async def services_start(request):
         # Phase 23A enforce + Phase 23C scope JWT
@@ -6985,6 +7390,14 @@ Retourne exactement ce JSON:
             _ob.enregistrer_decideur("ci-lancement", _decideur_ci)
         except Exception as _e:  # noqa: BLE001 - dit : sans ce decideur, seul l'ordre ci-lancer est indisponible
             logger.warning("route CI indisponible, ordre ci-lancer sans decideur : %s", type(_e).__name__)
+        _ob.enregistrer_decideur("go-accord", _ob.decideur_go_accorder)  # R0-b : seul ecrivain de go_owner
+        try:
+            from nokido_agent.tools.forge_release_chaine import decideur_release as _decideur_release
+
+            _ob.enregistrer_decideur("release-chaine-execution", _decideur_release)
+        except Exception as _e:  # noqa: BLE001 - dit : sans ce decideur, seul l'ordre release-chaine est indisponible
+            logger.warning("route release indisponible, ordre release-chaine sans decideur : %s", type(_e).__name__)
+        _ob.enregistrer_decideur("integrer-critique", _ob.decideur_integrer_critique)  # 25/11 : repli tray allow_critical
         return _oh.routes(_autorite, _emetteur, delegue_jeton=_oauth_token_route, notifier=_notifier)
 
     app = Starlette(
@@ -7017,7 +7430,9 @@ Retourne exactement ce JSON:
             Route("/forge/graph", graph_viz_ui, methods=["GET"]),
             Route("/forge/swarm", swarm_ui, methods=["GET"]),
             Route("/forge/postal", postal_ui, methods=["GET"]),
+            Route("/forge/onglet/{slug}", onglet_ui, methods=["GET"]),
             Route("/api/organs", organs_ep, methods=["GET"]),
+            Route("/api/disque/services", disque_services_ep, methods=["GET"]),
             Route("/api/agents", agents_ep, methods=["GET"]),
             Route("/static/{fname}", static_serve, methods=["GET"]),
             Route("/static/fonts/{fname}", static_fonts_serve, methods=["GET"]),
@@ -7037,6 +7452,7 @@ Retourne exactement ce JSON:
             Route("/api/ctf/run", ctf_run, methods=["POST"]),
             Route("/api/network/history", network_history, methods=["GET"]),
             Route("/api/network/mood", network_mood, methods=["GET"]),
+            Route("/api/network/organism", network_organism, methods=["GET"]),
             Route("/api/mcp/servers", mcp_config_get, methods=["GET"]),
             Route("/api/mcp/toggle", mcp_config_toggle, methods=["POST"]),
             Route("/api/mcp/flags", _garde_ui(mcp_config_flags, "config:mcp_flags"), methods=["POST"]),
@@ -7760,15 +8176,16 @@ if __name__ == "__main__":
         _sm_app = str(_sm_os.path.join(_sm_os.path.dirname(__file__), "..", "app"))
         if _sm_app not in _sm_sys.path:
             _sm_sys.path.insert(0, _sm_app)
-        from nokido_agent.app.forge_system_mood import init_db as _mood_db
+        # 23/11 : `init_db` n'existe plus dans forge_system_mood -> ImportError avalee en DEBUG -> la boucle
+        # d'humeur ne demarrait JAMAIS (ts fige au demarrage, horloge de /forge/network figee). NR test_humeur_vivante_hub.
         from nokido_agent.app.forge_system_mood import start_mood_daemon as _start_mood
 
-        _mood_db()  # crée la table si absente
         _start_mood()
         _boot_probe("system mood (endocrinien) start")
         logger.info("SystemMood daemon démarré — diffusion EventBus toutes les 60s")
     except Exception as _sme:
-        logger.debug(f"[system_mood] skip: {_sme}")
+        logger.warning("[system_mood] boucle d'humeur NON demarree (%s: %s) -- humeur figee",
+                       type(_sme).__name__, _sme)
 
     # ACCESS SWITCHES — droits dynamiques ReBAC (init table)
     try:

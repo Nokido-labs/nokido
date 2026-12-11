@@ -38,6 +38,9 @@ def drain(monkeypatch, tmp_path):
     ordres = []
     reponse = {"success": True}
     monkeypatch.setattr(K, "HB_DRAIN", hb)
+    # 06/12 : la regle de DETTE est testee ici, jamais la politique owner posee sur le disque vivant
+    # (sandbox/vectorisation_deportee.json, NR test_drain_vectorisation_deportee_nr)
+    monkeypatch.setattr(K, "POLITIQUE_VECTORISATION", tmp_path / "aucune_politique.json", raising=False)
     monkeypatch.setattr(K, "_DRAIN_ARRET_TS", 0.0, raising=False)
     monkeypatch.setattr(K, "MONITOR_ONLY", False)
     monkeypatch.setattr(K, "_dette_embed", lambda: 0)

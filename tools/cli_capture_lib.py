@@ -94,6 +94,12 @@ def _rediger_spool(texte: str) -> str:
         return _RE_EMAIL.sub("[EMAIL]", str(texte or ""))
 
 
+def _sans_surrogats(texte: str) -> str:
+    """Paires de surrogates recollees, surrogates isoles -> U+FFFD. NR 01/12 (test_capture_surrogates_nr) : sqlite3 et
+    le spool utf-8 refusaient un tour a surrogate isole, l'erreur etait avalee -> tour owner perdu sans trace."""
+    return texte.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def record_turn(
     surface: str,
     role: str,
@@ -121,8 +127,8 @@ def record_turn(
     """
     surface = (surface or "unknown").lower().strip()
     role = (role or "unknown").lower().strip()
-    content = _truncate(str(content or ""))
-    session = str(session or "no-session")
+    content = _sans_surrogats(_truncate(str(content or "")))
+    session = _sans_surrogats(str(session or "no-session"))
     ts = ts or _now_iso()
     db = db_path or DB
 
@@ -138,7 +144,7 @@ def record_turn(
     }
     if meta:
         payload_obj["meta"] = meta
-    payload_json = json.dumps(payload_obj, ensure_ascii=False)
+    payload_json = _sans_surrogats(json.dumps(payload_obj, ensure_ascii=False))
 
     msg_id = _stable_id(from_agent, session, role, ts, content)
 

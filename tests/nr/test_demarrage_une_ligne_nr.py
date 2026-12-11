@@ -22,11 +22,17 @@ S = importlib.import_module("claude_session_start")
 def calme(monkeypatch):
     for nom, val in {
         "load_token": lambda: "", "_entree_hook": lambda: {}, "_oublier_rappels_si_compaction": lambda *_a: None,
-        "section_audit": lambda *_a: None, "alerte_cout_reprise": lambda *_a: None, "alerte_file_owner": lambda *_a: "",
+        "section_audit": lambda *_a, relancer_veille=None, **_k: None, "alerte_cout_reprise": lambda *_a: None, "alerte_file_owner": lambda *_a: "",
         "alerte_registre_owner": lambda: "",
         "alerte_prs_dependabot": lambda *_a: "", "fetch_unread_inbox": lambda **_k: [], "fetch_tasks_inbox": lambda **_k: [],
         "fetch_blackboard_inbox": lambda **_k: [], "fetch_postal_inbox": lambda **_k: [], "_load_seen": set,
         "_save_seen": lambda *_a: None, "refresh_symptom_index": lambda *_a, **_k: None,
+        # sources lues sur l'ETAT REEL de la machine (intent_verifier fige, base watch_jobs) : isolees, l'alerte
+        # du hook reste intacte (test_une_alerte_reelle_passe_sans_drapeau / tests dedies).
+        # 10/12 - rouge bloc_5 : la vitalite des pipelines officiels est aussi un etat reel (ANERGIQUE « jamais » sur un
+        # runner neuf) ; isolee comme les autres, l'invariant « tout va bien => UNE ligne » reste entier.
+        "alerte_anergie_pipelines": lambda *_a, **_k: "",
+        "alerte_anti_oubli": lambda: "", "alerte_dette_digestion": lambda *_a, **_k: "",
         "recent_lessons": lambda *_a: "### une lecon", "recent_anchors": lambda *_a: "=== ancres", "roadmap_summary": lambda: "=== roadmap",
     }.items():
         monkeypatch.setattr(S, nom, val)
@@ -53,7 +59,7 @@ def test_le_detail_reste_accessible_sur_drapeau(calme, capsys, monkeypatch):
 
 def test_une_alerte_reelle_passe_sans_drapeau(calme, capsys, monkeypatch):
     monkeypatch.setattr(S, "alerte_file_owner", lambda *_a: "[arbitrage] 2 dossiers en attente")
-    monkeypatch.setattr(S, "section_audit", lambda *_a: "[audit-prompts] a faire")
+    monkeypatch.setattr(S, "section_audit", lambda *_a, relancer_veille=None, **_k: "[audit-prompts] a faire")
     monkeypatch.setattr(S, "fetch_postal_inbox", lambda **_k: [{"id": "m1", "from": "AGY", "ts": "t", "preview": "bonjour"}])
     texte = "\n".join(_sortie(capsys))
     for attendu in ("[arbitrage]", "[audit-prompts]", "INBOX MULTI-CANAL", "bonjour"):

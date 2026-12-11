@@ -86,7 +86,13 @@ def jeton() -> str:
 
 
 def env_gateway() -> dict:
-    e = dict(os.environ)
+    # 16/11 (choix owner « profil propre partout », NR test_gateway_mcp_profil_propre_nr) : MEME magasin que le broker
+    # (forge_docker_agent._build_mcp_env, source unique) -- jamais la base ~/.docker/mcp de la session owner.
+    try:
+        from nokido_agent.app.forge_docker_agent import _build_mcp_env
+    except ImportError:
+        from forge_docker_agent import _build_mcp_env
+    e = _build_mcp_env(dict(os.environ))
     e[NOM_JETON] = jeton()
     return e
 
@@ -101,12 +107,26 @@ def _docker_up() -> bool:
         return False
 
 
+def _horodater_flux(flux, chemin) -> None:
+    """Recopie la sortie du Gateway ligne a ligne, prefixee d'une date ISO (16/11 : journal compte SANS date par
+    audit_journal_timestamps ; NR test_journal_gateway_horodate_nr). Rend quand le flux se ferme."""
+    from datetime import datetime as _dt
+    with open(chemin, "a", encoding="utf-8") as sortie:
+        for brut in iter(flux.readline, b""):
+            ligne = brut.decode("utf-8", "replace").rstrip("\r\n")
+            sortie.write("%s %s\n" % (_dt.now().isoformat(timespec="seconds"), ligne))
+            sortie.flush()
+
+
 def _lancer(argv: list, env: dict):
+    import threading
     JOURNAL.parent.mkdir(parents=True, exist_ok=True)
-    sortie = open(JOURNAL, "a", encoding="utf-8")  # noqa: SIM115 (vit avec l'enfant)
     _log("gateway lance : %s" % " ".join(argv))
-    return subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=sortie, stderr=subprocess.STDOUT,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    threading.Thread(target=_horodater_flux, args=(proc.stdout, JOURNAL), daemon=True,
+                     name="gateway-journal").start()
+    return proc
 
 
 def _arreter(proc) -> None:

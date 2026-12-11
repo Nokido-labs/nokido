@@ -79,6 +79,10 @@ def test_les_traductions_de_la_source_portent_les_cartouches_du_readme():
 
 def test_la_promotion_adapte_les_cartouches_apres_le_bloc_pip():
     src = (RACINE / "tools" / "forge_dist_publish.py").read_text(encoding="utf-8")
-    i_pip, i_cart = src.find("_aligner_bloc_pip(dist, paquet"), src.find("_adapter_cartouches(dist)")
-    i_commit = src.find("committed = commit_version(")
+    # 10/12 - rouge bloc_7 : la promotion intermediaire (interim) appelle desormais aussi _adapter_cartouches, plus haut dans
+    # le fichier, SANS bloc pip. L'ordre garde (bloc pip -> cartouches -> commit) vaut pour la promotion finale : on
+    # cherche donc les deux suivants A PARTIR du bloc pip, l'ordre exige reste strict.
+    i_pip = src.find("_aligner_bloc_pip(dist, paquet")
+    i_cart = src.find("_adapter_cartouches(dist)", i_pip)
+    i_commit = src.find("committed = commit_version(", i_cart)
     assert 0 < i_pip < i_cart < i_commit, (i_pip, i_cart, i_commit)

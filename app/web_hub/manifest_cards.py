@@ -80,9 +80,16 @@ def _carte(s: dict) -> str:
         morceaux = []
         for a in s.get("actions", []):
             if a == "open" and url:
+                # 08/12 campagne UI : « open » vers « / » faisait un saut / -> /hub et l'intitule ne
+                # disait pas ce qu'il ouvre. Lien direct, libelle lisible, cible dans le title.
+                # L'URL du manifeste est une ORIGINE (http://127.0.0.1:7400, sans chemin) : la racine du
+                # portail redirige vers /hub (mesure campagne 08/12 apres restart : saut persistant).
+                from urllib.parse import urlsplit as _us
+                _p = _us(url)
+                _cible = (url.rstrip("/") + "/hub") if (_p.path in ("", "/") and (_p.port == 7400 or not _p.netloc)) else url
                 morceaux.append(
-                    f"<a class='lf-action lf-action--live' href='{_e(url)}' "
-                    f"target='_blank' rel='noopener'>{_e(a)}</a>"
+                    f"<a class='lf-action lf-action--live' href='{_e(_cible)}' title='{_e(_cible)}' "
+                    f"target='_blank' rel='noopener'>ouvrir</a>"
                 )
             else:
                 morceaux.append(
@@ -149,16 +156,18 @@ def render_organs() -> str:
 def render_organs_page() -> str:
     """Page complete /organs — l'anatomie vivante, deduite du manifest."""
     return (
-        "<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
+        "<!doctype html><html lang='fr' data-theme='dark'><head><meta charset='utf-8'>"
         "<title>Nokido — Organes (anatomie vivante)</title>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        "<link rel='stylesheet' href='/static/laforge-components.css'>"
+        "<link rel='icon' type='image/svg+xml' href='/static/nokido-favicon.svg'>"
+        "<link rel='stylesheet' href='/static/nokido.css'>"
         + _HTMX +
-        "</head><body class='lf-page'>"
-        "<header class='lf-header'><h1>Anatomie vivante</h1>"
-        "<p class='lf-muted'>Chaque surface reflete l'etat REEL de son organe. "
-        "Rafraichi via le manifest.</p></header>"
-        "<main hx-get='/organs/partial' hx-trigger='every 15s' hx-swap='innerHTML'>"
+        "</head><body class='nk-body'>"
+        "<header class='nk-console-head'><div class='nk-console-title'>"
+        "<strong>Anatomie vivante</strong>"
+        "<span>Chaque surface reflete l'etat REEL de son organe. Rafraichi via le manifest.</span>"
+        "</div></header>"
+        "<main class='nk-console-main' hx-get='/organs/partial' hx-trigger='every 15s' hx-swap='innerHTML'>"
         + render_organs() +
         "</main></body></html>"
     )

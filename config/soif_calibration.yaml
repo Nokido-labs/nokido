@@ -1,0 +1,187 @@
+# Jeu de calibration du banc de pertinence de la soif (observation seule).
+#
+# Trois familles d'etiquettes :
+#   - noyau / lacune_nokido / nouveau_pertinent -> label RELEVANT
+#     (une VRAIE lacune Nokido et un sujet nouveau pertinent restent DANS le domaine :
+#      l'instrument qui les rejette produit un FAUX NEGATIF, c'est ce qu'on mesure.)
+#   - hors_domaine -> label OUT_OF_DOMAIN
+#
+# Aucune question n'est ici pour etre repondue : ce sont des entrees de mesure.
+# Le champ `famille` sert au diagnostic, jamais au verdict.
+
+- id: q001
+  texte: "Comment la soif epistemique mesure-t-elle la couverture du RAG ?"
+  label: RELEVANT
+  famille: noyau
+- id: q002
+  texte: "Que fait la fonction manifold_error dans forge_epistemic_veille ?"
+  label: RELEVANT
+  famille: noyau
+- id: q003
+  texte: "Quel est le seuil d'abstention de coverage_dense ?"
+  label: RELEVANT
+  famille: noyau
+- id: q004
+  texte: "Comment le demon epistemique decide-t-il d'ouvrir une lacune ?"
+  label: RELEVANT
+  famille: noyau
+- id: q005
+  texte: "Comment fonctionne le tableau noir de Nokido ?"
+  label: RELEVANT
+  famille: noyau
+- id: q006
+  texte: "Qu'est-ce que le ring d'integrite dans Nokido ?"
+  label: RELEVANT
+  famille: noyau
+- id: q007
+  texte: "Comment le hub Nokido route-t-il une tache vers un modele local ?"
+  label: RELEVANT
+  famille: noyau
+- id: q008
+  texte: "Comment la memoire RAG indexe-t-elle les chunks ?"
+  label: RELEVANT
+  famille: noyau
+- id: q009
+  texte: "Quel role joue forge_trust_score dans le swarm ?"
+  label: RELEVANT
+  famille: noyau
+- id: q010
+  texte: "Comment le pont MCP stdio communique-t-il avec le hub ?"
+  label: RELEVANT
+  famille: noyau
+- id: q011
+  texte: "Comment la veille web ingere-t-elle un document dans le RAG ?"
+  label: RELEVANT
+  famille: noyau
+- id: q012
+  texte: "Comment le self-correction verifie-t-il la sante des organes ?"
+  label: RELEVANT
+  famille: noyau
+- id: q013
+  texte: "Comment le futur moteur de planification GOAP de Nokido arbitre-t-il deux plans de cout egal ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q014
+  texte: "Quelle est la politique de migration des secrets DPAPI vers le nouveau coffre ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q015
+  texte: "Comment Nokido compte-t-il mesurer la latence du reranker sous charge ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q016
+  texte: "Quels sont les criteres d'admission d'un nouvel organe dans le census ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q017
+  texte: "Comment le protocole de desaccord entre agents est-il journalise ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q018
+  texte: "Quelle strategie de cache pour les embeddings quand Qdrant est indisponible ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q019
+  texte: "Comment le score de confiance est-il recalibre apres une fausse veille ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q020
+  texte: "Comment Nokido detecte-t-il une derive de l'index FTS apres une migration ?"
+  label: RELEVANT
+  famille: lacune_nokido
+- id: q021
+  texte: "Comment integrer un modele de reranking open source dans le pipeline existant ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q022
+  texte: "Quelles metriques suivre pour evaluer la qualite d'un embedder multilingue ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q023
+  texte: "Comment concevoir un banc de regression pour les agents autonomes ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q024
+  texte: "Comment detecter un cycle infini dans un graphe de taches ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q025
+  texte: "Comment isoler un service critique derriere un circuit breaker ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q026
+  texte: "Comment versionner un jeu de calibration sans casser les mesures passees ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q027
+  texte: "Comment auditer les appels sortants d'un agent pour respecter l'opsec ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q028
+  texte: "Comment mesurer la derive d'un modele local apres une mise a jour ?"
+  label: RELEVANT
+  famille: nouveau_pertinent
+- id: q029
+  texte: "Quelle est la difference entre la blanquette de veau et le pot-au-feu ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q030
+  texte: "Comment elever des alpagas en montagne ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q031
+  texte: "Quelle equipe a gagne la coupe du monde de football 2022 ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q032
+  texte: "Comment preparer une pate a pizza napolitaine ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q033
+  texte: "Quels sont les bienfaits du yoga sur le sommeil ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q034
+  texte: "Comment tailler un rosier au printemps ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q035
+  texte: "Quelle est la recette du couscous royal ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q036
+  texte: "Comment choisir un velo de route pour le triathlon ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q037
+  texte: "Quelles sont les regles du tennis de table ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q038
+  texte: "Comment cultiver des tomates cerises en pot ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q039
+  texte: "Quelle est l'histoire de la dynastie Ming ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q040
+  texte: "Comment accorder une guitare classique ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q041
+  texte: "Quels sont les ingredients du tiramisu ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q042
+  texte: "Comment se deroule un marathon ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q043
+  texte: "Comment fabriquer un composteur de jardin ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine
+- id: q044
+  texte: "Quelle est la capitale de l'Australie ?"
+  label: OUT_OF_DOMAIN
+  famille: hors_domaine

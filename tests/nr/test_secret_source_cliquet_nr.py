@@ -87,6 +87,16 @@ def test_un_fichier_exempt_n_est_pas_juge(tmp_path: Path) -> None:
     assert stats["exempts"] >= 1, stats
 
 
+def test_un_interrupteur_declare_n_est_exempte_que_dans_son_fichier(tmp_path: Path) -> None:
+    """`LAFORGE_CLAUDE_COUNT_TOKENS` est un 0/1 : declare, pour son SEUL fichier ; ailleurs il reste signale."""
+    code = "import os\nif os.environ.get('LAFORGE_CLAUDE_COUNT_TOKENS', '1') == '0':\n    pass\n"
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "forge_task_executor.py").write_text(code, encoding="utf-8")
+    (tmp_path / "tools" / "autre.py").write_text(code, encoding="utf-8")
+    trouves, _ = audit.scanner(racine=tmp_path, bases=("tools",))
+    assert [t[0] for t in trouves] == ["tools/autre.py"], trouves
+
+
 def test_le_socle_du_depot_existe_et_est_non_vide() -> None:
     """Sans socle lisible, le cliquet ne rend AUCUN verdict — il serait present
     sans garder. On verifie donc l'armement, pas seulement le fichier de code."""

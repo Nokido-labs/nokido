@@ -74,6 +74,7 @@ _API_KEYS: Dict[str, str] = {}
 _THREADS: Dict[str, List[Dict[str, str]]] = {}
 
 MAX_THREAD_MESSAGES = 20
+_MARGE_ROGNAGE_FIL = 10  # le fil ne se rogne qu'au-dela de MAX + MARGE (frontiere de compaction, cache stable)
 MAX_RESPONSE_CHARS = 4000
 def _delai_par_defaut() -> int:
     """Delai des appels RPC aux agents, REGLABLE sans editer ce module.
@@ -110,6 +111,20 @@ def _delai_par_defaut() -> int:
 
 
 DEFAULT_TIMEOUT = _delai_par_defaut()
+
+
+def _borner_reponse(text: str, provider, provider_name: str, tid: str) -> str:
+    """Borne MAX_RESPONSE_CHARS (CCR reversible) d'une reponse de specialiste relayee dans un contexte d'agent.
+    06/12 (redaction v22 claude_cli palier L, job_b2eb9b88aed6 ; NR test_reponse_tache_organe_non_tronquee_nr) :
+    la sortie d'une TACHE d'organe (drapeau tache_organe, pose par ask(consigne_systeme=)) EST l'artefact -- coupee
+    a 4000/5315 car., la fiche perdait NR et DECISION : rendue entiere."""
+    if getattr(provider, "tache_organe", False) or len(text) <= MAX_RESPONSE_CHARS:
+        return text
+    _rid = _archive_response(text, provider_name, tid)
+    return text[:MAX_RESPONSE_CHARS] + (
+        f"\n\n[… réponse tronquée {MAX_RESPONSE_CHARS}/{len(text)} chars ({provider_name}). "
+        + (f"COMPLET : read(action='archived', id='{_rid}'). …]" if _rid else "…]")
+    )
 
 
 def _archive_response(text: str, provider_name: str, tid: str) -> "Optional[str]":
@@ -238,8 +253,29 @@ def _citer_reponse(text: str, provider_name: str) -> None:
         logger.debug("citations non marquees (%s)", e)
 
 
+def _fiches_h_servies(query: str, limit: int = 2) -> list:
+    """06/12 (5e critique ChatGPT item 5, NR test_ask_cite_fiches_h_nr) : les fiches de veille promues (H:, savoir
+    DIGERE) servies a `ask`, au format des resultats RAG (id/source/content). Sans elles, une fiche H: n'etait jamais
+    servie a la seule reponse que le hub voit, donc jamais CITED_IN_ANSWER. Lexical seul, borne a 2 s : le contexte
+    d'ask ne paie pas un embedder. Panne = liste vide ET journalisee, jamais un contexte casse."""
+    if os.environ.get("NOKIDO_RAG_FICHES_H", "1") == "0":
+        return []
+    try:
+        from nokido_agent.tools import forge_veille_index_e as _vx
+
+        out = _vx.chercher_fiches(query, limit=limit, delai_s=float(os.environ.get("NOKIDO_RAG_VEILLE_E_DELAI", "2")))
+    except Exception as e:  # noqa: BLE001 - complement : ne coupe jamais le contexte, mais le dit
+        logger.info("RAG: fiches de veille H: ILLISIBLES pour ask (%s: %s)", type(e).__name__, e)
+        return []
+    if (out or {}).get("etat") != "MESUREE":
+        logger.info("RAG: fiches de veille H: ILLISIBLES pour ask (%s)", (out or {}).get("raison"))
+        return []
+    return [{"id": str(r.get("id")), "source": "docs/veilles/%s" % r.get("fiche"), "content": r.get("extrait") or ""}
+            for r in out.get("resultats") or [] if r.get("id") and r.get("extrait")]
+
+
 async def _get_rag_context(query: str, k: int = 3) -> str:
-    """Recupere top-k chunks RAG pertinents comme context system."""
+    """Recupere top-k chunks RAG pertinents comme context system (+ fiches de veille H:, servies en tete)."""
     try:
         from nokido_agent.app.forge_app_context import get_rag
 
@@ -247,7 +283,8 @@ async def _get_rag_context(query: str, k: int = 3) -> str:
         if not rag:
             return ""
         results = await rag.search(query, k=k, reorder_mid=True)
-        if not results:
+        fiches_h = _fiches_h_servies(query)
+        if not results and not fiches_h:
             return ""
         # CONTRAT DE DONNEES, corrige le 2026-08-25. Cette ligne lisait `text` ;
         # `RAGEngine.search()` construit ses documents avec `content`
@@ -281,10 +318,12 @@ async def _get_rag_context(query: str, k: int = 3) -> str:
             conflits = q.get("conflits") or {}
         except Exception as e:  # noqa: BLE001 — la qualification ne doit jamais couper le contexte
             logger.warning("RAG: qualification temporelle indisponible (%s) — resultats servis tels quels", e)
-        if not results:
+        if not results and not fiches_h:
             logger.info("RAG: tous les resultats sont fermes a cet instant — contexte vide, et c'est dit")
             return ""
-        morceaux = []
+        # Fiches H: EN TETE : le contexte est plafonne a 3000 car. ; en queue, le plafond les couperait alors que le
+        # journal d'usage les dirait servies.
+        morceaux = ["[%s] [fiche de veille promue, H:] %s" % (f["source"], f["content"]) for f in fiches_h]
         for r in results:
             corps = str(r.get("content") or r.get("text") or "").strip()
             if not corps:
@@ -320,7 +359,7 @@ async def _get_rag_context(query: str, k: int = 3) -> str:
                 "donnees rompu ? cles vues: %s", len(results),
                 sorted(results[0].keys()) if results else [])
             return ""
-        _noter_rag_servi(query, results)
+        _noter_rag_servi(query, list(fiches_h) + list(results))
         return "\n---\n".join(morceaux)[:3000]
     except Exception as e:
         logger.debug(f"RAG context unavailable: {e}")
@@ -445,8 +484,14 @@ def _add_to_thread(thread_id: str, role: str, content: str) -> None:
     if thread_id not in _THREADS:
         _THREADS[thread_id] = []
     _THREADS[thread_id].append({"role": role, "content": content})
-    if len(_THREADS[thread_id]) > MAX_THREAD_MESSAGES:
-        _THREADS[thread_id] = _THREADS[thread_id][-MAX_THREAD_MESSAGES:]
+    # Coupure ASSUMEE (compaction) : rogner la tete change le prefixe et invalide le cache. On ne rogne donc
+    # qu'a une FRONTIERE (depassement de MARGE messages), jamais a chaque tour ; entre deux frontieres le prefixe
+    # est stable. Apres la coupure le fil recommence sur un tour `user`.
+    if len(_THREADS[thread_id]) > MAX_THREAD_MESSAGES + _MARGE_ROGNAGE_FIL:
+        coupe = _THREADS[thread_id][-MAX_THREAD_MESSAGES:]
+        while coupe and coupe[0]["role"] != "user":
+            coupe = coupe[1:]
+        _THREADS[thread_id] = coupe
 
 
 # =============================================================================
@@ -542,6 +587,12 @@ def _record_provider_call(provider, prompt: str, response: str, system_prompt: s
             # Provider explicite = tokenizer natif (precision +/-1% vs +/-15% tiktoken seul)
             prompt_tok = count_text_tokens(full_prompt, provider.model, provider=prov_name)
             comp_tok = count_text_tokens(response, provider.model, provider=prov_name) if response else 0
+            # Cout INCONNU : estimation declaree ESTIMATED, AUCUN compteur de cache
+            # (meme si un usage partiel en portait un) et le quota la compte a part
+            # (forge_provider_quota.tokens_estimated), jamais comme jetons MESURES.
+            # Fournisseurs vus sans `usage` rendu : claude_cli, claude_agent_sdk,
+            # copilot (CLI), codex/chatgpt OAuth, gemini CLI -- tout fournisseur
+            # hors chemin OpenAI-compatible (`_noter_usage_rapporte`).
             _kind, _src, _cache = "ESTIMATED", "estimation_tokenizer_local:systeme+message", None
 
         # Attribution par agent (X-Agent-Name / forge_trace_context ActorContext)
@@ -769,9 +820,31 @@ def _ensure_persona(system_prompt):
     try:
         from nokido_agent.app.forge_persona_engine import nokido_system
 
-        return nokido_system(role_overlay=system_prompt or "")
+        # Systeme FIGE (cache) : les volets variables partent en fin de message (_queue_persona_dynamique).
+        return nokido_system(role_overlay=system_prompt or "", dynamic=False)
     except Exception:  # noqa: BLE001
         return system_prompt
+
+
+# Texte REELLEMENT envoye au fournisseur (apres tail, firewall, symbiose) : le fil l'enregistre tel quel, pour que
+# l'historique rejoue au tour N+1 soit identique octet pour octet a ce que le modele a vu au tour N.
+_ENVOYE = __import__("contextvars").ContextVar("message_envoye", default=None)
+
+
+def _queue_persona_dynamique(system_prompt) -> str:
+    """Volets variables de la persona, a ajouter en fin du dernier tour utilisateur. Vide si la persona est
+    desactivee ou deja presente dans le systeme (l'appelant l'a construite lui-meme)."""
+    if os.environ.get("FORGE_PERSONA_INJECT", "1") in ("0", "false", ""):
+        return ""
+    if "[LAFORGE_PERSONA]" in (system_prompt or ""):
+        return ""
+    try:
+        from nokido_agent.app.forge_persona_engine import get_persona_engine
+
+        t = get_persona_engine().dynamic_tail()
+        return ("\n\n" + t.strip()) if t and t.strip() else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 # --- Sonde de disponibilite REELLE des backends locaux (readiness != liveness) ---
@@ -828,8 +901,42 @@ def _cached_ready(key: str, probe) -> bool:
 # tokens, elle ne doit jamais retarder un appel de plus que ce qu'elle fait
 # gagner, et son echec est toujours fail-open.
 _SYMBIOSE_SEUIL = int(os.environ.get("NOKIDO_SYMBIOSE_SEUIL", "2000"))
+
+# Limite argv d'agy (--print, Windows 32 Ko). Au-dela : pointeur fichier (prompt_par_pointeur).
+_AGY_ARGV_MAX = int(os.environ.get("LAFORGE_AGY_ARGV_MAX", "30000"))
+
+
+def prompt_par_pointeur(prompt: str, dossier: str, limite: Optional[int] = None):
+    """(texte pour argv, chemin du fichier pose ou None). Prompt sous la limite : tel quel. Au-dela : le prompt ENTIER
+    ecrit dans <dossier>/agy_dossiers/<sha12>.md (lisible par agy via --add-dir) ; argv = un pointeur court, jamais
+    une coupe. Echec d'ecriture : RuntimeError (dit), jamais un prompt tronque en silence."""
+    import hashlib as _h
+    import logging as _lg
+
+    lim = _AGY_ARGV_MAX if limite is None else int(limite)
+    if len(prompt) <= lim:
+        return prompt, None
+    sha = _h.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:12]
+    chemin = os.path.join(dossier, "agy_dossiers", "%s.md" % sha)
+    try:
+        os.makedirs(os.path.dirname(chemin), exist_ok=True)
+        with open(chemin, "w", encoding="utf-8") as f:
+            f.write(prompt)
+    except OSError as e:
+        raise RuntimeError("pointeur agy non pose (%s) : prompt de %d car. > %d, jamais coupe"
+                           % (type(e).__name__, len(prompt), lim)) from e
+    _lg.getLogger(__name__).info("[agy] prompt de %d car. > %d -> pointeur %s (sha12 %s)", len(prompt), lim, chemin, sha)
+    argv = ("Lis INTEGRALEMENT le fichier %s (%d caracteres, sha256/12 %s) : il contient ta consigne complete et toute "
+            "la matiere. Execute cette consigne et reponds UNIQUEMENT dans le format qu'elle exige, sans rien ajouter."
+            % (chemin, len(prompt), sha))
+    return argv, chemin
 _SYMBIOSE_TIMEOUT_S = float(os.environ.get("NOKIDO_SYMBIOSE_TIMEOUT_S", "20"))
 _SYMBIOSE_LOCAUX = ("ollama", "llamacpp", "lmstudio", "local", "brain", "llama_")
+# 4/12 : marque posee par forge_veille_digest._PROMPT apres la matiere (rappel final) -- elle signe une matiere a
+# lire en entier, jamais a resumer. Couplage verrouille par test_symbiose_epargne_la_matiere_de_digestion_nr.
+# 05/12 (NR test_symbiose_epargne_le_jury_nr, job_874a84d66ade) : le prompt du JURY de preuves (forge_watch_agent
+# .prompt_juge) compresse 3282 -> 593 car. rendait les 6 jures « inexploitables » ; c'est une matiere a juger.
+_SYMBIOSE_MATIERE = ("FIN DES DOCUMENTS. Reponds MAINTENANT", "Tu es un juge de preuves.")
 # 4/11 : un payload qui porte du CODE A MODIFIER part TEL QUEL -- un SEARCH exige le texte exact, et une compression
 # (meme reussie) le detruit : Nemotron rendait 3/3 SANS_BLOC sur le banc rappel_lexical (« 2041 -> 392 chars »).
 # Marqueurs construits, jamais litteraux (les outils d'edition interpretent les marqueurs SEARCH).
@@ -872,6 +979,20 @@ class Provider(ABC):
             return message
         nom = (getattr(provider, "name", "") or "").lower()
         if any(m in nom for m in _SYMBIOSE_LOCAUX):
+            return message
+        if getattr(provider, "tache_organe", False):
+            # 06/12 (NR test_symbiose_epargne_tache_organe_nr, re-redaction v22 : 2558 -> 875 car., 3/3 juges de
+            # couverture « aucune consigne ») : une TACHE d'organe (ask(consigne_systeme=)) n'est pas un journal ;
+            # epargnee par construction, plus par un marqueur ajoute prompt apres prompt
+            _lg.getLogger("forge.symbiose").info(
+                "[symbiose] TACHE d'organe (%d chars) envoyee TELLE QUELLE vers %s", len(message), nom or "cloud")
+            return message
+        if any(m in message for m in _SYMBIOSE_MATIERE):
+            # 4/12 (NR tests/nr/test_symbiose_epargne_la_matiere_de_digestion_nr.py) : une MATIERE A LIRE INTEGRALEMENT
+            # (digestion de veille) compressee n'est plus lue -- le prompt entier (consignes, format, documents)
+            # devenait un resume, 7 lots sur 7 « pas de JSON » (job_4bd61c65c281). La regle vise les journaux.
+            _lg.getLogger("forge.symbiose").info(
+                "[symbiose] MATIERE de digestion (%d chars) envoyee TELLE QUELLE vers %s", len(message), nom or "cloud")
             return message
         if any(m in message for m in _SYMBIOSE_CODE):
             # 4/11 (NR tests/nr/test_symbiose_epargne_le_code_nr.py) : la regle vise les JOURNAUX massifs ; du code a
@@ -931,7 +1052,10 @@ class Provider(ABC):
         async def _guarded(self, message, thread_messages, system_prompt,
                            max_tokens, timeout, *a, **kw):
             # Persona Nokido unifiée AVANT le firewall (AXE 8 PR-4) — inbypassable.
+            _queue = _queue_persona_dynamique(system_prompt)
             system_prompt = _ensure_persona(system_prompt)
+            if _queue:
+                message = message + _queue
             blocked, message, fw_map = _firewall_pre(self, message, system_prompt)
             if blocked is not None:
                 return blocked
@@ -939,6 +1063,7 @@ class Provider(ABC):
             # (DLP applique), jamais l'inverse — sinon on enverrait a un modele
             # local des donnees que le firewall aurait masquees.
             message = await Provider._symbiose_pre(self, message)
+            _ENVOYE.set(message)
             # Span observabilité : chaque appel provider -> span imbriqué (audit.db)
             # => call-flow/DAG LLM dans forge_trace_viz + Phoenix. Fail-open total.
             try:
@@ -1163,27 +1288,42 @@ class ClaudeGitHub(Provider):
         return _rendre_reponse(resp)
 
 
+async def importer_hors_boucle(nom: str):
+    """Importe `nom` sans geler la boucle asyncio : deja charge -> sys.modules (immediat), sinon dans un thread."""
+    import importlib
+    import sys
+
+    mod = sys.modules.get(nom)
+    if mod is not None:
+        return mod
+    return await asyncio.to_thread(importlib.import_module, nom)
+
+
 class Gemini(Provider):
     name = "gemini"
     # 2026-08-18, essai reel sur 17 modeles du catalogue : le quota gratuit se
     # compte PAR MODELE. Toute la famille `pro` rend 429 (epuisee) et les
     # `flash` pleins rendent un texte vide ; SEULE la famille `flash-lite`
-    # repond. L'alias `-latest` evite de repayer un renommage dans trois mois.
-    model = "gemini-flash-lite-latest"
+    # repond. 07/12 (NR test_gemini_modele_existant_nr ; reel cmd-227fe0135806) : l'alias `gemini-flash-lite-latest`
+    # est RETIRE (404 NOT_FOUND, API v1, a chaque appel) -> nom explicite qui existe (meme appel : 503 de charge).
+    model = "gemini-3.1-flash-lite"
     api_key_env = "GEMINI_API_KEY"
     cost_tier = 1
     display_name = "Gemini Flash Lite (latest)"
 
     async def ask(self, message, thread_messages, system_prompt, max_tokens, timeout):
-        from google import genai
-        from google.genai import types
+        # 08/12 (gel PROUVE de la boucle du hub, 4143 ms, loop_lag.log 19:27:43, job_c35bb3b8f6be) : le 1er import du
+        # SDK google.genai est lourd et se faisait SUR la boucle (swarm_run._one -> ask_gemini -> ici). Import hors
+        # boucle ; les suivants sont instantanes (sys.modules). NR tests/nr/test_import_sdk_hors_boucle_nr.py.
+        genai = await importer_hors_boucle("google.genai")
+        types = await importer_hors_boucle("google.genai.types")
 
         client = genai.Client(api_key=_load_api_key(self.api_key_env))
         # Le modele de l'APPELANT d'abord (owner 15/10 : « la valeur doit dependre de qui l'appelle, pas etre
         # figee ») : `ask(model=...)` le pose sur une copie, sinon le defaut de la classe (famille flash-lite,
         # la seule servie par le palier gratuit). L'ancien ordre faisait passer GEMINI_MODEL global AVANT : le
         # choix de l'appelant etait ignore. GEMINI_MODEL ne sert plus que si aucun modele n'est connu.
-        model_name = self.model or _load_api_key("GEMINI_MODEL") or "gemini-flash-lite-latest"
+        model_name = self.model or _load_api_key("GEMINI_MODEL") or Gemini.model
 
         history_str = ""
         for m in thread_messages:
@@ -1573,6 +1713,46 @@ class TavilySearch(Provider):
 _PROVIDERS: Dict[str, Provider] = {}
 
 
+def modele_servi_cli(out) -> Optional[str]:
+    """06/12 (owner « tu es sur que ce sont ces modeles ? » ; NR test_palier_jures_modele_observe_nr) : le modele SERVI
+    lu dans la sortie JSON d'une CLI -- claude -p : `modelUsage` (le plus gros producteur de jetons) ; une enveloppe
+    sans modele (AGY : status/response/usage) rend None = ILLISIBLE, jamais l'etiquette de la classe."""
+    import json as _j
+    try:
+        d = _j.loads(out) if isinstance(out, str) else out
+    except Exception:  # noqa: BLE001 - sortie non JSON : modele illisible
+        return None
+    if not isinstance(d, dict):
+        return None
+    mu = d.get("modelUsage")
+    if isinstance(mu, dict) and mu:
+        return max(mu, key=lambda k: (mu[k] or {}).get("outputTokens", 0) if isinstance(mu[k], dict) else 0)
+    return str(d["model"]) if d.get("model") else None
+
+
+def _modele_pose(prov) -> Optional[str]:
+    """Le modele DEMANDE par l'appelant (ask(model=) / palier), None si c'est l'etiquette de la classe."""
+    m = getattr(prov, "model", None)
+    return m if m and m != getattr(type(prov), "model", None) else None
+
+
+def _noter_modele_servi(prov, out) -> str:
+    prov.modele_observe = modele_servi_cli((out or "").strip())
+    return (out or "").strip()
+
+
+def _archiver_prompt_tache(prov, prompt: str, dossier: str) -> None:
+    """06/12 (decision owner « pointeur pour les juges CLI » ; NR test_pointeur_jures_cli_nr) : le prompt d'une TACHE
+    d'organe est CONSERVE dans <dossier>/agy_dossiers/<sha12>.md (audit du texte exact) et prov.prompt_sha12 le trace.
+    Mesure job_3698c7330c49 : LU par pointeur, l'outil Read de Claude coupait 11 lignes > 2000 car. (consigne, matiere)
+    -- le fichier est donc l'ARCHIVE ; le prompt part ENTIER par le canal sans limite (stdin) quand il existe."""
+    prov.prompt_sha12 = None
+    if not getattr(prov, "tache_organe", False):
+        return
+    _argv, chemin = prompt_par_pointeur(prompt, dossier, limite=0)
+    prov.prompt_sha12 = os.path.basename(chemin)[:-3] if chemin else None
+
+
 def _parse_claude_json(out: str) -> str:
     """claude -p --output-format json -> {result, usage, session_id}. Extrait result, fallback brut."""
     import json as _j
@@ -1610,34 +1790,131 @@ def _strip_cli_noise(text: str) -> str:
     return "\n".join(keep).strip()
 
 
+class EchecSortieCLI(RuntimeError):
+    """Verdict d'ECHEC rendu par une CLI dans son enveloppe JSON (status=ERROR, finished_reason=error...).
+
+    Mesure 21/11 : `ask(provider="gemini_cli")` a rendu
+    `{"ok": true, "text": "{\"status\":\"ERROR\",\"error\":\"authentication failed or timed out\",...}"}`
+    apres 65 s -- l'echec d'authentification d'AGY etait compte comme une reponse par tout consommateur
+    (debats, sondes de panel). REQUESTED n'est pas ACHIEVED ; levee par `_parse_gemini_json`, traduite en
+    `ok: false` par `ask`.
+    """
+
+
+# 05/12 soir (NR test_claude_cli_auth_expiree_dite_nr, job_b924882c2518) : session claude.ai expiree -> `claude -p`
+# repond en TEXTE et se rabat sur l'org Console (API facturee, interdite par l'owner). Ce texte n'est jamais une reponse.
+# Voisin cote delegations : tools/forge_task_executor (2c715194d, credit epuise = panne de surface) ; app/ n'importe pas tools/.
+_RE_ECHEC_AUTH_CLAUDE = __import__("re").compile(
+    r"Failed to authenticate|login expired|claude auth login|Please run /login|Invalid API key|"
+    r"Credit balance is too low|doesn't have enough credit|\(Claude Console\)", __import__("re").I)
+
+
+def _echec_auth_claude(texte) -> Optional[str]:
+    """Message (300 car.) si la sortie de `claude -p` est un echec d'authentification ou de credit, sinon None. Seules
+    les sorties COURTES sont lues (< 1200 car.) : une vraie reponse qui CITE ces mots n'est pas un echec."""
+    t = str(texte or "").strip()
+    if not t or len(t) > 1200 or not _RE_ECHEC_AUTH_CLAUDE.search(t):
+        return None
+    return "[AUTH] claude_cli : %s" % t[:300]
+
+
+def _synchroniser_identifiants_claude(clean: str, user_home: str) -> str:
+    """05/12 soir (NR test_claude_clean_credentials_suit_le_login_nr) : `claude auth login` ecrit ~/.claude, le
+    sous-processus lit CLAUDE_CONFIG_DIR=<clean> -> login reussi, claude_cli toujours « expired ». Recopie
+    .credentials.json du profil s'il est PLUS RECENT (copie de fichier : contenu jamais lu ni journalise).
+    Rend RECOPIE | A_JOUR | SOURCE_ABSENTE | ECHEC (dit en warning)."""
+    import os as _o
+    import shutil as _sh
+    src = _o.path.join(user_home, ".claude", ".credentials.json")
+    dst = _o.path.join(clean, ".credentials.json")
+    try:
+        if not _o.path.isfile(src):
+            return "SOURCE_ABSENTE"
+        if _o.path.isfile(dst) and _o.path.getmtime(dst) >= _o.path.getmtime(src):
+            return "A_JOUR"
+        _sh.copy2(src, dst)
+        return "RECOPIE"
+    except OSError as e:
+        __import__("logging").getLogger(__name__).warning("identifiants claude non recopies vers %s : %s", clean,
+                                                          type(e).__name__)
+        return "ECHEC"
+
+
+def _verdict_echec_cli(obj) -> Optional[str]:
+    """Message si l'enveloppe d'AGY dit ECHEC, sinon None.
+
+    Champs documentes par la sortie reelle (`agy --print --output-format json`, cf.
+    tools/forge_task_executor.lire_sortie_agy) : `status` (SUCCESS/ERROR), `error`, `finished_reason`
+    (`error`, `print_timeout`), `response`, `duration_seconds`. Une chaine est acceptee : elle est
+    decodee si c'est du JSON, ignoree sinon -- une sortie non-JSON garde le comportement d'avant.
+    """
+    import json as _j
+
+    if isinstance(obj, str):
+        try:
+            obj = _j.loads(obj)
+        except Exception:
+            return None
+    if not isinstance(obj, dict):
+        return None
+    statut = str(obj.get("status") or "").strip().upper()
+    fin = str(obj.get("finished_reason") or "").strip().lower()
+    reponse = str(obj.get("response") or "").strip()
+    if statut and statut != "SUCCESS":
+        return (str(obj.get("error") or obj.get("message") or reponse or "").strip()
+                or "CLI status=%s" % statut)
+    if fin == "print_timeout" and not reponse:
+        # Coupe par son --print-timeout en plein tour : ce n'est pas une reponse vide (meme lecture que
+        # tools/forge_task_executor.lire_sortie_agy), c'est un echec qui se nomme.
+        try:
+            _duree = int(float(obj.get("duration_seconds") or 0))
+        except (TypeError, ValueError):
+            _duree = 0
+        return "[TIMEOUT] CLI print_timeout apres %ss, reponse vide" % _duree
+    if fin in ("error", "failed", "failure"):
+        return (str(obj.get("error") or obj.get("message") or reponse or "").strip()
+                or "CLI finished_reason=%s" % fin)
+    return None
+
+
 def _parse_gemini_json(out: str) -> str:
     """gemini -p --output-format json -> {response, stats}. Nettoie le bruit CLI puis
     extrait la réponse, même si des warnings entourent le JSON. Vide si pur bruit
-    (-> l'appelant bascule sur le fallback local)."""
+    (-> l'appelant bascule sur le fallback local).
+
+    Leve `EchecSortieCLI` quand l'enveloppe est un VERDICT D'ECHEC : un JSON qui dit
+    `status: ERROR` / `finished_reason: error` n'est pas une reponse (mesure 21/11)."""
     import json as _j
     import re as _re
     cleaned = _strip_cli_noise(out)
-    # 1. JSON direct (nettoyé, puis brut)
-    for cand in (cleaned, out):
-        if not cand:
-            continue
+
+    def _depuis_objet(cand: str) -> Optional[str]:
         try:
             d = _j.loads(cand)
+        except Exception:
+            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_agent_proxy.py', 1415, exc_info=True)
+            return None
+        _err = _verdict_echec_cli(d)
+        if _err:
+            raise EchecSortieCLI(_err)
+        if isinstance(d, dict):
             r = d.get("response") or d.get("result") or d.get("text")
             if r:
                 return _strip_cli_noise(str(r))
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_agent_proxy.py', 1415, exc_info=True)
+        return None
+
+    # 1. JSON direct (nettoyé, puis brut)
+    for cand in (cleaned, out):
+        if cand:
+            _r = _depuis_objet(cand)
+            if _r:
+                return _r
     # 2. Objet JSON noyé dans du bruit -> plus grand {...}
     m = _re.search(r"\{.*\}", cleaned or out or "", _re.DOTALL)
     if m:
-        try:
-            d = _j.loads(m.group(0))
-            r = d.get("response") or d.get("result") or d.get("text")
-            if r:
-                return _strip_cli_noise(str(r))
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_agent_proxy.py', 1425, exc_info=True)
+        _r = _depuis_objet(m.group(0))
+        if _r:
+            return _r
     # 3. Texte nettoyé (warnings retirés) — vide si tout était du bruit
     return cleaned
 
@@ -1661,7 +1938,7 @@ class GeminiCLI(Provider):
     _AGY_HOME = r"%USERPROFILE%"  # OAuth agy vit dans <home>\AppData\Local\agy
 
     @staticmethod
-    def _demander_relais(message, system_prompt):
+    def _demander_relais(message, system_prompt, model=None, effort=None, tache_organe=False, meta=None):
         """Relais AGY en SESSION OWNER (tools/forge_agy_relay.py, :8770) -> texte, ou None s'il ne sert pas.
 
         4/11 (owner, mesure job_c21ccd6e8336) : hors session owner, agy n'est pas lancable (compte des jobs : WinError 5)
@@ -1673,7 +1950,8 @@ class GeminiCLI(Provider):
         if _os.environ.get("LAFORGE_AGY_RELAY_INTERNE"):
             return None
         _url = "http://127.0.0.1:%s/v1/ask" % _os.environ.get("LAFORGE_AGY_RELAY_PORT", "8770")
-        _payload = _j.dumps({"provider": "gemini_cli", "prompt": message, "system_prompt": system_prompt}).encode()
+        _payload = _j.dumps({"provider": "gemini_cli", "prompt": message, "system_prompt": system_prompt,
+                             "model": model, "effort": effort, "tache_organe": bool(tache_organe)}).encode()
         try:
             _req = _ur.Request(_url, data=_payload, headers={"Content-Type": "application/json"})
             with _ur.urlopen(_req, timeout=float(_os.environ.get("LAFORGE_AGY_RELAY_TIMEOUT_S", "1500"))) as _r:
@@ -1685,6 +1963,8 @@ class GeminiCLI(Provider):
         if _resp.get("error"):
             _lg.getLogger(__name__).warning("relais AGY : %s", str(_resp["error"])[:200])
             return None
+        if meta is not None:
+            meta["prompt_sha12"] = _resp.get("prompt_sha12")
         return _resp.get("response") or ""
 
     async def ask(self, message, thread_messages, system_prompt, max_tokens, timeout):
@@ -1693,8 +1973,23 @@ class GeminiCLI(Provider):
         prompt = system_prompt + "\n\n" + message if system_prompt else message
 
         # Relais AGY en session owner (:8770) d'abord -- 4/11 : l'ancien demon V14 avait disparu, on perdait 5 s.
-        _rel = await _a.get_event_loop().run_in_executor(None, self._demander_relais, message, system_prompt)
+        # 06/12 (owner « adapter model et effort a la tache ») : le palier pose par ask(model=, effort=) va au relais
+        _meta_rel: dict = {}
+        _pal = {k: v for k, v in (("model", _modele_pose(self)), ("effort", getattr(self, "effort", None)),
+                                  ("tache_organe", getattr(self, "tache_organe", False))) if v}
+        if _pal.get("tache_organe"):
+            _pal["meta"] = _meta_rel
+        _rel = await _a.get_event_loop().run_in_executor(
+            None, lambda: self._demander_relais(message, system_prompt, **_pal))
         if _rel is not None:
+            self.modele_observe = None  # l'enveloppe AGY ne nomme pas le modele : DEMANDE au mieux, jamais OBSERVE
+            self.prompt_sha12 = _meta_rel.get("prompt_sha12")
+        if _rel is not None:
+            # Le relais peut rendre TEL QUEL le JSON d'erreur du CLI (relais pas encore recharge) : meme
+            # verdict d'echec, meme refus de le presenter comme une reponse.
+            _err_rel = _verdict_echec_cli(_rel)
+            if _err_rel:
+                raise EchecSortieCLI(_err_rel)
             return _rel
 
         # AGY (Antigravity CLI) : OAuth vit dans <owner>\AppData\Local\agy. On pointe
@@ -1748,13 +2043,27 @@ class GeminiCLI(Provider):
             )
         # --print-timeout 20m : le défaut 5m coupe les tâches de code agentiques
         # (lire spec + rag_fts + governed_edit + test), mesuré 23/07 (P1 timeout).
-        _cmd = [self._BIN, "--print", prompt[:30000], "--add-dir", _wd,
-                "--dangerously-skip-permissions", "--output-format", "json",
+        # 05/12 (owner « la technique des pointeurs est dite depuis longtemps », NR test_agy_prompt_par_pointeur_nr) :
+        # prompt[:30000] COUPAIT en silence (jury du code : 125 139 car.). Au-dela de la limite argv, le prompt entier
+        # va dans un fichier du workdir (--add-dir) et --print ne porte que le POINTEUR.
+        # 06/12 (decision owner, NR test_pointeur_jures_cli_nr) : tache d'organe = prompt ARCHIVE (sha12) ; pointeur
+        # seulement au-dela de la limite argv (lecture d'un fichier = risque de lignes coupees, mesure job_3698c7330c49)
+        _archiver_prompt_tache(self, prompt, _wd)
+        # 07/12 (owner « aucune faille ne doit exister » ; NR test_agy_texte_isole_nr) : `ask(gemini_cli)` rend un TEXTE
+        # (doctrine forge-m2m-agy ; la delegation qui AGIT passe par forge_task_executor, worktree + --sandbox). Il
+        # recoit du contenu Ring 3 (veilles, defi Moltbook) : plus de --dangerously-skip-permissions sur C:\tmp (qui
+        # contient des identifiants) mais un dossier VIDE par appel, ou seule la consigne est posee, et --sandbox.
+        import uuid as _uuid
+
+        _iso = _os.path.join(_wd, "agy_isole", _uuid.uuid4().hex[:12])
+        _os.makedirs(_iso, exist_ok=True)
+        _argv, _fichier_ptr = prompt_par_pointeur(prompt, _iso)
+        _cmd = [self._BIN, "--print", _argv, "--add-dir", _iso, "--sandbox", "--output-format", "json",
                 "--print-timeout", _os.environ.get("LAFORGE_AGY_PRINT_TIMEOUT", "20m")]
-        _eff = _os.environ.get("LAFORGE_AGY_EFFORT", "low")
+        _eff = getattr(self, "effort", None) or _os.environ.get("LAFORGE_AGY_EFFORT", "low")
         if _eff in ("low", "medium", "high"):
             _cmd += ["--effort", _eff]
-        _m = _os.environ.get("LAFORGE_AGY_MODEL")
+        _m = _modele_pose(self) or _os.environ.get("LAFORGE_AGY_MODEL")
         if _m:
             _cmd += ["--model", _m]
 
@@ -1768,7 +2077,7 @@ class GeminiCLI(Provider):
                 timeout=max(timeout, 1300),  # > agy --print-timeout 20m + marge
                 creationflags=_flags,
                 env=_env,
-                cwd=r"C:\tmp",
+                cwd=_iso,
             )
 
         try:
@@ -1776,6 +2085,16 @@ class GeminiCLI(Provider):
         finally:
             if _jeton_wd and _lm is not None:
                 await _lm.release(_jeton_wd)
+            # Le dossier isole est rendu : le fichier pose, puis ses dossiers s'ils sont VIDES ; la tache d'organe garde
+            # son ARCHIVE (_archiver_prompt_tache, sha12). Un reste laisse par agy garde le dossier : DIT au journal.
+            try:
+                if _fichier_ptr:
+                    _os.remove(_fichier_ptr)
+                    _os.rmdir(_os.path.dirname(_fichier_ptr))
+                _os.rmdir(_iso)
+            except OSError as _e_rm:
+                __import__("logging").getLogger(__name__).warning(
+                    "[agy] dossier isole %s non rendu (%s) : a nettoyer", _iso, type(_e_rm).__name__)
         # L'enveloppe JSON agy sort sur stdout OU stderr (cas erreur vu sur stderr le 23/07)
         _raw = (r.stdout or "").strip() or (r.stderr or "").strip()
         _ans = _parse_gemini_json(_raw)
@@ -1784,7 +2103,8 @@ class GeminiCLI(Provider):
     def is_available(self):
         import os
 
-        return os.path.exists(self._BIN)
+        # 05/12 : hors session owner le binaire est invisible, le relais owner sert (NR test_relais_owner_jures_payants_nr)
+        return os.path.exists(self._BIN) or _relais_owner_joignable()
 
 
 class ClaudeAgentSDK(Provider):
@@ -1842,6 +2162,17 @@ class ClaudeAgentSDK(Provider):
             return False
 
 
+def _relais_owner_joignable() -> bool:
+    """Relais owner (tools/forge_agy_relay.py) en ecoute sur la boucle locale : connexion TCP, 0,5 s, jamais d'appel."""
+    import socket as _s
+
+    try:
+        with _s.create_connection(("127.0.0.1", int(os.environ.get("LAFORGE_AGY_RELAY_PORT", "8770"))), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
 class ClaudeCLI(Provider):
     """Claude Sonnet 4 via CLI `claude -p` (legacy).
 
@@ -1870,19 +2201,35 @@ class ClaudeCLI(Provider):
 
         prompt = system_prompt + "\n\n" + message if system_prompt else message
         
-        # Tentative via Daemon V14 (port 8770) — Élimine le Cold Start (9s)
+        # Relais owner (:8770). 05/12 (NR test_relais_owner_jures_payants_nr) : jamais depuis le relais lui-meme (boucle) ;
+        # delai reel (claude -p : 20 s a plusieurs minutes, 5 s coupait toute vraie reponse) ; une erreur du relais
+        # n'est pas une reponse.
         try:
-            _daemon_url = "http://127.0.0.1:8770/v1/ask"
+            if _os.environ.get("LAFORGE_AGY_RELAY_INTERNE"):
+                raise RuntimeError("depuis le relais : lancement direct")
+            _daemon_url = "http://127.0.0.1:%s/v1/ask" % _os.environ.get("LAFORGE_AGY_RELAY_PORT", "8770")
             _payload = _j.dumps({
                 "provider": "claude_cli",
                 "prompt": message,
-                "system_prompt": system_prompt
+                "system_prompt": system_prompt,
+                "model": _modele_pose(self),
+                "effort": getattr(self, "effort", None),
+                "tache_organe": bool(getattr(self, "tache_organe", False)),
             }).encode("utf-8")
             _req = _ur.Request(_daemon_url, data=_payload, headers={"Content-Type": "application/json"})
-            # Timeout court pour le fallback rapide si Daemon down
-            with _ur.urlopen(_req, timeout=5) as _r:
+            # relais absent = refus de connexion immediat ; relais present = la vraie duree d'une reponse
+            with _ur.urlopen(_req, timeout=float(_os.environ.get("LAFORGE_AGY_RELAY_TIMEOUT_S", "1500"))) as _r:
                 _resp = _j.loads(_r.read())
-                return _resp.get("response") or ""
+            if _resp.get("error"):
+                raise RuntimeError(str(_resp["error"])[:200])
+            _auth = _echec_auth_claude(_resp.get("response"))
+            if _auth:
+                raise EchecSortieCLI(_auth)  # dit, jamais rejoue en direct (meme compte, meme echec)
+            self.modele_observe = _resp.get("modele_servi")
+            self.prompt_sha12 = _resp.get("prompt_sha12")
+            return _resp.get("response") or ""
+        except EchecSortieCLI:
+            raise
         except Exception:
             # Fallback vers one-shot subprocess (déjà optimisé via stdin pipe)
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_agent_proxy.py', 1655, exc_info=True)
@@ -1893,22 +2240,38 @@ class ClaudeCLI(Provider):
         _user_home = _os.environ.get("LAFORGE_CLAUDE_HOME", _os.path.expanduser("~"))
         _env = {**_os.environ, "USERPROFILE": _user_home, "HOME": _user_home}
         _clean = r"C:\tmp\claude_clean"
-        if _os.path.isdir(_clean):
-            _env["CLAUDE_CONFIG_DIR"] = _clean
+        # 07/12 (NR test_claude_cli_config_propre_meme_si_absente) : sans dossier propre, la config OWNER (hooks, MCP,
+        # permissions) etait chargee pour un contenu Ring 3 -> fail-closed, le dossier propre est cree a la demande.
+        if not _os.path.isdir(_clean):
+            _os.makedirs(_clean, exist_ok=True)
+        _env["CLAUDE_CONFIG_DIR"] = _clean
+        _synchroniser_identifiants_claude(_clean, _user_home)  # un login owner doit atteindre le dossier propre
         for _k in ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"):
             _env.pop(_k, None)
 
-        _cmd = [self._BIN, "-p", " ", "--output-format", "json"]
-        _m = _os.environ.get("LAFORGE_CLAUDE_MODEL")
+        # 07/12 (critique Gemini web « injection indirecte », NR test_claude_cli_sans_outils_nr) : fournisseur de TEXTE
+        # des organes (veilles, defi Moltbook) nourri de contenu Ring 3 ; cwd C:\tmp contient claude_clean (identifiants)
+        # -> AUCUN outil : une page piegee ne peut plus faire lire ni agir, seulement ecrire une reponse.
+        # --tools "" ne coupe que les outils INTEGRES : mesure owner 07/12, la config utilisateur gardait l'outil MCP du
+        # hub (mcp__nokido-oauth__read a LU le fichier) ; --strict-mcp-config sans --mcp-config = aucun serveur MCP
+        # (0 tool_use, NON_LU). claude_clean n'est pris que s'il existe : sans lui, la config owner serait chargee.
+        _cmd = [self._BIN, "-p", " ", "--output-format", "json", "--tools", "", "--strict-mcp-config"]
+        _m = _modele_pose(self) or _os.environ.get("LAFORGE_CLAUDE_MODEL")
         if _m:
             _cmd += ["--model", _m]
+        if getattr(self, "effort", None):
+            _cmd += ["--effort", self.effort]
         if system_prompt:
             _cmd += ["--append-system-prompt", system_prompt[:8000]]
+        # 06/12 (decision owner, NR test_pointeur_jures_cli_nr) : tache d'organe -> prompt ARCHIVE (sha12) ; il part
+        # ENTIER par stdin (le pointeur faisait couper les longues lignes par l'outil Read, job_3698c7330c49)
+        _archiver_prompt_tache(self, message, _os.environ.get("LAFORGE_AGY_WORKDIR", r"C:\tmp"))
+        _entree = message
 
         def _run():
             return _sp.run(
                 _cmd,
-                input=message, # Inject payload via pipe (no size limit)
+                input=_entree,  # payload (ou pointeur d'une tache d'organe) par pipe, sans limite
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -1925,12 +2288,17 @@ class ClaudeCLI(Provider):
         _ex = globals().setdefault(
             "_OAUTH_CLI_EXEC", _cf.ThreadPoolExecutor(max_workers=2, thread_name_prefix="oauth_cli"))
         r = await _a.get_event_loop().run_in_executor(_ex, _run)
-        return _parse_claude_json((r.stdout or "").strip()) or (r.stderr or "").strip()[:300]
+        _sortie = _parse_claude_json(_noter_modele_servi(self, r.stdout)) or (r.stderr or "").strip()[:300]
+        _auth = _echec_auth_claude(_sortie)
+        if _auth:
+            raise EchecSortieCLI(_auth)
+        return _sortie
 
     def is_available(self):
         import os
 
-        return os.path.exists(self._BIN)
+        # 05/12 : hors session owner le binaire est invisible, le relais owner sert (NR test_relais_owner_jures_payants_nr)
+        return os.path.exists(self._BIN) or _relais_owner_joignable()
 
 
 class SambaNova(Provider):
@@ -2288,6 +2656,79 @@ class Cerebras(Provider):
             ),
             timeout=timeout,
         )
+        return _rendre_reponse(resp)
+
+
+class Mammouth(Provider):
+    """Mammouth AI — OpenAI-compat (https://api.mammouth.ai/v1), offre Starter (owner 20/11).
+
+    QUOTA PETIT ET PAYE : cost_tier 1, appel EXPLICITE seulement (provider=mammouth). Ne figure dans
+    AUCUNE cascade ni chaine de repli gratuite. Cle MAMMOUTH_API_TOKEN lue par get_secret (coffre DPAPI),
+    jamais en dur ni journalisee. Echecs -> chemin central `_centraliser_echec_ask` (« ASK:MAMMOUTH »)."""
+
+    name = "mammouth"
+    model = "mammouth-recommended"
+    api_key_env = "MAMMOUTH_API_TOKEN"
+    cost_tier = 1
+    display_name = "mammouth-recommended (Mammouth Starter, paye)"
+
+    async def ask(self, message, thread_messages, system_prompt, max_tokens, timeout):
+        from openai import AsyncOpenAI
+
+        # GARDE DE COUT (owner 20/11, budget 2 $) : modele explicite (ask(model=...)) verifie au catalogue et au
+        # plafond par appel AVANT tout client/appel payant. Catalogue lu hors boucle (thread).
+        try:
+            from nokido_agent.tools import forge_free_tier_census as _fc
+        except ImportError:  # repli checkout
+            import forge_free_tier_census as _fc
+        _cat = await asyncio.to_thread(_fc.lire_catalogue_mammouth_cache)  # cache disque 6 h, pas de telechargement par appel
+        _etat = await asyncio.to_thread(_fc.lire_etat_depense)
+        _q_active, _q_motif = _fc.quarantaine_active(_etat)
+        if not _q_active and _q_motif == "A_REVERIFIER":
+            await asyncio.to_thread(_fc.reverifier_quarantaine)
+        _nb = len(message or "") + len(system_prompt or "") + sum(len(str(m.get("content", ""))) for m in thread_messages)
+        _modele = self.model or _fc.MAMMOUTH_MODELE_DEFAUT
+        # 24/11 (choix owner) : modele FORT nomme -> plafond 0,20 $ ; defaut 0,05 $ (NR test_mammouth_plafond_modele_fort_nr)
+        _ok, _raison, _ = _fc.verifier_appel_mammouth(_modele, _nb, max_tokens, _cat,
+                                                      plafond=_fc.plafond_appel_mammouth(_modele))
+        if not _ok:
+            raise ValueError(f"Mammouth refuse avant appel : {_raison}")
+        client = AsyncOpenAI(
+            api_key=_load_api_key(self.api_key_env),
+            base_url="https://api.mammouth.ai/v1",
+        )
+        msgs = [{"role": "system", "content": system_prompt}] if system_prompt else []
+        msgs.extend(thread_messages)
+        msgs.append({"role": "user", "content": message})
+        try:
+            raw_resp = await asyncio.wait_for(
+                client.chat.completions.with_raw_response.create(
+                    model=self.model,
+                    messages=msgs,
+                    max_tokens=max_tokens,
+                    temperature=0.3,
+                ),
+                timeout=timeout,
+            )
+        except Exception as exc:
+            _resp_err = getattr(exc, "response", None)
+            _headers_err = getattr(_resp_err, "headers", None)
+            if _headers_err is not None:
+                await asyncio.to_thread(_fc.relever_depense_mammouth, dict(_headers_err))
+            _statut = getattr(exc, "status_code", None) or getattr(_resp_err, "status_code", None)
+            if _statut is not None:
+                _corps = ""
+                if _resp_err is not None:
+                    _corps = getattr(_resp_err, "text", "") or ""
+                if not _corps:
+                    _corps = str(exc)
+                if _fc.classer_refus_mammouth(int(_statut), _corps) == "SOLDE":
+                    await asyncio.to_thread(_fc.mettre_en_quarantaine, f"HTTP {_statut}")
+            raise
+        _headers = getattr(raw_resp, "headers", None)
+        if _headers is not None:
+            await asyncio.to_thread(_fc.relever_depense_mammouth, dict(_headers))
+        resp = raw_resp.parse()
         return _rendre_reponse(resp)
 
 
@@ -3421,6 +3862,7 @@ def _init_registry():
         # GLM5,  # perime, remplacant glm-4.5-air payant
         Cerebras,
         TogetherAI,
+        Mammouth,
         ZaiGLM52,
         ZaiGLMFlash,
         NvidiaNIM,
@@ -3457,6 +3899,12 @@ def list_providers(only_available: bool = False) -> List[Dict[str, Any]]:
             "available": prov.is_available(),
             "api_key_env": prov.api_key_env or "local",
         }
+        if name == "mammouth":
+            try:
+                from nokido_agent.tools import forge_free_tier_census as _fc
+            except ImportError:
+                import forge_free_tier_census as _fc
+            info["models"] = _fc.lister_modeles_mammouth()
         if only_available and not info["available"]:
             continue
         result.append(info)
@@ -3641,6 +4089,31 @@ def _journaliser_echec_fournisseur(provider_name: str, modele: str, motif: str, 
         log_cloud_in(provider_name, modele, "HUB", f"ERR: {motif}"[:400], latence_ms, session_id=tid)
     except Exception as exc:  # noqa: BLE001 - une issue perdue se DIT
         logger.warning("issue d'echec NON journalisee pour %s (%s)", provider_name, type(exc).__name__)
+    _centraliser_echec_ask(provider_name, modele, motif, latence_ms, tid)
+
+
+def _centraliser_echec_ask(provider_name: str, modele: str, motif: str, latence_ms: float, tid: str) -> None:
+    """Telemetrie centralisee d'un echec de `ask` : 1 evenement structure (sans prompt) ; QUOTA/BUDGET/PALIER
+    seulement nourrissent le registre des surfaces, sous « ASK:<FOURNISSEUR> ». INCONNU/AUTH : rien au registre."""
+    import re as _re
+
+    try:
+        from nokido_agent.tools.forge_task_executor import (INDISPO_DEFAUT_S, classer_indisponibilite, echeance_quota,
+                                                            marquer_surface_indisponible, _echeance_lue)
+        from nokido_agent.app import forge_network_logger as _nl
+
+        classe = classer_indisponibilite(motif)
+        m = _re.search(r"(?:error code|http|status(?:_code)?|code)\D{0,4}([1-5]\d\d)(?![\d.])", motif, _re.I)
+        c = _re.search(r"""['"]code['"]\s*:\s*['"]([A-Za-z0-9_.\-]{1,80})['"]""", motif)
+        _nl.emettre_echec_ask(fournisseur=provider_name, modele=modele, classe=classe,
+                              statut_http=int(m.group(1)) if m else None,
+                              code_fournisseur=c.group(1) if c else "", duree_ms=latence_ms, session_id=tid)
+        if classe in ("QUOTA", "BUDGET", "PALIER"):
+            lue = _echeance_lue(motif)
+            jusqu = echeance_quota(motif) if lue else time.time() + INDISPO_DEFAUT_S
+            marquer_surface_indisponible("ASK:" + provider_name.upper(), motif[:200], jusqu, echeance_lue=lue)
+    except Exception as exc:  # noqa: BLE001 - telemetrie perdue = dite, jamais bloquante
+        logger.warning("echec ask NON centralise pour %s (%s)", provider_name, type(exc).__name__)
 
 
 # BASCULE PAR LA MATRICE MODELE x FOURNISSEUR (owner 15/10 : « des LLM peuvent etre injoignables par un
@@ -3710,6 +4183,8 @@ async def ask(
     model: Optional[str] = None,
     raw: bool = False,
     _bascule: bool = True,
+    consigne_systeme: Optional[str] = None,
+    effort: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     RPC generique vers n'importe quel provider du registry.
@@ -3780,7 +4255,11 @@ async def ask(
                      f"Dispo: {list(_PROVIDERS.keys())}",
         }
 
-    if not provider.is_available():
+    # 21/11 (anti-embolie, NR test_ask_sonde_dispo_hors_boucle_nr) : la sonde de disponibilite est SYNCHRONE
+    # (_cached_ready -> _http_ready -> urlopen, jusqu'a 2 s) ; appelee ici, dans la boucle du hub, elle la bloquait
+    # (pic 3 736 ms, logs/loop_lag.log, pile LoopSentinel). Elle tourne desormais dans un thread.
+    import asyncio as _aio_dispo
+    if not await _aio_dispo.to_thread(provider.is_available):
         return {
             "ok": False,
             "thread_id": tid,
@@ -3805,6 +4284,19 @@ async def ask(
 
         provider = _copy.copy(provider)
         provider.model = model
+        if provider.name == "mammouth":  # nommer le modele SERVI (mesure 20/11 : « mammouth-recommended » pour gpt-4.1-mini)
+            provider.display_name = "%s (Mammouth Starter, paye)" % model
+    # 06/12 (NR test_palier_jures_modele_observe_nr) : effort par appel et modele OBSERVE propres a une COPIE (meme
+    # raison que la surcharge de modele : l'instance est partagee entre appels concurrents)
+    if effort or consigne_systeme is not None or provider.name in ("claude_cli", "gemini_cli"):
+        import copy as _copy_e
+
+        provider = _copy_e.copy(provider)
+        provider.effort = effort
+        provider.modele_observe = None
+        # une consigne systeme explicite = TACHE d'organe : jamais compressee par la symbiose (journaux seulement)
+        if consigne_systeme is not None:
+            provider.tache_organe = True
     _orig_model = provider.model
 
     # Affect -> budget (Aura "valence predicts token budget") — OPT-IN env-gated (defaut
@@ -3903,14 +4395,24 @@ async def ask(
     try:
         # raw=True : AUCUNE persona Nokido (le modèle exécute la tâche brute, ne se
         # présente pas comme "agent de l'écosystème Nokido"). Indispensable patch-gen SWE.
-        system_prompt = "" if raw else _build_system_prompt(
-            await _get_rag_context(message, k=3) if rag_context else "",
-            agent_name=provider.display_name,
+        # 06/12 (canari veille, choix owner ; NR test_consigne_tache_sous_persona_nr) : l'enveloppe _ensure_persona
+        # (AXE 8, inbypassable) recouvrait ce "" de la persona SEULE -- gemini repondait un etat systeme au lieu de la
+        # tache. `consigne_systeme` = la tache en role_overlay : la persona reste, la consigne passe en tete.
+        # Systeme FIGE (cache) : le contexte RAG et la memoire de fil sont VARIABLES, ils vont en fin du dernier
+        # tour utilisateur (apres le dernier point d'arret), jamais dans le bloc systeme portant cache_control.
+        _rag_ctx = (await _get_rag_context(message, k=3)) if (rag_context and not raw) else ""
+        system_prompt = (consigne_systeme or "") if raw else _build_system_prompt(
+            "", agent_name=provider.display_name,
         )
-        # Injection memoire Letta centrale (opt-in, waist chaud=defaut OFF) : rend toute
-        # conversation threadee stateful. Gate sur thread_id EXPLICITE (continuite voulue).
+        _queue_variable = f"\n\n[CONTEXT RAG NOKIDO]\n{_rag_ctx}" if _rag_ctx else ""
+        # Memoire Letta centrale (opt-in, waist chaud=defaut OFF) : rend toute conversation threadee stateful.
+        # Gate sur thread_id EXPLICITE (continuite voulue). Part en queue de message, pas dans le systeme.
         if system_prompt and thread_id and os.getenv("LAFORGE_PROXY_MEMORY") == "1":
-            system_prompt = _inject_thread_memory(system_prompt, tid, message)
+            _mem = _inject_thread_memory("", tid, message).strip()
+            if _mem:
+                _queue_variable += "\n\n" + _mem
+        if _queue_variable:
+            message = message + _queue_variable
         # v2.1 : network logger (forge_network_logger). Les evenements cloud portent
         # l'ACTEUR resolu par le hub (ActorContext), plus l'etiquette fixe « HUB ».
         _cloud_agent = "HUB"
@@ -3934,9 +4436,10 @@ async def ask(
 
         # ask_tracked (PAS ask direct) = waist unique : CacheAligner + firewall #4 +
         # tracking usage s'appliquent aussi à ce chemin.
-        _msgs, _budget = _borner_contexte(
-            list(messages), system_prompt, message, provider_name)
+        _msgs, _budget = await asyncio.to_thread(
+            _borner_contexte, list(messages), system_prompt, message, provider_name)
         _observer_tools_non_transmis(tools, provider_name, _msgs or [{"role": "user", "content": message}])
+        _ENVOYE.set(None)
         text = await provider.ask_tracked(
             message=message,
             thread_messages=_msgs,
@@ -3962,18 +4465,15 @@ async def ask(
             }
         _citer_reponse(text, provider_name)
 
-        if len(text) > MAX_RESPONSE_CHARS:  # CCR réversible (plus de troncature silencieuse)
-            _rid = _archive_response(text, provider_name, tid)
-            text = text[:MAX_RESPONSE_CHARS] + (
-                f"\n\n[… réponse tronquée {MAX_RESPONSE_CHARS}/{len(text)} chars ({provider_name}). "
-                + (f"COMPLET : read(action='archived', id='{_rid}'). …]" if _rid else "…]")
-            )
+        text = _borner_reponse(text, provider, provider_name, tid)  # CCR reversible ; tache d'organe : entiere
 
         # Un echange SANS reponse ne s'ecrit pas dans le fil (mesure 2026-09-26, swarm P1 bis : un tour
         # assistant VIDE stocke faisait rendre `400 Provider returned error` a tous les appels suivants
         # du fil). Ni la question : deux tours utilisateur de suite sont aussi refuses par certaines API.
         if str(text).strip():
-            _add_to_thread(tid, "user", message)
+            # Constat A : on enregistre le texte REELLEMENT envoye (apres queue, firewall, symbiose) ; repli sur
+            # l'original si le waist n'a pas pose le texte (fournisseur de test).
+            _add_to_thread(tid, "user", _ENVOYE.get() or message)
             _add_to_thread(tid, "assistant", text)
         # Persistance Letta durable (opt-in SEPARE : l'ecriture=risque bloat, borne par
         # retention keep-5000/agent). async -> non bloquant. Alimente le recall futur.
@@ -4011,6 +4511,12 @@ async def ask(
             "provider": provider_name,
             "model": provider.model,
             "display_name": provider.display_name,
+            # OBSERVE (dit par la sortie) | DEMANDE (pose par l'appelant) | DECLARE (etiquette de classe)
+            "modele_servi": getattr(provider, "modele_observe", None) or provider.model,
+            "modele_source": "OBSERVE" if getattr(provider, "modele_observe", None)
+            else ("DEMANDE" if _modele_pose(provider) else "DECLARE"),
+            "effort": getattr(provider, "effort", None),
+            "prompt_sha12": getattr(provider, "prompt_sha12", None),  # texte exact conserve (tache d'organe)
         }
 
     except asyncio.TimeoutError:
@@ -4027,13 +4533,32 @@ async def ask(
             "model": provider.model,
             "error": f"Timeout apres {timeout}s",
         }
+    except EchecSortieCLI as e:
+        # La CLI a RENDU son verdict d'echec dans son enveloppe JSON (status=ERROR, finished_reason=error) :
+        # ce n'est PAS une reponse. Mesure 21/11 : l'echec d'authentification d'AGY sortait en ok:true apres
+        # 65 s et tout consommateur le comptait comme une reponse. Pas de bascule ici : le fournisseur a
+        # repondu (il dit qu'il a echoue), on rend SON message au lieu de le masquer derriere un autre.
+        logger.warning("Provider %s : echec rendu par la CLI : %s", provider_name, e)
+        if _appel_emis:
+            _journaliser_echec_fournisseur(provider_name, provider.model, str(e)[:200],
+                                           round((time.monotonic() - t0) * 1000, 1), tid)
+        _emit(f"rpc.{provider_name}.response", "error", {"thread_id": tid, "error": str(e)[:200]}, corr_id=corr_id)
+        return {
+            "ok": False,
+            "thread_id": tid,
+            "text": "",
+            "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+            "provider": provider_name,
+            "model": provider.model,
+            "error": str(e),
+        }
     except Exception as e:
         logger.error(f"Provider {provider_name} failed: {e}")
         if _appel_emis:
             _journaliser_echec_fournisseur(provider_name, provider.model, f"{type(e).__name__}: {str(e)[:200]}",
                                            round((time.monotonic() - t0) * 1000, 1), tid)
         _emit(f"rpc.{provider_name}.response", "error", {"thread_id": tid, "error": str(e)[:200]}, corr_id=corr_id)
-        if _bascule:
+        if _bascule and provider_name != "mammouth":
             _ailleurs = await _bascule_par_matrice(provider_name, provider.model, e, {
                 "message": message, "thread_id": thread_id, "rag_context": rag_context, "max_tokens": max_tokens,
                 "timeout": timeout, "raw": raw})
@@ -4101,18 +4626,22 @@ async def agent_debate(
     if agents is None:
         agents = ["claude", "gemini"]
 
+    # 21/11 (anti-embolie, NR test_agent_debate_ne_bloque_pas_la_boucle) : sondes de disponibilite SYNCHRONES
+    # (is_available, puis list_providers = une sonde par fournisseur) hors de la boucle du hub.
+    import asyncio as _aio_dispo
     unavailable = []
     for ag_name in agents:
         prov = get_provider(ag_name)
-        if not prov or not prov.is_available():
+        if not prov or not await _aio_dispo.to_thread(prov.is_available):
             unavailable.append(ag_name)
 
     if unavailable:
+        _dispo = await _aio_dispo.to_thread(list_providers, only_available=True)
         return {
             "ok": False,
             "thread_id": thread_id or "",
             "error": f"Agents indisponibles: {unavailable}. "
-            f"Dispo: {[p['name'] for p in list_providers(only_available=True)]}",
+            f"Dispo: {[p['name'] for p in _dispo]}",
         }
 
     tid, _ = _get_thread(thread_id)

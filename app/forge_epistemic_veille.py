@@ -396,6 +396,41 @@ def coverage_score(query: str, context: str = "") -> dict:
     }
 
 
+def _ressentir_lacune(domain: str, cov: dict) -> None:
+    """Le RESSENTI d'une lacune mesuree : critical_event 'knowledge_gap' + CORTISOL_EPISTEMIC a TTL.
+
+    18/11 (B1c, owner) : extrait de feel_gap pour etre emis aussi par ouvrir_lacune. Seul coverage_dense passait par
+    feel_gap ; les 20 lacunes certaines ouvertes depuis le 1/10 par d'autres instruments (bancs, NR, physiologie,
+    z3) n'emettaient rien -- le corps ouvrait des lacunes sans les ressentir."""
+    # n_results (preflight) ou n_candidates (coverage_dense) : zero candidat = high.
+    n = cov.get("n_results", cov.get("n_candidates"))
+    sev = "high" if n == 0 else "medium"
+    try:
+        from nokido_agent.app.forge_critical_events import persist
+
+        persist("knowledge_gap", sev, {
+            "domain": domain,
+            "score": cov.get("score"),
+            "n_results": cov.get("n_results"),
+            "instrument": cov.get("instrument"),
+        })
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_epistemic_veille.py', 373, exc_info=True)
+    try:
+        from nokido_agent.app.forge_endocrine import release
+
+        release(
+            _HORMONE,
+            0.7 if sev == "high" else 0.45,
+            ttl_s=VEILLE_TTL_S,
+            source="epistemic_veille",
+            reason=f"lacune mesuree: {str(domain)[:120]}",
+            meta={"domain": str(domain)[:200], "score": cov.get("score"), "instrument": cov.get("instrument")},
+        )
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_epistemic_veille.py', 386, exc_info=True)
+
+
 def feel_gap(domain: str, query: Optional[str] = None, context: str = "",
              cov: Optional[dict] = None) -> dict:
     """ÉPROUVE le gap : sonde la couverture, et si lacune → émet le ressenti (critical_event
@@ -412,32 +447,7 @@ def feel_gap(domain: str, query: Optional[str] = None, context: str = "",
         cov = coverage_score(q, context)
     out = {"domain": domain, **cov, "felt": False, "veille_objective": None}
     if cov.get("gap") is True:
-        # n_results (preflight) ou n_candidates (coverage_dense) : zero candidat = high.
-        n = cov.get("n_results", cov.get("n_candidates"))
-        sev = "high" if n == 0 else "medium"
-        try:
-            from nokido_agent.app.forge_critical_events import persist
-
-            persist("knowledge_gap", sev, {
-                "domain": domain,
-                "score": cov.get("score"),
-                "n_results": cov.get("n_results"),
-            })
-        except Exception:  # noqa: BLE001
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_epistemic_veille.py', 373, exc_info=True)
-        try:
-            from nokido_agent.app.forge_endocrine import release
-
-            release(
-                _HORMONE,
-                0.7 if sev == "high" else 0.45,
-                ttl_s=VEILLE_TTL_S,
-                source="epistemic_veille",
-                reason=f"couverture RAG basse: {domain}",
-                meta={"domain": domain, "score": cov.get("score")},
-            )
-        except Exception:  # noqa: BLE001
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_epistemic_veille.py', 386, exc_info=True)
+        _ressentir_lacune(domain, cov)
         out["felt"] = True
         out["veille_objective"] = (
             f"Documentation et fonctionnement de: {domain}. Donne définitions précises, "
@@ -589,7 +599,15 @@ def lire_lacunes() -> dict:
     return d
 
 
+_LACUNES_REEL = LACUNES
+
+
 def _ecrire_lacunes(d: dict) -> None:
+    # 06/12 (NR test_soif_lacunes_isolees_des_tests_nr) : sous pytest, le registre REEL n'est jamais ecrit -- les NR de
+    # run_once y laissaient de faux lancements (« wj_nr » x4 sur f31b54584d5a425c, refractaire de 24 h arme a tort).
+    # Interrupteur lu a CHAQUE appel (patron de forge_epistemic_daemon._journal) ; un registre redirige s'ecrit.
+    if os.environ.get("PYTEST_CURRENT_TEST") and str(LACUNES) == str(_LACUNES_REEL):
+        return
     LACUNES.parent.mkdir(parents=True, exist_ok=True)
     tmp = LACUNES.with_suffix(".json.tmp")
     tmp.write_text(_json.dumps(d, ensure_ascii=False, sort_keys=True, indent=1), encoding="utf-8")
@@ -603,7 +621,7 @@ def _noter(lac: dict, evenement: str, **detail) -> None:
 
 
 def ouvrir_lacune(question: str, cov: dict, motif: str = "gap_certain", critere: dict | None = None,
-                  pistes: list | None = None) -> dict:
+                  pistes: list | None = None, ressentir: bool = True) -> dict:
     """Ouvre (ou rouvre) la lacune d'un manque MESURE.
 
     `motif="gap_certain"` exige `gap is True`. `motif="rang_intention"` (le moins couvert de
@@ -640,18 +658,27 @@ def ouvrir_lacune(question: str, cov: dict, motif: str = "gap_certain", critere:
     _noter(lac, "ouverte", score=cov.get("score"), verdict=cov.get("verdict"))
     d[k] = lac
     _ecrire_lacunes(d)
+    # 18/11 (B1c) : le ressenti au POINT DE PASSAGE de toute lacune certaine, quel que soit l'instrument.
+    # `ressentir=False` : l'appelant a deja ressenti (feel_gap puis ouvrir_lacune dans _propose_gap).
+    if ressentir and motif == "gap_certain":
+        _ressentir_lacune(question, cov)
     return {"ok": True, "cle": k, "etat": OUVERTE}
 
 
-def debuter_enquete(cle: str, traitement: str) -> dict:
-    """OUVERTE -> EN_ENQUETE quand un traitement est REELLEMENT lance (veille, enquete)."""
+def debuter_enquete(cle: str, traitement: str, job_id=None) -> dict:
+    """OUVERTE -> EN_ENQUETE quand un traitement est REELLEMENT lance (veille, enquete). `job_id` (06/12, NR
+    test_besoin_ref_durable_nr) : la lacune dit QUELLE veille l'instruit, lien inverse de besoin_ref."""
     d = lire_lacunes()
     lac = d.get(cle)
     if not lac or lac.get("etat") not in ACTIVES:
         return {"ok": False, "refus": "aucune lacune active sous %s" % cle}
     lac["etat"] = EN_ENQUETE
     lac["traitement"] = traitement
-    _noter(lac, "enquete", traitement=traitement)
+    if job_id:
+        lac["job_id"] = str(job_id)
+        _noter(lac, "enquete", traitement=traitement, job_id=str(job_id))
+    else:
+        _noter(lac, "enquete", traitement=traitement)
     _ecrire_lacunes(d)
     return {"ok": True, "cle": cle, "etat": EN_ENQUETE}
 
@@ -857,6 +884,26 @@ INSTRUMENTS["physiologie_fts"] = _instrument_physiologie_fts
 _RE_NR_CITE = __import__("re").compile(r"tests/nr/test_\w+\.py")
 
 
+def sujets_axes_banc(nom: str, banc: dict) -> list:
+    """Axes d'un banc -> SUJETS de recherche (domaine + technique), jamais la consigne brute du generateur
+    (description : exemples, guillemets, valeurs). Un axe sans nom exploitable n'emet rien."""
+    import re as _re
+    out = []
+    fonctions = ", ".join(str(f) for f in (banc.get("fonctions") or ())[:3] if f)
+    dom = _re.sub(r"[^\w ]+", " ", str(nom).replace("_", " ")).strip()
+    for a in banc.get("axes") or ():
+        if not isinstance(a, dict):
+            continue
+        axe = _re.sub(r"[^\w ]+", " ", str(a.get("nom") or "").replace("_", " ")).strip()
+        if not axe or not dom:
+            continue
+        sujet = "techniques et etat de l art : %s, axe %s" % (dom, axe)
+        if fonctions:
+            sujet += " (%s)" % _re.sub(r"[^\w, ]+", "", fonctions)
+        out.append(sujet)
+    return out
+
+
 def collecter_bancs(bancs: dict) -> dict:
     """Bancs d'amelioration -> lacune « depasser le meilleur prouve » (instrument banc, nom complet), pistes = axes.
     Liste blanche : un banc sans mesure au registre est DIT, jamais ouvert."""
@@ -883,7 +930,7 @@ def collecter_bancs(bancs: dict) -> dict:
             out["deja"].append(nom)
             continue
         d = lire_lacunes()
-        d[r["cle"]]["pistes"] = [a.get("description") or a.get("nom") for a in b.get("axes") or () if a]
+        d[r["cle"]]["pistes"] = sujets_axes_banc(nom, b)
         d[r["cle"]]["source"] = "banc_amelioration"
         _ecrire_lacunes(d)
         out["ouvertes"].append(nom)
@@ -1042,6 +1089,27 @@ def corps_sous_tension() -> tuple:
         return False, "predicat de satiete illisible (%s) : non differe" % type(e).__name__
 
 
+def _themes_veilles_recentes(t: float) -> dict:
+    """theme -> wj_ des veilles de la soif creees dans les 24 h, lu dans watch_jobs (source de verite : survit a une
+    ecriture perdue de l'historique des lacunes). Illisible -> {} et DIT ; la dedup se fait alors par l'historique."""
+    import logging
+    from datetime import datetime, timezone
+    try:
+        from nokido_agent.app.forge_watch_agent import _get_conn
+        depuis = datetime.fromtimestamp(t - 86400.0, tz=timezone.utc).isoformat()
+        c = _get_conn()
+        try:
+            rows = c.execute("SELECT theme, id FROM watch_jobs WHERE agent='SOIF_EPISTEMIQUE' AND created_at >= ?",
+                             (depuis,)).fetchall()
+        finally:
+            c.close()
+        return {str(th): jid for th, jid in rows if th}
+    except Exception as e:  # noqa: BLE001 - source muette : ILLISIBLE, jamais « aucune veille »
+        logging.getLogger(__name__).warning("veilles recentes ILLISIBLES (%s) : dedup par historique seul",
+                                            type(e).__name__)
+        return {}
+
+
 def lancer_pistes(cle: str, creer, maintenant: float | None = None) -> dict:
     """Lance (par `creer(theme) -> chain_id`, le workflow officiel) les pistes d'une lacune ACTIVE qui STAGNE.
 
@@ -1091,8 +1159,22 @@ def lancer_pistes(cle: str, creer, maintenant: float | None = None) -> dict:
             _noter(lac, "pistes_differees", t=t, motif="DIFFERE_METABOLIQUE", raison=raison)
             _ecrire_lacunes(d)
         return {"lancees": 0, "differe": "DIFFERE_METABOLIQUE", "motif": raison}
+    # 06/12 (RETENTION_ZERO x2, NR test_pistes_dedup_entre_lacunes_nr) : les 4 memes pistes sont parties a 17 h 30 puis
+    # 17 h 45 -- le lancement de 17 h 30 manquait a l'historique (ecriture perdue). Un theme deja lance en 24 h, par
+    # n'importe quelle lacune OU visible dans watch_jobs, ne repart pas.
+    recents: dict = {}
+    for k, v in d.items():
+        for h in (v.get("historique") or ()) if isinstance(v, dict) else ():
+            if isinstance(h, dict) and h.get("evenement") == "pistes_lancees" and t - float(h.get("t") or 0) < 86400.0:
+                for th in h.get("themes") or ():
+                    recents.setdefault(th, k)
+    for th, jid in _themes_veilles_recentes(t).items():
+        recents.setdefault(th, jid)
     permis, refusees, chaines, erreurs = [], [], [], []
     for theme in pistes[:PISTES_MAX_JOUR - deja]:
+        if theme in recents:
+            refusees.append({"theme": theme, "motif": "DEJA_LANCEE_24H (%s)" % recents[theme]})
+            continue
         ok, motif = theme_autorise(theme)
         if not ok:
             refusees.append({"theme": theme, "motif": motif})
@@ -1230,3 +1312,283 @@ def etalonner(instrument=None, chemin=None, sha_attendu: Optional[str] = None) -
             "faux_gaps": faux_gaps,
             "taux_faux_gap": round(len(faux_gaps) / mesurees, 4) if mesurees else None,
             "par_attendu": par_attendu}
+
+
+# BANC A COUCHES, COEUR PUR (decision owner 30/11, NR test_banc_couches_coeur_public_nr)
+# Machine a couches et frontiere SOIN / SOIF, reutilisables par TOUT banc (RAG, veille, futurs bancs). Pure : ni
+# fichier, ni reseau, ni base, ni tableau noir ; l'etat entre, un verdict sort. Vocabulaire AGNOSTIQUE : un banc
+# decrit une metrique realisee, une borne locale et des RESSOURCES (taux d'occupation, primitives inutilisees) ; le
+# mapping propre a un domaine vit dans SON emetteur, jamais ici.
+#   SOIN = integrite de l'instrument (capteur, oracle, dependance, tuyauterie casse, absent ou desaligne du reel).
+#   SOIF = lacune epistemique sur un banc SAIN (ecart a la borne, fenetre INCONNUE, ressource oisive inexpliquee).
+#   Le SOIN preempte et gele la SOIF sur la couche ; un agregat ne range jamais l'illisible du cote sain.
+TRANSITION_SOIN = "SOIN"
+TRANSITION_OUVERT = "OUVERT"
+TRANSITION_ESCALADE = "ESCALADE_COUCHE"
+TRANSITION_CLOS = "CLOS"
+
+SOIN_MISSING_EMITTER = "MISSING_EMITTER"
+SOIN_STALE_STATE = "STALE_STATE"
+SOIN_ILLISIBLE_ENV = "ILLISIBLE_ENV"
+SOIN_ORACLE_DRIFT = "ORACLE_DRIFT"
+CLASSES_SOIN = (SOIN_MISSING_EMITTER, SOIN_STALE_STATE, SOIN_ILLISIBLE_ENV, SOIN_ORACLE_DRIFT)
+# Un oracle qui diverge peut certifier une fausse piste : douleur vive. Le reste est de la tuyauterie : voie lente.
+_GRAVITE_SOIN = {SOIN_ORACLE_DRIFT: "high"}
+COUCHES_PAR_DEFAUT = ("ORDONNANCEMENT", "ALGEBRE_ALGO", "DATA_LAYOUT", "PRIMITIVES_RUNTIME")
+
+
+def nombre_strict(v):
+    """float fini, ou None ; un booleen n'est jamais un nombre (True ne vaut pas 1 ici)."""
+    import math
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def entier_non_negatif_strict(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, int):
+        return v if v >= 0 else None
+    f = nombre_strict(v)
+    return int(f) if f is not None and f >= 0 and float(f).is_integer() else None
+
+
+def classer_verdict_juge(res) -> str:
+    """Verdict d'un juge borne : 'TRANCHE', 'SOIF:INCONNUE' ou 'SOIN:ILLISIBLE_ENV'.
+
+    Liste BLANCHE : seul un INCONNU par depassement de temps est une vraie fenetre ouverte (SOIF). ILLISIBLE (juge
+    absent, spec invalide, worker casse), plafond memoire, ou tout verdict inattendu releve de l'instrument (SOIN)."""
+    if not isinstance(res, dict):
+        return "SOIN:" + SOIN_ILLISIBLE_ENV
+    v = str(res.get("verdict") or "").upper()
+    if v in ("TROUVE", "IMPOSSIBLE"):
+        return "TRANCHE"
+    if v == "INCONNU" and res.get("timeout") is True and res.get("oom") is not True:
+        return "SOIF:INCONNUE"
+    return "SOIN:" + SOIN_ILLISIBLE_ENV
+
+
+def soin(classe: str, champ: str, motif: str, remede: Optional[str] = None) -> dict:
+    d = {"classe": classe, "champ": champ, "motif": motif}
+    if remede:
+        d["remede"] = remede
+    return d
+
+
+def soins_declares(etat: dict) -> list:
+    """Soins emis par l'emetteur du banc (`etat['soins']`). Une entree mal formee est elle-meme un SOIN."""
+    brut = etat.get("soins")
+    if brut is None:
+        return []
+    if not isinstance(brut, list):
+        return [soin(SOIN_MISSING_EMITTER, "soins", "liste des soins de l'emetteur illisible")]
+    out = []
+    for s in brut:
+        if isinstance(s, dict) and s.get("classe") in CLASSES_SOIN:
+            out.append(soin(s["classe"], str(s.get("champ") or "?"), str(s.get("motif") or ""), s.get("remede")))
+        else:
+            out.append(soin(SOIN_MISSING_EMITTER, "soins", f"soin emis mal forme : {str(s)[:80]}"))
+    return out
+
+
+def resultat_soin(cible: str, soins: list, detail_oracle: Optional[dict] = None,
+                  champs_illisibles: Optional[list] = None) -> dict:
+    gravite = "high" if any(_GRAVITE_SOIN.get(s["classe"]) == "high" for s in soins) else "medium"
+    classe = next((s["classe"] for s in soins if _GRAVITE_SOIN.get(s["classe"]) == "high"), soins[0]["classe"])
+    return {"ok": True, "cible": cible, "verdict": TRANSITION_SOIN, "transition": TRANSITION_SOIN, "clos": False,
+            "gap": None, "illisible": bool(champs_illisibles), "emettre_soif": False, "soif_bloquee": True,
+            "route_soin": True, "classe_soin": classe, "gravite": gravite, "soins": soins,
+            "oracle": detail_oracle or {}, "champs_illisibles": list(champs_illisibles or []),
+            "motif": "SOIN %s (soif gelee sur la couche) : %s" % (
+                classe, " ; ".join(f"{s['classe']}[{s['champ']}] {s['motif']}" for s in soins)[:600])}
+
+
+def verifier_oracle_soin(etat: dict):
+    """(douteux, motif, detail) : oracle DIVERGE / ILLISIBLE non nul, statut douteux, ou oracle formel non certifie."""
+    oracle = etat.get("oracle") if isinstance(etat.get("oracle"), dict) else {}
+    source = str(oracle.get("source") or oracle.get("type") or etat.get("source_oracle") or "").strip().lower()
+    diverge_raw = oracle.get("diverge", etat.get("oracle_diverge"))
+    illisible_raw = oracle.get("illisible", etat.get("oracle_illisible"))
+    statut = str(oracle.get("statut") or etat.get("oracle_statut") or "").strip().upper()
+    detail = {"source": source or None, "diverge": diverge_raw, "illisible": illisible_raw, "statut": statut or None}
+    if oracle.get("douteux") is True or etat.get("oracle_douteux") is True:
+        return True, "oracle du banc marque douteux : route vers SOIN (soif muette)", detail
+    if statut in ("DIVERGE", "ILLISIBLE", "DOUTEUX", "KO"):
+        return True, f"oracle du banc en etat {statut} : route vers SOIN (soif muette)", detail
+    if source in ("lean", "formel"):
+        if entier_non_negatif_strict(diverge_raw) != 0 or entier_non_negatif_strict(illisible_raw) != 0:
+            nom = source[:1].upper() + source[1:]   # la SOURCE declaree par l'emetteur parle, pas le coeur
+            return True, (f"oracle {nom} non certifie sain (diverge={diverge_raw!r}, illisible={illisible_raw!r}) : "
+                          "SOIN requis avant soif"), detail
+    if diverge_raw is not None:
+        d = entier_non_negatif_strict(diverge_raw)
+        if d is None or d > 0:
+            return True, f"oracle du banc DIVERGE={diverge_raw!r} (modele different du reel) : route vers SOIN", detail
+    if illisible_raw is not None:
+        i = entier_non_negatif_strict(illisible_raw)
+        if i is None or i > 0:
+            return True, f"oracle du banc ILLISIBLE={illisible_raw!r} : route vers SOIN", detail
+    return False, "", detail
+
+
+def progression_couches(etat: dict) -> tuple:
+    pers = etat.get("couches")
+    if isinstance(pers, (list, tuple)) and pers:
+        propres = tuple(str(c).strip().upper() for c in pers if isinstance(c, str) and c.strip())
+        if propres:
+            return propres
+    return COUCHES_PAR_DEFAUT
+
+
+def analyser_ressources(etat: dict, seuil_oisif: float = 0.95) -> dict:
+    """Ressources du banc par liste BLANCHE : absentes ou invalides, lisible=False (jamais lu comme 0).
+
+    `ressources` : liste de {nom, taux_occupation, audite?, oisive?, primitives_inutilisees?} ; une ressource est
+    OISIVE si taux sous le seuil ou si des primitives restent inutilisees, SATUREE sinon."""
+    def illisible(motif):
+        return {"lisible": False, "oisives_non_auditees": [], "saturees": [], "primitives_inutilisees": [],
+                "entrees": [], "motif": motif}
+    brut = etat.get("ressources")
+    if brut is None:
+        return illisible("champ 'ressources' absent ou None (jamais lu comme 0)")
+    if not isinstance(brut, list):
+        return illisible(f"champ 'ressources' de type illisible ({type(brut).__name__})")
+    auditees = etat.get("ressources_auditees")
+    entrees, non_auditees, saturees, primitives = [], [], [], []
+    for idx, it in enumerate(brut):
+        if not isinstance(it, dict):
+            return illisible(f"entree ressources[{idx}] non dictionnaire")
+        nom = str(it.get("nom") or "").strip()
+        if not nom:
+            return illisible(f"entree ressources[{idx}] sans nom")
+        taux = nombre_strict(it.get("taux_occupation"))
+        if taux is None or taux < 0.0 or taux > 1.0:
+            return illisible(f"taux illisible pour la ressource {nom!r} ({it.get('taux_occupation')!r})")
+        inutilisees = [str(p) for p in (it.get("primitives_inutilisees") or [])]
+        oisive = bool(it.get("oisive") is True or taux < float(seuil_oisif) or inutilisees)
+        auditee = bool(it.get("audite") is True or auditees is True
+                       or (isinstance(auditees, (list, tuple, set)) and nom in auditees))
+        if oisive and not auditee:
+            non_auditees.append(nom)
+        if not oisive:
+            saturees.append(nom)
+        primitives.extend(f"{nom}:{p}" for p in inutilisees)
+        entrees.append({"nom": nom, "taux_occupation": taux, "oisive": oisive, "auditee": auditee,
+                        "primitives_inutilisees": inutilisees})
+    return {"lisible": True, "oisives_non_auditees": non_auditees, "saturees": saturees,
+            "primitives_inutilisees": primitives, "entrees": entrees, "motif": ""}
+
+
+def evaluer_banc_couches_pur(etat, *, seuil_oisif: float = 0.95) -> dict:
+    """Verdict d'un banc a deux ecarts : SOIN, OUVERT, ESCALADE_COUCHE ou CLOS, toujours motive (jamais de silence).
+
+    Ordre : (1) SOIN preempte : soins emis, oracle douteux, champ absent ou illisible ; (2) OUVERT si l'ecart a la
+    borne locale depasse le seuil sans stagnation ; (3) CLOS par liste blanche stricte (borne atteinte, 0 fenetre
+    inconnue, 0 ressource oisive non auditee, derniere couche mesuree) ; (4) sinon ESCALADE_COUCHE vers la couche
+    suivante (interdit de rester sur la meme), ou OUVERT si la derniere couche n'est pas close."""
+    if not isinstance(etat, dict):
+        return resultat_soin("inconnu", [soin(SOIN_MISSING_EMITTER, "etat_banc",
+                                              "etat de banc illisible (dictionnaire attendu)")],
+                             champs_illisibles=["etat_banc"])
+    cible = str(etat.get("cible") or etat.get("banc") or "inconnu")
+    soins = soins_declares(etat)
+    douteux, motif_oracle, detail_oracle = verifier_oracle_soin(etat)
+    if douteux:
+        soins.append(soin(SOIN_ORACLE_DRIFT, "oracle", motif_oracle, remede="parite modele / reel avant toute soif"))
+    if soins:
+        return resultat_soin(cible, soins, detail_oracle)
+
+    progression = progression_couches(etat)
+    sens = str(etat.get("sens") or "min").strip().lower()
+    sens = sens if sens in ("min", "max") else "min"
+    illisibles = []
+    realise = nombre_strict(etat.get("metrique_realisee"))
+    if realise is None:
+        illisibles.append("metrique_realisee")
+    borne_raw, borne_source = etat.get("borne_locale"), etat.get("borne_locale_source")
+    if isinstance(borne_raw, dict):
+        borne = nombre_strict(borne_raw.get("valeur"))
+        borne_source = borne_source if borne_source is not None else borne_raw.get("source")
+    else:
+        borne = nombre_strict(borne_raw)
+    if borne is None:
+        illisibles.append("borne_locale")
+    c = etat.get("couche")
+    couche = str(c).strip().upper() if isinstance(c, str) and c.strip() else None
+    if couche is None or couche not in progression:
+        illisibles.append("couche")
+    fenetres = entier_non_negatif_strict(etat.get("fenetres_inconnues"))
+    if fenetres is None:
+        illisibles.append("fenetres_inconnues")
+    res_info = analyser_ressources(etat, seuil_oisif=seuil_oisif)
+    if not res_info["lisible"]:
+        illisibles.append("ressources")
+    seuil_ecart = nombre_strict(etat.get("seuil_ecart", 0.0))
+    if seuil_ecart is None or seuil_ecart < 0.0:
+        illisibles.append("seuil_ecart")
+    if illisibles:
+        # capteur muet = SOIN MISSING_EMITTER, jamais une soif (avant : OUVERT avec emettre_soif=True)
+        r = resultat_soin(cible, [soin(SOIN_MISSING_EMITTER, ch, "champ absent ou illisible (jamais lu comme 0)")
+                                  for ch in illisibles], detail_oracle, champs_illisibles=illisibles)
+        r.update({"couche": couche, "borne_locale": borne, "borne_locale_source": borne_source})
+        return r
+
+    ecart = (realise - borne) if sens == "min" else (borne - realise)
+    essais = entier_non_negatif_strict(etat.get("essais_sans_gain"))
+    seuil_stag = entier_non_negatif_strict(etat.get("seuil_stagnation"))
+    stagnant = bool(etat.get("stagnant") is True
+                    or (essais is not None and seuil_stag and not (essais < seuil_stag)))
+    idx = progression.index(couche)
+    derniere = idx == len(progression) - 1
+    suivante = None if derniere else progression[idx + 1]
+    mesurees_raw = etat.get("couches_mesurees")
+    if isinstance(mesurees_raw, (list, tuple, set)):
+        mesurees = {str(x).strip().upper() for x in mesurees_raw if isinstance(x, str) and x.strip()}
+        derniere_mesuree = derniere and couche in mesurees
+        suivante_mesuree = (not derniere) and suivante in mesurees
+    else:
+        derniere_mesuree, suivante_mesuree = derniere, False
+    commun = {"ok": True, "cible": cible, "clos": False, "gap": True, "illisible": False, "emettre_soif": True,
+              "soif_bloquee": False, "route_soin": False, "couche": couche, "couche_suivante": suivante,
+              "ecart_local": round(ecart, 6), "seuil_ecart": seuil_ecart, "metrique_realisee": realise,
+              "borne_locale": borne, "borne_locale_source": borne_source, "fenetres_inconnues": fenetres,
+              "ressources_oisives": res_info["oisives_non_auditees"], "ressources_saturees": res_info["saturees"],
+              "primitives_inutilisees": res_info["primitives_inutilisees"], "champs_illisibles": []}
+    borne_atteinte = not (ecart > seuil_ecart)
+
+    if not borne_atteinte and not stagnant:
+        return {**commun, "verdict": TRANSITION_OUVERT, "transition": TRANSITION_OUVERT,
+                "motif": (f"ecart local {ecart:.4g} au-dessus du seuil {seuil_ecart:.4g} sur la couche {couche} "
+                          f"(realise={realise}, borne_locale={borne})")}
+
+    if borne_atteinte and fenetres == 0 and not res_info["oisives_non_auditees"] and derniere and derniere_mesuree:
+        return {**commun, "verdict": TRANSITION_CLOS, "transition": TRANSITION_CLOS, "clos": True, "gap": False,
+                "emettre_soif": False, "couche_suivante": None, "fenetres_inconnues": 0, "ressources_oisives": [],
+                "motif": (f"CLOS prouve : borne locale atteinte (ecart={ecart:.4g}, seuil {seuil_ecart:.4g}), "
+                          f"0 fenetre inconnue, 0 ressource oisive non auditee, derniere couche {couche} mesuree")}
+
+    raisons = []
+    if stagnant:
+        raisons.append(f"stagnation mesuree sur {couche}")
+    if fenetres > 0:
+        raisons.append(f"{fenetres} fenetre(s) inconnue(s)")
+    if res_info["oisives_non_auditees"]:
+        raisons.append("ressources oisives non auditees : " + ", ".join(res_info["oisives_non_auditees"]))
+    if not derniere:
+        raisons.append(f"couche suivante {suivante} jamais mesuree" if not suivante_mesuree
+                       else f"couche {couche} epuisee, passage vers {suivante}")
+    elif not derniere_mesuree:
+        raisons.append(f"derniere couche {couche} non prouvee mesuree")
+
+    if not derniere:
+        return {**commun, "verdict": TRANSITION_ESCALADE, "transition": TRANSITION_ESCALADE,
+                "interdit_meme_couche": True,
+                "motif": (f"ESCALADE_COUCHE {couche} vers {suivante} (ecart_local={ecart:.4g}, seuil "
+                          f"{seuil_ecart:.4g}, ou stagnant) : " + " ; ".join(raisons))}
+    return {**commun, "verdict": TRANSITION_OUVERT, "transition": TRANSITION_OUVERT, "derniere_couche": True,
+            "couche_suivante": None, "motif": f"derniere couche {couche} NON CLOSE : " + " ; ".join(raisons)}

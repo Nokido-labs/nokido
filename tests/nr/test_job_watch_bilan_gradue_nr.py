@@ -36,6 +36,17 @@ def _bilan(texte, rc):
     return cli.lire_bilan(texte, rc)
 
 
+def test_une_demande_citee_arrete_toi_n_est_pas_un_arret_de_garde():
+    # 22/11 job_0433e2744b04 (forge_intent_verifier, rc=0, artefacts ecrits) annonce « ARRET_GARDE » : la queue du
+    # journal CITE une demande owner « ARRETE-TOI sur ce point si non autorise… ». `"ARRET" in l` (sous-chaine)
+    # prenait le texte d'un rapport pour un garde. Le mot ARRET (ou ARRET_<X>, ARRETEE) seul fait un arret.
+    texte = "  ecrit : sandbox/demandes_verifiees.json\n  [ 45x] ARRETE-TOI sur ce point si non autorise et demande la derogation\n"
+    assert _bilan(texte, "0")["etat"] != "ARRET_GARDE"
+    assert _bilan("ARRET : engine DOWN, restauration impossible maintenant.\n", "0")["etat"] == "ARRET_GARDE"
+    assert _bilan("[garde] ARRET_GARDE refus de la lane\n", "0")["etat"] == "ARRET_GARDE"
+    assert _bilan("  #   STACK ARRETEE REQUISE : 3 paquet(s)\n", "0")["etat"] == "ARRET_GARDE"
+
+
 def test_un_resume_pytest_vert_est_declare_jamais_verifie():
     """15/10 : `74 passed in 9.30s` + `26 passed in 0.81s` etaient lus « sans ligne de bilan »."""
     b = _bilan("== passe 1 ==\n74 passed in 9.30s\nrc pytest: 0\n26 passed, 2 skipped in 0.81s\nBILAN ok\n", "0")

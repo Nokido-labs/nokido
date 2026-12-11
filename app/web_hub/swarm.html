@@ -7,55 +7,67 @@
 <link rel="icon" type="image/svg+xml" href="/static/nokido-favicon.svg">
 <link rel="stylesheet" href="/static/nokido.css">
 <style>
-  /* Convergence DS : --bg/--border/--text fournis par nokido.css ; alias page remappes. */
-  :root { --card:var(--surface); --muted:var(--text-dim); }
-  * { box-sizing: border-box; }
-  body { margin:0; min-height:100vh; background:linear-gradient(135deg,#0a0e27,#1a1f3a);
-         color:var(--text); font-family:-apple-system,"Segoe UI",monospace; }
-  header { padding:14px 24px; background:rgba(0,0,0,.4); border-bottom:1px solid var(--border);
-           display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
-  h1 { margin:0; font-size:1.1rem; color:#d2a8ff; }
-  .conn { font-size:.72rem; padding:2px 8px; border-radius:10px; background:#21262d; color:var(--muted); }
-  .conn.on { background:#238636; color:#fff; }
-  .bar-top { padding:10px 24px; background:rgba(255,255,255,.03); border-bottom:1px solid var(--border);
-             display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  #task { flex:1; min-width:280px; padding:7px 10px; border-radius:6px; border:1px solid var(--border);
-          background:#0d1117; color:#e6edf3; font-size:.82rem; }
-  button { padding:7px 16px; border-radius:6px; border:1px solid #2ea043; background:#238636; color:#fff;
-           font-weight:600; cursor:pointer; font-size:.82rem; }
-  button:disabled { background:#21262d; border-color:var(--border); color:var(--muted); cursor:not-allowed; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:10px; padding:12px; }
-  .panel { background:var(--card); border:1px solid var(--border); border-left:3px solid var(--muted);
-           border-radius:8px; padding:10px; display:flex; flex-direction:column; min-height:200px; }
-  .role { font-size:.85rem; font-weight:700; }
-  .meta { font-size:.62rem; color:var(--muted); margin:2px 0 6px; }
-  .status { font-size:.66rem; padding:2px 6px; border-radius:3px; align-self:flex-start; margin-bottom:6px;
-            background:rgba(255,255,255,.05); color:var(--muted); }
-  .status.live { background:#1f6feb; color:#fff; animation:pulse 1.2s infinite; }
-  .status.done { background:#238636; color:#fff; }
-  .status.err  { background:#da3633; color:#fff; }
-  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
-  .body { flex-grow:1; font-size:.7rem; line-height:1.45; white-space:pre-wrap; word-wrap:break-word;
-          overflow:auto; max-height:260px; color:#e6edf3; }
-  .log { padding:8px 24px 24px; }
-  .log h3 { font-size:.75rem; color:var(--muted); margin:8px 0; text-transform:uppercase; letter-spacing:1px; }
-  .ev { font-size:.68rem; color:var(--muted); padding:2px 0; border-bottom:1px solid rgba(255,255,255,.04); }
-  .ev b { color:#79c0ff; } .ev .tr { color:#ffa657; }
-  footer { padding:10px 24px; text-align:center; color:var(--muted); font-size:.7rem; }
+  /* Style :8766 herite de /static/nokido.css (tokens DS, header, inputs, boutons). */
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+  .bar-top { padding: 10px 20px; background: var(--bg-1); border-bottom: 1px solid var(--border);
+             display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #task { flex: 1; min-width: 240px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; padding: 16px 20px; }
+  .panel { background: var(--bg-2); border: 1px solid var(--border); border-left: 3px solid var(--text-dim);
+           border-radius: var(--radius-md); padding: 12px; display: flex; flex-direction: column;
+           min-height: 200px; min-width: 0; box-shadow: var(--shadow-sm); }
+  .role { font-size: .85rem; font-weight: 700; overflow-wrap: anywhere; }
+  .meta { font-size: 11px; font-family: var(--font-mono); color: var(--text-dim); margin: 2px 0 6px; overflow-wrap: anywhere; }
+  .status { font-family: var(--font-mono); font-size: 10.5px; padding: 2px 8px; border-radius: var(--radius-pill);
+            align-self: flex-start; margin-bottom: 8px; border: 1px solid var(--border);
+            background: var(--bg-1); color: var(--text-dim); }
+  .status.live { background: var(--tint-purple); border-color: var(--purple); color: var(--purple); animation: laforge-pulse 1.2s infinite; }
+  .status.done { background: var(--tint-green); border-color: var(--green); color: var(--green); }
+  .status.err  { background: var(--tint-red); border-color: var(--red); color: var(--red); }
+  .body { flex-grow: 1; font-family: var(--font-mono); font-size: 12px; line-height: 1.45;
+          white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 260px; color: var(--text-secondary); }
+  .log { padding: 8px 20px 24px; }
+  .log h3 { font-size: 11px; color: var(--text-dim); margin: 8px 0; text-transform: uppercase; letter-spacing: 0.6px; }
+  .ev { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-dim); padding: 3px 0;
+        border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+  .ev b { color: var(--blue); } .ev .tr { color: var(--orange); }
+  .parts { padding: 12px 20px 0; min-width: 0; }
+  .parts h3 { font-size: 11px; color: var(--text-dim); margin: 0 0 6px; text-transform: uppercase; letter-spacing: 0.6px; }
+  .parts .src { font-size: 11px; font-family: var(--font-mono); color: var(--text-dim); overflow-wrap: anywhere; }
+  #participants { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; margin-top: 8px; }
+  .part { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; padding: 8px 10px;
+          background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-md); }
+  .part label { font-family: var(--font-mono); font-size: 12px; font-weight: 700; display: flex; gap: 6px; align-items: center; }
+  .part select { width: auto; min-width: 0; padding: 3px 6px; font-size: 12px; }
+  .part .motif { flex-basis: 100%; font-size: 11px; color: var(--text-dim); overflow-wrap: anywhere; }
+  .etat { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 7px; border-radius: var(--radius-pill); border: 1px solid var(--border); }
+  .etat.ELIGIBLE { color: var(--green); border-color: var(--green); }
+  .etat.INCONNU { color: var(--yellow); border-color: var(--yellow); }
+  .etat.INELIGIBLE { color: var(--red); border-color: var(--red); }
+  #run-etat { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+  footer { padding: 10px 20px; text-align: center; color: var(--text-dim); font-size: 11px; margin-top: auto;
+           border-top: 1px solid var(--border-subtle); }
 </style>
 </head>
 <body>
 
-<header>
-  <h1>Nokido — Swarm multi-LLM <span style="color:var(--muted);font-size:.8rem">· live</span></h1>
-  <span id="conn" class="conn">déconnecté</span>
+<header class="nk-console-head">
+  <div class="nk-console-title"><strong>Swarm multi-LLM</strong><span>live · /api/swarm/stream</span></div>
+  <div class="nk-hmetrics"><span id="conn" class="nk-state nk-state--off">déconnecté</span></div>
 </header>
 
 <div class="bar-top">
-  <input id="task" placeholder="Objectif du swarm…"
+  <input id="task" class="laforge-input" placeholder="Objectif du swarm…"
          value="Conçois un endpoint FastAPI GET /fib/{n} (fibonacci mémoïsé) : plan, code, tests, revue sécurité.">
   <button id="run" class="lf-btn lf-btn--primary">Lancer un swarm réel</button>
+  <span id="run-etat"></span>
 </div>
+
+<section class="parts" aria-label="Participants du swarm">
+  <h3>Participants (cocher, puis choisir le rôle)</h3>
+  <div id="participants-source" class="src">source : chargement…</div>
+  <div id="participants"></div>
+</section>
 
 <div class="grid" id="grid"></div>
 
@@ -70,13 +82,20 @@
 </footer>
 
 <script>
-const TOK = document.querySelector('meta[name="laforge-bearer"]')?.content || "";
-const COLORS = ["#d2a8ff","#79c0ff","#7ee787","#ffa657","#f2cc60","#ff7b72","#a5d6ff","#d2a8ff"];
+const TOK = (document.querySelector('meta[name="laforge-bearer"]')?.content || "").replace(/^__.*__$/, "");
+const COLORS = ["#774AFF","#3BB2D0","#4AC28B","#FFC22D","#FF9142","#EC4899","#2DD4BF","#B2AEC4"];
 const grid = document.getElementById("grid");
 const evlog = document.getElementById("evlog");
 const conn = document.getElementById("conn");
 const panels = {};   // agent name -> {root, body, status}
 let colorIdx = 0;
+
+// Echappement HTML obligatoire : les evenements viennent du bus (sorties de
+// modeles, noms d'agents) et partaient dans innerHTML sans filtrage. `esc`
+// neutralise & < > " ' avant toute injection.
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 function logEv(html) {
   const d = document.createElement("div");
@@ -92,8 +111,8 @@ function panelFor(agent, provider) {
   const root = document.createElement("div");
   root.className = "panel";
   root.style.borderLeftColor = c;
-  root.innerHTML = `<div class="role" style="color:${c}">${agent}</div>
-    <div class="meta">${provider || ""}</div>
+  root.innerHTML = `<div class="role" style="color:${c}">${esc(agent)}</div>
+    <div class="meta">${esc(provider || "")}</div>
     <div class="status" data-status>en file</div>
     <div class="body" data-body></div>`;
   grid.appendChild(root);
@@ -109,14 +128,14 @@ function setStatus(p, label, cls) { p.status.textContent = label; p.status.class
 function handle(ev) {
   const d = ev.data || {};
   switch (ev.kind) {
-    case "connected": conn.textContent = "connecté"; conn.className = "conn on"; break;
+    case "connected": conn.textContent = "connecté"; conn.className = "nk-state nk-state--ok"; break;
     case "swarm_start": {
       // reset pour un nouveau run
       grid.innerHTML = ""; for (const k in panels) delete panels[k]; colorIdx = 0;
       const members = (d.agents && d.agents.length) ? d.agents
                     : (d.tasks || []).map(t => t.task_id || t.op).filter(Boolean);
       const goal = d.task || d.intent || "";
-      logEv(`<b>swarm_start</b> — ${members.join(", ")} · « ${goal} »`);
+      logEv(`<b>swarm_start</b> — ${esc(members.join(", "))} · « ${esc(goal)} »`);
       members.forEach(a => panelFor(a, ""));
       break;
     }
@@ -127,7 +146,7 @@ function handle(ev) {
       const p = panelFor(who, sub);
       if (sub) p.meta.textContent = sub + (d.round != null ? " · round " + d.round : "");
       setStatus(p, "live", "live"); p.body.textContent = "";
-      logEv(`<b>${who}</b> démarre <span style="color:var(--muted)">(${sub || "?"})</span>`);
+      logEv(`<b>${esc(who)}</b> démarre <span style="color:var(--muted)">(${esc(sub || "?")})</span>`);
       break;
     }
     case "agent_reply": {
@@ -138,18 +157,18 @@ function handle(ev) {
                          || (d.chars != null ? `(${d.chars} chars)` : "(aucune sortie)");
       setStatus(p, d.error ? "err" : "ok", d.error ? "err" : "done");
       const n = d.chars != null ? d.chars + " chars" : (d.op || "ok");
-      logEv(`<b>${who}</b> répond — ${n}${d.error?' <span style="color:#da3633">ERR</span>':''}`);
+      logEv(`<b>${esc(who)}</b> répond — ${esc(n)}${d.error?' <span style="color:var(--red)">ERR</span>':''}`);
       break;
     }
     case "transfer":
-      logEv(`<span class="tr">↪ transfer</span> ${d.from} → ${d.to} <span style="color:var(--muted)">(${d.kind||""})</span>`);
+      logEv(`<span class="tr">↪ transfer</span> ${esc(d.from)} → ${esc(d.to)} <span style="color:var(--muted)">(${esc(d.kind||"")})</span>`);
       if (panels[d.from]) setStatus(panels[d.from], "→ " + d.to, "done");
       break;
     case "final":
-      logEv(`<b>final</b> — ${d.mode||""} ${d.agent||""} · ${d.rounds!=null?d.rounds+" rounds":""} ${d.ok!=null?d.ok+" ok":""}`);
+      logEv(`<b>final</b> — ${esc(d.mode||"")} ${esc(d.agent||"")} · ${esc(d.rounds!=null?d.rounds+" rounds":"")} ${esc(d.ok!=null?d.ok+" ok":"")}`);
       break;
     default:
-      logEv(`<span style="color:var(--muted)">${ev.kind}</span> ${JSON.stringify(d).slice(0,120)}`);
+      logEv(`<span style="color:var(--muted)">${esc(ev.kind)}</span> ${esc(JSON.stringify(d).slice(0,120))}`);
   }
 }
 
@@ -157,25 +176,79 @@ function handle(ev) {
 function connect() {
   const es = new EventSource("/api/swarm/stream");
   es.onmessage = (e) => { try { handle(JSON.parse(e.data)); } catch (_) {} };
-  es.onerror = () => { conn.textContent = "reconnexion…"; conn.className = "conn"; };
+  es.onerror = () => { conn.textContent = "reconnexion…"; conn.className = "nk-state nk-state--warn"; };
 }
 connect();
+
+// ── Menu des participants : état MESURÉ (provider_scores via /api/swarm/participants) ──
+let ROLES = [];
+const partsEl = document.getElementById("participants");
+const runEtat = document.getElementById("run-etat");
+function mk(tag, txt, cls) { const e = document.createElement(tag);
+  if (txt != null) e.textContent = String(txt); if (cls) e.className = cls; return e; }
+
+async function chargerParticipants() {
+  const src = document.getElementById("participants-source");
+  try {
+    const r = await fetch("/api/swarm/participants", { credentials: "same-origin" });
+    const j = await r.json();
+    ROLES = j.roles || [];
+    src.textContent = "source : " + (j.source || "—") + (j.lisible ? "" : " — illisible : " + (j.raison || "raison inconnue"));
+    const rows = (j.participants || []).map((p, i) => {
+      const row = mk("div", null, "part");
+      const lab = mk("label");
+      const cb = document.createElement("input");
+      cb.type = "checkbox"; cb.value = p.provider; cb.checked = p.etat === "ELIGIBLE";
+      lab.appendChild(cb); lab.appendChild(document.createTextNode(p.provider));
+      row.appendChild(lab);
+      row.appendChild(mk("span", p.etat, "etat " + p.etat));
+      const sel = document.createElement("select");
+      sel.className = "laforge-input"; sel.dataset.provider = p.provider;
+      sel.setAttribute("aria-label", "rôle de " + p.provider);
+      ROLES.forEach(r => { const o = mk("option", r.role); o.value = r.role; sel.appendChild(o); });
+      if (ROLES.length) sel.value = ROLES[i % ROLES.length].role;
+      row.appendChild(sel);
+      const det = [p.grade ? "grade " + p.grade : null, p.ttft_ms != null ? "ttft " + p.ttft_ms + " ms" : null,
+                   p.age_s != null ? "mesuré il y a " + Math.round(p.age_s / 60) + " min" : "mesure absente",
+                   p.motif].filter(Boolean).join(" · ");
+      row.appendChild(mk("span", det, "motif"));
+      return row;
+    });
+    if (!rows.length) rows.push(mk("div", "— aucun provider mesuré" + (j.raison ? " : " + j.raison : ""), "motif"));
+    partsEl.replaceChildren(...rows);
+  } catch (e) {
+    src.textContent = "source : — (" + (e.message || e) + ")";
+  }
+}
+chargerParticipants();
+
+function rolesChoisis() {
+  return [...partsEl.querySelectorAll(".part")].filter(r => r.querySelector("input").checked).map(r => {
+    const sel = r.querySelector("select"), def = ROLES.find(x => x.role === sel.value) || {};
+    return { role: sel.value, provider: r.querySelector("input").value, ask: def.ask || "" };
+  });
+}
 
 // ── Trigger réel ──────────────────────────────────────────────────────────
 const btn = document.getElementById("run");
 btn.addEventListener("click", async () => {
-  btn.disabled = true; btn.textContent = "swarm en cours…";
+  const roles = rolesChoisis();
+  if (!roles.length) { runEtat.textContent = "aucun participant coché"; return; }
+  btn.disabled = true; btn.textContent = "swarm en cours…"; runEtat.textContent = "";
   try {
     const res = await fetch("/api/swarm/run", {
       method: "POST",
       headers: { "Content-Type": "application/json",
                  ...(TOK ? {"Authorization":"Bearer "+TOK} : {}) },
-      body: JSON.stringify({ task: document.getElementById("task").value }),
+      body: JSON.stringify({ task: document.getElementById("task").value, roles }),
     });
     const j = await res.json();
-    if (!j.ok) logEv(`<span style="color:#da3633">run refusé: ${j.error||"?"}</span>`);
+    if (!j.ok) { logEv(`<span style="color:var(--red)">run refusé: ${esc(j.error||"?")}</span>`);
+                 runEtat.textContent = "refusé : " + (j.error || "?"); }
+    else runEtat.textContent = "swarm lancé (" + roles.length + " participants : "
+                               + roles.map(r => r.role + "=" + r.provider).join(", ") + ")";
   } catch (e) {
-    logEv(`<span style="color:#da3633">run erreur: ${e.message||e}</span>`);
+    logEv(`<span style="color:var(--red)">run erreur: ${esc(e.message||e)}</span>`);
   } finally {
     btn.disabled = false; btn.textContent = "Lancer un swarm réel";
   }

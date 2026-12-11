@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille V8 « Priorité, tables de reprise par phases & délestage sous surcharge (AGC Luminary099) » (2026-10-13)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Rédigée par AGY (branche `agent/antigravity`, commit `11f842332`) ; revue et corrigée par Claude le 2026-10-13
 (Executive d'après ses commentaires d'origine, existant Nokido complété, GAP 1 rectifié).
 

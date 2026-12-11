@@ -87,6 +87,86 @@ def _delier_ressources_tierces(corps: bytes) -> tuple[bytes, int]:
     return motif.sub(_remplace, corps), retires
 
 
+# JETON AMONT par cible (owner 23/11, Chrome : « la page graph ne rend rien si tu cliques sur des boutons ! »).
+# NokidoGraphExplorer :7420 exige `Authorization: Bearer <FORGE_MCP_TOKEN>` (app/forge_graph_explorer.py:73) ;
+# le relais transmettait sans jeton -> chaque action du graphe en 401, page muette. Le jeton est ajoute ICI, cote
+# serveur, pour les seules cibles listees : le navigateur ne le voit jamais, rien ne le journalise.
+_JETON_AMONT = {7420: "FORGE_MCP_TOKEN"}
+
+
+def _secret_amont(nom: str) -> str | None:
+    """Valeur du jeton : l'environnement du portail d'abord, puis le coffre. Jamais journalisee."""
+    import os as _os
+
+    valeur = _os.environ.get(nom)
+    if valeur:
+        return valeur
+    try:
+        from nokido_agent.app.forge_secrets import get_secret
+        return get_secret(nom) or None
+    except Exception as exc:  # noqa: BLE001 - coffre illisible : pas de jeton, la cible repondra 401 et on le dit
+        log.warning("jeton amont %s illisible (%s) : la cible refusera", nom, type(exc).__name__)
+        return None
+
+
+def _jeton_pour(cible: str) -> str | None:
+    try:
+        port = httpx.URL(cible).port
+    except Exception:  # noqa: BLE001 - muet-ok : cible mal formee, aucun jeton a ajouter
+        return None
+    nom = _JETON_AMONT.get(port)
+    return _secret_amont(nom) if nom else None
+
+
+# BAIL DU WEBSOCKET (consigne owner 23/11 soir, section D : « /tui/ et /service/tui ne marchent pas »).
+# MESURE : NokidoTuiBridge demarrait et repondait 200 (logs/supervisor/NokidoTuiBridge.log 21:52:31), puis
+# etait endormi ~15 s apres (statut superviseur `sleeping`, 21:53:08, restarts 6). La page /service/tui tient
+# un bail de 15 s (static/service_demand.js:6) et, le service pret, navigue vers /tui/ ; la page textual-serve
+# ne declarait AUCUNE intention, le balayeur (app.py:319-325) expirait donc le bail et endormait le pont sous
+# les yeux de l'owner. Le WebSocket ouvert EST l'usage : il porte le bail tant qu'il vit.
+# A la fermeture on ne relache PAS d'office : le bail s'eteint seul apres le TTL, ce qui laisse un
+# rechargement de page se reconnecter sans tuer le pont. NR : tests/nr/test_tui_sert_nr.py
+_WS_BAIL_TTL_S = 15.0
+_WS_BAIL_RENOUVELLEMENT_S = 5.0
+_WS_PORTEURS = __import__("itertools").count(1)
+
+
+def _slug_a_la_demande(reveil: str | None) -> str | None:
+    """Service a la demande PROXIFIE designe par `reveil` (« launcher:<module> » | « service:<nom> »)."""
+    if not reveil:
+        return None
+    famille, _, nom = reveil.partition(":")
+    try:
+        from app.web_hub.service_intention import ON_DEMAND_SERVICES
+    except Exception:  # noqa: BLE001 - registre illisible : aucun bail, le proxy transporte quand meme
+        return None
+    for slug, spec in ON_DEMAND_SERVICES.items():
+        if not spec.get("proxied"):
+            continue
+        if famille == "launcher" and spec.get("launcher_mod") == nom:
+            return slug
+        if famille == "service" and nom in (slug, spec.get("service_name")):
+            return slug
+    return None
+
+
+async def _declarer_bail_ws(slug: str, porteur: str) -> None:
+    try:
+        from app.web_hub.service_intention import declare_intention
+
+        res = await asyncio.to_thread(declare_intention, slug, porteur, _WS_BAIL_TTL_S)
+        if not (res or {}).get("ok"):
+            log.warning("bail WS %s refuse : %s", slug, (res or {}).get("error"))
+    except Exception as exc:  # noqa: BLE001 - un bail rate ne coupe pas la session en cours
+        log.warning("bail WS %s non declare (%s)", slug, type(exc).__name__)
+
+
+async def _tenir_bail_ws(slug: str, porteur: str) -> None:
+    while True:
+        await asyncio.sleep(_WS_BAIL_RENOUVELLEMENT_S)
+        await _declarer_bail_ws(slug, porteur)
+
+
 # Headers a NE PAS renvoyer au client lors du handshake WS (geres par starlette/uvicorn)
 _WS_SKIP_HEADERS = {
     "sec-websocket-accept",
@@ -213,6 +293,10 @@ class ReverseProxy:
             target_url += "?" + query
 
         headers = {k.decode(): v.decode() for k, v in scope["headers"] if k.decode().lower() not in _HOP_BY_HOP}
+        if not any(k.lower() == "authorization" for k in headers):
+            _jeton = _jeton_pour(self.target)
+            if _jeton:
+                headers["authorization"] = "Bearer " + _jeton
         # Indice fort pour le backend : si le client demande du SSE, on
         # forward l accept upstream pour qu il genere la bonne response.
         is_sse_request = "text/event-stream" in (headers.get("accept", "") or "").lower()
@@ -414,6 +498,15 @@ class ReverseProxy:
                     accept_msg["subprotocol"] = upstream.subprotocol
                 await send(accept_msg)
 
+                # Le WS ouvert porte l'intention du service a la demande (cf. _WS_BAIL_TTL_S).
+                slug_bail = _slug_a_la_demande(self.reveil)
+                if slug_bail:
+                    porteur_bail = "ws:%s:%d" % (slug_bail, next(_WS_PORTEURS))
+                    await _declarer_bail_ws(slug_bail, porteur_bail)
+                    tache_bail = asyncio.create_task(_tenir_bail_ws(slug_bail, porteur_bail))
+                else:
+                    tache_bail = None
+
                 async def client_to_backend() -> None:
                     try:
                         while True:
@@ -450,7 +543,11 @@ class ReverseProxy:
 
                 t1 = asyncio.create_task(client_to_backend())
                 t2 = asyncio.create_task(backend_to_client())
-                done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                try:
+                    done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if tache_bail is not None:
+                        tache_bail.cancel()
                 for t in pending:
                     t.cancel()
                 for t in pending:
@@ -523,7 +620,7 @@ async def _send_service_eteint(send, service: str, target: str, accept: str = ""
             f"<p>Cible attendue&nbsp;: <span class='cible'>{target}</span></p>"
             "<div class='gestes'>"
             "<a class='laforge-btn' href='/launcher'>Ouvrir le lanceur</a>"
-            "<a class='laforge-btn laforge-btn-ghost' href='/'>Retour au portail</a>"
+            "<a class='laforge-btn laforge-btn-ghost' href='/hub'>Retour au portail</a>"
             "</div></div></body></html>"
         ).encode("utf-8")
         ctype = b"text/html; charset=utf-8"
@@ -554,7 +651,7 @@ async def _send_503(send, reason: str, accept: str = "") -> None:
             "</style></head><body><div class='box'>"
             "<h1>⚠ Service hors ligne</h1>"
             f"<p>{reason}</p>"
-            "<p style='margin-top:16px'><a href='/'>← Retour au dashboard</a>"
+            "<p style='margin-top:16px'><a href='/hub'>← Retour au hub</a>"
             " &nbsp;|&nbsp; <a href='http://127.0.0.1:8765/supervisor/status' target='_blank'>Supervisor :8765</a></p>"
             "</div></body></html>"
         ).encode()

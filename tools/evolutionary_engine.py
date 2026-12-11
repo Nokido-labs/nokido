@@ -492,6 +492,51 @@ class AgentPool:
         return cls.select(risk=risk, task=task)
 
 
+# ── Contexte allege cote serveur (API Messages, consigne owner 08/12) ─────────
+
+# Resultats d'outils de PREUVE jamais effaces. Aucun outil d'ecriture n'est expose par cette boucle.
+_CLAUDE_OUTILS_PRESERVES = ("ast_surgeon",)
+# `role: system` en cours de conversation : liste de la doc (mid-conversation-system-messages) ; ailleurs = 400.
+_CLAUDE_SYSTEME_EPHEMERE = (
+    "claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5",
+)
+
+
+def _claude_seuil(variable: str, defaut: int, minimum: int = 1) -> int:
+    import logging
+    import os
+
+    brut = os.environ.get(variable, "").strip()
+    if not brut:
+        return defaut
+    try:
+        return max(minimum, int(brut))
+    except ValueError:
+        logging.getLogger(__name__).warning("%s illisible -> defaut %d", variable, defaut)
+        return defaut
+
+
+def _claude_context_management() -> dict:
+    return {
+        "edits": [
+            {
+                "type": "clear_tool_uses_20250919",
+                "trigger": {"type": "input_tokens", "value": _claude_seuil("LAFORGE_CLAUDE_CLEAR_SEUIL", 100000)},
+                "keep": {"type": "tool_uses", "value": 3},
+                "exclude_tools": list(_CLAUDE_OUTILS_PRESERVES),
+            },
+            {
+                "type": "compact_20260112",
+                # l'API refuse un seuil sous 50 000
+                "trigger": {
+                    "type": "input_tokens",
+                    "value": _claude_seuil("LAFORGE_CLAUDE_COMPACT_SEUIL", 150000, 50000),
+                },
+            },
+        ]
+    }
+
+
 class MultiLLMBridge:
     """
     Pont LiteLLM unifié — 150+ modèles avec MCP Nokido comme tool provider.
@@ -770,6 +815,13 @@ class MultiLLMBridge:
         import urllib.request as _ur
 
         _s.path.insert(0, str(ROOT / "app"))
+        from nokido_agent.app.forge_cli_harness import api_claude_interdite
+        from nokido_agent.app.forge_secrets import PolicyDisabledError
+
+        if api_claude_interdite():
+            raise PolicyDisabledError(
+                "DISABLED_BY_POLICY: API Claude a cle interdite (api_claude_interdite)"
+            )
         key = None
         try:
             from nokido_agent.app.forge_secrets import get_secret
@@ -793,23 +845,41 @@ class MultiLLMBridge:
         if not key:
             return cls._ollama_fallback(prompt, temperature)
 
+        modele = _o.environ.get("LAFORGE_EE_CLAUDE_MODEL", "").strip() or "claude-sonnet-4-6"
+        allege = _o.environ.get("LAFORGE_CLAUDE_CONTEXTE_ALLEGE", "1") != "0"
+        betas = []
+
         # Construction du message initial
-        user_content = prompt
-        if knowledge:
-            user_content = (
-                "Documentation context:" + chr(10) + knowledge[:2000] + chr(10) * 2 + prompt
-            )
+        contexte = "Documentation context:" + chr(10) + knowledge[:2000] if knowledge else ""
+        ephemere = None
+        if contexte and allege and modele.startswith(_CLAUDE_SYSTEME_EPHEMERE):
+            ephemere = {"role": "system", "clear_at": "next_user_message", "content": contexte}
+            messages = [{"role": "user", "content": prompt}, ephemere]
+            betas.append("mid-conversation-system-clear-at-2026-08-21")
+        else:
+            user_content = contexte + chr(10) * 2 + prompt if contexte else prompt
+            messages = [{"role": "user", "content": user_content}]
 
-        messages = [{"role": "user", "content": user_content}]
-
-        payload: dict = {
-            "model": "claude-sonnet-4-6",
-            "max_tokens": 4096,
-            "temperature": temperature,
-            "messages": messages,
-        }
+        payload: dict = {"model": modele, "max_tokens": 4096, "messages": messages}
+        if modele.startswith("claude-sonnet-4"):  # les modeles recents refusent `temperature`
+            payload["temperature"] = temperature
         if inject_tools:
-            payload["tools"] = cls._get_mcp_tools()
+            # format Messages API (`_get_mcp_tools` rend le format OpenAI, pour LiteLLM)
+            payload["tools"] = [
+                {
+                    "name": t["function"]["name"],
+                    "description": t["function"]["description"],
+                    "input_schema": t["function"]["parameters"],
+                }
+                for t in cls._get_mcp_tools()
+            ]
+            if allege:  # sans outils : un seul tour, rien a alleger
+                payload["context_management"] = _claude_context_management()
+                betas += ["context-management-2025-06-27", "compact-2026-01-12"]
+
+        entetes = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        if betas:
+            entetes["anthropic-beta"] = ",".join(betas)
 
         # Boucle Tool Use — max 5 tours pour éviter les boucles infinies
         for _turn in range(5):
@@ -822,11 +892,7 @@ class MultiLLMBridge:
                     req = _ur.Request(
                         "https://api.anthropic.com/v1/messages",
                         data=json.dumps(payload).encode(),
-                        headers={
-                            "x-api-key": key,
-                            "anthropic-version": "2023-06-01",
-                            "content-type": "application/json",
-                        },
+                        headers=entetes,
                     )
                     with _ur.urlopen(req, timeout=60) as r:
                         data = _j.loads(r.read())
@@ -875,6 +941,9 @@ class MultiLLMBridge:
 
                 # Renvoie les résultats à Claude
                 messages.append({"role": "user", "content": tool_results})
+                if ephemere:
+                    # le tool_result efface la copie precedente : la reposer, une seule reste rendue
+                    messages.append(dict(ephemere))
                 payload["messages"] = messages
                 continue  # prochain tour
 

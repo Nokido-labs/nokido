@@ -39,6 +39,22 @@ def test_mise_a_jour_idempotente(registre):
     assert json.loads(p.read_text(encoding="utf-8"))["agents"]["OAUTH_NKC_ABC"]["ring"] == 3
 
 
+def test_consentement_ne_remplace_pas_la_note_documentee(registre):
+    """20/11 : le consentement Mammouth Code (13:56) a ecrase la note de decision owner de l'entree pre-inscrite
+    (motif, NR, voie de retrait). La note documentee reste ; la trace du consentement vit dans `_consentement`."""
+    p, _ = registre
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["agents"]["OAUTH_NKC_DOC"] = {"ring": 1, "kind": "oauth_client", "_note": "DECISION OWNER : motif, NR, retrait"}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert A.inscrire_client_oauth("OAUTH_nkc_doc", 1, "consentement owner au tray 20/11")["ok"] is True
+    e = json.loads(p.read_text(encoding="utf-8"))["agents"]["OAUTH_NKC_DOC"]
+    assert e["_note"] == "DECISION OWNER : motif, NR, retrait"
+    assert "consentement owner au tray 20/11" in e["_consentement"]
+    A.inscrire_client_oauth("OAUTH_nkc_doc", 2, "second consentement")
+    e = json.loads(p.read_text(encoding="utf-8"))["agents"]["OAUTH_NKC_DOC"]
+    assert e["_note"] == "DECISION OWNER : motif, NR, retrait" and e["_consentement"] == "second consentement"
+
+
 @pytest.mark.parametrize("identite,ring", [("CLAUDE", 1), ("HUB", 3), ("OAUTH_x", 0), ("OAUTH_x", 4), ("OAUTH_x", "1x"),
                                            ("", 1)])
 def test_bornes(registre, identite, ring):

@@ -96,7 +96,12 @@ JOB_STUCK_S = 1800       # job actif > 30 min sans fin = coincé
 JOB_ABANDON_S = 21600    # > 6h sans fin = abandonné (auto-clear, plus une embolie active)
 HB_STALE_S = 600         # heartbeat daemon > 10 min = organe mort
 WAL_BLOAT_GB = 0.5       # -wal > 500 Mo = WAL non checkpointé (écriture qui s'accumule)
-EMBED_BACKLOG = 60000    # chunks non-embeddés au-delà = digestion engorgée
+NERVE_PROBE_TIMEOUT_S = 120  # sonde nerveuse en sous-processus
+# 26/11 : la sonde reimporte TOUT le coeur ; a chaque pouls = CPU recurrent. Rapport garde 30 min (un nerf qui lache
+# reste vu dans l'heure) ; seul un rapport reussi est garde. NR tests/nr/test_organ_pulse_sonde_nerf_ttl_nr.py.
+NERVE_PROBE_TTL_S = 1800
+_NERVE_CACHE = None  # (monotonic, rapport)
+EMBED_BACKLOG = 60000   # chunks non-embeddés au-delà = digestion engorgée
 
 
 def _check_hub() -> tuple:
@@ -173,9 +178,25 @@ def _check_ram() -> tuple:
     try:
         import psutil
         p = psutil.virtual_memory().percent
-        return (EMBOLIE if p >= RAM_PCT else WARN if p >= 80 else CLEAR), f"RAM={p:.0f}%"
     except Exception as e:  # noqa: BLE001
         return WARN, f"psutil KO: {e}"
+    etat = EMBOLIE if p >= RAM_PCT else WARN if p >= 80 else CLEAR
+    detail = f"RAM={p:.0f}%"
+    if etat == CLEAR:
+        return etat, detail
+    # Le pic NOMME son responsable : top 3 en memoire PRIVEE de l'instantane (jamais RSS).
+    try:
+        _app = str(ROOT / "app")
+        if _app not in sys.path:
+            sys.path.insert(0, _app)
+        from nokido_agent.app.forge_resource_manager import get_snapshot
+        top = (get_snapshot().get("top_procs") or [])[:3]
+    except Exception as e:  # noqa: BLE001
+        return etat, f"{detail} | top procs INCONNU ({e})"
+    if not top:
+        return etat, f"{detail} | top procs INCONNU (instantane sans processus)"
+    noms = ", ".join(f"{t.get('name')} {t.get('ram_gb')} Go prives (pid {t.get('pid')})" for t in top)
+    return etat, f"{detail} | top: {noms}"
 
 
 def _check_disk() -> tuple:
@@ -462,6 +483,10 @@ def _check_wal_bloat() -> tuple:
     return CLEAR, (f"WAL soignés (tronqués): {soignes}" if soignes else "WAL sains")
 
 
+# Signes de DIGESTION (17/11) : le corps les traite (reveil a la demande, drain), jamais l'owner.
+DIGESTION_SIGNS = frozenset({"embed_backlog"})
+
+
 def _check_embed_backlog() -> tuple:
     """Chunks en attente de vecteur qui s'accumulent = digestion engorgée.
 
@@ -491,11 +516,29 @@ def _check_embed_backlog() -> tuple:
 
 
 def _check_cortisol() -> tuple:
-    """Cortisol chronique élevé = stress soutenu (échecs/quota) — pré-embolie."""
+    """Cortisol chronique élevé = stress soutenu (échecs/quota) — pré-embolie.
+
+    08/12 (owner : « en dehors du remede il faudra connaitre le symptome ») : le detail NOMME le symptome --
+    hormone(s) au-dessus de 0.6, leur EMETTEUR et leur RAISON (forge_endocrine.read_full) --, pas seulement un
+    niveau. `_alert` ne relache plus le cortisol sur cette seule embolie (boucle auto-entretenue) ; sans ce
+    detail, le remede aurait rendu le stress muet. NR tests/nr/test_organ_pulse_cortisol_auto_entretenu_nr.py.
+    """
     try:
-        from nokido_agent.app.forge_endocrine import read as _hr
-        c = max(float(_hr("CORTISOL_FRUSTRATION") or 0.0), float(_hr("CORTISOL_QUOTA_CLOUD") or 0.0))
-        return (EMBOLIE if c >= 0.9 else WARN if c >= 0.6 else CLEAR), f"cortisol={c:.2f}"
+        from nokido_agent.app import forge_endocrine as _en
+        lus = {h: float(_en.read(h) or 0.0) for h in ("CORTISOL_FRUSTRATION", "CORTISOL_QUOTA_CLOUD")}
+        c = max(lus.values())
+        causes = []
+        for h, niveau in sorted(lus.items(), key=lambda kv: -kv[1]):
+            if niveau < 0.6:
+                continue
+            try:
+                r = _en.read_full(h)
+                causes.append(f"{h} {niveau:.2f} <- {getattr(r, 'source', None) or 'emetteur ?'} : "
+                              f"{getattr(r, 'reason', None) or 'raison non dite'}")
+            except Exception as e:  # noqa: BLE001 -- dit dans le detail, jamais avale
+                causes.append(f"{h} {niveau:.2f} <- emetteur ILLISIBLE ({type(e).__name__})")
+        return (EMBOLIE if c >= 0.9 else WARN if c >= 0.6 else CLEAR), \
+            f"cortisol={c:.2f}" + (" | " + " ; ".join(causes) if causes else "")
     except Exception as e:  # noqa: BLE001
         return CLEAR, f"endocrinien indispo ({type(e).__name__})"
 
@@ -504,9 +547,28 @@ def _check_nerve_plug() -> tuple:
     """NERF QUI LÂCHE : module cœur qui ne s'importe plus (sectionné=embolie) ou composant
     disparu vs baseline (drift=warn). Branche forge_nervous_map.plug_report dans le pouls —
     le corps SAIT quand un nerf se débranche (suite logique de la carte nerveuse)."""
+    global _NERVE_CACHE
     try:
-        from nokido_agent.app.forge_nervous_map import plug_report
-        pr = plug_report()
+        import time as _t
+        pr = None
+        if _NERVE_CACHE and _t.monotonic() - _NERVE_CACHE[0] < NERVE_PROBE_TTL_S:
+            pr = _NERVE_CACHE[1]
+        if pr is None:
+            # CAUSE MEMOIRE (Lot A) : plug_report() fait importlib.import_module de TOUS les
+            # modules coeur ; en-process ils restent dans sys.modules (+ leurs dependances),
+            # d'ou la croissance 107 -> 715 Mo du daemon. Sonde ISOLEE : le sous-processus
+            # importe, rend le rapport JSON et meurt -- la memoire retourne a l'OS.
+            import subprocess
+            _code = ("import sys,json;sys.path.insert(0,sys.argv[1]);"
+                     "from nokido_agent.app.forge_nervous_map import plug_report;"
+                     "print('@@'+json.dumps(plug_report(),default=str))")
+            _r = subprocess.run([sys.executable, "-c", _code, str(ROOT)], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=NERVE_PROBE_TIMEOUT_S, cwd=str(ROOT))
+            _ln = [x for x in (_r.stdout or "").splitlines() if x.startswith("@@")]
+            if not _ln:
+                return WARN, f"carte nerveuse indispo: sonde sans rapport (rc={_r.returncode})"
+            pr = json.loads(_ln[-1][2:])
+            _NERVE_CACHE = (_t.monotonic(), pr)
         if pr.get("severed"):
             return EMBOLIE, f"nerfs sectionnés (import KO): {pr['severed'][:4]}"
         if pr.get("vanished"):
@@ -649,7 +711,11 @@ def _check_phantom_services() -> tuple:
         rapport = collect()
     except Exception as e:  # noqa: BLE001
         return WARN, f"inventaire KO: {e}"
-    fantomes = [f["service"] for f in rapport.get("fantomes", [])]
+    # 22/11 : un fantome qualifie RECYCLAGE (recyclage volontaire recent, NR test_fantome_recyclage_volontaire_nr)
+    # n'est pas une mort : il ne fait pas l'EMBOLIE. Au-dela de la grace, la qualification redevient normale.
+    tous = rapport.get("fantomes", [])
+    recycles = [f["service"] for f in tous if str(f.get("qualification") or "").startswith("RECYCLAGE")]
+    fantomes = [f["service"] for f in tous if f["service"] not in recycles]
     figes = [f["service"] for f in rapport.get("figes", [])]
     if fantomes:
         return EMBOLIE, f"pid mort sous un running: {fantomes}" + (
@@ -661,6 +727,7 @@ def _check_phantom_services() -> tuple:
     return CLEAR, (
         f"{tot.get('declares_avec_pid_vivant')}/{tot.get('services_declares')} "
         f"services avec pid vivant, 0 fantome"
+        + (f" (recyclage volontaire en cours : {recycles})" if recycles else "")
     )
 
 
@@ -700,16 +767,33 @@ def _activite(nom: str, pid) -> tuple:
         return None, "psutil indisponible (%s)" % type(e).__name__
     try:
         p = psutil.Process(pid)
-        with p.oneshot():
-            ct = p.cpu_times()
-            cpu_s = float(ct.user) + float(ct.system)
+        # 29/11 (owner « organes qui se soigne mal », NR test_organ_pulse_activite_enfants_nr) : le pid du registre est
+        # souvent une ENVELOPPE (forge_logboot -> forge_runas_launcher -> executeur -> CLI delegue) qui attend pendant
+        # que sa descendance travaille ; mesure seule, elle a fait declarer GELE NokidoTaskExecutorClaudeOAuth en pleine
+        # tache LAT-A (22:55:55Z). CPU et E/S sont SOMMES sur le pid ET ses enfants ; un enfant aux E/S illisibles rend
+        # io_o None (jamais une inertie fabriquee), un enfant disparu entre deux lectures est simplement saute.
+        try:
+            famille = [p] + list(p.children(recursive=True))
+        except Exception:  # noqa: BLE001  # muet-ok : descendance illisible -> le pid seul, comme avant (jamais pire)
+            famille = [p]
+        cpu_s, io_o = 0.0, 0.0
+        for i, q in enumerate(famille):
             try:
-                io = p.io_counters()
-                io_o = float(io.read_bytes) + float(io.write_bytes)
-            except Exception:  # noqa: BLE001  # muet-ok : les compteurs d'E/S sont
-                # refuses plus souvent que le CPU ; l'absence est portee par le
-                # `None` de io_o, et le detail en dessous la nomme.
-                io_o = None
+                with q.oneshot():
+                    ct = q.cpu_times()
+                    cpu_s += float(ct.user) + float(ct.system)
+                    try:
+                        io = q.io_counters()
+                        if io_o is not None:
+                            io_o += float(io.read_bytes) + float(io.write_bytes)
+                    except Exception:  # noqa: BLE001  # muet-ok : les compteurs d'E/S sont
+                        # refuses plus souvent que le CPU ; l'absence est portee par le
+                        # `None` de io_o, et le detail en dessous la nomme.
+                        io_o = None
+            except psutil.NoSuchProcess:
+                if i == 0:
+                    raise
+                continue  # muet-ok : enfant termine entre deux lectures, il ne compte plus
     except psutil.NoSuchProcess:
         return None, "process absent (le registre le dit vivant)"
     except (psutil.AccessDenied, Exception) as e:  # noqa: BLE001
@@ -841,8 +925,187 @@ def _check_organes_bloques() -> tuple:
     return CLEAR, "aucun travail inerte | %s" % (vu,)
 
 
+# PONT DES PAIRS PAR LE CHEMIN PUBLIC (owner 17/11 : « je veux que le pont MCP vers ChatGPT web soit pleinement
+# fonctionnel »). ChatGPT voyait « Connection failed » sans AUCUNE trace serveur (147 appels <= 0,36 s, 0 sans
+# reponse) : la coupure, si elle existe, est en amont. On sonde donc le chemin de ChatGPT -- DNS public (DoH),
+# IP d'entree du Funnel, SNI du nom public -- et on DATE chaque resultat pour le croiser avec ses echecs.
+# Le nom public vient du coffre/environnement (depot PUBLIC : jamais ecrit ici ni dans le journal).
+SONDE_FUNNEL_LOG = ROOT / "sandbox" / "logs" / "sonde_funnel.jsonl"
+CHEMIN_SONDE_PUBLIC = "/.well-known/oauth-protected-resource"
+
+
+CHEMIN_SERVICES = ROOT / "proxy_deno" / "core" / "services.toml"
+
+
+def url_publique_du_service(chemin: Path | None = None) -> str:
+    """L'URL du pont TELLE QUE DECLAREE pour son service (env de services.toml), source unique.
+
+    17/11 : elle ne vivait que dans l'env injecte au service NokidoPairMCP ; `_check_pont_public` la
+    lisait ILLISIBLE. Zero ou plusieurs declarations distinctes, ou hors https = ValueError : jamais
+    une valeur devinee. Vit ICI et non dans forge_pair_mcp : la surface des pairs ne doit jamais
+    toucher au coffre (NR test_pair_mcp_nr, liste des interdits).
+    """
+    import tomllib
+
+    chemin = Path(chemin or CHEMIN_SERVICES)
+    trouvees: list[str] = []
+
+    def _parcourir(noeud) -> None:
+        if isinstance(noeud, dict):
+            env = noeud.get("env")
+            if isinstance(env, dict) and env.get("NOKIDO_PAIR_PUBLIC_URL"):
+                trouvees.append(str(env["NOKIDO_PAIR_PUBLIC_URL"]).strip().rstrip("/"))
+            for valeur in noeud.values():
+                _parcourir(valeur)
+        elif isinstance(noeud, list):
+            for valeur in noeud:
+                _parcourir(valeur)
+
+    _parcourir(tomllib.loads(chemin.read_text(encoding="utf-8")))
+    distinctes = sorted(set(trouvees))
+    if len(distinctes) != 1:
+        raise ValueError("NOKIDO_PAIR_PUBLIC_URL : %d declaration(s) distincte(s) dans %s"
+                         % (len(distinctes), chemin.name))
+    if not distinctes[0].startswith("https://"):
+        raise ValueError("NOKIDO_PAIR_PUBLIC_URL declaree hors https")
+    return distinctes[0]
+
+
+def _coffre():
+    from nokido_agent.app.forge_secrets import get_secret, set_secret
+
+    return set_secret, get_secret
+
+
+def poser_url_publique(chemin: Path | None = None, *, poser=None, lire=None) -> str:
+    """Recopie l'URL declaree au COFFRE puis relit : 'CONFORME' ou 'DIVERGENTE'.
+
+    Le compte des jobs ne peut pas ecrire le coffre (PermissionError machine_vault, 17/11) : lancer
+    `--poser-url-publique` par trusted_script. La valeur n'est jamais imprimee.
+    """
+    if poser is None or lire is None:
+        poser_defaut, lire_defaut = _coffre()
+        poser, lire = poser or poser_defaut, lire or lire_defaut
+    url = url_publique_du_service(chemin)
+    poser("NOKIDO_PAIR_PUBLIC_URL", url)
+    relue = str(lire("NOKIDO_PAIR_PUBLIC_URL") or "").strip().rstrip("/")
+    return "CONFORME" if relue == url else "DIVERGENTE"
+
+
+def _url_pont_public() -> str:
+    try:
+        from nokido_agent.app.forge_secrets import get_secret
+
+        v = get_secret("NOKIDO_PAIR_PUBLIC_URL")
+        if v:
+            return str(v).strip().rstrip("/")
+    except Exception:  # noqa: BLE001 # muet-ok : coffre illisible -> repli environnement ; absence finale dite ILLISIBLE
+        pass
+    import os as _os
+
+    return (_os.environ.get("NOKIDO_PAIR_PUBLIC_URL") or "").strip().rstrip("/")
+
+
+def _doh_ips(hote: str) -> list:
+    """Adresses IPv4 du nom PUBLIC par DNS public (pas MagicDNS : on veut l'entree Funnel, comme ChatGPT)."""
+    with urllib.request.urlopen("https://dns.google/resolve?name=%s&type=A" % hote, timeout=8) as r:
+        d = json.loads(r.read())
+    return [a["data"] for a in d.get("Answer", []) if a.get("type") == 1]
+
+
+def _get_public(ip: str, hote: str, chemin: str, timeout: float) -> int:
+    import http.client
+    import socket
+    import ssl
+
+    tls = ssl.create_default_context().wrap_socket(socket.create_connection((ip, 443), timeout=timeout),
+                                                   server_hostname=hote)
+    c = http.client.HTTPConnection(hote, timeout=timeout)
+    c.sock = tls
+    try:
+        c.request("GET", chemin, headers={"Host": hote, "User-Agent": "nokido-sonde-funnel"})
+        r = c.getresponse()
+        r.read()
+        return r.status
+    finally:
+        c.close()
+
+
+def _noter_sonde(etat: str, **champs) -> None:
+    try:
+        SONDE_FUNNEL_LOG.parent.mkdir(parents=True, exist_ok=True)
+        ligne = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "etat": etat, **champs}
+        with open(SONDE_FUNNEL_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ligne, ensure_ascii=False) + "\n")
+    except OSError:  # muet-ok : le statut rendu au pouls porte deja le verdict, le journal n'est qu'un complement
+        pass
+
+
+def _check_pont_public() -> tuple:
+    """Pont des pairs joignable PAR LE CHEMIN PUBLIC ? OK = clear ; COUPE / ILLISIBLE = warn (jamais clear)."""
+    from urllib.parse import urlsplit
+
+    url = _url_pont_public()
+    hote = urlsplit(url).hostname if url else None
+    if not hote:
+        _noter_sonde("ILLISIBLE", motif="url publique non configuree")
+        return WARN, "ILLISIBLE : NOKIDO_PAIR_PUBLIC_URL absente (coffre et environnement)"
+    try:
+        ips = _doh_ips(hote)
+    except Exception as e:  # noqa: BLE001 - sans DNS public, on ne sait rien du chemin : ILLISIBLE, pas COUPE
+        _noter_sonde("ILLISIBLE", motif="dns public: %s" % type(e).__name__)
+        return WARN, "ILLISIBLE : DNS public injoignable (%s ; egress du compte ?)" % type(e).__name__
+    if not ips:
+        _noter_sonde("ILLISIBLE", motif="dns public sans adresse")
+        return WARN, "ILLISIBLE : le DNS public ne rend aucune adresse pour le nom du pont"
+    t0 = time.time()
+    try:
+        code = _get_public(ips[0], hote, CHEMIN_SONDE_PUBLIC, 15.0)
+    except Exception as e:  # noqa: BLE001
+        _noter_sonde("COUPE", motif=type(e).__name__, latence_ms=round((time.time() - t0) * 1000), ip=ips[0])
+        return WARN, "COUPE : chemin public du pont injoignable (%s)" % type(e).__name__
+    dt = round((time.time() - t0) * 1000)
+    if code != 200:
+        _noter_sonde("COUPE", motif="http_%d" % code, latence_ms=dt, ip=ips[0])
+        return WARN, "COUPE : chemin public du pont rend HTTP %d" % code
+    _noter_sonde("OK", latence_ms=dt, ip=ips[0])
+    return CLEAR, "chemin public OK (%d ms)" % dt
+
+
+def signe_organes_en_panne(heartbeats: dict, faits: dict) -> tuple:
+    """Signe des seules pannes INEXPLIQUEES (classement de /dashboard/diag). DESACTIVE et ENDORMI : silence."""
+    try:
+        from app.web_hub.diag_causes import pannes
+    except ImportError:  # compat paquet installe
+        from nokido_agent.app.web_hub.diag_causes import pannes
+
+    liste = pannes(heartbeats, faits)
+    if not liste:
+        return CLEAR, "aucun organe en panne inexpliquee"
+    detail = f"{len(liste)} organe(s) : " + " ; ".join(
+        f"{p['organe']} {p['statut']} ({p['preuve'][:160]})" for p in liste[:6])
+    # Superviseur ou registre muet : « perime » ne prouve rien (UNKNOWN != NO), sauf crash/dependance constates.
+    if all(p["statut"] == "PÉRIMÉ" for p in liste) and not any(f.get("statut") for f in faits.values()):
+        return WARN, "superviseur ILLISIBLE, " + detail
+    return EMBOLIE, detail
+
+
+def _check_organes_en_panne() -> tuple:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from app.forge_supervisor_diag import scan_heartbeats
+    from app.web_hub.diag_causes import collecter_faits
+
+    statut, detail = signe_organes_en_panne(scan_heartbeats(), collecter_faits())
+    if statut == EMBOLIE and _body_phase().startswith("boot"):
+        return WARN, "boot : " + detail
+    return statut, detail
+
+
 CHECKS = [
+    ("organes_en_panne", _check_organes_en_panne),  # panne inexpliquee (cause, pas age seul)
     ("hub_health", _check_hub),
+    ("pont_public", _check_pont_public),           # pont des pairs par le chemin de ChatGPT (DNS public + Funnel)
     ("organes_bloques", _check_organes_bloques),  # occupe vs gele (progres x activite)
     ("phantom_services", _check_phantom_services),  # declare running / pid mort
     ("port_clashes", _check_port_clashes),
@@ -901,6 +1164,70 @@ def pulse() -> dict:
 ABSENCE_SIGNS = frozenset({"daemon_heartbeats", "mute_ports", "phantom_services"})
 
 
+# ── ESCALADE APRES TRAITEMENT (alerte owner #798, 2026-11-19) ────────────────────────────────────────────────
+# Owner : « ENCORE une alerte anti embolie ! tu n'as toujours pas regle ca en interne ». Le pouls relachait le
+# cortisol (le TRAITEMENT : il freine les spawns) et alertait l'owner dans le meme geste, pour un retard de boucle
+# survenu a 97,6 % de CPU, sans aucune decision a lui demander. Liste BLANCHE de ce que le corps soigne seul : la
+# premiere occurrence est traitee et signalee a la coagulation ; l'owner n'est alerte que si le MEME blocage est
+# encore la au pouls suivant. Tout autre signe reel (disque, signaux critiques, hub, pont, nerf...) part aussitot.
+SIGNES_TRAITABLES = frozenset({"event_loop", "ram", "stuck_jobs", "db_locks", "wal_bloat", "cortisol"})
+SIGNES_IMMEDIATS = frozenset({"disk", "critical_signals", "hub_health", "pont_public", "port_clashes", "comm_bricks",
+                              "nerve_plug", "organes_bloques"})
+ESCALADE_ETAT = ROOT / "logs" / "organ_pulse_escalade.json"
+ESCALADE_FENETRE_S = 1500   # deux pouls (600 s) et une marge : au-dela, ce n'est plus « le pouls suivant »
+
+
+def doit_escalader(embolies, precedent: dict | None, maintenant: float) -> tuple:
+    """(escalader, motif). `precedent` = {"ts", "reels"} du dernier pouls en embolie reelle, ou None."""
+    reels = set(embolies or ()) - ABSENCE_SIGNS - DIGESTION_SIGNS
+    hors_liste = sorted(reels - SIGNES_TRAITABLES)
+    if hors_liste:
+        return True, "signe que le corps ne soigne pas seul : %s" % ", ".join(hors_liste)
+    if precedent and maintenant - float(precedent.get("ts") or 0) <= ESCALADE_FENETRE_S:
+        encore = sorted(reels & set(precedent.get("reels") or ()))
+        if encore:
+            return True, "persiste apres traitement (pouls precedent) : %s" % ", ".join(encore)
+    return False, "premiere occurrence : traitement du corps (cortisol), signal a la coagulation, pas d'alerte owner"
+
+
+def _lire_escalade() -> dict | None:
+    try:
+        return json.loads(ESCALADE_ETAT.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None   # pas d'etat lisible = pas de pouls precedent connu
+
+
+def signature_cause(cause: str | list[str] | set[str]) -> str:
+    """Signature stable de la cause d'embolie (sans chiffre ni horodatage)."""
+    if isinstance(cause, str):
+        parts = [s for s in cause.split("+") if s]
+    else:
+        parts = [str(s) for s in cause if s]
+    return "organ_pulse:heartbeat:" + "+".join(sorted(parts))
+
+
+def _points_embolie(p: dict) -> dict:
+    """Cause lisible pour la coagulation : {"points": {nom: {"status","detail"}}} des seuls points en embolie.
+    Sans ce detail, l'escalade ne dit que le nom (« event_loop ») et jamais la mesure (« lag max 2720 ms »)."""
+    pts = p.get("points") or {}
+    return {"points": {n: pts[n] for n in (p.get("embolies") or []) if n in pts}}
+
+
+def _clore_alertes_embolie() -> None:
+    """Pouls sans embolie = retablissement (consigne ui_lot_owner_20261123_soir §A, alerte 997 COAGULATION RAM=96 %
+    restee ouverte) : les alertes owner `organ_pulse:heartbeat` (escalade COAGULATION) et `organ_pulse:heartbeat:<cause>`
+    (escalade directe, `signature_cause`) sont closes PAR SUJET. Ne leve jamais : la cloture ne fait pas tomber le pouls."""
+    try:
+        from nokido_agent.app.forge_critical_events import resoudre_alerte
+
+        resoudre_alerte("organ_pulse:heartbeat", "pouls sans embolie", "ORGAN_PULSE", sous_sujets=True)
+    except Exception as e:  # noqa: BLE001
+        import logging as _lg
+
+        _lg.getLogger(__name__).error("[organ_pulse] cloture des alertes d'embolie impossible (%s: %s) | consequence: "
+                                      "l'alerte owner reste ouverte malgre le retablissement", type(e).__name__, str(e)[:90])
+
+
 def _alert(p: dict) -> None:
     """Sur embolie : cortisol (endocrine) + notify facteur (hub) + log durable. Non bloquant."""
     msg = f"[ANTI-EMBOLIE] {p['verdict'].upper()} — embolies={p['embolies']} warns={p['warns']}"
@@ -917,6 +1244,7 @@ def _alert(p: dict) -> None:
             "n'existe nulle part, et une serie de pouls trouee se lit comme un organe "
             "intermittent", type(e).__name__, str(e)[:90])
     if p["verdict"] != EMBOLIE:
+        _clore_alertes_embolie()
         return
     # ── GARDE ANTI-EMBOLIE IATROGÈNE (mesure horodatée 2026-07-29) ───────────
     # Le cortisol alimente l'efférent should_throttle(), qui REFUSE les spawns.
@@ -933,14 +1261,26 @@ def _alert(p: dict) -> None:
     # pas l'hormone qui empêche de combler cette absence. Le notify part quand
     # même : on alerte sans se paralyser. Un blocage RÉEL (event_loop, db_locks,
     # stuck_jobs, wal_bloat, ram, disk, critical_signals) la relâche toujours.
-    _absence_seule = bool(p["embolies"]) and set(p["embolies"]) <= ABSENCE_SIGNS
-    if _absence_seule:
+    # 17/11 (alerte owner #718, owner : « a quoi bon l'afficher vu que c'est a Nokido de le traiter ») :
+    # un arriere de vectorisation est de la DIGESTION, pas un blocage. Aucune decision owner possible, et
+    # le cortisol freinerait les spawns qui la font. Meme traitement que l'absence : coagulation seule.
+    # 08/12 : l'embolie « cortisol » est le cortisol LUI-MEME. Le relacher sur elle seule le re-latchait a chaque
+    # pouls (12 verdicts sur 12 du 07-08/12, renew 17, valence -0.92 sans blocage). Meme regle que l'absence :
+    # retenu, mais le SYMPTOME (emetteur et raison, detail du point) est ecrit. NR test_organ_pulse_cortisol_auto_entretenu_nr.
+    _absence_seule = bool(p["embolies"]) and set(p["embolies"]) <= (ABSENCE_SIGNS | DIGESTION_SIGNS | {"cortisol"})
+    # 08/12 : une panne d'organe alerte l'owner, mais freiner le spawn ne la soigne pas : pas de cortisol non plus.
+    _sans_cortisol = bool(p["embolies"]) and set(p["embolies"]) <= (
+        ABSENCE_SIGNS | DIGESTION_SIGNS | {"cortisol", "organes_en_panne"})
+    if _sans_cortisol:
         try:
+            note = {"msg": "[ANTI-EMBOLIE] cortisol NON relâché — embolie d'ABSENCE, de DIGESTION ou de son propre "
+                           "CORTISOL seule : freiner le spawn ne comble pas un manque, et relâcher le cortisol sur "
+                           "lui-même le re-latche",
+                    "embolies": p["embolies"]}
+            if "cortisol" in p["embolies"]:
+                note["symptome"] = ((p.get("points") or {}).get("cortisol") or {}).get("detail") or "ILLISIBLE"
             with open(PULSE_LOG, "a", encoding="utf-8") as f:
-                f.write(json.dumps(_stamp({
-                    "msg": "[ANTI-EMBOLIE] cortisol NON relâché — embolie d'ABSENCE seule : "
-                           "freiner le spawn ne comble pas un manque d'organes",
-                    "embolies": p["embolies"]}), ensure_ascii=False) + "\n")
+                f.write(json.dumps(_stamp(note), ensure_ascii=False) + "\n")
         except Exception as e:  # noqa: BLE001
             import logging as _lg
 
@@ -979,16 +1319,30 @@ def _alert(p: dict) -> None:
 
         # Embolie d'absence seule : pas d'alerte owner ; signal pour la coagulation.
         if _absence_seule:
-            persist("organ_pulse:heartbeat", "high", {"embolies": p["embolies"], "msg": msg})
+            persist("organ_pulse:heartbeat", "high", {"embolies": p["embolies"], "msg": msg, **_points_embolie(p)})
             _jlog.info("[ORGAN_PULSE] signal absence emis (coagulation) : %s", msg)
         else:
-            from nokido_agent.app.forge_critical_events import alerter_owner
-            _rep = alerter_owner("organ_pulse:heartbeat", "high", msg, "ORGAN_PULSE")
-            if _rep == "echec":
-                _jlog.error("[ORGAN_PULSE] ALERTE NON REMISE au registre : %s | consequence: "
-                            "ce pouls anormal n'a alerte PERSONNE", msg)
+            _now = time.time()
+            _escalade, _motif = doit_escalader(p["embolies"], _lire_escalade(), _now)
+            _reels = sorted(set(p["embolies"]) - ABSENCE_SIGNS - DIGESTION_SIGNS)
+            try:
+                ESCALADE_ETAT.parent.mkdir(exist_ok=True)
+                ESCALADE_ETAT.write_text(json.dumps({"ts": _now, "reels": _reels}), encoding="utf-8")
+            except OSError as _ee:
+                _jlog.warning("[ORGAN_PULSE] etat d'escalade non ecrit (%s) | consequence: le pouls suivant ne "
+                              "saura pas que ce blocage persiste", type(_ee).__name__)
+            if not _escalade:
+                persist("organ_pulse:heartbeat", "high", {"embolies": p["embolies"], "msg": msg, "escalade": _motif,
+                                                          **_points_embolie(p)})
+                _jlog.info("[ORGAN_PULSE] embolie traitee par le corps, owner non alerte (%s) : %s", _motif, msg)
             else:
-                _jlog.info("[ORGAN_PULSE] alerte au registre owner (%s) : %s", _rep, msg)
+                from nokido_agent.app.forge_critical_events import alerter_owner
+                _rep = alerter_owner(signature_cause(p["embolies"]), "high", "%s | %s" % (msg, _motif), "ORGAN_PULSE")
+                if _rep == "echec":
+                    _jlog.error("[ORGAN_PULSE] ALERTE NON REMISE au registre : %s | consequence: "
+                                "ce pouls anormal n'a alerte PERSONNE", msg)
+                else:
+                    _jlog.info("[ORGAN_PULSE] alerte au registre owner (%s) : %s", _rep, msg)
     except Exception as _e:  # noqa: BLE001
         _jlog.error("[ORGAN_PULSE] ALERTE IMPOSSIBLE (%s: %s) : %s | consequence: "
                     "ce pouls anormal n'a alerte PERSONNE",
@@ -1029,7 +1383,19 @@ def _main() -> int:
     ap.add_argument("--watch", type=int, metavar="SECONDS", help="boucle périodique (déport)")
     ap.add_argument("--rounds", type=int, default=0, help="nb de tours (0=infini)")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--poser-url-publique", action="store_true",
+                    help="recopie au coffre l'URL publique declaree du pont (services.toml), puis sort ; "
+                         "par trusted_script (le compte des jobs ne peut pas ecrire le coffre)")
     a = ap.parse_args()
+    if a.poser_url_publique:
+        poser, lire = _coffre()
+        try:
+            verdict = poser_url_publique(CHEMIN_SERVICES, poser=poser, lire=lire)
+        except (ValueError, OSError) as exc:
+            print("ILLISIBLE : %s" % exc)
+            return 5
+        print("NOKIDO_PAIR_PUBLIC_URL pose au coffre, relecture %s" % verdict)
+        return 0 if verdict == "CONFORME" else 6
     if a.selftest:
         return _selftest()
     if a.watch:

@@ -133,6 +133,31 @@ def rappel_audit(etat, modele, version):
             % (" ; ".join(ecarts), vu.get("version") or "?")), etat
 
 
+def relancer_veille_doc_si_nouvelle_version(version_avant, version_vue, popen=None):
+    """Texte a dire si la veille des docs a ete relancee, sinon None.
+
+    MESURE 16/11 : 2.1.319 -> 2.1.325 vue ici, qui ne faisait qu'AFFICHER « re-ingerer la page » ; aucun
+    planificateur ne lancait forge_cli_version_watch --ingest-si-neuf -> doc platform a 568/916 pages. Une version
+    NOUVELLE (deux lectures lisibles et differentes) lance la veille DETACHEE, une fois : l'etat d'audit retient
+    la version vue, la session suivante ne relance pas. Jamais sur une lecture illisible (UNKNOWN n'est pas NEUF).
+    Meme forme que refresh_symptom_index : Popen detache, jamais bloquant, et c'est DIT."""
+    if not version_avant or not version_vue or version_avant == version_vue:
+        return None
+    import subprocess
+
+    outil = ROOT / "tools" / "forge_cli_version_watch.py"
+    try:
+        (popen or subprocess.Popen)(
+            [sys.executable, str(outil), "--ingest-si-neuf"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(ROOT),
+        )
+    except Exception as e:  # noqa: BLE001
+        return "[veille-doc] CLI %s -> %s : relance de la veille IMPOSSIBLE (%s) -- lancer %s --ingest-si-neuf" % (
+            version_avant, version_vue, type(e).__name__, outil.name)
+    return "[veille-doc] CLI %s -> %s : veille des docs relancee en fond (--ingest-si-neuf)" % (
+        version_avant, version_vue)
+
+
 def _lire_etat_audit(chemin):
     try:
         d = json.loads(Path(chemin).read_text(encoding="utf-8"))
@@ -158,12 +183,20 @@ def _entree_json(entree_brute):
     return entree if isinstance(entree, dict) else {}
 
 
-def section_audit(entree_brute, chemin_etat):
-    """Entree brute du hook -> rappel ou None. Ne casse JAMAIS la session : un defaut est DIT."""
+def section_audit(entree_brute, chemin_etat, relancer_veille=None):
+    """Entree brute du hook -> rappel ou None. Ne casse JAMAIS la session : un defaut est DIT.
+
+    `relancer_veille` : passe par le SEUL point d'entree du hook (main) ; absent (tests, appel direct) = aucun
+    processus lance -- un test qui simule un changement de version ne doit jamais declencher une veille reseau."""
     entree = _entree_json(entree_brute)
     chemin_t = entree.get("transcript_path")
     version = version_du_transcript(chemin_t) if chemin_t else None
-    texte, etat = rappel_audit(_lire_etat_audit(chemin_etat), entree.get("model"), version)
+    etat_avant = _lire_etat_audit(chemin_etat)
+    version_avant = (etat_avant.get("vu") or {}).get("version")
+    texte, etat = rappel_audit(etat_avant, entree.get("model"), version)
+    _veille = relancer_veille(version_avant, version) if relancer_veille else None
+    if _veille:
+        texte = (texte + "\n" if texte else "") + _veille
     try:
         _ecrire_etat_audit(chemin_etat, etat)
     except OSError as exc:
@@ -450,6 +483,48 @@ def fetch_blackboard_inbox(max_age_days: float = 3.0, limit: int = 12) -> list:
     return out
 
 
+def alerte_dette_digestion(conn=None) -> str:
+    """Une ligne si des veilles sont `ingere_non_digere`, chaine vide sinon (regle 'une ligne quand tout va bien')."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        try:
+            from nokido_agent.app.forge_watch_agent import ligne_dette_digestion
+        except ImportError:
+            from app.forge_watch_agent import ligne_dette_digestion
+        return ligne_dette_digestion(conn=conn) or ""
+    except Exception:  # noqa: BLE001 - hook de demarrage : jamais bloquant
+        return ""
+
+
+def alerte_anergie_pipelines(vitalite_path=None, jour=None) -> str:
+    """Une ligne si un pipeline officiel est ANERGIQUE ou CASSE, chaine vide sinon (owner 23/11)."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        try:
+            from nokido_agent.app.forge_pipelines_gate import ligne_anergie_pipelines
+        except ImportError:
+            from app.forge_pipelines_gate import ligne_anergie_pipelines
+        return ligne_anergie_pipelines(vitalite_path=vitalite_path, jour=jour) or ""
+    except Exception as e:  # noqa: BLE001 - hook de demarrage : jamais bloquant, mais pas muet
+        return "[pipelines] vitalite non evaluee (%s)" % type(e).__name__
+
+
+def alerte_anti_oubli() -> str:
+    """G1-G3 (audit Option 4) : une ligne si capture, intent_verifier ou census sont perimes ; vide si frais."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        try:
+            from nokido_agent.app.forge_introspect import ligne_anti_oubli
+        except ImportError:
+            from app.forge_introspect import ligne_anti_oubli
+        return ligne_anti_oubli() or ""
+    except Exception as e:  # noqa: BLE001 - hook de demarrage : jamais bloquant, mais DIT
+        return "[anti-oubli] sonde ILLISIBLE (%s)" % type(e).__name__
+
+
 def recent_lessons(max_chars: int = 1200) -> str:
     """Dernières leçons depuis lessons_learned.md — dédupliquées."""
     path = ROOT / "logs" / "lessons_learned.md"
@@ -667,7 +742,8 @@ def main() -> int:
 
     entree_hook = _entree_hook()
     _oublier_rappels_si_compaction(entree_hook)
-    for bloc in (section_audit(entree_hook, ETAT_AUDIT), alerte_cout_reprise(entree_hook)):
+    for bloc in (section_audit(entree_hook, ETAT_AUDIT, relancer_veille=relancer_veille_doc_si_nouvelle_version),
+                 alerte_cout_reprise(entree_hook)):
         if bloc:
             alerte = True
             print("\n" + bloc)
@@ -710,6 +786,17 @@ def main() -> int:
     if texte_dependabot:
         alerte = True
         print("\n" + texte_dependabot)
+    texte_anti_oubli = alerte_anti_oubli()
+    if texte_anti_oubli:
+        print("\n" + texte_anti_oubli)
+    texte_dette_veille = alerte_dette_digestion()
+    if texte_dette_veille:
+        alerte = True
+        print("\n" + texte_dette_veille)
+    texte_anergie_pipelines = alerte_anergie_pipelines()
+    if texte_anergie_pipelines:
+        alerte = True
+        print("\n" + texte_anergie_pipelines)
 
     # ── 2. Inbox agent_messages ───────────────────────────────────────────────
     # Digest MULTI-CANAL : UN point de lecture au boot. Peu importe ou l'agent

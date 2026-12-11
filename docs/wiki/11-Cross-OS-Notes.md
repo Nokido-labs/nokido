@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 11 — Cross-OS notes
-status: draft
+status: deprecated
 resource: repo://docs/wiki/11-Cross-OS-Notes.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 5e3b13cff6934fec
 ---
 
 # 11 — Cross-OS notes

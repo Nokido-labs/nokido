@@ -495,7 +495,56 @@ def scan_adb_into_fleet() -> list[dict]:
     return found
 
 
-def adb_readonly(cmd: str) -> dict:
+def _serial_depuis_edge(edge: dict) -> str | None:
+    """Extrait le serial ADB d'un edge (url adb://<serial> ou capacite adb_serial)."""
+    url = edge.get("url") or ""
+    if url.startswith("adb://"):
+        return url[len("adb://"):]
+    caps = edge.get("capabilities") or {}
+    if isinstance(caps, dict) and caps.get("adb_serial"):
+        return str(caps["adb_serial"])
+    return None
+
+
+def _resoudre_serial_adb(device: str) -> str | None:
+    """Resout `device` (serial ADB, ou id/nom d'un edge) vers un serial ADB enregistre.
+
+    Le client envoie l'id de l'edge selectionne ; le serveur le traduit en serial.
+    Retourne None si `device` ne designe aucun edge ADB connu.
+    """
+    device = str(device or "").strip()
+    if not device:
+        return None
+    edges = list_edges()
+    for e in edges:
+        if _serial_depuis_edge(e) == device:
+            return device
+    for e in edges:
+        if e.get("id") == device or e.get("name") == device:
+            return _serial_depuis_edge(e)
+    return None
+
+
+def _cible_adb(adb, serial: str | None) -> tuple[str | None, dict | None]:
+    """Resout le serial ADB cible.
+
+    - serial fourni : doit designer un edge ADB enregistre (serial, id ou nom),
+      sinon refus sans execution.
+    - sans serial   : device actif comme avant (adb.device()).
+    Retourne (serial, None) si valide, (None, {refus}) sinon.
+    """
+    if serial:
+        cible = _resoudre_serial_adb(serial)
+        if not cible:
+            return None, {"ok": False, "error": "appareil inconnu"}
+        return cible, None
+    dev = adb.device()
+    if not dev:
+        return None, {"ok": False, "error": "Aucun device ADB connecte"}
+    return dev, None
+
+
+def adb_readonly(cmd: str, serial: str | None = None) -> dict:
     """Run an ALLOWLISTED read-only adb shell command on the active device.
 
     Only diagnostic verbs (_ADB_READONLY) are permitted; shell metacharacters
@@ -513,9 +562,9 @@ def adb_readonly(cmd: str) -> dict:
     adb = _adb()
     if adb is None:
         return {"ok": False, "error": "forge_adb indisponible"}
-    dev = adb.device()
-    if not dev:
-        return {"ok": False, "error": "Aucun device ADB connecte"}
+    dev, refus = _cible_adb(adb, serial)
+    if refus is not None:
+        return refus
     rc, out, err = adb._run(["-s", dev, "shell", *cmd.split()])
     return {"ok": rc == 0, "output": out, "error": err, "device": dev}
 
@@ -534,12 +583,14 @@ _ADB_DESTRUCTIVE_PAIRS = {
 }
 
 
-def adb_control(cmd: str, confirm: bool = False) -> dict:
+def adb_control(cmd: str, confirm: bool = False, serial: str | None = None) -> dict:
     """Governed ADB control on the active device (Phase 2).
 
     Tiers: lecture seule + control non-destructif = autorises ; verbes
     destructifs (reboot, pm uninstall, am force-stop, ...) exigent confirm=True.
     Metacaracteres shell rejetes. Reutilise forge_adb (organe toucher).
+    `serial` cible un edge ADB enregistre ; inconnu => refus sans execution.
+    Sans serial, comportement historique (device actif).
     """
     cmd = (cmd or "").strip()
     if not cmd:
@@ -561,9 +612,9 @@ def adb_control(cmd: str, confirm: bool = False) -> dict:
     adb = _adb()
     if adb is None:
         return {"ok": False, "error": "forge_adb indisponible"}
-    dev = adb.device()
-    if not dev:
-        return {"ok": False, "error": "Aucun device ADB connecte"}
+    dev, refus = _cible_adb(adb, serial)
+    if refus is not None:
+        return refus
     rc, out, err = adb._run(["-s", dev, "shell", *toks])
     return {"ok": rc == 0, "output": out, "error": err, "device": dev, "destructive": destructive}
 
@@ -592,6 +643,19 @@ def _sha256_file(path: str) -> str:
     from nokido_agent.app.forge_utils import sha256_fichier  # corps partage (cliquet clones, 26/09)
 
     return sha256_fichier(path)
+
+
+def _remote_path_valide(remote: str) -> bool:
+    """Valide un remote_path ADB : absolu sous /sdcard/ ou /data/local/tmp/, sans '..',
+    charset [A-Za-z0-9._/-] seulement (pas de metacaractere shell)."""
+    import re as _re
+    if not isinstance(remote, str) or not remote:
+        return False
+    if not (remote.startswith("/sdcard/") or remote.startswith("/data/local/tmp/")):
+        return False
+    if ".." in remote.split("/"):
+        return False
+    return bool(_re.fullmatch(r"[A-Za-z0-9._/-]+", remote))
 
 
 def push_to_edge(edge_id: str, filename: str, remote_path: str | None = None) -> dict:
@@ -624,6 +688,10 @@ def push_to_edge(edge_id: str, filename: str, remote_path: str | None = None) ->
     if url.startswith("adb://"):
         serial = url[len("adb://"):]
         remote = remote_path or f"/sdcard/nokido_ota/{fn}"
+        # Valide TOUJOURS : le chemin par defaut est bati sur le nom de fichier,
+        # qui peut porter un metacaractere autant qu'un remote_path fourni.
+        if not _remote_path_valide(remote):
+            return {"ok": False, "error": "remote_path refuse"}
         adb = _adb()
         if adb is None:
             return {"ok": False, "error": "forge_adb indisponible"}

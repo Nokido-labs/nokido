@@ -198,17 +198,12 @@ def main() -> int:
             continue
         propre = redacteur(str(rangee[0]))
         con.execute("UPDATE rag_chunks SET text=? WHERE id=?", (propre, cid))
-        try:
-            con.execute(
-                "UPDATE rag_fts SET text=? WHERE rowid=(SELECT rowid FROM rag_chunks WHERE id=?)",
-                (propre, cid),
-            )
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_conv_dlp_audit.py', 206, exc_info=True)
+        # rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+        # (le trigger rag_fts_au suit l'UPDATE de rag_chunks) ; 0 ligne FTS ecrite ici.
         n += 1
     con.commit()
     con.close()
-    _log(f"CAVIARDE -- {n} chunk(s) reecrits en base (rag_chunks + rag_fts). "
+    _log(f"CAVIARDE -- {n} chunk(s) reecrits en base (rag_chunks ; rag_fts suit par triggers rag_fts_*). "
          f"Les detections Hex-64 ont ete laissees intactes (bruit).")
     return 1
 

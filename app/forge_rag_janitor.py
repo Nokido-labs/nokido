@@ -68,22 +68,10 @@ class RAGJanitor:
             file_path = src_str.replace("file:", "")
             if not Path(file_path).exists():
                 logger.info(f"[Janitor] Source disparue détectée : {file_path}")
-                # Anciens textes lus AVANT la suppression : purge FTS par MATCH
-                # (forge_db_path.purger_fts). `DELETE FROM rag_fts WHERE source=?`
-                # balayait tout l'index lexical (source UNINDEXED) sous verrou, une
-                # fois par source disparue (2026-09-27).
-                try:
-                    from nokido_agent.app.forge_db_path import purger_fts
-                except ImportError:  # lance par chemin : app/ est sys.path[0]
-                    from forge_db_path import purger_fts
-                anciens = cursor.execute(
-                    "SELECT id, text FROM rag_chunks WHERE source = ?", (src_str,)).fetchall()
-                n_fts, laissees = purger_fts(conn, anciens)
-                if laissees:
-                    logger.warning(f"[Janitor] {len(laissees)} ligne(s) FTS laissee(s) a "
-                                   "purge_rag_fts_fantomes (texte sans mot exploitable)")
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+                # La suppression dans rag_chunks suffit : plus de purge lexicale manuelle.
                 cursor.execute("DELETE FROM rag_chunks WHERE source = ?", (src_str,))
-                removed += n_fts
+                removed += cursor.rowcount
 
         conn.commit()
         conn.close()

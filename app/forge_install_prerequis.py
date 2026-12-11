@@ -188,6 +188,19 @@ PREREQUIS: tuple[dict, ...] = (
                            str(ROOT / "runtime" / "qdrant" / "qdrant")),
     },
     {
+        # 08/12 : NokidoOpenObserve (services.toml, decision owner 24/11) lancait openobserve.exe sans entree ici --
+        # trou attrape par tests/nr/test_prerequis_surface_complete_nr.py.
+        "cle": "openobserve",
+        "binaires": ("openobserve", "openobserve.exe"),
+        "niveau": OPTIONNEL,
+        "capacite": "stockage OTLP local :5080 des metriques et traces de forge_otel_export (NokidoOpenObserve, "
+                    "a la demande, confine LaForgeSbxOffline)",
+        "absent_alors": "l'export OTLP vers un stockage local ; les journaux et le diagnostic du corps restent",
+        "install": {"*": "edition libre AGPL-3.0 v1.1.2 (binaire non signe : reference TOFU sha256 dans le bloc "
+                         "NokidoOpenObserve de services.toml) a extraire dans D:/Nokido/openobserve/bin/"},
+        "chemins_usuels": ("D:/Nokido/openobserve/bin/openobserve.exe",),
+    },
+    {
         "cle": "lmstudio",
         "binaires": ("lms", "lms.cmd", "lms.exe"),
         "niveau": OPTIONNEL,

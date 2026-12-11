@@ -7,9 +7,11 @@ pytest -- quand les enfants meurent avec leur parent : une mesure au mauvais mom
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
+import venv
 
 import importlib.util
 from pathlib import Path
@@ -42,6 +44,30 @@ def test_faux_vivant_tue(tmp_path):
             assert _tuer(tmp_path) == 1
             p.wait(timeout=5)
             assert not psutil.pid_exists(p.pid) or psutil.Process(p.pid).status() == psutil.STATUS_ZOMBIE
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+
+def test_faux_sous_venv_reel_compte_pour_un(tmp_path):
+    """Windows : le python d'un venv est un LANCEUR qui demarre l'interpreteur de base avec la meme ligne de
+    commande (2 processus). C'est UN faux agent : compte 1, et les deux processus sont morts (rejeu 8908d1923)."""
+    venv.EnvBuilder(with_pip=False).create(tmp_path / "v")
+    py = tmp_path / "v" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    pid_reel = tmp_path / "pid.txt"
+    f = tmp_path / "faux.py"
+    f.write_text(f"import os, time\nopen({str(pid_reel)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
+                 encoding="utf-8")
+    with subprocess.Popen([str(py), str(f)]) as p:
+        try:
+            fin = time.time() + 30
+            while time.time() < fin and not (pid_reel.exists() and pid_reel.read_text().strip()):
+                time.sleep(0.1)
+            reel = psutil.Process(int(pid_reel.read_text()))
+            assert _tuer(tmp_path) == 1
+            p.wait(timeout=5)
+            psutil.wait_procs([reel], timeout=5)
+            assert not reel.is_running() or reel.status() == psutil.STATUS_ZOMBIE
         finally:
             if p.poll() is None:
                 p.kill()

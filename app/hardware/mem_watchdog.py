@@ -65,7 +65,20 @@ DUMP_COOLDOWN_S = int(os.environ.get("LAFORGE_MEM_DUMP_COOLDOWN_S", "1800"))
 # Paliers relatifs (vocabulaire de forge_resource_manager) : base = mediane glissante du RSS.
 BASE_FENETRE_S = float(os.environ.get("LAFORGE_MEM_BASE_FENETRE_S", "1800"))
 BASE_MIN_ECHANTILLONS = 10
-PLAFOND_MB = float(os.environ.get("LAFORGE_MEM_PLAFOND_MB", "1500"))
+# Plafonds fondes sur la RAM PHYSIQUE (04/12, revue du pair + mesure job_d6c05c2c9767 : RAM 31,2 Go ; RSS du hub p95
+# 2033 Mo, max 2133 ; base max 1389). L'ancien 1500 Mo fixe (hub a ~500 Mo en 10/2026) etait franchi en
+# fonctionnement normal : 32 transitions DETRESSE. PLAFOND = 10 % de la RAM (confirme sur 2 echantillons) ;
+# URGENCE = 15 % (protection IMMEDIATE, sans confirmation). RAM illisible : replis explicites, dits ici.
+try:
+    import psutil as _psutil
+
+    _RAM_MB: Optional[float] = _psutil.virtual_memory().total / 2**20
+except Exception:  # noqa: BLE001 - RAM illisible : replis fixes ci-dessous
+    _RAM_MB = None
+PLAFOND_MB = float(os.environ.get("LAFORGE_MEM_PLAFOND_MB") or (0.10 * _RAM_MB if _RAM_MB else 3000.0))
+PLAFOND_URGENCE_MB = float(os.environ.get("LAFORGE_MEM_URGENCE_MB") or (0.15 * _RAM_MB if _RAM_MB else 4500.0))
+# Deux echantillons ne confirment une montee que s'ils sont RAPPROCHES (revue du pair) : 2,5 intervalles de controle.
+FENETRE_CONFIRMATION_POLLS = 2.5
 RATIO_PREFERENCE, RATIO_GENE, RATIO_DETRESSE = 1.25, 1.5, 2.0
 HYSTERESIS = 0.10
 PALIERS_ORDRE = ("CALME", "PREFERENCE", "GENE", "DETRESSE")
@@ -164,6 +177,8 @@ class MemWatchdog:
         "_palier",
         "_etat",
         "_publication_ko",
+        "_brut_precedent",
+        "_t_brut_precedent",
     )
 
     def __init__(
@@ -184,6 +199,8 @@ class MemWatchdog:
         self._dernier_dump: Optional[float] = None
         self._echantillons: deque = deque()
         self._palier: str = "ILLISIBLE"
+        self._brut_precedent: str = "ILLISIBLE"
+        self._t_brut_precedent: Optional[float] = None
         self._etat: dict = {}
         self._publication_ko: bool = False
 
@@ -322,6 +339,37 @@ class MemWatchdog:
                                f"lecteurs en STALE tant que dure la panne")
             self._publication_ko = True
 
+    def _confirmer_montee(self, brut: str, rss: float, base: Optional[float], ratio: float,
+                          maintenant: Optional[float] = None) -> str:
+        """Une MONTEE de palier exige deux echantillons consecutifs : une sonde unique ne decide pas.
+
+        Mesure 03/12 (sandbox/hub.log) : 23:00:57 DETRESSE RAM=2046 base=1044 puis 23:01:27 CALME 1025 ; dans
+        l'intervalle, un `run` synchrone a ete refuse (differer_taches_lourdes_in_process) avec 11 Go libres. Le pic
+        (~+1 Go, < 30 s) etait une recherche RAG. Le palier confirme est le plus bas des deux derniers paliers bruts ;
+        la descente reste immediate (l'hysteresis de _palier_cible la tient deja)."""
+        def rang(p: str) -> int:
+            return PALIERS_ORDRE.index(p) if p in PALIERS_ORDRE else 0
+
+        precedent, t_prec = self._brut_precedent, self._t_brut_precedent
+        self._brut_precedent, self._t_brut_precedent = brut, maintenant
+        if rang(brut) <= rang(self._palier):
+            return brut
+        if brut == "DETRESSE" and rss >= PLAFOND_URGENCE_MB:
+            logger.error(f"[MemWatchdog] URGENCE physique RAM={rss:.0f}MB >= {PLAFOND_URGENCE_MB:.0f}MB : DETRESSE immediate")
+            return brut
+        # 04/12 (revue du pair) : un echantillon trop ancien (hub fige, veille) ne confirme rien
+        if maintenant is None or t_prec is None or \
+                maintenant - t_prec > FENETRE_CONFIRMATION_POLLS * float(self.poll_interval):
+            precedent = "CALME"
+        confirme = brut if rang(precedent) >= rang(brut) else precedent
+        if rang(confirme) > rang(self._palier):
+            return confirme
+        logger.info(
+            f"[MemWatchdog] pic non confirme ({brut} RAM={rss:.0f}MB "
+            f"base={'?' if base is None else f'{base:.0f}'}MB ratio={ratio:.2f}) : palier {self._palier} tenu "
+            f"jusqu'au prochain echantillon")
+        return self._palier
+
     def _check(self, rss: Optional[float] = None, maintenant: Optional[float] = None) -> None:
         """Mesure la RSS, classe le palier, DIT les transitions ; trace et dumpe seulement sur demande, borne dans le temps.
 
@@ -335,6 +383,7 @@ class MemWatchdog:
             self._echantillons.popleft()
         base = self._base_mb()
         niveau, ratio = self._palier_cible(rss, base)
+        niveau = self._confirmer_montee(niveau, rss, base, ratio, maintenant)
         trace = _trace_demandee()
         if niveau != self._palier:
             mode = "tracemalloc DEMANDE" if trace else "sans tracemalloc (LAFORGE_MEM_TRACE=1 pour diagnostiquer)"

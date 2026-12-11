@@ -95,7 +95,12 @@ def test_garde_unique_appelee_par_les_trois_entrees():
     assert hasattr(M, "_garde_critique_integration")
     for fn in (M.reconcilier, M.reconcilier_sauvegarde, M.merger):
         assert "allow_critical" in inspect.signature(fn).parameters, fn.__name__
-        assert "_garde_critique_integration" in inspect.getsource(fn), fn.__name__
+        src = inspect.getsource(fn)
+        if fn is M.reconcilier and "_reconcilier_impl(" in src:
+            # 10/12 : reconcilier SERIALISE (verrou) et delegue a _reconcilier_impl ; le garde y vit, le drapeau y passe.
+            assert "allow_critical=allow_critical" in src, "reconcilier ne transmet plus allow_critical"
+            src = inspect.getsource(M._reconcilier_impl)
+        assert "_garde_critique_integration" in src, fn.__name__
     assert "--allow-critical" in inspect.getsource(M.main)
     assert '"--tests"' in inspect.getsource(M.main), "relecture 8/11 : --tests supprime par le rendu GPTOSS"
 

@@ -314,9 +314,16 @@ def boucle(intervalle_s: float = 300.0) -> int:
     # qu'a la main ne signale sa propre panne a personne. On le raccroche donc au seul
     # organe dont le metier est de battre.
     tours_par_bilan = max(1, int(3600 // max(60.0, intervalle_s)))
+    from nokido_agent.app import forge_heartbeat as _hb
+
+    cad = _hb.Cadence("organ_afferent", cycle_s=intervalle_s)
     while True:
-        debut = time.time()
+        if not cad.tour():
+            cad.dormir()
+            continue
         tour += 1
+        ok_cycle = True
+        notes = []
         # DEUX GESTES SEPARES (mesure 2026-08-25). Groupes dans un seul `try`, une
         # exception de `collecter()` effacait le compte rendu d'un `battre_medies()`
         # pourtant REUSSI : le journal disait « tour MANQUE » alors que quatre organes
@@ -328,14 +335,20 @@ def boucle(intervalle_s: float = 300.0) -> int:
             muets = [k for k, v in rapport.items() if v.get("etat") == "muet"]
             log.info("[afferent] %d/%d organes ont temoigne%s", emis, len(rapport),
                      (" | MUETS: " + ",".join(muets)) if muets else "")
+            notes.append(f"emis={emis}/{len(rapport)}")
         except Exception as exc:  # noqa: BLE001
+            ok_cycle = False
+            notes.append(f"battre_medies KO:{type(exc).__name__}")
             log.warning("[afferent] recueil des temoignages MANQUE (%s: %s)",
                         type(exc).__name__, str(exc)[:120])
         try:
             recolte = spine.collecter()
             log.info("[afferent] moelle: %s ingeres, %s refuses",
                      recolte.get("ingeres"), recolte.get("refuses"))
+            notes.append(f"ingeres={recolte.get('ingeres')}")
         except Exception as exc:  # noqa: BLE001
+            ok_cycle = False
+            notes.append(f"collecter KO:{type(exc).__name__}")
             log.warning("[afferent] COLLECTE de la moelle manquee (%s: %s) — les nerfs "
                         "historiques ne progressent pas ce cycle", type(exc).__name__,
                         str(exc)[:120])
@@ -348,23 +361,17 @@ def boucle(intervalle_s: float = 300.0) -> int:
                          bilan.get("score"), len(bilan.get("gaps") or []))
                 for _g in (bilan.get("gaps") or [])[:6]:
                     log.info("[afferent]   %s", str(_g)[:150])
+                notes.append(f"bilan={bilan.get('score')}/100")
             except Exception as exc:  # noqa: BLE001
+                ok_cycle = False
+                notes.append(f"bilan KO:{type(exc).__name__}")
                 # Un bilan qui echoue doit CRIER : c'est exactement ce silence-la qui a
                 # laisse `run_cycle` inexecutable sans que personne ne le sache.
                 log.warning("[afferent] BILAN de sante IMPOSSIBLE (%s: %s) — le corps "
                             "n'a plus de mesure de lui-meme ce cycle",
                             type(exc).__name__, str(exc)[:140])
-        # CHEMIN CANONIQUE UNIQUE (`forge_heartbeat.beat_daemon`). Ce pouls s'ecrivait
-        # en TEXTE BRUT (`str(time.time())`) : le contrat declare par
-        # `service_loader.ts` est un fichier JSON, donc l'audit le lisait ILLISIBLE et
-        # aucun pid n'y figurait. `beat_daemon` ne leve jamais mais RETOURNE False —
-        # on garde le cri, un pouls non ecrit doit rester visible.
-        from nokido_agent.app.forge_heartbeat import beat_daemon
-
-        if not beat_daemon("organ_afferent"):
-            log.warning("[afferent] propre heartbeat NON ecrit — ce nerf devient "
-                        "lui-meme invisible au contrat")
-        time.sleep(max(5.0, intervalle_s - (time.time() - debut)))
+        cad.cycle_termine(ok=ok_cycle, note=" | ".join(notes))
+        cad.dormir()
 
 
 def _main(argv=None) -> int:

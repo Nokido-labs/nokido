@@ -163,13 +163,27 @@ def test_index_incremental_gele_une_seule_fois_et_persiste(tmp_path, monkeypatch
 
 
 def test_le_point_d_entree_aiguille_le_drapeau_incremental():
-    """Chemin REEL du drapeau : lancer __main__ ecrirait les journaux et l'etat REELS du depot -- on verifie donc,
-    par l'AST, que `--incremental` mene a index_incremental (et le reste a index_all)."""
+    """Chemin REEL du drapeau : lancer __main__ ecrirait les journaux et l'etat REELS du depot. Deux moities :
+    (1) cablage, par l'AST : __main__ passe `'--incremental' in sys.argv` a passe_et_temoin ;
+    (2) COMPORTEMENT de passe_et_temoin : incremental=True -> index_incremental, False -> index_all, temoin ecrit."""
     import ast
     src = (ROOT / "app" / "forge_conv_indexer.py").read_text(encoding="utf-8")
     principal = next(n for n in ast.parse(src).body if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test))
-    texte = ast.unparse(principal)
-    assert "index_incremental() if '--incremental' in sys.argv else index_all()" in texte
+    appels = [n for n in ast.walk(principal) if isinstance(n, ast.Call) and ast.unparse(n.func) == "passe_et_temoin"]
+    assert len(appels) == 1, "__main__ doit passer par passe_et_temoin (temoin ecrit meme en echec)"
+    kw = {k.arg: ast.unparse(k.value) for k in appels[0].keywords}
+    assert kw.get("incremental") == "'--incremental' in sys.argv"
+
+
+def test_passe_et_temoin_aiguille_le_drapeau_et_ecrit_le_temoin(monkeypatch, tmp_path):
+    vus = []
+    monkeypatch.setattr(ci, "index_incremental", lambda: vus.append("incr") or {"ok": True, "n": 1})
+    monkeypatch.setattr(ci, "index_all", lambda: vus.append("complet") or {"ok": True, "n": 2})
+    temoin = tmp_path / "temoin.json"
+    assert ci.passe_et_temoin(incremental=True, chemin=temoin)["n"] == 1
+    assert ci.passe_et_temoin(incremental=False, chemin=temoin)["n"] == 2
+    assert vus == ["incr", "complet"]
+    assert temoin.exists(), "le temoin de passage doit etre ecrit"
 
 
 def test_un_message_long_est_decoupe_jamais_tronque(tmp_path):

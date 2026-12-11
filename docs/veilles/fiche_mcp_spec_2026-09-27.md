@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille « orch_mcp_spec » : schéma MCP 2025-06-18 (2026-09-27)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Corpus : `watch:orch_mcp_spec:` — 1 page (`modelcontextprotocol/…/specification/2025-06-18/schema.mdx`), 17 chunks,
 32 055 caractères de corps une fois retiré le préfixe rédigé à l'ingestion.
 **CAPTURE PARTIELLE, MESURÉE le 27/09** : le sujet rédigé annonce « outputSchema, annotations readOnlyHint/destructiveHint/

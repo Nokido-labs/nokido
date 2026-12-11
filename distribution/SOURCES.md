@@ -1,0 +1,9 @@
+# Sources de distribution (provenance)
+
+Table de correspondance entre chaque tag public (`Nokido-labs/nokido`) et le SHA
+du dépôt privé de développement (voir `MIRROR.md`). Mise à jour automatiquement
+par `tools/forge_dist_publish.py` à chaque snapshot.
+
+| Tag | SHA source privé | Date |
+|---|---|---|
+| v0.22.0 | 784db6d3c46d1ee60f196d39475e0572afeef748 | 2026-12-11 |

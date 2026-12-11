@@ -269,7 +269,13 @@ def certifie(m, exiger=()):
         return False, ("contrat partiellement ILLISIBLE (%s) — on ne certifie pas "
                        "selon des regles qu'on n'a pas pu lire"
                        % ", ".join(m["contrat_illisible"][:3]))
-    if m.get("dependency_lock_hash") and m.get("dependency_match") != "CONFORME":
+    if not m.get("dependency_lock_hash"):
+        # Liste BLANCHE (P0-C) : sans lock, l'environnement n'est prouve par rien.
+        return False, ("lock absent ou illisible (dependency_lock_hash vide, "
+                       "reconciliation %s) : sans verrou de dependances la "
+                       "preuve n'est pas certifiante"
+                       % (m.get("dependency_match") or "NON RECONCILIE"))
+    if m.get("dependency_match") != "CONFORME":
         return False, ("lock declare mais environnement %s : un hash de lock sans "
                        "reconciliation n'affirme rien sur ce qui est installe"
                        % (m.get("dependency_match") or "NON RECONCILIE"))
@@ -277,7 +283,123 @@ def certifie(m, exiger=()):
         return False, ("certification_state %s : seule une suite COMPLETE certifie "
                        "(une execution partielle ou coupee n'a pas tout mesure)"
                        % m["certification_state"])
+    return _controle_tests(m)
+
+
+def _controle_tests(m):
+    """Controles « test absent / arbre exact / verdict recalcule » (P0-B2), sur `extra`."""
+    ex = (m or {}).get("extra") or {}
+    if "tree_state" in ex and str(ex.get("tree_state") or "").strip():
+        # Liste BLANCHE : propre = chaine vide ; sale ET ILLISIBLE sont non certifiants.
+        return False, ("arbre %s a la capture : NON certifiant"
+                       % ("ILLISIBLE" if ex["tree_state"] == "ILLISIBLE" else "SALE"))
+    if "attendus" in ex:
+        diff = compute_diff(ex.get("attendus") or (), ex.get("executes") or ())
+        if diff:
+            return False, ("%d test(s) attendu(s) sans cas JUnit (ex. %s) : un test "
+                           "absent n'est jamais vert" % (len(diff), sorted(diff)[0]))
+    vd, vr = ex.get("verdict_declare"), ex.get("verdict_recalcule")
+    if vr is not None and vd != vr:
+        return False, "verdict declare %r != recalcule depuis JUnit %r" % (vd, vr)
     return True, ""
+
+
+certifie_tests = _controle_tests
+
+
+def compute_diff(expected, executed):
+    """Fonction pure : attendus SANS aucun cas JUnit (un skipped est un cas present)."""
+    return set(expected) - set(executed)
+
+
+def normalize_id(nodeid):
+    """Fonction pure : nodeid pytest -> 'classname::name' (forme JUnit) ; None si pas un test.
+
+    `tests/nr/test_x.py::TestC::test_a[p]` -> `tests.nr.test_x.TestC::test_a[p]`.
+    Les parametres (entre crochets) peuvent contenir `/` ou `::` : ils sont isoles d'abord.
+    """
+    s = str(nodeid or "").strip()
+    params = ""
+    i = s.find("[")
+    if i >= 0:
+        s, params = s[:i], s[i:]
+    parts = s.split("::")
+    if len(parts) < 2 or not parts[0].endswith(".py"):
+        return None
+    mod = parts[0][:-3].replace("\\", "/").strip("/").replace("/", ".")
+    classname = ".".join([mod] + parts[1:-1])
+    return "%s::%s%s" % (classname, parts[-1], params)
+
+
+def _cas_junit(fichiers_junit):
+    import xml.etree.ElementTree as ET
+    for f in fichiers_junit:
+        try:
+            racine = ET.parse(str(f)).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        yield from racine.iter("testcase")
+
+
+def tests_executes(fichiers_junit):
+    """Ids 'classname::name' de TOUS les cas du JUnit (passes, echoues, erreurs ET skipped)."""
+    return {"%s::%s" % (c.get("classname", ""), c.get("name", ""))
+            for c in _cas_junit(fichiers_junit)}
+
+
+def compte_skipped(fichiers_junit):
+    return sum(1 for c in _cas_junit(fichiers_junit) if c.find("skipped") is not None)
+
+
+def verdicts_junit(fichiers_junit):
+    """PASS/FAIL par fichier, recalcule depuis le JUnit : illisible/absent/vide = FAIL."""
+    import xml.etree.ElementTree as ET
+    out = []
+    for f in fichiers_junit:
+        try:
+            cas = list(ET.parse(str(f)).getroot().iter("testcase"))
+        except (OSError, ET.ParseError):
+            out.append("FAIL")
+            continue
+        mauvais = any(c.find("failure") is not None or c.find("error") is not None for c in cas)
+        out.append("FAIL" if mauvais or not cas else "PASS")
+    return out
+
+
+def verdict_recalcule(attendus, executes, verdicts_blocs):
+    """PASS seulement si rien d'attendu ne manque et tous les blocs sont PASS."""
+    if compute_diff(attendus, executes):
+        return "INCOMPLETE"
+    return "PASS" if verdicts_blocs and all(v == "PASS" for v in verdicts_blocs) else "FAIL"
+
+
+def etat_arbre(racine=None):
+    """Fichiers suivis modifies (git status --porcelain -uno) ; '' si propre, 'ILLISIBLE' sinon."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "status", "--porcelain", "-uno"], cwd=racine,
+                           capture_output=True, text=True, timeout=30)
+        return r.stdout.strip() or "" if r.returncode == 0 else "ILLISIBLE"
+    except (OSError, subprocess.SubprocessError):
+        return "ILLISIBLE"
+
+
+def extra_test_absent(res, tree_state):
+    """`extra` de la preuve depuis le rendu de `_lancer_blocs_suite_pure` (JUnit PAR BLOC)."""
+    att_b = (res or {}).get("attendus") or {}
+    exe_b = (res or {}).get("executes") or {}
+    att = sorted({t for v in att_b.values() for t in v})
+    exe = sorted({t for v in exe_b.values() for t in v})
+    chemins = (res or {}).get("chemins") or []
+    verdicts = verdicts_junit(chemins)
+    declare = "PASS" if (res or {}).get("verdict") else "FAIL"
+    recalcule = verdict_recalcule(att, exe, verdicts)
+    if (res or {}).get("collecte_incomplete"):
+        recalcule = "INCOMPLETE"   # un bloc sans collecte : l'arbre exact n'est pas prouve
+    return {"attendus": att, "executes": exe, "skipped": compte_skipped(chemins),
+            "tree_state": tree_state,
+            "verdict_declare": declare,
+            "verdict_recalcule": recalcule}
 
 
 def sujet_promouvable(m, exiger=()):

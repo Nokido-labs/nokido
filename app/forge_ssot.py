@@ -252,17 +252,76 @@ def detect_domain(query: str) -> Optional[str]:
     return None
 
 
-def point(query: str, llm_call_fn: Optional[Callable[[str], str]] = None) -> Optional[Dict[str, Any]]:
+def verifier_citation_veille(job_id: str, conn=None) -> tuple[bool, str]:
+    """Gate SSoT : une veille `ingere_non_digere` ne peut fonder une decision roadmap/SSoT."""
+    try:
+        from nokido_agent.app.forge_watch_agent import (
+            MODELE_FICHE_PIPELINE_B,
+            ORGANE_DIGESTION,
+            verifier_sources_veilles_digerees,
+        )
+    except ImportError:
+        from app.forge_watch_agent import (
+            MODELE_FICHE_PIPELINE_B,
+            ORGANE_DIGESTION,
+            verifier_sources_veilles_digerees,
+        )
+    non_digerees = verifier_sources_veilles_digerees(str(job_id or ""), conn=conn)
+    if non_digerees:
+        ids = ", ".join(x["job_id"] for x in non_digerees)
+        return (
+            False,
+            f"ingere_non_digere: la veille {ids} n'a pas de fiche Pipeline B validee "
+            f"({MODELE_FICHE_PIPELINE_B}) et ne peut fonder une decision ({ORGANE_DIGESTION}).",
+        )
+    return True, "ok"
+
+
+def point(query: str, llm_call_fn: Optional[Callable[[str], str]] = None,
+          *, watch_conn=None) -> Optional[Dict[str, Any]]:
     """Entrée 1-APPEL pour "point sur <domain>" : détecte le domaine → réponse SSoT
     UNIFORME (structuré déterministe, ou markdown contraint au schéma). None si la
-    requête ne cible aucun domaine SSoT connu (l'appelant retombe sur son flux normal)."""
+    requête ne cible aucun domaine SSoT connu (l'appelant retombe sur son flux normal).
+
+    Gate digestion (owner 23/11 + 25/11) : si la requete ou la reponse cite une veille
+    `wj_*` au statut `ingere_non_digere`, la sortie le signale explicitement (`veilles_non_digerees`
+    + `alerte_digestion`) — aucune decision ne peut s'appuyer dessus sans fiche Pipeline B validee."""
     d = detect_domain(query)
     if not d:
         return None
     c = consult_ssot(d)
-    return {"domain": d, "kind": c.get("kind"), "source": c.get("source"),
-            "stale_s": c.get("stale_s"),
-            "answer": answer_uniform(d, llm_call_fn=llm_call_fn, query=query)}
+    ans = answer_uniform(d, llm_call_fn=llm_call_fn, query=query)
+    out: Dict[str, Any] = {
+        "domain": d,
+        "kind": c.get("kind"),
+        "source": c.get("source"),
+        "stale_s": c.get("stale_s"),
+        "answer": ans,
+    }
+    try:
+        try:
+            from nokido_agent.app.forge_watch_agent import (
+                MODELE_FICHE_PIPELINE_B,
+                ORGANE_DIGESTION,
+                verifier_sources_veilles_digerees,
+            )
+        except ImportError:
+            from app.forge_watch_agent import (
+                MODELE_FICHE_PIPELINE_B,
+                ORGANE_DIGESTION,
+                verifier_sources_veilles_digerees,
+            )
+        non_dig = verifier_sources_veilles_digerees({"query": query, "answer": ans}, conn=watch_conn)
+        if non_dig:
+            ids = ", ".join(x["job_id"] for x in non_dig)
+            out["veilles_non_digerees"] = non_dig
+            out["alerte_digestion"] = (
+                f"ingere_non_digere: les veilles [{ids}] ne peuvent fonder une decision "
+                f"sans fiche Pipeline B validee ({MODELE_FICHE_PIPELINE_B} ; organe: {ORGANE_DIGESTION})."
+            )
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def list_domains() -> Dict[str, Dict[str, Any]]:

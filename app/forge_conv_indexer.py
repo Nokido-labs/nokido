@@ -68,10 +68,15 @@ CODEX_HISTORY = OWNER_HOME / ".codex"
 # <uuid>/.system_generated/logs/transcript.jsonl. 150 sessions mesurees le
 # 2026-08-12, ZERO ingeree -- cette source n'existait tout simplement pas ici.
 AGY_HISTORY = OWNER_HOME / ".gemini" / "antigravity-cli" / "brain"
+# Slots AGY headless (sessions de délégation, user = Claude/hub, jamais l'owner) :
+# sandbox/profils_headless/agy_*/.gemini/antigravity-cli/brain/<uuid>/.../transcript.jsonl
+AGY_SLOTS_ROOT = ROOT / "sandbox" / "profils_headless"
 # Claude Desktop export: dossier contenant conversations.json + projects/*.json
 CLAUDE_DESKTOP_DEFAULT = ROOT.parent / "data-Claude-Desktop-03052026"
 # Gemini Web export: dossier contenant les *.txt (NousSave exporter format)
 GEMINI_WEB_DEFAULT = ROOT.parent / "SessionGeminiWeb"
+# OpenCode SQLite DB (sessions + messages)
+OPENCODE_DB = Path(os.getenv("OPENCODE_DB") or (OWNER_HOME / ".local" / "share" / "opencode" / "opencode.db"))
 
 # ─────────────────────────────────────────────────────────────────────────────
 # REGISTRE DECLARATIF DES SOURCES
@@ -96,6 +101,7 @@ SOURCES: list[dict] = [
      "motif": "*/.system_generated/logs/transcript.jsonl"},
     {"nom": "claude_desktop", "prefixe": "conv_claude_desktop", "motif": "conversations.json"},
     {"nom": "gemini_web", "prefixe": "conv_gemini_web", "motif": "*.txt"},
+    {"nom": "opencode_cli", "prefixe": "conv_opencode", "motif": "opencode.db"},
 ]
 
 
@@ -109,6 +115,7 @@ def racines_couvertes() -> dict[str, Path]:
         "agy_antigravity": AGY_HISTORY,
         "claude_desktop": CLAUDE_DESKTOP_DEFAULT,
         "gemini_web": GEMINI_WEB_DEFAULT,
+        "opencode_cli": OPENCODE_DB.parent,
     }
 
 
@@ -409,12 +416,42 @@ def geler_ancien(session_id: str, db_path: Path | None = None) -> int:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def iter_agy_chunks(jsonl_path: Path) -> Iterator[tuple[str, str]]:
+_AGY_ROLES = {"user_explicit": "user", "user": "user", "model": "assistant",
+              "assistant": "assistant", "system": "system"}
+
+
+def _role_agy(msg: dict) -> str:
+    """Role lisible d'une etape AGY, JAMAIS le marqueur de source brut (repris de e807a6770, OPENCODE_DEFAUT2).
+
+    Le schema reel porte `source` in {USER_EXPLICIT, MODEL, SYSTEM} : indexer le
+    marqueur (`[USER_EXPLICIT]`) melangerait provenance et role DANS le texte
+    recherche. Les trois valeurs sont mappees ; au-dela, on retombe sur des
+    familles (`user`/`tool`/`assistant`) comme `_agy_role` de
+    `tools/cli_tail_capture.py` (pas importe : app/ ne depend pas de tools/), pour
+    que les deux voies AGY parlent le meme vocabulaire de roles.
     """
-    Génère (source, text) depuis un transcript AGY.
+    src = str(msg.get("source") or "").strip().lower()
+    if src in _AGY_ROLES:
+        return _AGY_ROLES[src]
+    src = str(msg.get("source") or msg.get("type") or "").strip().lower()
+    if "user" in src or "human" in src:
+        return "user"
+    if "tool" in src or "function" in src:
+        return "tool"
+    if "model" in src or "assistant" in src or "agent" in src:
+        return "assistant"
+    return "assistant" if msg.get("tool_calls") else "unknown"
+
+
+def iter_agy_chunks(jsonl_path: Path, prefixe: str = "conv_agy") -> Iterator[tuple[str, str, int | None]]:
+    """
+    Génère (source, text, ts_msg|None) depuis un transcript AGY.
 
     Schéma mesuré (2026-08-12) : une ligne JSON par étape, avec
     {step_index, source, type, status, created_at, content, tool_calls[{name,args}]}.
+
+    `prefixe` distingue la famille de sources : `conv_agy` pour le cerveau de l'owner,
+    `conv_agy_slot` pour les slots headless (sessions de délégation, jamais l'owner).
 
     Les `tool_calls` sont conservés sous forme de marqueurs `[tool: nom]` DANS le
     texte : c'est la seule trace de SÉQUENCE d'outils disponible côté AGY, et donc
@@ -435,9 +472,7 @@ def iter_agy_chunks(jsonl_path: Path) -> Iterator[tuple[str, str]]:
         return
 
     for msg in _lignes_json(lignes, jsonl_path):
-        _src = str(msg.get("source") or "").lower()
-        role = {"user_explicit": "user", "model": "assistant", "system": "system"}.get(
-            _src, str(msg.get("source") or msg.get("type") or "agy")[:20])
+        role = _role_agy(msg)
         texte = _extract_text(msg.get("content", ""))
 
         outils = []
@@ -463,34 +498,94 @@ def iter_agy_chunks(jsonl_path: Path) -> Iterator[tuple[str, str]]:
         else:
             fenetre = f"[{role}] {texte}"
             i += 1
-        yield f"conv_agy/{session_id}/{idx}", fenetre[:CHUNK_MAX], ts_msg
+        yield f"{prefixe}/{session_id}/{idx}", fenetre[:CHUNK_MAX], ts_msg
         idx += 1
 
 
 def index_agy_sessions(brain_dir: Path | None = None, limit_sessions: int = 0) -> dict:
-    """Indexe les sessions AGY / Antigravity CLI. `limit_sessions=0` = TOUTES."""
+    """Indexe les sessions AGY / Antigravity CLI.
+
+    `brain_dir=None` = cerveau de l'owner (AGY_HISTORY), préfixe `conv_agy`.
+    Indexe EGALEMENT les slots headless sous
+    `ROOT/"sandbox"/"profils_headless"/"agy_*"/".gemini"/"antigravity-cli"/"brain"`
+    avec le préfixe distinct `conv_agy_slot` : ce sont des sessions de délégation
+    (`user` = Claude/hub, jamais l'owner), donc une famille de sources distincte.
+    `limit_sessions=0` = TOUTES (par racine).
+    """
     brain_dir = brain_dir if brain_dir is not None else AGY_HISTORY
-    if not brain_dir.exists():
-        return {"ok": False, "error": f"dossier AGY introuvable ou illisible: {brain_dir}"}
 
-    tous = sorted(brain_dir.glob("*/.system_generated/logs/transcript.jsonl"),
-                  key=lambda p: p.stat().st_mtime, reverse=True)
-    fichiers = tous if limit_sessions <= 0 else tous[:limit_sessions]
-    if not fichiers:
-        return {"ok": False, "error": f"aucun transcript.jsonl sous {brain_dir}"}
+    def _collect(racine: Path, prefixe: str) -> tuple[list, dict[str, int], int]:
+        """(chunks, {session: nb}, n_fichiers) pour les transcripts sous `racine`."""
+        if not racine.exists():
+            return [], {}, 0
+        fichiers = sorted(racine.glob("*/.system_generated/logs/transcript.jsonl"),
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+        if limit_sessions > 0:
+            fichiers = fichiers[:limit_sessions]
+        chunks: list = []
+        per_file: dict[str, int] = {}
+        for f in fichiers:
+            morceaux = list(iter_agy_chunks(f, prefixe=prefixe))
+            chunks.extend(morceaux)
+            per_file[f.parent.parent.parent.name[:16]] = len(morceaux)
+        return chunks, per_file, len(fichiers)
 
-    total: list[tuple[str, str]] = []
-    stats: dict[str, int] = {}
-    for f in fichiers:
-        morceaux = list(iter_agy_chunks(f))
-        total.extend(morceaux)
-        stats[f.parent.parent.parent.name[:16]] = len(morceaux)
+    chunks_agy, stat_agy, n_agy = _collect(brain_dir, "conv_agy")
+    chunks_slot, stat_slot, n_slot = [], {}, 0
+    slots: list[str] = []
+    # Racine des slots : respecte un monkeypatch de AGY_SLOTS_ROOT OU de ROOT
+    # (les tests isolent l'un ou l'autre). On prefere la racine qui porte
+    # reellement des dossiers agy_* pour eviter de tomber sur une racine stale.
+    _candidats_slots = []
+    try:
+        _candidats_slots.append(Path(AGY_SLOTS_ROOT))
+    except Exception as e:
+        log.debug("[conv_indexer] AGY_SLOTS_ROOT inutilisable : %s", e)
+    try:
+        _candidats_slots.append(Path(ROOT) / "sandbox" / "profils_headless")
+    except Exception as e:
+        log.debug("[conv_indexer] ROOT/profils_headless inutilisable : %s", e)
+    _slots_root = None
+    for _c in _candidats_slots:
+        try:
+            if _c.exists() and any(_c.glob("agy_*")):
+                _slots_root = _c
+                break
+        except Exception as e:  # ILLISIBLE (ex. WinError 5), pas « absent » : on le dit
+            log.warning("[conv_indexer] racine de slots ILLISIBLE %s : %s", _c, e)
+            continue
+    if _slots_root is None:
+        for _c in _candidats_slots:
+            try:
+                if _c.exists():
+                    _slots_root = _c
+                    break
+            except Exception as e:
+                log.warning("[conv_indexer] racine de slots ILLISIBLE %s : %s", _c, e)
+                continue
+    if _slots_root is None and _candidats_slots:
+        _slots_root = _candidats_slots[0]
+    if _slots_root is not None and _slots_root.exists():
+        for slot_dir in sorted(_slots_root.glob("agy_*")):
+            slot_brain = slot_dir / ".gemini" / "antigravity-cli" / "brain"
+            if not slot_brain.exists():
+                continue
+            c, s, n = _collect(slot_brain, "conv_agy_slot")
+            chunks_slot.extend(c)
+            stat_slot.update(s)
+            slots.append(slot_dir.name)
+            n_slot += n
 
+    total = chunks_agy + chunks_slot
+    stats = {**stat_agy, **stat_slot}
+    if not total:
+        return {"ok": False, "error": f"aucun transcript AGY (owner: {brain_dir}, slots: {AGY_SLOTS_ROOT})",
+                "sessions": 0, "chunks": 0, "inserted": 0, "per_file": {}, "slots": slots}
     inserted = _insert_chunks(total)
-    log.info("[conv_indexer] AGY: %d sessions, %d chunks, %d inserted",
-             len(fichiers), len(total), inserted)
-    return {"ok": True, "sessions": len(fichiers), "chunks": len(total),
-            "inserted": inserted, "per_file": stats}
+    log.info("[conv_indexer] AGY: %d sessions owner + %d slot(s), %d chunks, %d inserted",
+             n_agy, n_slot, len(total), inserted)
+    return {"ok": True, "sessions": n_agy + n_slot, "chunks": len(total),
+            "inserted": inserted, "per_file": stats, "slots": slots}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -655,11 +750,13 @@ def _strip_gemini_web_boilerplate(raw: str) -> str:
     return text.strip()
 
 
-def iter_gemini_web_chunks(txt_path: Path) -> Iterator[tuple[str, str]]:
+def iter_gemini_web_chunks(txt_path: Path) -> Iterator[tuple[str, str, int | None]]:
     """
-    Génère (source, text) depuis un fichier .txt export NousSave Gemini Web.
+    Génère (source, text, ts_conv|None) depuis un fichier .txt export NousSave Gemini Web.
     Utilise MarkdownChunker sur le contenu nettoyé — même pipeline que les docs.
     source = conv_gemini_web/<url_id[:16]>/<idx>
+    ts_conv est la date du frontmatter (`date`) si présente, sinon None ;
+    jamais de repli sur le mtime du fichier (cf. docstring de `couverture()`).
     """
     try:
         raw = txt_path.read_text(encoding="utf-8", errors="replace")
@@ -671,6 +768,7 @@ def iter_gemini_web_chunks(txt_path: Path) -> Iterator[tuple[str, str]]:
     url = meta.get("url", "")
     url_id = url.rstrip("/").split("/")[-1][:16] if url else txt_path.stem.replace(" ", "_")[:16]
     title = meta.get("title", "")[:80]
+    ts_web = _ts_epoch(meta.get("date"))
 
     # Nettoyer le Markdown
     clean_md = _strip_gemini_web_boilerplate(raw)
@@ -698,7 +796,7 @@ def iter_gemini_web_chunks(txt_path: Path) -> Iterator[tuple[str, str]]:
             text = f"[{title}]\n{text}"
         text = text[:CHUNK_MAX]
         source = f"conv_gemini_web/{url_id}/{idx}"
-        yield source, text
+        yield source, text, ts_web
 
 
 def index_gemini_web_sessions(data_dir: Path | None = None) -> dict:
@@ -730,15 +828,19 @@ def index_gemini_web_sessions(data_dir: Path | None = None) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def iter_desktop_conv_chunks(conv: dict) -> Iterator[tuple[str, str]]:
+def iter_desktop_conv_chunks(conv: dict) -> Iterator[tuple[str, str, int | None]]:
     """
-    Génère (source, text) depuis une conversation Claude Desktop.
-    conv: dict avec uuid, name, chat_messages (sender=human/assistant, text)
+    Génère (source, text, ts_msg|None) depuis une conversation Claude Desktop.
+    conv: dict avec uuid, name, chat_messages (sender=human/assistant, text, created_at)
     source = conv_claude_desktop/<uuid[:16]>/<idx>
+    ts est la date du message (`created_at`) ou, à défaut, celle de la conversation ;
+    jamais de repli sur le mtime du fichier : un mtime n'est pas la date d'une
+    conversation (cf. docstring de `couverture()`).
     """
     conv_id = conv.get("uuid", "unknown")[:16]
     messages = conv.get("chat_messages", [])
-    turns: list[tuple[str, str]] = []
+    turns: list[tuple[str, str, int | None]] = []
+    ts_conv = _ts_epoch(conv.get("created_at"))
 
     for msg in messages:
         sender = msg.get("sender", "")
@@ -753,12 +855,13 @@ def iter_desktop_conv_chunks(conv: dict) -> Iterator[tuple[str, str]]:
         if not text:
             text = str(msg.get("text", "")).strip()
         if len(text) >= CHUNK_MIN:
-            turns.append((sender, text))
+            ts_msg = _ts_epoch(msg.get("created_at")) or ts_conv
+            turns.append((sender, text, ts_msg))
 
     idx = 0
     i = 0
     while i < len(turns):
-        role, text = turns[i]
+        role, text, ts_msg = turns[i]
         window = text
         if i + 1 < len(turns) and len(text) + len(turns[i + 1][1]) < CHUNK_MAX:
             window = f"[{role}] {text}\n[{turns[i + 1][0]}] {turns[i + 1][1]}"
@@ -768,7 +871,7 @@ def iter_desktop_conv_chunks(conv: dict) -> Iterator[tuple[str, str]]:
             i += 1
         window = window[:CHUNK_MAX]
         source = f"conv_claude_desktop/{conv_id}/{idx}"
-        yield source, window
+        yield source, window, ts_msg
         idx += 1
 
 
@@ -965,7 +1068,7 @@ def _caviarde(texte: str) -> str:
 
 
 def _insert_chunks(chunks: list[tuple[str, str]], db_path: Path | None = None) -> int:
-    """INSERT OR IGNORE dans rag_chunks + rag_fts. Retourne nb insérés."""
+    """INSERT OR IGNORE dans rag_chunks. rag_fts est tenu par les triggers ; rend le nb insérés."""
     if db_path is None:
         db_path = RAG_DB
     if not db_path.exists():
@@ -975,6 +1078,9 @@ def _insert_chunks(chunks: list[tuple[str, str]], db_path: Path | None = None) -
     con = sqlite3.connect(str(db_path))
     con.execute("PRAGMA journal_mode=WAL")
     inserted = 0
+    # 06/12 (NR tests/nr/test_conv_indexer_insert_echec_dit_nr.py) : un echec d'insertion se COMPTE et se DIT ;
+    # avant, log.debug seul -> « 0 insere » indiscernable d'un dedoublonnage voulu (cmd-376de131f870).
+    echecs: dict[str, int] = {}
     ts = time.strftime("%Y-%m-%dT%H:%M:%S")
 
     # Le schema TEMPOIRE de certains tests NR n'a pas la colonne `hash` : on
@@ -1051,27 +1157,20 @@ def _insert_chunks(chunks: list[tuple[str, str]], db_path: Path | None = None) -
                         (h, cid),
                     )
                 if _neuf:
-                    # Sync FTS
-                    try:
-                        con.execute(
-                            # `chunk_id` MANQUAIT : la ligne partait avec une cle NULL,
-                            # donc impossible a joindre a rag_chunks et invisible a toute
-                            # purge ciblee. 54 264 lignes ainsi orphelines au 2026-08-23.
-                            "INSERT OR IGNORE INTO rag_fts (rowid, chunk_id, source, text) "
-                            "VALUES ((SELECT rowid FROM rag_chunks WHERE id=?), ?, ?, ?)",
-                            (cid, cid, source, text),
-                        )
-                    except Exception as e_fts:
-                        # Le morceau est en base mais INVISIBLE a la recherche lexicale : le dire.
-                        log.warning("[conv_indexer] %s absent de rag_fts : %s", cid, e_fts)
+                    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
                     inserted += 1
             except Exception as e:
                 log.debug("Insert skip %s: %s", cid, e)
+                _cle = f"{type(e).__name__}: {str(e)[:120]}"
+                echecs[_cle] = echecs.get(_cle, 0) + 1
 
         con.commit()
     finally:
         con.close()
 
+    if echecs:
+        log.warning("[conv_indexer] %d fragment(s) NON insere(s) sur echec (pas un doublon) : %s",
+                    sum(echecs.values()), echecs)
     return inserted
 
 
@@ -1191,14 +1290,101 @@ def index_gemini_sessions(project_name: str | Path | None = "laforge", limit_ses
     }
 
 
+def iter_opencode_chunks(db_path: Path | None = None) -> Iterator[tuple[str, str, int | None]]:
+    """Iterateur lecture seule sur opencode.db (tables session + message)."""
+    p = Path(db_path) if db_path is not None else OPENCODE_DB
+    if not p.exists():
+        raise FileNotFoundError(f"ILLISIBLE: base OpenCode introuvable: {p}")
+
+    con = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if not {"session", "message"}.issubset(tables):
+            log.warning("[conv_indexer] opencode.db ILLISIBLE (%s) : tables trouvees=%s", p, sorted(tables))
+            return
+
+        sess_cols = {r[1] for r in con.execute("PRAGMA table_info(session)").fetchall()}
+        dir_expr = "s.directory" if "directory" in sess_cols else "NULL AS directory"
+        rows = con.execute(
+            f"SELECT s.id AS sess, m.idx AS idx, m.role, m.content, m.ts, {dir_expr} "
+            "FROM session s "
+            "JOIN message m ON m.session_id = s.id "
+            "ORDER BY s.id, m.idx"
+        ).fetchall()
+
+        for sess, idx, role, content, ts, directory in rows:
+            if role not in ("user", "assistant"):
+                continue
+            text = (content or "").strip()
+            if not text:
+                continue
+            dir_str = str(directory or "").replace("\\", "/")
+            prefixe = "conv_opencode_slot" if "nokido_worktrees/taches" in dir_str else "conv_opencode"
+            ts_val = int(ts) if ts is not None else None
+            yield (f"{prefixe}/{sess}/{idx}", text, ts_val)
+    finally:
+        con.close()
+
+
+def index_opencode_sessions(db_path: Path | None = None, limit_sessions: int = 0) -> dict:
+    """Indexe les sessions OpenCode depuis opencode.db."""
+    p = Path(db_path) if db_path is not None else OPENCODE_DB
+    try:
+        chunks = list(iter_opencode_chunks(p))
+    except FileNotFoundError as e:
+        return {"ok": False, "error": str(e), "etat": "ABSENT"}
+    except PermissionError as e:
+        # UNKNOWN != NO (28/11) : sous le compte bac, exists() leve WinError 5 ; ni absente ni vide -> ILLISIBLE,
+        # et la passe index_incremental continue. NR tests/nr/test_opencode_illisible_ne_plante_pas_nr.py.
+        log.warning("[conv_indexer] OpenCode ILLISIBLE (%s) : %s", p, e)
+        return {"ok": False, "error": f"ILLISIBLE: {e}", "etat": "ILLISIBLE"}
+
+    if limit_sessions > 0:
+        kept_sessions: list[str] = []
+        seen: set[str] = set()
+        filtered: list[tuple[str, str, int | None]] = []
+        for src, txt, ts in chunks:
+            sess_id = src.split("/", 2)[1] if "/" in src else src
+            if sess_id not in seen:
+                if len(kept_sessions) >= limit_sessions:
+                    continue
+                seen.add(sess_id)
+                kept_sessions.append(sess_id)
+            filtered.append((src, txt, ts))
+        chunks = filtered
+
+    sessions_count = len({src.split("/", 2)[1] for src, _, _ in chunks if "/" in src})
+    inserted = _insert_chunks(chunks)
+    log.info("[conv_indexer] OpenCode: %d sessions, %d chunks, %d inserted", sessions_count, len(chunks), inserted)
+    return {
+        "ok": True,
+        "sessions": sessions_count,
+        "chunks": len(chunks),
+        "inserted": inserted,
+    }
+
+
+def _source_isolee(nom: str, fn, *args, **kwargs) -> dict:
+    """Une source qui leve ne tue plus la passe (06/12 : OpenCode, derniere source, levait chaque nuit depuis le 24/11 ;
+    sous pythonw la trace etait perdue et le temoin de passage restait fige au 23/11). L'exception est JOURNALISEE."""
+    try:
+        r = fn(*args, **kwargs)
+        return r if isinstance(r, dict) else {"ok": False, "error": "retour non dict : %r" % (type(r).__name__,)}
+    except Exception as e:  # noqa: BLE001 -- isolement voulu, l'erreur est nommee et journalisee
+        log.exception("[conv_indexer] source %s EN ECHEC : %s", nom, e)
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
 def index_all(limit_sessions: int = 0) -> dict:
-    """Indexe Claude CLI + Gemini CLI (tous projets) + AGY + Claude Desktop + Gemini Web + Codex CLI."""
-    r_claude = index_claude_sessions(limit_sessions=limit_sessions)
-    r_gemini = index_gemini_sessions(project_name=None, limit_sessions=limit_sessions)
-    r_agy = index_agy_sessions(limit_sessions=limit_sessions)
-    r_desktop = index_desktop_sessions()
-    r_gemini_web = index_gemini_web_sessions()
-    r_codex = index_codex_sessions(limit_sessions=limit_sessions)
+    """Indexe Claude CLI + Gemini CLI (tous projets) + AGY + Claude Desktop + Gemini Web + Codex CLI + OpenCode.
+    Chaque source est isolee (_source_isolee) : une panne rend {"ok": False, "error": ...}, les autres passent."""
+    r_claude = _source_isolee("claude", index_claude_sessions, limit_sessions=limit_sessions)
+    r_gemini = _source_isolee("gemini", index_gemini_sessions, project_name=None, limit_sessions=limit_sessions)
+    r_agy = _source_isolee("agy", index_agy_sessions, limit_sessions=limit_sessions)
+    r_desktop = _source_isolee("desktop", index_desktop_sessions)
+    r_gemini_web = _source_isolee("gemini_web", index_gemini_web_sessions)
+    r_codex = _source_isolee("codex", index_codex_sessions, limit_sessions=limit_sessions)
+    r_opencode = _source_isolee("opencode", index_opencode_sessions, limit_sessions=limit_sessions)
     return {
         "claude": r_claude,
         "gemini": r_gemini,
@@ -1206,6 +1392,7 @@ def index_all(limit_sessions: int = 0) -> dict:
         "desktop": r_desktop,
         "gemini_web": r_gemini_web,
         "codex": r_codex,
+        "opencode": r_opencode,
         "total_inserted": (
             r_claude.get("inserted", 0)
             + r_gemini.get("inserted", 0)
@@ -1213,6 +1400,7 @@ def index_all(limit_sessions: int = 0) -> dict:
             + r_desktop.get("inserted", 0)
             + r_gemini_web.get("inserted", 0)
             + r_codex.get("inserted", 0)
+            + r_opencode.get("inserted", 0)
         ),
     }
 
@@ -1502,6 +1690,18 @@ def ecrire_dernier_passage(resultat: dict, chemin: Path | None = None) -> bool:
         return False
 
 
+def passe_et_temoin(incremental: bool = False, chemin: Path | None = None) -> dict:
+    """Lance la passe (incrementale ou complete) et ecrit TOUJOURS le temoin de passage, meme si elle leve :
+    une passe morte doit le dire (ok False + erreur), pas laisser un temoin d'une autre date (fige 23/11 -> 06/12)."""
+    try:
+        result = index_incremental() if incremental else index_all()
+    except Exception as e:  # noqa: BLE001 -- le temoin doit nommer la panne
+        log.exception("[conv_indexer] passe %s EN ECHEC : %s", "incrementale" if incremental else "complete", e)
+        result = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+    ecrire_dernier_passage(result, chemin)
+    return result
+
+
 def index_incremental(etat_path: Path | None = None, racine: Path | None = None) -> dict:
     """Une passe COURTE : la porte d'abord ; puis le DELTA des sessions Claude (positions par fichier) ; les sources
     peu actives (Gemini, AGY, Codex) en passe complete une fois par jour. Enumeration LEGERE (`*/*.jsonl` et
@@ -1540,7 +1740,7 @@ def index_incremental(etat_path: Path | None = None, racine: Path | None = None)
     autres = None
     if time.time() - float(etat.get("_derniere_complete", 0)) > 86400:
         autres = {"gemini": index_gemini_sessions(project_name=None), "agy": index_agy_sessions(),
-                  "codex": index_codex_sessions()}
+                  "codex": index_codex_sessions(), "opencode": index_opencode_sessions()}
         # Un echec (dossier illisible, acces refuse) ne doit PAS armer le delai de 24 h : retente a la passe suivante.
         _echecs = [k for k, v in autres.items() if isinstance(v, dict) and v.get("ok") is False]
         if _echecs:
@@ -1575,6 +1775,5 @@ if __name__ == "__main__":
     if "--coverage" in sys.argv:
         print(json.dumps(couverture(), indent=2, ensure_ascii=False))
         raise SystemExit(0)
-    result = index_incremental() if "--incremental" in sys.argv else index_all()
-    ecrire_dernier_passage(result)
+    result = passe_et_temoin(incremental="--incremental" in sys.argv)
     print(f"[conv_indexer] Résultat: {json.dumps(result, indent=2, ensure_ascii=False)}")

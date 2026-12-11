@@ -136,6 +136,11 @@ _PROMPT = (
     "\"prio\":\"P1|P2|P3\",\"src\":\"<titre du document source>\"}}]}}. "
     "Liste vide si rien de solide.\n\n"
     "ORGANES: {organs}\n\nROADMAP EN COURS: {roadmap}\n\nDOCUMENTS:\n{docs}"
+    # RAPPEL FINAL (04/12, NR test_digest_rappel_json_apres_documents_nr) : la consigne ci-dessus precede
+    # ~9 000 car. de matiere tierce ; mesure job_4bd61c65c281 : 2 lots sur 2 rendus en prose markdown. Le
+    # format se rappelle LA OU le modele commence a ecrire.
+    "\n\nFIN DES DOCUMENTS. Reponds MAINTENANT par le seul objet JSON "
+    "{{\"suggestions\":[...]}} decrit plus haut : ni prose, ni markdown, ni balise de code."
 )
 
 
@@ -637,6 +642,57 @@ def normaliser_reponse(val) -> dict:
     return {}
 
 
+# 04/12 (NR test_digest_rotation_fournisseur_quota_nr) : la sonde de sante voit groq READY (200 sur une requete
+# legere) quand son quota JOURNALIER (TPD) est epuise ; chaque lot tombait en 429, sans relais (~25 lots/jour).
+# Un quota epuise rend le fournisseur EPUISE pour ce processus ; le relais passe au suivant de l'ordre.
+_EPUISES: set = set()
+_EPUISES_TS = 0.0               # derniere entree ; le hub vit des jours, un epuisement ne doit pas etre eternel
+_EPUISES_TTL_S = 6 * 3600
+
+
+def _purger_epuises() -> None:
+    import time as _t
+
+    global _EPUISES_TS
+    if _EPUISES and _t.time() - _EPUISES_TS > _EPUISES_TTL_S:
+        _EPUISES.clear()
+
+
+def est_quota_epuise(message: str) -> bool:
+    import re as _re
+
+    return bool(_re.search(r"\b429\b|rate.?limit|quota|tokens per day|\bTPD\b|\bRPD\b", str(message or ""), _re.I))
+
+
+def est_acces_refuse(message: str) -> bool:
+    """07/12 (NR test_disjoncteur_acces_fournisseur_nr) : ACCES refuse (auth CLI, 401/403) = indisponible pour le TTL,
+    comme un quota (agy rappele ~130 fois/h, 60 s par echec, job_6a607e1a3f5e) ; un simple delai n'en est PAS un."""
+    import re as _re
+
+    return bool(_re.search(r"authentication failed|unauthenticated|not logged in|login required|\b40[13]\b",
+                           str(message or ""), _re.I))
+
+
+def marquer_epuise(provider: str) -> None:
+    """Exclusion DATEE (purgee apres _EPUISES_TTL_S) : un ajout sans date etait eternel ou purge aussitot."""
+    import time as _t
+
+    global _EPUISES_TS
+    _EPUISES.add(provider)
+    _EPUISES_TS = _t.time()
+
+
+def relayer_fournisseur(sante: dict | None, sonde_locale=None, modele_local: str = "") -> tuple:
+    """choisir_provider sans les fournisseurs EPUISES ; leur exclusion figure dans `essais` (jamais tue)."""
+    exclus = [{"provider": p, "etat": "QUOTA_EPUISE", "modele": "",
+               "raison": "%s : quota epuise pendant ce run (429)" % p} for p in ORDRE_PROVIDERS if p in _EPUISES]
+    ordre = tuple(p for p in ORDRE_PROVIDERS if p not in _EPUISES)
+    if not ordre:
+        return ("", "", "QUOTA_EPUISE", exclus)
+    p, m, etat, essais = choisir_provider(sante, sonde_locale, ordre=ordre, modele_local=modele_local)
+    return (p, m, etat, exclus + essais)
+
+
 def _hub_json(provider: str, prompt: str) -> dict:
     """Chemin QUALITE (directive owner 2026-07-22) : router gouverne du hub
     (forge_agent_proxy.ask = firewall + tracking + CCR) au lieu d'Ollama brut.
@@ -661,8 +717,14 @@ def _hub_json(provider: str, prompt: str) -> dict:
     except Exception as exc:  # noqa: BLE001 - redacteur indisponible : le garde binaire tranche, et on le dit
         logger.warning("digest : caviardage indisponible (%s) -- envoi soumis au seul pre_flight",
                        type(exc).__name__)
+    # 04/12 (NR test_digest_budget_jetons_raisonnement_nr) : 700 en dur coupait le JSON des modeles de
+    # RAISONNEMENT (gpt-oss-120b pense avant de repondre) -> lot perdu. Reglage, 2 500 par defaut.
+    try:
+        _budget = max(256, int(os.environ.get("NOKIDO_DIGEST_MAX_TOKENS", "2500")))
+    except ValueError:
+        _budget = 2500
     res = asyncio.run(ask(provider, prompt, rag_context=False, raw=True,
-                          max_tokens=700, timeout=90))
+                          max_tokens=_budget, timeout=90))
     if not res.get("ok"):
         raise RuntimeError("hub ask KO (%s): %s" % (provider, str(res.get("error"))[:120]))
     txt = res.get("text") or ""
@@ -730,6 +792,13 @@ def digest_batch(entries: list[dict], organs: str, roadmap: str,
         _LLM_FAILS += 1
         _LLM_DERNIERE_ERREUR = "%s: %s" % (type(exc).__name__, str(exc)[:300])
         logger.warning("digest lot KO: %s", _LLM_DERNIERE_ERREUR)
+        if provider and est_quota_epuise(str(exc)):
+            import time as _t
+
+            global _EPUISES_TS
+            _EPUISES.add(provider)
+            _EPUISES_TS = _t.time()
+            logger.warning("digest : %s EPUISE (quota) -- relais au fournisseur suivant", provider)
         return []
     global _ORGANES_REJETES, _ORGANES_NULS
     valides = organes_valides(organs)
@@ -769,7 +838,8 @@ def backfill(limit: int = 400, since: str = "", ids: list | None = None,
         etat, essais = "FORCE", [{"provider": provider, "etat": "FORCE",
                                   "modele": modele, "raison": "impose par l'appelant"}]
     else:
-        provider, modele, etat, essais = choisir_provider(
+        _purger_epuises()
+        provider, modele, etat, essais = relayer_fournisseur(
             sante_endpoints(), sonde_ollama, modele_local=DIGEST_MODEL)
         if not provider:
             # ABSTENTION AVANT toute lecture de base et tout appel LLM. Rien n'est
@@ -840,9 +910,22 @@ def backfill(limit: int = 400, since: str = "", ids: list | None = None,
                 depuis_rag += 1
             else:
                 depuis_resume += 1
-        _avant = _LLM_FAILS
-        suggestions = digest_batch(lot, organs, roadmap, extrait_max=_budget,
-                                   provider=provider, modele=modele)
+        arret_quota = False
+        while True:
+            _avant = _LLM_FAILS
+            suggestions = digest_batch(lot, organs, roadmap, extrait_max=_budget,
+                                       provider=provider, modele=modele)
+            if _LLM_FAILS == _avant or provider not in _EPUISES or etat == "FORCE":
+                break
+            # RELAIS : le lot tombe en quota -> fournisseur suivant, le MEME lot rejoue une fois par relais.
+            nouveau, nmod, netat, ness = relayer_fournisseur(sante_endpoints(), sonde_ollama,
+                                                             modele_local=DIGEST_MODEL)
+            essais = list(essais) + ness
+            if not nouveau:
+                arret_quota = True  # plus personne : abstention, le reste n'est PAS marque
+                break
+            logger.warning("digest : relais %s -> %s (%s)", provider, nouveau, netat)
+            provider, modele, etat = nouveau, nmod, netat
         # `digest_batch` rend [] pour DEUX raisons opposees : le lot a echoue, ou
         # le modele n'avait rien a dire. Seul le compteur d'echecs les separe, et
         # c'est cette distinction qui autorise -- ou non -- a marquer le lot digere.
@@ -865,6 +948,9 @@ def backfill(limit: int = 400, since: str = "", ids: list | None = None,
             )
             kept.append(s)
         conn.commit()
+        if arret_quota:
+            logger.warning("digest : tous les fournisseurs epuises -- arret, lots restants NON marques")
+            break
 
     # LE CURSEUR AVANCE ICI, et UNIQUEMENT sur les lots qui ont abouti. Un document
     # d'un lot en echec reste `digested_at IS NULL` et sera repris au tour suivant.

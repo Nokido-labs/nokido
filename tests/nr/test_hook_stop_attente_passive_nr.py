@@ -32,12 +32,14 @@ LEGITIMES = [
 ]
 
 
+@pytest.mark.timeout(60)
 @pytest.mark.parametrize("texte", FAUTIFS)
 def test_une_attente_passive_bloque_la_fin_du_tour(texte):
     raison = H.decider(texte, deja_relance=False)
     assert raison and "backlog" in raison
 
 
+@pytest.mark.timeout(60)
 @pytest.mark.parametrize("texte", LEGITIMES)
 def test_un_rendu_de_main_legitime_passe(texte):
     assert H.decider(texte, deja_relance=False) is None
@@ -73,7 +75,7 @@ def _env_isole(tmp_path, monitors=None, rc=()):
     return dict(os.environ, NOKIDO_GATE_ETAT=str(etat), NOKIDO_GATE_JOBS=str(jobs),
                 NOKIDO_JOB_WATCH_ETAT=str(job_watch))
 
-
+@pytest.mark.timeout(60)
 def test_point_d_entree_reel_bloque_et_journalise(tmp_path, monkeypatch):
     t = _transcript(tmp_path, "ok fait, vérifie", FAUTIFS[0])
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "hook_stop_attente_passive.py")],
@@ -83,7 +85,7 @@ def test_point_d_entree_reel_bloque_et_journalise(tmp_path, monkeypatch):
     assert r.returncode == 0
     assert json.loads(r.stdout)["decision"] == "block"
 
-
+@pytest.mark.timeout(60)
 def test_la_raison_arrive_intacte_quel_que_soit_l_encodage_du_tube(tmp_path):
     """Mesure du 14/10, premier tir reel : « » arrivaient en U+FFFD. Sous Windows, stdout d'un tube est en cp1252 ;
     Claude Code lit de l'UTF-8. On lit donc les OCTETS : un JSON en ASCII pur passe quel que soit l'encodage."""

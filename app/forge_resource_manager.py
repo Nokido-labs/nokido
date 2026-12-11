@@ -222,6 +222,85 @@ def dernier_debit_disque(max_age_s: float = 90.0):
         return None
 
 
+# 24/11 : pagination memoire->disque et latence disque publiees COMME le debit (meme forme,
+# ts + valeur, perime = None). Aucun canal nouveau : forge_vitals_channels.SCHEMA porte deja
+# mpgs (mem.pages_disque_s) et dlm (disque.latence_max_ms) -- la mesure job_f2de6a677c5b les a
+# vus a 74 000 pages/s et 3 308 ms avec ZERO consommateur. On rend lisible ce que la serie
+# ecrit deja, sans toucher au SCHEMA (fichier chaud, ecrit par une autre session).
+_PAGINATION_DISQUE: dict = {}
+_LATENCE_DISQUE: dict = {}
+
+
+def _dernier_canal_disque(etat: dict, max_age_s: float):
+    """Valeur horodatee d'un canal disque, ou None si perimee/jamais mesuree (jamais 0)."""
+    try:
+        d = dict(etat)
+        if not d or time.time() - float(d["ts"]) > float(max_age_s):
+            return None
+        return float(d["v"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def dernier_pagination_disque(max_age_s: float = 90.0):
+    """Dernieres pages disque par seconde (mpgs), ou None si perimees/jamais mesurees."""
+    return _dernier_canal_disque(_PAGINATION_DISQUE, max_age_s)
+
+
+def derniere_latence_disque(max_age_s: float = 90.0):
+    """Derniere latence disque maximale (ms, dlm), ou None si perimee/jamais mesuree."""
+    return _dernier_canal_disque(_LATENCE_DISQUE, max_age_s)
+
+
+def fenetre_pagination_latence(fenetre_s: float = 60.0, max_age_s: float = 90.0) -> dict:
+    """FENETRE glissante des canaux disque (mpgs, dlm) lue dans la serie vitale.
+
+    Un garde doit decider sur un REGIME, pas sur un pic : la serie (cadence ~15 s) donne
+    plusieurs echantillons, dont l'appelant tire une mediane. 'n' = echantillons FRAIS de la
+    fenetre ; fenetre vide = ILLISIBLE (n=0), jamais « tout va bien ».
+    Lecture par QUEUE (64 Kio) : la serie monte a 32 Mio, la regulation n'a besoin que de la fin.
+    """
+    import json as _j
+
+    now = time.time()
+    debut = now - float(fenetre_s)
+    mpgs: list = []
+    dlm: list = []
+    ages: list = []
+    try:
+        with _VITALS_HISTORY_PATH.open("rb") as f:
+            f.seek(max(0, _VITALS_HISTORY_PATH.stat().st_size - 65536))
+            bloc = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        bloc = ""
+    for ligne in bloc.splitlines():
+        ligne = ligne.strip()
+        if not ligne:
+            continue
+        try:
+            row = _j.loads(ligne)
+        except ValueError:
+            continue  # muet-ok : ligne de queue corrompue, les autres restent lisibles
+        if not isinstance(row, dict):
+            continue
+        try:
+            ts = float(row.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            continue  # muet-ok : horodatage illisible sur une ligne, elle sort de la fenetre ; les autres restent lues
+        if ts < debut:
+            continue
+        age = now - ts
+        if age > float(max_age_s):
+            continue
+        ages.append(age)
+        for cle, dest in (("mpgs", mpgs), ("dlm", dlm)):
+            v = row.get(cle)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                dest.append(float(v))
+    return {"n": len(ages), "age_s": (round(min(ages), 1) if ages else None),
+            "mpgs": mpgs, "dlm": dlm, "fenetre_s": float(fenetre_s)}
+
+
 def _append_vitals_history(snap: dict) -> None:
     """Append une ligne compacte de vitaux a la serie bornee. Ne leve JAMAIS.
 
@@ -278,6 +357,14 @@ def _append_vitals_history(snap: dict) -> None:
                 _DEBIT_DISQUE.update(ts=float(now), ior=float(_canaux["ior"]), iow=float(_canaux["iow"]))
             except (KeyError, TypeError, ValueError):
                 pass  # muet-ok : canal disque absent ce tick -> dernier_debit_disque le dira perime
+            try:  # 24/11 : pagination et latence disque publiees (meme forme, perime = None)
+                _PAGINATION_DISQUE.update(ts=float(now), v=float(_canaux["mpgs"]))
+            except (KeyError, TypeError, ValueError):
+                pass  # muet-ok : canal absent ce tick -> dernier_pagination_disque le dira perime
+            try:
+                _LATENCE_DISQUE.update(ts=float(now), v=float(_canaux["dlm"]))
+            except (KeyError, TypeError, ValueError):
+                pass  # muet-ok : canal absent ce tick -> derniere_latence_disque le dira perime
         except Exception as _ce:  # noqa: BLE001
             # Un capteur qui casse le journal serait pire que le trou qu'il laisse,
             # mais un echec MUET rendrait le capteur indistinguable d'un capteur
@@ -302,6 +389,18 @@ def _append_vitals_history(snap: dict) -> None:
                 _VITALS_HISTORY_PATH.name, _VITALS_HISTORY_INTERVAL_S,
                 _VITALS_HISTORY_MAX_BYTES / 1048576.0)
             _CANAUX_VUS = _vus
+        try:
+            from nokido_agent.tools import forge_otel_export as _otel_exp
+
+            _otel_exp.publier_vitaux(row, snap)
+        except Exception as _oe_exc:  # noqa: BLE001 - un exporteur ne casse jamais la serie
+            logging.getLogger(__name__).debug("[otel] publier_vitaux ignore: %s", _oe_exc)
+        try:
+            from nokido_agent.tools.forge_otel_export import publier_vitaux as _publier_vitaux
+
+            _publier_vitaux(row, snap)
+        except Exception as _e_otel:  # noqa: BLE001 - un exporteur ne casse jamais la serie
+            logging.getLogger(__name__).debug("[vitals] otel publier_vitaux: %s", _e_otel)
         _ecrire_jsonl(_VITALS_HISTORY_PATH, row, _VITALS_HISTORY_MAX_BYTES)
     except Exception as _e_vit:  # noqa: BLE001 - un journal qui casse son appelant serait pire ; il se DIT
         _dire_echec_vitaux(_e_vit)
@@ -523,7 +622,11 @@ def _sample_top_procs(n: int = 5) -> list[dict]:
         procs = []
         for p in psutil.process_iter(["pid", "name", "memory_info"]):
             try:
-                rss = p.info["memory_info"].rss
+                mi = p.info["memory_info"]
+                # PRIVEE, jamais RSS : qdrant mmap = 6,31 Go RSS pour 0,19 Go prives (26/11).
+                rss = getattr(mi, "private", None)
+                if rss is None:
+                    rss = mi.rss  # hors Windows : pas de champ prive
                 procs.append((rss, p.info["pid"], p.info["name"]))
             except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError):  # muet-ok : processus disparu
                 continue
@@ -583,6 +686,116 @@ def _perf_systeme() -> dict | None:
         return None
 
 
+# ZERO ZONE D'OMBRE (owner 30/11, NR test_ram_zones_ombre_windows_nr) : NtQuerySystemInformation, SANS droit admin.
+# Classe 5 = TOUS les processus de TOUS les comptes (psutil levait AccessDenied depuis le bac -> « illisibles ») ;
+# classe 22 = DETAIL du noyau par tag de pool (le capteur du 9/11 vivait dans C:/tmp et avait disparu).
+_STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
+_TAGS_POOL_CACHE: dict = {"ts": 0.0, "val": None}
+_TAGS_POOL_TTL_S = 300.0   # releve couteux (milliers de tags) : basse cadence
+
+
+def _nt_query(classe: int, taille: int = 1 << 20):
+    """Tampon ctypes rempli par NtQuerySystemInformation(classe), agrandi tant que trop petit ; None = illisible."""
+    import ctypes
+    ntdll = ctypes.WinDLL("ntdll")
+    for _ in range(8):
+        buf = ctypes.create_string_buffer(taille)
+        rendu = ctypes.c_ulong(0)
+        st = ntdll.NtQuerySystemInformation(classe, buf, taille, ctypes.byref(rendu)) & 0xFFFFFFFF
+        if st == 0:
+            return buf
+        if st != _STATUS_INFO_LENGTH_MISMATCH:
+            return None
+        taille = max(taille * 2, int(rendu.value) + 65536)
+    return None
+
+
+def _parser_processus(buf, noms: bool = True):
+    """SYSTEM_PROCESS_INFORMATION (x64) -> [{pid, ppid, nom, handles, prive_gb, ws_gb}] ; None si tampon vide/illisible.
+    Decalages : NextEntryOffset 0, ImageName 56 (Length) / 64 (Buffer), Pid 80, ParentPid 88, HandleCount 96,
+    WorkingSetSize 144, PrivatePageCount 200."""
+    import struct
+    donnees = bytes(buf)
+    if len(donnees) < 208:
+        return None
+    base = None
+    if noms:
+        try:
+            import ctypes
+            base = ctypes.addressof(buf)
+        except TypeError:
+            base = None
+    out, off = [], 0
+    while True:
+        if off + 208 > len(donnees):
+            return out or None
+        suivant = struct.unpack_from("<I", donnees, off)[0]
+        nom = None
+        if base is not None:
+            longueur = struct.unpack_from("<H", donnees, off + 56)[0]
+            ptr = struct.unpack_from("<Q", donnees, off + 64)[0]
+            if ptr and longueur:
+                import ctypes
+                nom = ctypes.wstring_at(ptr, longueur // 2)
+        out.append({"pid": struct.unpack_from("<Q", donnees, off + 80)[0],
+                    "ppid": struct.unpack_from("<Q", donnees, off + 88)[0],
+                    "nom": nom or ("System Idle" if off == 0 else None),
+                    "handles": struct.unpack_from("<I", donnees, off + 96)[0],
+                    "ws_gb": struct.unpack_from("<Q", donnees, off + 144)[0] / 1024 ** 3,
+                    "prive_gb": struct.unpack_from("<Q", donnees, off + 200)[0] / 1024 ** 3})
+        if not suivant:
+            return out
+        off += suivant
+
+
+def _parser_tags_pool(buf, n: int = 10):
+    """SYSTEM_POOLTAG_INFORMATION (x64) -> top-n tags par octets (pagine + non pagine) ; None si illisible.
+    Entree de 40 octets a partir du decalage 8 : Tag[4], PagedAllocs, PagedFrees, (pad), PagedUsed,
+    NonPagedAllocs, NonPagedFrees, NonPagedUsed."""
+    import struct
+    donnees = bytes(buf)
+    if len(donnees) < 8:
+        return None
+    compte = struct.unpack_from("<I", donnees, 0)[0]
+    if 8 + compte * 40 > len(donnees):
+        return None
+    tags = []
+    for i in range(compte):
+        o = 8 + i * 40
+        brut = donnees[o:o + 4]
+        pa, pf, pu, na, nf, nu = struct.unpack_from("<II4xQIIQ", donnees, o + 4)
+        tags.append({"tag": brut.decode("ascii", errors="replace"),
+                     "pagine_mo": round(pu / 1024 ** 2, 1), "non_pagine_mo": round(nu / 1024 ** 2, 1),
+                     "allocs_vivantes": int(max(0, pa - pf) + max(0, na - nf))})
+    tags.sort(key=lambda t: t["pagine_mo"] + t["non_pagine_mo"], reverse=True)
+    return tags[:n]
+
+
+def processus_systeme():
+    """TOUS les processus (tous comptes) avec memoire privee, working set, handles et parent ; None = illisible."""
+    try:
+        buf = _nt_query(5)
+        return _parser_processus(buf) if buf is not None else None
+    except Exception:  # noqa: BLE001 - hors Windows ou ntdll illisible : None, l'appelant le DIT
+        logging.getLogger(__name__).debug("processus_systeme illisible", exc_info=True)
+        return None
+
+
+def tags_pool_noyau(force: bool = False, n: int = 10):
+    """Top-n des tags de pool noyau (classe 22), cache 5 min ; None = illisible (jamais une liste vide inventee)."""
+    now = time.time()
+    if not force and _TAGS_POOL_CACHE["val"] is not None and now - _TAGS_POOL_CACHE["ts"] < _TAGS_POOL_TTL_S:
+        return _TAGS_POOL_CACHE["val"]
+    try:
+        buf = _nt_query(22, 1 << 21)
+        val = _parser_tags_pool(buf, n=n) if buf is not None else None
+    except Exception:  # noqa: BLE001 - hors Windows ou classe refusee : None, l'appelant le DIT
+        logging.getLogger(__name__).debug("tags_pool_noyau illisible", exc_info=True)
+        val = None
+    _TAGS_POOL_CACHE.update(ts=now, val=val)
+    return val
+
+
 _IDENT_JOBS_TTL_S = 300.0
 _IDENT_JOBS_CACHE: dict = {"ts": 0.0, "val": None, "source": None}
 
@@ -626,6 +839,10 @@ def attribuer_pression(force: bool = False) -> dict:
                  "illisibles": 0, "top_non_soi": [], "top_soi": [], "top_handles": [], "raison": "",
                  "fuyards": [], "mesure_ts": now}
     out.update(_perf_systeme() or {})
+    # 30/11 (zero zone d'ombre) : DETAIL du noyau par tag de pool (cache 5 min), None = illisible et DIT
+    out["pool_tags"] = tags_pool_noyau()
+    if out["pool_tags"] is None:
+        out["pool_tags_illisible"] = "NtQuerySystemInformation classe 22 refusee ou hors Windows"
     if not _PSUTIL_OK:
         out["raison"] = "psutil indisponible"
         return out
@@ -677,15 +894,21 @@ def attribuer_pression(force: bool = False) -> dict:
         return None
 
     parts = {"soi": 0.0, "non_soi": 0.0, "incertain": 0.0}
-    non_soi, handles, paires_soi = [], [], []
+    non_soi, handles, paires_soi, detail_soi = [], [], [], []
+    # 30/11 (zero zone d'ombre) : la classe 5 voit les processus des AUTRES comptes que psutil refuse (AccessDenied).
+    nt = {int(x["pid"]): x for x in (processus_systeme() or [])}
+    out["vus_par_nt"] = 0
     for pid, p in procs.items():
         nom = p.info.get("name") or "?"
         try:
             mi = p.memory_info()
             prive = float(getattr(mi, "private", None) or mi.rss) / 1024 ** 3
         except (psutil.NoSuchProcess, psutil.AccessDenied):
-            out["illisibles"] += 1
-            continue
+            if pid not in nt:
+                out["illisibles"] += 1
+                continue
+            prive = float(nt[pid]["prive_gb"])
+            out["vus_par_nt"] += 1
         if not corps or pid in lanceurs:
             classe = "incertain"
         elif _du_corps(pid):
@@ -698,12 +921,20 @@ def attribuer_pression(force: bool = False) -> dict:
             non_soi.append((prive, pid, nom))
         parts[classe] += prive
         if classe == "soi":
-            paires_soi.append((prive, _organe(pid) or "%s (identite %s)" % (
-                nom, (ids.get(pid) or {}).get("preuve") or "?")))
+            # 16/11 (NR test_attribution_ram_job_hors_hub_nr) : un job run_job descend du hub ; l'organe ANCETRE l'imputait
+            # a NokidoMCP (docset Go 5,3-7 Go -> « NokidoMCP 7,02 Go » -> hub redemarre pour rien). L'identite PROUVEE du
+            # processus (job, battement, parente) passe avant l'organe ancetre ; un service du registre garde son nom.
+            _id = ids.get(pid) or {}
+            _propre = _id.get("identite") if _id.get("preuve") in ("job", "battement", "battement_enfant", "parente") else None
+            _nom_organe = (organe_de.get(pid) or _propre or _organe(pid)) or "%s (identite %s)" % (
+                nom, _id.get("preuve") or "?")
+            paires_soi.append((prive, _nom_organe))
+            detail_soi.append((prive, pid, nom, _nom_organe))
         try:
             handles.append((p.num_handles(), pid, nom, classe))
         except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError):
-            pass  # muet-ok : les illisibles de handles ne changent pas le verdict memoire
+            if pid in nt:   # 30/11 : handles des autres comptes lus par la classe 5
+                handles.append((int(nt[pid]["handles"]), pid, nom, classe))
     out["soi_par_identite"].sort()
     for k, v in parts.items():
         out[k + "_gb"] = round(v, 2)
@@ -711,6 +942,9 @@ def attribuer_pression(force: bool = False) -> dict:
     handles.sort(reverse=True)
     out["top_non_soi"] = [{"name": n, "pid": pid, "gb": round(g, 2)} for g, pid, n in non_soi[:3]]
     out["top_soi"] = top_par_organe(paires_soi, n=3)
+    # 30/11 : un agregat « descendant de X » n'est plus une zone d'ombre -- le detail par processus l'accompagne
+    detail_soi.sort(reverse=True)
+    out["detail_soi"] = [{"pid": pid, "name": n, "gb": round(g, 2), "organe": o} for g, pid, n, o in detail_soi[:8]]
     out["top_handles"] = [{"name": n, "pid": pid, "handles": h, "classe": c}
                           for h, pid, n, c in handles[:3]]
     # Historique pour la pente : les 5 plus gros detenteurs (le top 3 du rendu ne suit pas
@@ -981,6 +1215,29 @@ def _proposer_remedes_hors_corps(fuyards, maintenant=None) -> list:
     return notifiees
 
 
+# 24/11 : reference CPU PRIVEE du sampler. psutil.cpu_percent(interval=None) mesure depuis le DERNIER appel du process,
+# tous appelants confondus ; dans le hub, forge_novelty_organ, forge_homeostasis_orchestrator, forge_pillar_arbiter,
+# forge_worktree... le rappellent -> le sampler lisait une fenetre de quelques ms (son propre thread) : cpu_pct 99,7
+# publie quand l'owner voyait 7-47 %, et l'admission refusait tout spawn. NR tests/nr/test_sampler_cpu_reference_privee_nr.py.
+_CPU_TIMES_PREC = None
+
+
+def _cpu_pct_prive():
+    """CPU systeme (%) entre deux appels DU SAMPLER, par ecart de psutil.cpu_times() ; None a l'amorce ou sur un ecart
+    nul (INCONNU, jamais une valeur inventee)."""
+    global _CPU_TIMES_PREC
+    t = psutil.cpu_times()
+    d = t._asdict()
+    total, idle = float(sum(d.values())), float(d.get("idle", 0.0))
+    prec, _CPU_TIMES_PREC = _CPU_TIMES_PREC, (total, idle)
+    if prec is None:
+        return None
+    d_total, d_idle = total - prec[0], idle - prec[1]
+    if d_total <= 0:
+        return None
+    return round(max(0.0, min(100.0, 100.0 * (d_total - d_idle) / d_total)), 1)
+
+
 def _sample_once() -> dict[str, Any]:
     """Take one sample of all metrics. Single dict allocation, no shared state."""
     out: dict[str, Any] = {"ts": time.time()}
@@ -994,8 +1251,10 @@ def _sample_once() -> dict[str, Any]:
         except Exception:  # noqa: BLE001 -- muet-ok : champ absent = INCONNU dans le snapshot, re-echantillonne
             pass
         try:
-            # interval=None = non-blocking, returns last sample
-            out["cpu_pct"] = round(psutil.cpu_percent(interval=None), 1)
+            # Reference PRIVEE (24/11) : cpu_percent(interval=None) est faussee par les autres appelants du process.
+            _cpu = _cpu_pct_prive()
+            if _cpu is not None:
+                out["cpu_pct"] = _cpu
         except Exception:  # noqa: BLE001 -- muet-ok : champ absent = INCONNU dans le snapshot, re-echantillonne
             pass
         try:
@@ -1517,6 +1776,8 @@ def _supervisor_sleep_non_essential() -> None:
         sains = _non_essential_sains()
         _observer_hamilton(sains)   # OBSERVATION (audit RAM 18/10) : la liste reste seule a decider
         for svc in sains:
+            if _sommeil_executeur_refuse(svc, "regulation"):
+                continue
             try:
                 req = _ur.Request(f"{_SUPERVISOR_URL}/sleep/{svc}", method="POST", headers=_h)
                 with _ur.urlopen(req, timeout=3):
@@ -2161,6 +2422,145 @@ def _noter_ram_fenetre(snap: dict) -> None:
         logging.getLogger(__name__).debug("[ram-fenetre] echantillon ignore (%s)", type(e).__name__)
 
 
+# 02/12 (owner « non le processeur est a 20 % », NR test_admission_cpu_fenetre_nr) : meme patron pour le CPU. Un pic
+# de lancement (AGY demarrant deux taches) saturait le tick ET la contre-mesure de 0,5 s : refus a 97,6 % pendant que
+# l'owner lisait 20 %. Le sampler publie le MINIMUM des _CPU_FENETRE_S dernieres secondes ; l'admission ne refuse
+# que si la saturation a tenu toute la fenetre (couverture suffisante, sinon la fenetre ne decide pas).
+_CPU_FENETRE_S = 15.0
+_CPU_FENETRE_COUVERTURE_MIN_S = 8.0
+_CPU_FENETRE: collections.deque = collections.deque(maxlen=64)
+
+
+def _noter_cpu_fenetre(snap: dict) -> None:
+    """Ajoute l'echantillon CPU a la fenetre et publie plancher + couverture dans `snap`. Ne leve jamais."""
+    try:
+        ts, cpu = float(snap.get("ts") or 0.0), snap.get("cpu_pct")
+        if not ts or cpu is None:
+            return
+        _CPU_FENETRE.append((ts, float(cpu)))
+        dedans = [(t, v) for t, v in _CPU_FENETRE if t >= ts - _CPU_FENETRE_S]
+        snap["cpu_pct_plancher_fenetre"] = round(min(v for _, v in dedans), 1)
+        snap["cpu_fenetre_couverture_s"] = round(ts - dedans[0][0], 1)
+    except Exception as e:  # noqa: BLE001 -- plancher absent : l'admission garde tick + contre-mesure
+        logging.getLogger(__name__).debug("[cpu-fenetre] echantillon ignore (%s)", type(e).__name__)
+
+
+def fresh_ram_pct(snap: dict | None = None, max_age_s: float = 15.0) -> tuple[float, str, bool]:
+    """Retourne (ram_pct, source, desaccord) en garantissant une mesure d'age borne.
+
+    Si le snapshot est perime (> max_age_s) ou en desaccord avec psutil direct,
+    la mesure directe fraiche tranche et le desaccord est journalise.
+    """
+    s = snap if snap is not None else get_snapshot()
+    ram_val, base = ram_pct_decision(s)
+    ts = float(s.get("ts") or 0.0)
+    age = (time.time() - ts) if ts > 0 else (max_age_s + 1.0)
+    try:
+        import psutil
+        direct = float(psutil.virtual_memory().percent)  # microsecondes : la mesure directe tranche
+    except Exception:  # muet-ok : directe ILLISIBLE -> on garde l'instantane, ni 0 ni verdict
+        return ram_val, base, False
+    desaccord = abs(ram_val - direct) >= 10.0
+    if desaccord:
+        logging.getLogger(__name__).warning(
+            "ram_disagreement snap_ram=%.1f%% age=%.1fs direct_psutil=%.1f%% -> direct",
+            ram_val, age, direct,
+        )
+    if desaccord or age > max_age_s:
+        return direct, "direct_psutil_fresh", desaccord
+    return ram_val, base, False
+
+
+_OLLAMA_INTENTS: dict[str, dict[str, Any]] = {}
+_OLLAMA_UNINTENDED_LOADS: int = 0
+
+
+# 01/12 (NR test_intention_ollama_atteint_ollama_nr) : dossier des drapeaux d'intention, injectable en test ; None =
+# calcule A L'APPEL depuis __file__ (les NR qui isolent via frm.__file__ restent isoles, jamais le vrai sandbox).
+_INTENT_SANDBOX_DIR = None
+
+
+def declare_ollama_intent(
+    model: str,
+    caller_id: str,
+    reason: str,
+    keep_alive_s: float = 300.0,
+) -> dict[str, Any]:
+    """Declare l'intention de charger/utiliser un modele Ollama (caller, reason, until)."""
+    now = time.time()
+    until = now + max(1.0, float(keep_alive_s))
+    entry = {
+        "model": model,
+        "caller_id": caller_id,
+        "reason": reason,
+        "until": until,
+        "declared_at": now,
+    }
+    _OLLAMA_INTENTS[model] = entry
+    try:
+        # 01/12 : `ollama.wanted` <-> port 11434 (DEP_INTENT du superviseur). Ecrivait `llama.wanted` (port 8091,
+        # llama-server) : l'intention reveillait le VOISIN et la quarantaine GPU endormait Ollama en pleine generation.
+        _sb = (Path(_INTENT_SANDBOX_DIR) if _INTENT_SANDBOX_DIR is not None
+               else Path(__file__).resolve().parent.parent / "sandbox")
+        _sb.mkdir(parents=True, exist_ok=True)
+        (_sb / "ollama.wanted").write_text(f"{caller_id}:{reason}:{model}\n", encoding="utf-8")
+    except Exception as _e_wanted:  # noqa: BLE001 -- un signal de reveil perdu doit se LIRE (gate recidive 24/11)
+        logging.getLogger(__name__).warning("ollama.wanted non ecrit (%s) : reveil du modele non signale",
+                                            type(_e_wanted).__name__)
+    logging.getLogger(__name__).info(
+        "model_load model=%s caller=%s reason=%s until=%.0f",
+        model, caller_id, reason, until,
+    )
+    return dict(entry)
+
+
+def get_ollama_intents() -> dict[str, dict[str, Any]]:
+    """Retourne les intentions actives (non expirees) par modele."""
+    now = time.time()
+    return {
+        m: dict(info)
+        for m, info in _OLLAMA_INTENTS.items()
+        if float(info.get("until") or 0.0) > now
+    }
+
+
+def list_loaded_models_with_intent() -> dict[str, Any]:
+    """Vue des modeles Ollama charges avec qui, pourquoi, jusqu'a quand + compteur sans intention."""
+    global _OLLAMA_UNINTENDED_LOADS
+    models = ollama_loaded_models()
+    intents = get_ollama_intents()
+    enriched = []
+    for m in models:
+        name = m.get("name", "?")
+        base_name = name.split(":")[0]
+        intent = intents.get(name) or intents.get(base_name)
+        if intent is None:
+            _OLLAMA_UNINTENDED_LOADS += 1
+            logging.getLogger(__name__).warning(
+                "ollama_load_without_intent model=%s size_gb=%s count=%d",
+                name, m.get("size_gb"), _OLLAMA_UNINTENDED_LOADS,
+            )
+            enriched.append({
+                **m,
+                "caller": None,
+                "reason": None,
+                "expiry": m.get("until") or None,
+                "intent_declared": False,
+            })
+        else:
+            enriched.append({
+                **m,
+                "caller": intent["caller_id"],
+                "reason": intent["reason"],
+                "expiry": intent["until"],
+                "intent_declared": True,
+            })
+    return {
+        "models": enriched,
+        "unintended_loads": _OLLAMA_UNINTENDED_LOADS,
+    }
+
+
 def ram_pct_decision(snap: dict | None = None) -> tuple[float, str]:
     """RAM sur laquelle DECIDER, et sur quelle base : (valeur, base).
 
@@ -2178,19 +2578,58 @@ def ram_pct_decision(snap: dict | None = None) -> tuple[float, str]:
     return float(plancher), "plancher %.0f s" % _RAM_FENETRE_S
 
 
+# LATENCE DE L'ECHANTILLONNEUR (garde-fou owner n°2, decision OTLP 24/11) : le critere de bascule Python -> Rust
+# est un p99 de tick > 150 ms sous charge (gels GC/GIL du hub), en plus du CPU moyen. Avant, rien ne mesurait ni la
+# duree des tours ni le retard au reveil : critere inverifiable. Fenetre glissante, publiee dans le snapshot.
+import collections as _collections
+
+_TICKS_SAMPLER = _collections.deque(maxlen=240)
+_SEUIL_BASCULE_TICK_MS = 150.0
+
+
+def _noter_tick(total_ms: float, mesure_ms, retard_ms: float) -> None:
+    _TICKS_SAMPLER.append((float(total_ms), None if mesure_ms is None else float(mesure_ms), float(retard_ms)))
+
+
+def _quantile(xs: list, q: float):
+    if not xs:
+        return None
+    s = sorted(xs)
+    return round(s[min(len(s) - 1, int(round(q * (len(s) - 1))))], 1)
+
+
+def stats_tick() -> dict:
+    """p50/p95/p99/max de la duree totale du tour, de la mesure seule et du retard au reveil (ms) ; None si vide."""
+    pts = list(_TICKS_SAMPLER)
+    out = {"n": len(pts), "seuil_bascule_ms": _SEUIL_BASCULE_TICK_MS}
+    for i, nom in enumerate(("total_ms", "mesure_ms", "retard_ms")):
+        xs = [p[i] for p in pts if p[i] is not None]
+        for q, suf in ((0.5, "p50"), (0.95, "p95"), (0.99, "p99")):
+            out["%s_%s" % (nom, suf)] = _quantile(xs, q)
+        out["%s_max" % nom] = round(max(xs), 1) if xs else None
+    return out
+
+
 def _sampler_loop() -> None:
     """Daemon thread loop. Refreshes _SNAPSHOT every _SAMPLE_INTERVAL_S."""
     global _last_evict_ts, _last_supervisor_sleep_ts, _last_supervisor_wake_ts
     # Prime psutil cpu_percent — first call always returns 0.0
     if _PSUTIL_OK:
         try:
-            psutil.cpu_percent(interval=None)
+            _cpu_pct_prive()  # amorce de la reference privee (24/11)
         except Exception:  # noqa: BLE001 -- muet-ok : amorce de cpu_percent, le premier tick dira l'INCONNU
             pass
+    _t_attendu = None  # instant ou le tour aurait du commencer (fin du precedent + intervalle)
     while not _SAMPLER_STOP.is_set():
+        _t0 = time.perf_counter()
+        _retard_ms = 0.0 if _t_attendu is None else max(0.0, (_t0 - _t_attendu) * 1000.0)
+        _mesure_ms = None
         try:
             new = _sample_once()
+            _mesure_ms = (time.perf_counter() - _t0) * 1000.0
+            new["sampler_tick"] = stats_tick()  # fenetre des tours PRECEDENTS (celui-ci n'est pas fini)
             _noter_ram_fenetre(new)
+            _noter_cpu_fenetre(new)
             _SNAPSHOT.update(new)
             _dump_snapshot_json()
             # Satiete graduee : la glande, pas un garde de plus (cf _secreter_insuline).
@@ -2463,6 +2902,15 @@ def _sampler_loop() -> None:
                     name="forge_reveil_evinces",
                     daemon=True,
                 ).start()
+            # Budget de repos (owner 23/11) : une demande prouvee reveille l'organe au repos, quel que soit le seuil de
+            # reveil (l'intention est plus forte que la regulation) -- l'admission budgetee reste celle des reprises.
+            if (now - _REVEIL_RECLAMES_TS["t"]) > 120.0:
+                _REVEIL_RECLAMES_TS["t"] = now
+                threading.Thread(
+                    target=lambda: _reveiller_dormeurs_reclames(ram_pct),
+                    name="forge_reveil_reclames",
+                    daemon=True,
+                ).start()
             # 31/10 (choix owner) : honorer les demandes de consolidation du circadien, une fois par bail, dans le budget.
             if (now - _DEMANDES_CIRCA_TS["t"]) > 60.0:
                 _DEMANDES_CIRCA_TS["t"] = now
@@ -2474,6 +2922,8 @@ def _sampler_loop() -> None:
         except Exception as e:  # noqa: BLE001 -- jamais casser le sampler, mais le DIRE
             logging.getLogger(__name__).debug("[regulation] branche eviction/sommeil/reveil en echec (%s)",
                                               type(e).__name__)
+        _noter_tick((time.perf_counter() - _t0) * 1000.0, _mesure_ms, _retard_ms)
+        _t_attendu = time.perf_counter() + _SAMPLE_INTERVAL_S
         if _SAMPLER_STOP.wait(_SAMPLE_INTERVAL_S):
             return
 
@@ -2656,6 +3106,11 @@ def get_snapshot() -> dict[str, Any]:
 CORTISOL_TIGHTEN_PTS = 10.0
 
 
+def seuil_ram_effectif(defaut: float = 85.0) -> float:
+    """Seuil RAM (%) reellement applique par should_throttle : surcharge d'env, sinon `defaut`. Source unique."""
+    return float(os.environ.get("LAFORGE_RAM_THRESHOLD", defaut))
+
+
 def should_throttle(
     ram_pct_threshold: float = 85.0,
     cpu_pct_threshold: float = 90.0,
@@ -2691,7 +3146,22 @@ def should_throttle(
     # la circulation. Sous stress on freine dix points plus tôt — jamais « toujours ».
     # Un appelant peut encore le neutraliser via cortisol_threshold=1.01 (ce que
     # forge_sandbox_exec faisait déjà, contournement local devenu inutile).
-    ram_pct_threshold = float(os.environ.get("LAFORGE_RAM_THRESHOLD", ram_pct_threshold))
+    return _pression_cause(
+        ram_pct_threshold, cpu_pct_threshold, gpu_pct_threshold,
+        tdr_quarantine, cortisol_threshold, disk_pct_threshold,
+    ) is not None
+
+
+def _pression_cause(
+    ram_pct_threshold: float,
+    cpu_pct_threshold: float,
+    gpu_pct_threshold: float,
+    tdr_quarantine: bool,
+    cortisol_threshold: float,
+    disk_pct_threshold: float,
+) -> tuple[str, float, float] | None:
+    """Premiere ressource au-dessus de son seuil EFFECTIF (post-env, post-cortisol), sinon None."""
+    ram_pct_threshold = seuil_ram_effectif(ram_pct_threshold)
     cpu_pct_threshold = float(os.environ.get("LAFORGE_CPU_THRESHOLD", cpu_pct_threshold))
     gpu_pct_threshold = float(os.environ.get("LAFORGE_GPU_THRESHOLD", gpu_pct_threshold))
     disk_pct_threshold = float(os.environ.get("LAFORGE_DISK_THRESHOLD", disk_pct_threshold))
@@ -2706,23 +3176,41 @@ def should_throttle(
     except Exception:  # noqa: BLE001 - muet-ok : endocrinien absent -> on continue sur les seuils ressources
         pass
     s = get_snapshot()
-    # RAM : plancher des 60 dernieres secondes, pas l'instant (voir ram_pct_decision et la mesure du 13/10).
-    if ram_pct_decision(s)[0] >= ram_pct_threshold:
-        return True
-    if s.get("cpu_pct", 0) >= cpu_pct_threshold:
-        return True
+    # Mesure fraiche : si l'instantane est perime ou depasse le seuil, recroiser avec psutil direct.
+    ram_val, _ram_src, _ = fresh_ram_pct(s)
+    if ram_val >= ram_pct_threshold:
+        return ("RAM", float(ram_val), ram_pct_threshold)
+    cpu = float(s.get("cpu_pct") or 0)
+    if cpu >= cpu_pct_threshold:
+        return ("CPU", cpu, cpu_pct_threshold)
     gpu = s.get("gpu_pct")
-    if gpu is not None and gpu >= gpu_pct_threshold:
-        return True
+    if gpu is not None and float(gpu) >= gpu_pct_threshold:
+        return ("GPU", float(gpu), gpu_pct_threshold)
     # DISQUE : garde-fou defensif. Le disque etait mesure (get_snapshot.disk_pct) mais
     # jamais un effecteur -> a disque quasi-plein, les taches disk-heavy (embed batch,
     # vector rebuild, ecriture RAG) continuaient jusqu'au write-crash / corruption WAL.
     # Seuil haut (95%) = ne freine PAS l'usage normal (~88%), agit seulement au bord.
-    if s.get("disk_pct", 0) >= disk_pct_threshold:
-        return True
+    disk = float(s.get("disk_pct") or 0)
+    if disk >= disk_pct_threshold:
+        return ("DISQUE", disk, disk_pct_threshold)
     if tdr_quarantine and s.get("tdr_recent", 0) >= 1:
-        return True
-    return False
+        return ("TDR", float(s.get("tdr_recent")), 1.0)
+    return None
+
+
+def throttle_cause(
+    ram_pct_threshold: float = 85.0,
+    cpu_pct_threshold: float = 90.0,
+    gpu_pct_threshold: float = 95.0,
+    tdr_quarantine: bool = True,
+    cortisol_threshold: float = 0.85,
+    disk_pct_threshold: float = 95.0,
+) -> tuple[str, float, float] | None:
+    """(ressource, valeur, seuil effectif) qui declenche should_throttle ; None = aucune pression."""
+    return _pression_cause(
+        ram_pct_threshold, cpu_pct_threshold, gpu_pct_threshold,
+        tdr_quarantine, cortisol_threshold, disk_pct_threshold,
+    )
 
 
 def summary_line() -> str:
@@ -2911,7 +3399,10 @@ def docker_status() -> dict[str, Any]:
 # Processus composant la surface HOTE de la prothese Docker sous Windows.
 _DOCKER_PROCS = ("docker desktop", "com.docker.backend", "com.docker.build",
                  "com.docker.service", "dockerd", "vmmem", "vmmemwsl",
-                 "vmmemdockerdesktop", "wslservice", "wslhost")
+                 "vmmemdockerdesktop", "wslservice", "wslhost",
+                 # 16/11 (bascule Docker VMM, NR test_regulation_docker_sous_vmm_nr) : la VM n'est plus vmmemWSL mais
+                 # com.docker.sailor (2,16 Go prive mesure) ; propre a Docker, donc PAS dans les postes partages.
+                 "com.docker.sailor", "vmmemcmzygote")  # 26/11 : VM Docker VMM, SOI
 # MUTUALISES : toute distro WSL les alimente, pas seulement le moteur Docker.
 _DOCKER_PROCS_PARTAGES = ("vmmem", "vmmemwsl", "wslservice", "wslhost")
 
@@ -4465,15 +4956,52 @@ def _agent_du_service(service: str):
     return None
 
 
+def _tache_perimee_hors_vol(statut, bail, pid, cree, maintenant=None) -> bool:
+    """21/11 (NR test_regulation_tache_perimee_hors_vol_nr) : une tache dite en vol (running/claimed/assigned) est HORS
+    vol seulement si son bail a EXPIRE et que son pid est PROUVE mort (ou reutilise : create_time != exec_cree). Bail ou
+    pid absent/illisible, pid vivant, psutil indisponible : EN VOL (UNKNOWN n'est pas NO). `pending` : jamais perimee.
+    Mesure : job_0cee27c1 `running` apres KO + recyclage de l'executeur, qui restait epargne (1,5 Go) a tort."""
+    if statut not in ("running", "claimed", "assigned") or bail in (None, "") or not pid:
+        return False
+    try:
+        b = float(bail)
+    except (TypeError, ValueError):
+        try:
+            from datetime import datetime as _dt
+            b = _dt.fromisoformat(str(bail)).timestamp()
+        except (TypeError, ValueError):
+            return False
+    if b > (maintenant if maintenant is not None else time.time()):
+        return False
+    try:
+        import psutil as _ps
+        if not _ps.pid_exists(int(pid)):
+            return True
+        if cree not in (None, ""):
+            return abs(_ps.Process(int(pid)).create_time() - float(cree)) > 2.0
+        return False
+    except Exception:  # noqa: BLE001 - muet-ok : doute = en vol (rendu False), jamais un exécuteur endormi sur un doute
+        return False
+
+
+def _lignes_en_vol(c, statuts: str, agents) -> list:
+    _ph = ",".join("?" * len(agents))
+    # schema ancien (sans bail/pid) : colonnes absentes lues NULL -> aucune tache declaree perimee (doute = en vol)
+    _cols = {r[1] for r in c.execute("PRAGMA table_info(tasks)")}
+    _sel = ", ".join(k if k in _cols else "NULL" for k in ("lease_until", "exec_pid", "exec_cree"))
+    return [r[0] for r in c.execute(
+        f"SELECT id, status, {_sel} FROM tasks WHERE status IN ({statuts}) "
+        f"AND upper(agent) IN ({_ph})", [str(a).upper() for a in agents])
+        if not _tache_perimee_hors_vol(r[1], r[2], r[3], r[4])]
+
+
 def _taches_de_l_agent(agent: str):
-    """Taches qui RECLAMENT cet agent (en attente ou en vol) ; None si tasks.db est illisible (jamais 0 par defaut)."""
+    """Taches qui RECLAMENT cet agent (en attente ou en vol, hors taches PERIMEES) ; None si tasks.db est illisible."""
     try:
         import sqlite3 as _sq
         c = _sq.connect("file:%s?mode=ro" % Path(_TASKS_DB_REGUL).as_posix(), uri=True, timeout=2)
         try:
-            return int(c.execute(
-                "SELECT count(*) FROM tasks WHERE status IN ('pending','assigned','claimed','running') "
-                "AND upper(agent)=?", (str(agent).upper(),)).fetchone()[0])
+            return len(_lignes_en_vol(c, "'pending','assigned','claimed','running'", (agent,)))
         finally:
             c.close()
     except Exception:  # noqa: BLE001 - muet-ok : illisible rendu None, l'appelant ne conclut pas
@@ -4483,7 +5011,45 @@ def _taches_de_l_agent(agent: str):
 # 7/11 : les agents dont l'executeur delegue par le harness. Leur demande VAUT demande pour NokidoHarnessWorker :
 # l'endormir pendant leur tache faisait echouer la tache (BLOQUE_PAR_DEPENDANCE n'est pas DEAD).
 _SERVICE_HARNESS = "NokidoHarnessWorker"
-_AGENTS_PAR_HARNESS = ("CLAUDE_HEADLESS", "MISTRAL")
+# 08/12 (NR test_harness_reveille_par_demande_oauth_nr) : CLAUDE_HEADLESS_OAUTH et CODEX delegent aussi par le harness ;
+# absents, 21 taches OAuth en attente rendaient « absence prouvee » et le harness ne au repos ne se reveillait jamais.
+_AGENTS_PAR_HARNESS = ("CLAUDE_HEADLESS", "CLAUDE_HEADLESS_OAUTH", "CODEX", "MISTRAL")
+
+
+def executeur_occupe(service_ou_agent: str) -> str:
+    """Verdict a trois etats pour un executeur de taches (NokidoTaskExecutor*) : OCCUPE, LIBRE, ILLISIBLE.
+    Liste blanche : seul un entier lu sans erreur donne LIBRE (0) ou OCCUPE (>0), tout le reste ILLISIBLE.
+    Hors famille des executeurs : ILLISIBLE (hors perimetre, l'appelant garde son comportement)."""
+    if not isinstance(service_ou_agent, str) or not service_ou_agent.startswith("NokidoTaskExecutor"):
+        return "ILLISIBLE"
+    try:
+        ag = _agent_du_service(service_ou_agent)
+        if not ag:
+            return "ILLISIBLE"
+        n = _taches_de_l_agent(ag)
+    except Exception:  # noqa: BLE001 - muet-ok : illisible = ILLISIBLE, l'appelant ne conclut pas
+        return "ILLISIBLE"
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        return "ILLISIBLE"
+    return "OCCUPE" if n > 0 else "LIBRE"
+
+
+def _sommeil_executeur_refuse(svc: str, chemin: str) -> bool:
+    """True = ne pas endormir (executeur OCCUPE ou ILLISIBLE, motif journalise). False pour LIBRE et non-executeurs."""
+    if not str(svc).startswith("NokidoTaskExecutor"):
+        return False
+    verdict = executeur_occupe(svc)
+    if verdict == "LIBRE":
+        return False
+    # 19/11 (lot 3-A, revue) : meme exception que _sleep_service_verdict et que 5edf7a439 -- « sauf urgence vitale ».
+    # RAM libre LUE et sous le seuil vital : le delestage prime, on endort et on le dit. RAM illisible : on epargne.
+    _libre = _ram_libre_gb()
+    if _libre is not None and _libre < _EVICT_SEUIL_VITAL_GB:
+        logging.getLogger(__name__).warning(
+            "[%s] URGENCE VITALE (%.1f Go libres) : sommeil de %s ordonne malgre executeur %s", chemin, _libre, svc, verdict)
+        return False
+    logging.getLogger(__name__).warning("[%s] sommeil de %s NON ordonne : executeur %s", chemin, svc, verdict)
+    return True
 
 
 def _demande_du_harness():
@@ -4531,11 +5097,9 @@ def _travail_en_vol(service: str):
             return []  # executeur generique : taches courtes, reprises au bail
         c = _sq.connect("file:%s?mode=ro" % Path(_TASKS_DB_REGUL).as_posix(), uri=True, timeout=2)
         try:
-            _ph = ",".join("?" * len(agents))
             # le harness porte aussi les taches EN ATTENTE de ses agents (dependance), pas seulement celles en vol
             _st = "'pending','running','claimed','assigned'" if harness else "'running','claimed','assigned'"
-            return [r[0] for r in c.execute(
-                f"SELECT id FROM tasks WHERE status IN ({_st}) AND upper(agent) IN ({_ph})", agents)]
+            return _lignes_en_vol(c, _st, agents)    # tache perimee (bail expire + pid mort) : hors vol
         finally:
             c.close()
     except Exception:  # noqa: BLE001
@@ -4562,6 +5126,20 @@ def _sleep_service_verdict(service: str) -> tuple[bool, str]:
                          "travail en vol %s MAIS %.2f Go libres" % (", ".join(_vol[:3]), _libre), target=service)
     elif _vol is None:
         _audit_lifecycle("evict_travail_illisible", "service", "taches en vol ILLISIBLES", target=service)
+
+    # Garde commune a TOUS les chemins de delestage : un executeur dedie dont l'agent a une tache PENDING
+    # ne dort pas (le reveil n'a lieu qu'a l'assign), hors urgence vitale.
+    if str(service).startswith("NokidoTaskExecutor"):
+        _etat_ex = executeur_occupe(service)
+        if _etat_ex in ("ILLISIBLE", "OCCUPE"):
+            # ILLISIBLE s'epargne comme OCCUPE, et cede comme lui a l'urgence vitale (RAM lue, sous le seuil).
+            _libre2 = _ram_libre_gb()
+            if _libre2 is None or _libre2 >= _EVICT_SEUIL_VITAL_GB:
+                if _etat_ex == "ILLISIBLE":
+                    _audit_lifecycle("evict_skipped", "service", "executeur ILLISIBLE", target=service)
+                    return False, "EXECUTEUR_ILLISIBLE(epargne)"
+                _audit_lifecycle("evict_skipped", "service", "tache pending : OCCUPE", target=service)
+                return False, "TACHE_PENDING(OCCUPE, epargne)"
 
     headers = _supervisor_auth_headers()
     try:
@@ -4638,7 +5216,19 @@ def _ecrire_evinces(d: dict) -> None:
     os.replace(tmp, p)
 
 
+def _noter_sommeil_flap(svc: str) -> None:
+    try:
+        try:
+            from nokido_agent.app import forge_flap_journal as _fj
+        except ImportError:
+            import forge_flap_journal as _fj
+        _fj.noter_sommeil(svc)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger(__name__).warning("[regulation] sommeil de %s non trace (%s)", svc, type(e).__name__)
+
+
 def _retenir_evince(svc: str) -> None:
+    _noter_sommeil_flap(svc)
     try:
         d = _evinces()
         d[svc] = time.time()
@@ -4723,6 +5313,43 @@ def _ram_totale_gb():
         return None
 
 
+_REVEIL_RECLAMES_TS = {"t": 0.0}
+
+
+def _reveiller_dormeurs_reclames(ram_pct: float, statut: dict | None = None) -> list:
+    """BUDGET DE REPOS (owner 23/11) : un organe ne AU REPOS (sans intention, `repos` publie par le superviseur) que
+    reclame une demande PROUVEE (taches en attente pour son agent, `_demande_du_service` is True) est reveille par la
+    voie existante (/service/start). Couvre la tache deposee AVANT le boot : l'assignation, elle, reveille deja.
+    Meme admission que les reprises (budget RAM projete, lot borne). Seul True reveille : None (aucun signal) et
+    False (absence prouvee) laissent dormir. Superviseur illisible -> rien. Rend les reveils DELIVRES."""
+    import urllib.request as _ur
+
+    statut = _statut_superviseur() if statut is None else statut
+    if not statut:
+        return []
+    candidats = sorted(n for n, s in statut.items()
+                       if isinstance(s, dict) and s.get("status") == "sleeping" and s.get("repos")
+                       and _demande_du_service(n) is True)
+    if candidats and _reprise_budgetee():
+        candidats = _admettre_reprises(candidats, {}, {
+            "ram_pct": ram_pct, "ram_total_gb": _ram_totale_gb(), "demandes": {s: True for s in candidats},
+            "plafond_pct": _SUPERVISOR_SLEEP_RAM_THRESHOLD - _HAMILTON_MARGE_REPRISE_PCT})
+    reveilles = []
+    for svc in candidats:
+        try:
+            req = _ur.Request(_url_reveil(svc), method="POST", headers=_supervisor_auth_headers("RESOURCE_MANAGER"))
+            with _ur.urlopen(req, timeout=3):
+                pass
+            reveilles.append(svc)
+        except Exception as e:  # noqa: BLE001 -- REQUESTED != ACHIEVED : non delivre, dit
+            logging.getLogger(__name__).warning("[repos] reveil de %s (demande prouvee) NON delivre (%s)",
+                                                svc, type(e).__name__)
+    if reveilles:
+        logging.getLogger(__name__).info("[repos] %d organe(s) au repos reveille(s) par une demande prouvee : %s",
+                                         len(reveilles), ", ".join(reveilles))
+    return reveilles
+
+
 def _reveiller_les_evinces(ram_pct: float) -> list:
     """Pression retombee (RAM < seuil de reveil) : rend les services que la regulation a endormis, Hamilton arme
     ou non (hysteresis seuils de sommeil / reveil : pas d'oscillation). Un service tenu par un BAIL reste
@@ -4752,6 +5379,7 @@ def _reveiller_les_evinces(ram_pct: float) -> list:
             req = _ur.Request(_url_reveil(svc), method="POST", headers=_supervisor_auth_headers("RESOURCE_MANAGER"))
             with _ur.urlopen(req, timeout=3):
                 pass
+            _noter_sommeil_flap(svc)  # le reveil voulu fait aussi reculer l'uptime
             reveilles.append(svc)
         except Exception as e:  # noqa: BLE001 -- REQUESTED != ACHIEVED : non delivre, dit, garde au registre
             logging.getLogger(__name__).warning("[regulation] reveil de %s NON delivre (%s)", svc, type(e).__name__)
@@ -4976,6 +5604,8 @@ def decider_demande_deleguee(principal: str, ring: int, corps: Any) -> tuple[int
                      "detail": "corps JSON objet attendu"}, {}
     if "bail" in corps:
         return _decider_bail(principal, ring, corps.get("bail"))
+    if "reservation_ci" in corps:
+        return _decider_reservation_ci(principal, ring, corps.get("reservation_ci"))
     try:
         besoin = float(corps.get("needed_ram_gb"))
     except (TypeError, ValueError):
@@ -5202,7 +5832,9 @@ def ordre_delestage(candidats: list, verdict: str | None, detresse: bool = False
         return (_HAMILTON_RANG[c["classe"]], 0 if mesure else 1, -(val if mesure else 0))
 
     ordre = [{"service": c.get("service"), "classe": c["classe"], grandeur: c.get(grandeur),
-              "motif": "%s sous pression SOI%s" % (c["classe"], " (detresse)" if c["classe"] == "UTILE" else "")}
+              "motif": "%s sous pression SOI%s" % (c["classe"], " (detresse)" if c["classe"] == "UTILE" else ""),
+              # 15/11 C5 : une mesure borne basse (descendant illisible) le reste dans le plan
+              **({"rss_incomplet": c["rss_incomplet"]} if c.get("rss_incomplet") else {})}
              for c in sorted(delester, key=_cle)]
     return {"delester": ordre, "epargnes": epargnes,
             "motif": "pression SOI : %d a ceder, %d epargne(s)%s" % (
@@ -5220,15 +5852,60 @@ def _registre_corps() -> dict | None:
         return None
 
 
+class _MemoireMb(float):
+    """Mo mesures (float) portant les pids des descendants ILLISIBLES : la somme est alors une borne basse, et le dit."""
+
+    enfants_illisibles: tuple = ()
+
+
+# 15/11 C5 (rapport regulabilite_surface) : meme borne que `_is_descendant(pid, spid, 3)` des etapes 2b-bis.
+_HAMILTON_PROFONDEUR_ENFANTS = 3
+
+
 def _memoire_privee_mb(pid: int) -> float | None:
-    """Memoire PRIVEE du pid en Mo (meme grandeur qu'attribuer_pression) ; None = illisible."""
+    """Memoire PRIVEE du pid ET de ses descendants (profondeur 3) en Mo ; None = pid lui-meme illisible.
+
+    15/11 C5 : Hamilton ne lisait que le pid du registre ; le CLI node d'un executeur (~1,4 Go) ou le runner
+    d'Ollama restaient hors du plan. Un descendant illisible n'est JAMAIS compte 0 en silence : la valeur rendue
+    (borne basse) porte `enfants_illisibles` (pids)."""
     if not _PSUTIL_OK:
         return None
+
+    def _prive(p) -> float:
+        mi = p.memory_info()
+        return float(getattr(mi, "private", None) or mi.rss) / 2 ** 20
+
     try:
-        mi = psutil.Process(int(pid)).memory_info()
-        return round(float(getattr(mi, "private", None) or mi.rss) / 2 ** 20, 1)
+        racine = psutil.Process(int(pid))
+        total = _prive(racine)
     except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError):
         return None
+    illisibles: list[int] = []
+    niveau = [racine]
+    for _ in range(_HAMILTON_PROFONDEUR_ENFANTS):
+        suivant = []
+        for p in niveau:
+            try:
+                enfants = p.children(recursive=False)
+            except psutil.NoSuchProcess:  # muet-ok : parent disparu entre deux lectures, plus d'enfants a compter
+                continue
+            except Exception:  # noqa: BLE001 -- descendance illisible : dite, pas comptee 0
+                illisibles.append(int(getattr(p, "pid", -1)))
+                continue
+            for e in enfants:
+                try:
+                    total += _prive(e)
+                    suivant.append(e)
+                except psutil.NoSuchProcess:  # muet-ok : enfant mort entre deux lectures, il ne tient plus rien
+                    continue
+                except Exception:  # noqa: BLE001 -- enfant illisible : dit
+                    illisibles.append(int(getattr(e, "pid", -1)))
+        niveau = suivant
+        if not niveau:
+            break
+    v = _MemoireMb(round(total, 1))
+    v.enfants_illisibles = tuple(illisibles)
+    return v
 
 
 def plan_hamilton(attrib: dict | None = None, detresse: bool = False) -> dict:
@@ -5274,7 +5951,13 @@ def plan_hamilton(attrib: dict | None = None, detresse: bool = False) -> dict:
             critique = True
         classe = classe_hamilton(decl, critique)
         if classe != "ETEINT":
-            candidats.append({"service": nom, "classe": classe, "rss_mb": _memoire_privee_mb(pid)})
+            rss = _memoire_privee_mb(pid)
+            cand = {"service": nom, "classe": classe, "rss_mb": float(rss) if rss is not None else None}
+            ill = getattr(rss, "enfants_illisibles", None)
+            if ill:
+                cand["rss_incomplet"] = "borne basse : descendant(s) illisible(s) pid %s" % ", ".join(
+                    str(x) for x in ill)
+            candidats.append(cand)
     plan = ordre_delestage(candidats, verdict, detresse)
     plan.update(mode="OBSERVATION", verdict=verdict or "ILLISIBLE")
     if epargnes_travail:
@@ -5288,23 +5971,66 @@ def plan_hamilton(attrib: dict | None = None, detresse: bool = False) -> dict:
 _EVICT_CUMUL_SEUIL_PCT = float(os.environ.get("LAFORGE_EVICT_CUMUL_SEUIL_PCT", "90.0"))
 
 
-def delester_jusqu_au_manque(manque_gb: float, delester: list, vetos: dict, dormir, pct: float | None) -> dict:
-    """Cumule les candidats DEJA ordonnes (`ordre_delestage`) jusqu'a couvrir `manque_gb` -- au-dessus de 90 %.
+_GARDE_FRAICHE_S = 10.0  # = forge_lane_admission.RAM_FRAICHE_S : au-dela, le garde ne tient plus le sampler pour pivot
+_ADMISSION_RESERVE_GB = float(os.environ.get("LAFORGE_LANE_RESERVE_GB", "4"))
+
+
+def motif_noop_candidats(ecartes: list) -> str:
+    """Motif d'un noop : NOMME les candidats ecartes et la raison (jamais un noop muet)."""
+    if not ecartes:
+        return "noop: aucun candidat eligible (liste de delestage vide)"
+    return "noop: aucun candidat eligible; ecartes: " + "; ".join(
+        "%s (%s)" % (e.get("service"), e.get("motif")) for e in ecartes[:8])
+
+
+def delester_jusqu_au_manque(manque_gb: float, delester: list, vetos: dict, dormir, pct: float | None,
+                             admission_refuse: bool = False) -> dict:
+    """Cumule les candidats DEJA ordonnes (`ordre_delestage`) jusqu'a couvrir `manque_gb`, en deux regimes.
+
+    - Au-dessus de 90 % (`_EVICT_CUMUL_SEUIL_PCT`) : cumul complet, DIFFERABLE + UTILE.
+    - Au-dessus du seuil d'urgence (`100 - _EVICT_URGENCE_LIBRE_PCT`, soit 85 %) mais sous 90 % :
+      cumul RESTREINT aux seuls `DIFFERABLE` (C1, 2026-11-15). Un `DIFFERABLE` qui a du travail
+      en vol est EPARGNE -- une tache perdue reclame et relance ; une tache ILLISIBLE est prudemment
+      epargnee aussi. Sous le seuil d'urgence : rien.
 
     `dormir(service) -> (accepte, motif)`. Un service sous veto de sommeil (acte en cours) ou de classe
     VITAL/inconnue n'est JAMAIS endormi ; un refus se nomme et on passe au suivant. Rend
     {actions, couvert_gb, reste_gb, ecartes} : le non-couvert se DIT (estimation = memoire privee mesuree)."""
     manque = max(0.0, float(manque_gb))
     out = {"actions": [], "couvert_gb": 0.0, "reste_gb": round(manque, 2), "ecartes": []}
-    if pct is None or float(pct) <= _EVICT_CUMUL_SEUIL_PCT:
+    if pct is None:
         return out
+    pct = float(pct)
+    if pct <= _EVICT_CUMUL_SEUIL_PCT:
+        # Sous 90 % : le cumul ne s'arme qu'en bande d'urgence, et restreint aux DIFFERABLE.
+        # `admission_refuse` : l'admission de run_job refuse sur la reserve ABSOLUE (dispo < reserve Go) ;
+        # meme critere ici, sinon zone morte (83 % / 3,9 Go : admission refuse, delestage muet).
+        if pct <= 100.0 - _EVICT_URGENCE_LIBRE_PCT and not admission_refuse:
+            return out
+        restreint = True
+    else:
+        restreint = False
     couvert = 0.0
     for c in delester:
         if couvert >= manque:
             break
         svc = c.get("service")
-        if c.get("classe") not in ("DIFFERABLE", "UTILE"):
-            out["ecartes"].append({"service": svc, "motif": "classe %r jamais delestee" % (c.get("classe"),)})
+        classe = c.get("classe")
+        if restreint:
+            if classe != "DIFFERABLE":
+                out["ecartes"].append({"service": svc,
+                                       "motif": "cumul restreint <90%%: classe %r ecartee" % (classe,)})
+                continue
+            vol = _travail_en_vol(svc)
+            if vol:
+                out["ecartes"].append({"service": svc,
+                                       "motif": "travail en vol: %s" % ", ".join(str(t)[:24] for t in vol)})
+                continue
+            if vol is None:
+                out["ecartes"].append({"service": svc, "motif": "travail en vol ILLISIBLE (prudence)"})
+                continue
+        elif classe not in ("DIFFERABLE", "UTILE"):
+            out["ecartes"].append({"service": svc, "motif": "classe %r jamais delestee" % (classe,)})
             continue
         if svc in (vetos or {}):
             out["ecartes"].append({"service": svc, "motif": "veto de sommeil: %s" % vetos[svc]})
@@ -5750,6 +6476,8 @@ def _ordre_superviseur(svc: str, geste: str) -> None:
         url, mot = _url_reveil(svc), "reveil"
     else:
         return  # MAINTENIR_PAUSE / ARRETER : rien a ordonner pour l'instant
+    if geste == "SUSPENDRE" and _sommeil_executeur_refuse(svc, "regulation_disque"):
+        return
     try:
         req = _ur.Request(url, method="POST",
                           headers=_supervisor_auth_headers("RESOURCE_MANAGER"))
@@ -5759,6 +6487,48 @@ def _ordre_superviseur(svc: str, geste: str) -> None:
         logging.getLogger(__name__).warning(
             "[regulation_disque] %s de %s NON delivre au superviseur (%s)",
             mot, svc, type(e).__name__)
+
+
+# 04/12 (choix owner « chercher capteur Nokido », NR test_disque_par_service_publie_nr) : le debit par service que
+# le tick MESURAIT deja sans le publier sort en photo, lue par le temoin OpenObserve et le workflow Nod.
+# E/S = LU + ECRIT (_cout_des_pids), jamais presente comme lecture seule.
+_DISQUE_COUTS_PATH = None  # surcharge (tests) ; sinon a cote de l'etat des pauses
+
+
+def chemin_couts_disque():
+    return _DISQUE_COUTS_PATH or _DISQUE_ETAT_PATH.with_name("disque_par_service.json")
+
+
+def photo_couts_disque(couts: dict | None, total_mo_s, ts: float) -> dict:
+    """{ts, total_es_mo_s, services: {svc: {es_mo_s, cpu_pct}}} ; valeur non finie ou illisible ecartee."""
+    import math
+    services = {}
+    for svc, v in (couts or {}).items():
+        try:
+            es, cpu = float(v[0]), float(v[1])
+        except (TypeError, ValueError, IndexError):  # muet-ok : couple illisible ecarte, le service reste absent
+            continue
+        if math.isfinite(es) and math.isfinite(cpu):
+            services[str(svc)] = {"es_mo_s": es, "cpu_pct": cpu}
+    total = float(total_mo_s) if isinstance(total_mo_s, (int, float)) and math.isfinite(total_mo_s) else None
+    return {"ts": ts, "total_es_mo_s": total, "services": services}
+
+
+_DISQUE_COUTS_TTL_S = 600.0
+
+
+def lire_photo_couts_disque(ttl_s: float = _DISQUE_COUTS_TTL_S) -> dict:
+    """Lecture pour la route hub /api/disque/services : l'etat (OK / STALE / ILLISIBLE) voyage AVEC les valeurs."""
+    import json as _j
+    base = {"mesure": "lu+ecrit", "ttl_s": ttl_s}
+    try:
+        photo = _j.loads(chemin_couts_disque().read_text(encoding="utf-8"))
+        age = time.time() - float(photo["ts"])
+    except Exception as e:  # noqa: BLE001 -- photo absente ou abimee : ILLISIBLE, dit par le motif
+        return {**base, "etat": "ILLISIBLE", "motif": "photo absente ou abimee (%s)" % type(e).__name__,
+                "services": {}}
+    return {**base, "etat": "OK" if 0 <= age <= ttl_s else "STALE", "age_s": round(age, 1),
+            "total_es_mo_s": photo.get("total_es_mo_s"), "services": photo.get("services") or {}}
 
 
 def _regulation_disque_tick() -> dict:
@@ -5795,6 +6565,13 @@ def _regulation_disque_tick() -> dict:
                     total_mo_s = (io1 - io0) / _BAIL_FENETRE_COUT_S / 2 ** 20
             except Exception:  # noqa: BLE001 -- muet-ok : total illisible -> attribution ILLISIBLE, dite par le motif
                 total_mo_s = None
+        try:
+            _ch = chemin_couts_disque()
+            _ch.parent.mkdir(parents=True, exist_ok=True)
+            _ch.write_text(_j.dumps(photo_couts_disque(couts, total_mo_s, time.time())), encoding="utf-8")
+        except OSError as e:  # noqa: BLE001 -- photo non publiee : les lecteurs s'abstiennent (STALE), dit
+            logging.getLogger(__name__).warning(
+                "[regulation_disque] photo par service non publiee (%s)", type(e).__name__)
         try:
             etat = _j.loads(_DISQUE_ETAT_PATH.read_text(encoding="utf-8")) if _DISQUE_ETAT_PATH.exists() else {}
         except (OSError, ValueError):
@@ -5840,6 +6617,76 @@ def _regulation_disque_tick() -> dict:
         return {"pression": "ILLISIBLE", "verdict": "ILLISIBLE", "delester": [],
                 "gestes": {}, "etat": {},
                 "motif": "tick ILLISIBLE (%s) : regulation disque en abstention" % type(e).__name__}
+
+
+_LAG_PICS_SEUIL = 3
+
+
+def regulation_lag(lag_pics_60s: int | None, toml: dict | None, registre: dict | None,
+                   est_critique=None, seuil_pics: int = _LAG_PICS_SEUIL) -> dict:
+    """Delestage local sur lag de l'event loop : lit le compteur glissant (pics >= 1 s / 60 s)
+    comme une `grandeur` de plus et appelle `ordre_delestage` sur les seuls DIFFERABLE."""
+    try:
+        pics = int(lag_pics_60s) if lag_pics_60s is not None else 0
+    except (TypeError, ValueError):
+        pics = 0
+    if pics < seuil_pics:
+        return {"pression": "CALME", "verdict": "SOI", "delester": [], "epargnes": [],
+                "motif": "lag %d < %d pics/60s : rien a delester" % (pics, seuil_pics)}
+    if not registre or not toml:
+        return {"pression": "SATUREE", "verdict": "ILLISIBLE", "delester": [], "epargnes": [],
+                "motif": "registre%s ou services.toml ILLISIBLE : aucun candidat lag" % (
+                    "" if registre else " du superviseur")}
+    try:
+        from nokido_agent.app import forge_service_capabilities as _caps
+    except Exception:  # noqa: BLE001 - sans la garde des capacites, tout candidat est VITAL
+        _caps = None
+    candidats = []
+    for nom in registre:
+        decl = toml.get(nom)
+        if decl is None:
+            continue
+        if est_critique is not None:
+            try:
+                critique = bool(est_critique(nom))
+            except Exception:  # noqa: BLE001 - capacite illisible : liste blanche, VITAL
+                critique = True
+        elif _caps is not None:
+            try:
+                critique = bool(_caps.is_critical(nom))
+            except Exception:  # noqa: BLE001 - capacite illisible : liste blanche, VITAL
+                critique = True
+        else:
+            critique = True
+        classe = classe_hamilton(decl, critique)
+        if classe != "ETEINT":
+            candidats.append({"service": nom, "classe": classe, "lag_pics_60s": pics})
+    ordre = ordre_delestage(candidats, "SOI", detresse=False, grandeur="lag_pics_60s")
+    return {"pression": "SATUREE", "verdict": "SOI", "delester": ordre["delester"],
+            "epargnes": ordre.get("epargnes", []),
+            "motif": "lag %d >= %d pics/60s -- %s" % (pics, seuil_pics, ordre.get("motif"))}
+
+
+def _regulation_lag_tick() -> dict:
+    """Tick de regulation sur lag event-loop -- ne leve jamais."""
+    try:
+        from nokido_agent.app import forge_loop_sentinel as _ls
+        pics = (_ls.stats() or {}).get("lag_pics_60s", 0)
+    except Exception as e:  # noqa: BLE001
+        return {"pression": "ILLISIBLE", "verdict": "ILLISIBLE", "delester": [],
+                "motif": "sentinelle lag ILLISIBLE (%s)" % type(e).__name__}
+    try:
+        r = regulation_lag(pics, _services_du_toml(), _registre_corps())
+        # Effecteur NEUF : OBSERVATION par defaut le temps de mesurer son bruit (RULES_SHARED, reflexes dev) ;
+        # il n'agit que sur NOKIDO_REGULATION_LAG=agir. Le plan reste journalise dans les deux cas.
+        if os.environ.get("NOKIDO_REGULATION_LAG", "observer") == "agir":
+            for d in (r.get("delester") or []):
+                _ordre_superviseur(d["service"], "sleep")
+        return r
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger(__name__).warning("[regulation_lag] tick en echec (%s)", type(e).__name__)
+        return {"pression": "ILLISIBLE", "verdict": "ILLISIBLE", "delester": [],
+                "motif": "tick ILLISIBLE (%s) : regulation lag en abstention" % type(e).__name__}
 
 
 # ── Executif Hamilton ARME pour la RAM (decision owner 19/10 : « Armer, DIFFERABLE seuls ») ────────────
@@ -6141,6 +6988,7 @@ def _regulation_hamilton_tick() -> dict:
             logging.getLogger(__name__).warning("[hamilton] etat des pauses non persiste (%s)", type(e).__name__)
         for svc, geste in (r.get("gestes") or {}).items():
             _ordre_superviseur(svc, geste)
+        _regulation_lag_tick()
         # 7/11 (c) : chaque sommeil et chaque reveil, un par un (service, gain mesure, motif) -- compte des bascules
         # par heure : actions hamilton_sommeil / hamilton_reveil de sandbox/lifecycle_actions.jsonl.
         for j in (r.get("journal") or []):
@@ -6437,7 +7285,8 @@ def demander_bail(action: str, agent: str | None = None, **champs) -> dict:
     nom = agent or os.environ.get("LAFORGE_AGENT_NAME") or os.environ.get("FORGE_AGENT_NAME") or ""
     req = _ur.Request(_hc._BASE_URL + "/api/resource/request", method="POST",
                       data=_json.dumps({"bail": dict(champs, action=action)}).encode(),
-                      headers=_hc.entetes_organe(nom))
+                      headers=_hc.entetes_organe(nom, "POST", _hc._BASE_URL + "/api/resource/request",
+                                                 "resource:request"))
     try:
         with _ur.urlopen(req, timeout=60) as r:
             return _json.loads(r.read().decode("utf-8", "replace") or "{}")
@@ -6482,7 +7331,8 @@ def _deleguer_au_hub(needed: float):
     nom = os.environ.get("LAFORGE_AGENT_NAME") or os.environ.get("FORGE_AGENT_NAME") or ""
     req = _ur.Request(_hc._BASE_URL + "/api/resource/request", method="POST",
                       data=_json.dumps({"needed_ram_gb": needed, "allow_evict": True}).encode(),
-                      headers=_hc.entetes_organe(nom))
+                      headers=_hc.entetes_organe(nom, "POST", _hc._BASE_URL + "/api/resource/request",
+                                                 "resource:request"))
     try:
         with _ur.urlopen(req, timeout=_DELEGATION_TIMEOUT_S) as r:
             res = _json.loads(r.read().decode("utf-8", "replace") or "{}")
@@ -6514,8 +7364,11 @@ OLLAMA_REFRACTAIRE_S = float(os.environ.get("LAFORGE_OLLAMA_REFRACTAIRE_S", "600
 _OLLAMA_EVINCES: dict[str, float] = {}
 
 
-def _evincer_ollama_lru(needed: float, horloge=time.time, refresh=None) -> list[str]:
-    """Etape 2a de request_resources : decharge les modeles Ollama (LRU) jusqu'au besoin, periode refractaire comprise."""
+def _evincer_ollama_lru(needed: float, horloge=time.time, refresh=None, min_ram_gb: float = 1.0) -> list[str]:
+    """Etape 2a de request_resources : decharge les modeles Ollama (LRU) jusqu'au besoin, periode refractaire comprise.
+
+    15/11 C4 : puis rend un runner orphelin (enfant de serve > min_ram_gb, /api/ps vide) -- cf.
+    `_rendre_runners_ollama_orphelins`."""
     actions: list[str] = []
     try:
         loaded = ollama_loaded_models()
@@ -6543,7 +7396,199 @@ def _evincer_ollama_lru(needed: float, horloge=time.time, refresh=None) -> list[
                              target=nom, size_gb=m.get("size_gb", 0))
             if refresh:
                 refresh()
+    if _free_now() < needed:  # besoin encore ouvert : la RAM fuyante d'un runner orphelin se rend
+        actions.extend(_rendre_runners_ollama_orphelins(min_ram_gb=min_ram_gb, refresh=refresh))
     return actions
+
+
+# 15/11 C4 (rapport regulabilite_surface, dette runner_ollama_fuite_angle_mort_triple_2026-07-26) : un runner ne
+# depuis moins de ce delai peut porter un modele en cours de CHARGEMENT que /api/ps ne liste pas encore -> epargne.
+_OLLAMA_RUNNER_AGE_MIN_S = float(os.environ.get("LAFORGE_OLLAMA_RUNNER_AGE_MIN_S", "60"))
+
+
+def _ollama_api_vide() -> bool | None:
+    """/api/ps LU et sans modele -> True ; modele liste -> False ; Ollama muet/reponse illisible -> None.
+
+    `ollama_loaded_models` rend [] aussi quand Ollama est injoignable : ce vide-la ne prouve rien."""
+    payload = _http_get_json(f"http://{_OLLAMA_HOST}:{_OLLAMA_PORT}/api/ps", timeout=3.0)
+    if not isinstance(payload, dict) or not isinstance(payload.get("models", []), list):
+        return None
+    return not payload.get("models")
+
+
+def _ollama_processus() -> list[dict[str, Any]]:
+    """Processus dont le nom contient « ollama » : {pid, nom, cmdline, rss_mb (memoire privee), age_s}."""
+    if not _PSUTIL_OK:
+        return []
+    out: list[dict[str, Any]] = []
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            nom = (proc.info.get("name") or "")
+            if "ollama" not in nom.lower():
+                continue
+            mi = proc.memory_info()
+            out.append({"pid": int(proc.info["pid"]), "nom": nom,
+                        "cmdline": " ".join(proc.cmdline() or []),
+                        "rss_mb": float(getattr(mi, "private", None) or mi.rss) / 2 ** 20,
+                        "age_s": time.time() - float(proc.create_time())})
+        except Exception:  # noqa: BLE001 -- muet-ok : process disparu/inaccessible, non candidat (jamais tue a l'aveugle)
+            continue
+    return out
+
+
+def _descendant_de(pid: int, ancetre: int, profondeur: int = 3) -> bool:
+    """Filiation par `_is_descendant` (forge_port_reconcile) ; illisible -> False (rien n'est tue)."""
+    try:
+        from nokido_agent.app.forge_port_reconcile import _is_descendant
+    except Exception:  # noqa: BLE001 -- package absent (worktree) : module local
+        try:
+            from forge_port_reconcile import _is_descendant  # type: ignore
+        except Exception:  # noqa: BLE001 -- filiation illisible : aucun rattachement, aucun kill
+            return False
+    try:
+        return bool(_is_descendant(int(pid), int(ancetre), profondeur))
+    except Exception:  # noqa: BLE001 -- filiation illisible : aucun kill
+        return False
+
+
+def _terminer_pid(pid: int) -> bool:
+    """terminate() puis kill() apres 5 s ; True si le process est parti."""
+    if not _PSUTIL_OK:
+        return False
+    try:
+        p = psutil.Process(int(pid))
+        p.terminate()
+        try:
+            p.wait(timeout=5)
+        except psutil.TimeoutExpired:
+            p.kill()
+            p.wait(timeout=5)
+        return True
+    except psutil.NoSuchProcess:
+        return True
+    except Exception:  # noqa: BLE001 -- refus/timeout : dit par l'appelant (False)
+        return False
+
+
+def _rendre_runners_ollama_orphelins(min_ram_gb: float = 1.0, refresh=None) -> list[str]:
+    """Runner enfant de `ollama serve` tenant > min_ram_gb alors que /api/ps (LU) est vide -> signale et termine.
+
+    Mesure 26/07 : un unload « reussi » laissait un runner de 5,59 Go, hors des trois regulateurs (2a ne voit que
+    l'API, 2b-bis le rattache a un service essential, Hamilton ne lisait que le pid du registre). Garde-fous :
+    API illisible -> rien (le vide n'est pas prouve) ; `serve` JAMAIS termine ; filiation par `_is_descendant`
+    (profondeur 3) exigee ; runner de moins de `_OLLAMA_RUNNER_AGE_MIN_S` epargne (chargement en cours)."""
+    if _ollama_api_vide() is not True:
+        return []
+    procs = _ollama_processus()
+    serves = [p for p in procs if " serve" in (" " + str(p.get("cmdline") or "")).lower()]
+    if not serves:
+        return []
+    serve_pids = {int(s["pid"]) for s in serves}
+    actions: list[str] = []
+    for p in procs:
+        pid = int(p["pid"])
+        if pid in serve_pids:
+            continue
+        rss_gb = float(p.get("rss_mb") or 0.0) / 1024.0
+        if rss_gb < min_ram_gb:
+            continue
+        serve_pid = next((s for s in sorted(serve_pids) if _descendant_de(pid, s, 3)), None)
+        if serve_pid is None:
+            continue
+        if float(p.get("age_s") or 0.0) < _OLLAMA_RUNNER_AGE_MIN_S:
+            actions.append("ollama_runner_orphelin:pid=%d(%.2fGB):EPARGNE(ne depuis %.0fs, chargement possible)"
+                           % (pid, rss_gb, float(p.get("age_s") or 0.0)))
+            continue
+        ok = _terminer_pid(pid)
+        actions.append("ollama_runner_orphelin:pid=%d(%.2fGB)%s" % (pid, rss_gb, "" if ok else ":TERMINAISON_KO"))
+        _audit_lifecycle("ollama_runner_orphelin", "llm",
+                         "runner enfant de serve, /api/ps vide : RAM fuyante rendue" if ok
+                         else "runner orphelin signale, terminaison refusee",
+                         pid=pid, serve_pid=serve_pid, rss_gb=round(rss_gb, 2), termine=ok)
+        if ok and refresh:
+            refresh()
+    return actions
+
+
+def endormir_executeurs_inactifs(needed: float, refresh=None, min_mb: float = 512.0) -> list[str]:
+    """Voie liberer_ram : endort les NokidoTaskExecutor OISIFS (aucune tache en vol NI en attente) jusqu'au besoin.
+
+    Tache en vol ou file illisible = epargne. Une tache PENDING de son agent = epargne aussi : le reveil est
+    pilote par la demande (assignation), jamais par la baisse de pression (RAM tenue a 85-89 %). Le gain est
+    MESURE apres chaque sommeil : une demande acceptee dont la RAM ne baisse pas se rapporte ILLISIBLE."""
+    registre = _registre_corps()
+    if registre is None:
+        return ["sleep_executeurs:REGISTRE_ILLISIBLE"]
+    cands = []
+    for nom, pid in registre.items():
+        if str(nom).startswith("NokidoTaskExecutor"):
+            mb = _memoire_privee_mb(pid)
+            if mb is not None and mb >= min_mb:
+                cands.append((nom, mb))
+    cands.sort(key=lambda c: c[1], reverse=True)
+    actions: list[str] = []
+    try:
+        _vetos = vetos_sommeil_actifs()
+    except Exception:  # noqa: BLE001 - muet-ok : vetos illisibles -> tout est epargne, dit ci-dessous
+        _vetos = None
+    for nom, _mb in cands:
+        avant = _free_now()
+        if avant >= needed:
+            break
+        if _vetos is None:
+            actions.append("sleep:%s:ILLISIBLE(vetos de sommeil illisibles, epargne)" % nom)
+            continue
+        if nom in _vetos:
+            actions.append("sleep:%s:DEMANDE(%s, epargne)" % (nom, str(_vetos[nom])[:60]))
+            continue
+        vol = _travail_en_vol(nom)
+        if vol is None:
+            actions.append("sleep:%s:ILLISIBLE(file de taches illisible, epargne)" % nom)
+            continue
+        if vol:
+            actions.append("sleep:%s:TRAVAIL_EN_VOL(%s)" % (nom, ", ".join(str(t)[:24] for t in vol[:3])))
+            continue
+        try:
+            agent = _agent_du_service(nom)
+            n_att = _taches_de_l_agent(agent) if agent else 0
+        except Exception:  # noqa: BLE001 - muet-ok : illisible = epargne, rapporte ci-dessous
+            n_att = None
+        if n_att is None or n_att > 0:
+            actions.append("sleep:%s:TACHE_PENDING(%s, epargne)" % (nom, "illisible" if n_att is None else n_att))
+            continue
+        ok, motif = _sleep_service_verdict(nom)
+        if not ok:
+            actions.append("sleep:%s:%s" % (nom, motif))
+            continue
+        apres = refresh() if refresh else _free_now()
+        gain = apres - avant
+        if gain > 0.05:
+            actions.append("sleep:%s(%.2fGB)" % (nom, gain))
+        else:
+            actions.append("sleep:%s:ILLISIBLE(demande acceptee, RAM non baissee : non atteint)" % nom)
+    return actions
+
+
+def bilan_liberation(actions: list[str], psutil_avant: float, psutil_apres: float,
+                     sampler_avant: float | None, sampler_apres: float | None) -> dict[str, Any]:
+    """Bilan de ce que liberer_ram a ENDORMI, gain lu par DEUX observateurs (psutil + echantillonneur).
+
+    Un sommeil accepte dont le gain n'est pas confirme par les deux observateurs est ILLISIBLE (ok False,
+    motif nomme) : REQUESTED != ACHIEVED. Rien endormi -> ok True, liste vide."""
+    endormis = []
+    for a in actions:
+        if isinstance(a, str) and a.startswith("sleep:") and "ILLISIBLE" not in a and "(" in a \
+                and a.rstrip().endswith("GB)"):
+            endormis.append(a[len("sleep:"):].split("(", 1)[0])
+    g_ps = round(psutil_apres - psutil_avant, 2)
+    g_sa = None if sampler_avant is None or sampler_apres is None else round(sampler_apres - sampler_avant, 2)
+    out: dict[str, Any] = {"ok": True, "endormis": endormis, "gain_psutil_gb": g_ps, "gain_sampler_gb": g_sa}
+    if endormis and (g_ps <= 0.05 or g_sa is None or g_sa <= 0.05):
+        out["ok"] = False
+        out["raison"] = ("ILLISIBLE : %d service(s) endormi(s), gain non confirme par les deux observateurs "
+                         "(psutil %+.2f Go, echantillonneur %s)"
+                         % (len(endormis), g_ps, "muet" if g_sa is None else "%+.2f Go" % g_sa))
+    return out
 
 
 def liberer_ram_pour_hub(needed_ram_gb: Any, prouve: bool) -> dict[str, Any]:
@@ -6563,7 +7608,205 @@ def liberer_ram_pour_hub(needed_ram_gb: Any, prouve: bool) -> dict[str, Any]:
         return {"ok": False, "error": "needed_ram_gb illisible"}
     if not 0 < besoin <= 12:
         return {"ok": False, "error": "needed_ram_gb hors bornes (0, 12]"}
-    return request_resources(besoin, allow_evict=True, deleguer=False)
+    return request_resources(besoin_admission(besoin), allow_evict=True, deleguer=False)
+
+
+# ---- RESERVATION RAM DE LA CI (CI-RAM-RESERVE-001, 09/12) --------------------------------------------------------
+# La CI tourne sur la machine du corps : avant de lancer, elle demande la place. Sous reservation seulement, les
+# piliers embed/rerank peuvent dormir (aucun autre levier ne les rend) ; leur intention est mise de cote, les
+# declarants la refusent (sinon le keeper les rallume), puis tout est RENDU a la fin. TTL : un kill ne fige rien.
+_CI_SERVICES_ENDORMABLES = (("NokidoLlamaEmbed", "embed.wanted"), ("NokidoLlamaReranker", "rerank.wanted"))
+
+
+def _ci_resa_path() -> Path | None:
+    env = os.environ.get("NOKIDO_CI_RESA_PATH")
+    if env:
+        return Path(env)
+    if "pytest" in sys.modules:
+        return None  # un test ne lit ni n'ecrit jamais la reservation REELLE (la CI qui le joue en tient une)
+    return Path(_RACINE_AMORCE) / "sandbox" / "ci_ram_reservation.json"
+
+
+def reservation_ci_active(maintenant: float | None = None) -> dict | None:
+    """La reservation CI en cours, ou None (absente, perimee, illisible)."""
+    import json as _json
+
+    p = _ci_resa_path()
+    if p is None:
+        return None
+    try:
+        d = _json.loads(p.read_text(encoding="utf-8"))
+        return d if (maintenant or time.time()) < float(d["expire"]) else None
+    except FileNotFoundError:
+        return None
+    except Exception as e:  # noqa: BLE001 - illisible : dit, et n'interdit rien
+        logging.getLogger(__name__).warning("reservation CI illisible (%s)", type(e).__name__)
+        return None
+
+
+def _attendre_restitution() -> None:
+    time.sleep(1.0)  # laisser l'OS rendre les pages avant de remesurer
+
+
+def _ecrire_resa(resa: dict) -> None:
+    import json as _json
+
+    p = _ci_resa_path()
+    if p is None:
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(_json.dumps(resa), encoding="utf-8")
+
+
+def _lire_resa_brute() -> dict | None:
+    """Le marqueur meme PERIME (pour rendre ce qu'un processus mort n'a pas rendu)."""
+    import json as _json
+
+    p = _ci_resa_path()
+    try:
+        return _json.loads(p.read_text(encoding="utf-8")) if p is not None else None
+    except (OSError, ValueError):  # muet-ok : absent ou illisible = rien a rendre de sur
+        return None
+
+
+def rendre_ram_ci(resa: dict | None = None) -> dict:
+    """Rend ce que la reservation a pris : intentions reposees, services reveilles. Idempotent."""
+    resa = resa or _lire_resa_brute() or {}
+    if not resa.get("tient"):
+        return {"ok": True, "reveilles": []}
+    from nokido_agent.app import forge_embed_router as _er
+
+    p = _ci_resa_path()
+    if p is not None:
+        p.unlink(missing_ok=True)
+    reveilles, echecs = [], []
+    for service, drapeau, contenu in resa.get("endormis") or []:
+        if contenu is not None:
+            try:
+                (Path(_er.SANDBOX_INTENTIONS) / drapeau).write_text(contenu, encoding="utf-8")
+            except OSError as e:
+                echecs.append("%s:intention(%s)" % (service, type(e).__name__))
+        (reveilles if _wake_service(service) else echecs).append(service)
+    resa["tient"] = False
+    if echecs:
+        logging.getLogger(__name__).warning("reservation CI : non rendu : %s", ", ".join(echecs))
+    return {"ok": not echecs, "reveilles": reveilles, "echecs": echecs}
+
+
+def reserver_ram_ci(besoin_go: float, ttl_s: float = 7200.0, besoin_min_go: float | None = None) -> dict:
+    """Vise `besoin_go` Go LIBRES avant un lancement CI ; accepte des `besoin_min_go` (un seul shard). UN SEUL passage :
+    un second appel endormirait, reveillerait puis rendormirait un modele en pleine pression.
+
+    Ne touche a rien si la place existe deja. Sinon : executeurs oisifs, puis embed, puis rerank (seulement s'ils
+    sont vivants). Sous le minimum -> tout est rendu aussitot. A rendre par `rendre_ram_ci`."""
+    from nokido_agent.app import forge_embed_router as _er
+
+    mini = besoin_go if besoin_min_go is None else besoin_min_go
+    libre = _free_now()
+    out = {"ok": libre >= mini, "libre_go": round(libre, 2), "besoin_go": round(besoin_go, 2),
+           "tient": False, "endormis": [], "actions": []}
+    if libre >= besoin_go or reservation_ci_active():
+        return out  # place deja la, ou une autre reservation tient les leviers
+    if _lire_resa_brute():
+        rendre_ram_ci()  # reservation perimee jamais rendue : rendre avant de reprendre
+    resa = dict(out, tient=True, expire=time.time() + ttl_s, services=[d for _, d in _CI_SERVICES_ENDORMABLES])
+    _ecrire_resa(resa)
+    resa["actions"] += endormir_executeurs_inactifs(besoin_go)
+    libre = _free_now()
+    for service, drapeau in _CI_SERVICES_ENDORMABLES:
+        if libre >= besoin_go:
+            break
+        if not _service_est_vivant(service):
+            continue  # deja endormi : ce qu'on n'a pas pris, on ne le reveillera pas
+        cible = Path(_er.SANDBOX_INTENTIONS) / drapeau
+        try:
+            contenu = cible.read_text(encoding="utf-8") if cible.exists() else None
+            cible.unlink(missing_ok=True)
+        except (OSError, UnicodeError) as e:
+            resa["actions"].append("sleep:%s:ILLISIBLE(intention %s, epargne)" % (service, type(e).__name__))
+            continue
+        ok, motif = _sleep_service_verdict(service)
+        if not ok:
+            if contenu is not None:
+                cible.write_text(contenu, encoding="utf-8")
+            resa["actions"].append("sleep:%s:%s" % (service, motif))
+            continue
+        resa["endormis"].append([service, drapeau, contenu])
+        resa["actions"].append("sleep:%s" % service)
+        _ecrire_resa(resa)
+        _attendre_restitution()
+        libre = _free_now()
+    resa["libre_go"] = round(libre, 2)
+    resa["ok"] = libre >= mini
+    if resa["ok"]:
+        _ecrire_resa(resa)
+    else:
+        rendre_ram_ci(resa)
+    return resa
+
+
+def _decider_reservation_ci(principal: str, ring: int, demande) -> tuple[int, dict, dict]:
+    """`POST /api/resource/request` avec `{"reservation_ci": {...}}` : le HUB (controle du superviseur, fichiers
+    d'intention vivants) execute. Le demandeur ne nomme jamais qui cede. Ring <= 3."""
+    action = demande.get("action") if isinstance(demande, dict) else None
+    if action not in ("reserver", "rendre"):
+        return 400, {"ok": False, "error": "invalid_request", "detail": "action : reserver | rendre"}, {}
+    if ring > _DELEGATION_RING_MAX_EVICTION:
+        return 403, {"ok": False, "error": "insufficient_scope",
+                     "detail": "reservation CI reservee au ring <= %d" % _DELEGATION_RING_MAX_EVICTION}, {}
+    if action == "reserver":
+        try:
+            besoin, mini = float(demande.get("besoin_go")), float(demande.get("besoin_min_go"))
+        except (TypeError, ValueError):
+            besoin = mini = float("nan")
+        if not 0 < mini <= besoin <= _DELEGATION_MAX_GB:
+            return 400, {"ok": False, "error": "invalid_request", "detail": "besoins hors bornes"}, {}
+    if not _DELEGATION_VERROU.acquire(blocking=False):
+        return 429, {"ok": False, "error": "eviction_en_cours", "retry_after_s": 5}, {"Retry-After": "5"}
+    try:
+        res = dict(rendre_ram_ci() if action == "rendre" else reserver_ram_ci(besoin, besoin_min_go=mini))
+    finally:
+        _DELEGATION_VERROU.release()
+    res.pop("endormis", None)  # contenu des intentions : reste cote hub
+    _audit_lifecycle("reservation_ci", "ram", "%s par %s (ring %d) : %s"
+                     % (action, principal, ring, ", ".join(res.get("actions") or [])), target=principal)
+    return 200, res, {}
+
+
+def demander_reservation_ci(action: str, agent: str = "CI_REFERENCE", **champs) -> dict:
+    """Cote CI : demande au hub. Ne leve jamais ; une erreur se rend dans `error`."""
+    import json as _json
+    import urllib.request as _ur
+
+    try:
+        from nokido_agent.app import forge_hub_client as _hc
+
+        url = _hc._BASE_URL + "/api/resource/request"
+        req = _ur.Request(url, method="POST",
+                          data=_json.dumps({"reservation_ci": dict(champs, action=action)}).encode(),
+                          headers=_hc.entetes_organe(agent, "POST", url, "resource:request"))
+        with _ur.urlopen(req, timeout=_DELEGATION_TIMEOUT_S) as r:
+            return _json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "HUB(%s)" % (getattr(e, "code", None) or type(e).__name__)}
+
+
+def besoin_admission(besoin: float) -> float:
+    """RAM LIBRE a obtenir pour que l'admission de run_job accepte : ses DEUX criteres, borne a 12 Go.
+
+    Zones mortes mesurees : 16/11 (besoin sous la reserve) puis 30/11 (NR test_liberer_ram_seuil_pct_nr, owner « ça
+    devrait être systématique ») : l'admission refuse aussi au-dela du seuil en POURCENTAGE ; a 86 % et 4,6 Go libres
+    la reserve etait tenue -> request_resources rendait noop pendant que le garde bloquait. Source UNIQUE pour
+    `liberer_ram_pour_hub` et la reserve integree a l'admission (`forge_lane_admission._try_reserve`)."""
+    besoin = max(float(besoin), _ADMISSION_RESERVE_GB)
+    try:
+        import psutil
+
+        total_gb = psutil.virtual_memory().total / (1024 ** 3)
+        besoin = max(besoin, total_gb * (1.0 - seuil_ram_effectif() / 100.0) + 0.3)
+    except Exception:  # noqa: BLE001 -- total illisible : on garde le critere de reserve, et on le dit
+        logging.getLogger(__name__).warning("besoin_admission : total RAM illisible, seuil %% non couvert", exc_info=True)
+    return min(besoin, 12.0)
 
 
 def request_resources(
@@ -6612,6 +7855,18 @@ def request_resources(
     # free0 sert de BASELINE et de court-circuit : le lire dans l'instantane publie
     # ferait decider sur une photo perimee (cf. _free_now).
     free0 = _free_now()
+    # MEME OBSERVATEUR QUE LE GARDE D'ADMISSION (mesure 20/11 : sampler 3,28 Go -> refus ; psutil 4,13 Go
+    # -> noop). Le garde refuse sur toute lecture FRAICHE saturee (forge_lane_admission.arbitrer_ram) :
+    # la baseline decisionnelle est donc le MIN des lectures fraiches. Un sampler perime ne gouverne pas.
+    _garde_detail = None
+    try:
+        _sf = snap0.get("ram_free_gb")
+        _age = time.time() - float(snap0.get("ts") or 0.0)
+        if _sf is not None and 0.0 <= _age < _GARDE_FRAICHE_S and float(_sf) < free0:
+            _garde_detail = "sampler %.2f Go (age %.0f s) < psutil %.2f Go" % (float(_sf), _age, free0)
+            free0 = float(_sf)
+    except (TypeError, ValueError):  # muet-ok : snapshot illisible -> la mesure directe reste seule
+        pass
 
     if free0 >= needed:
         return {
@@ -6796,6 +8051,66 @@ def request_resources(
             else:
                 actions.append("llamacpp_native_stop:failed(non-admin?)")
 
+    # Step 2a-ter — vider le working set des processus SOI INACTIFS (16/11, livraison AGY 8956766e5 contre le RED de
+    # Claude, NR test_request_resources_vide_ws_soi_inactif_nr). Aucun levier ne rendait la memoire des demons Python
+    # de Nokido au repos ; EmptyWorkingSet passe leurs pages en standby, compte DISPONIBLE, relu a la demande.
+    # PLACE AVANT toute mise en sommeil (services lourds, Hamilton, executeurs) : il ne tue ni n'endort rien
+    # (choix owner 16/11, plus petit perimetre d'abord ; NR test_ws_trim_avant_toute_mise_en_sommeil).
+    # Correctifs de revue : un vidage REFUSE (autre compte, droits) ne s'ecrit pas « fait » (REQUESTED != ACHIEVED) ;
+    # le gain journalise est l'ecart MESURE, pas le RSS estime ; import par l'espace de noms du depot.
+    if _free_now() < needed:
+        try:
+            try:
+                from nokido_agent.tools.forge_docker_keeper import _vider_ws_processus as _vider_ws
+            except ImportError:
+                from forge_docker_keeper import _vider_ws_processus as _vider_ws
+
+            _depot = os.path.normcase(os.path.normpath(str(Path(__file__).resolve().parent.parent)))
+            _self_pid = os.getpid()
+            _cands_t0: list[tuple[Any, float, int]] = []
+            for _proc in psutil.process_iter(["pid", "cmdline", "cpu_times", "memory_info"]):
+                try:
+                    _pid = _proc.info["pid"]
+                    if _pid == _self_pid:
+                        continue
+                    _cmd = " ".join(_proc.info.get("cmdline") or [])
+                    if not _cmd or _depot not in os.path.normcase(os.path.normpath(_cmd)):
+                        continue
+                    _ct0 = _proc.info.get("cpu_times")
+                    _mi = _proc.info.get("memory_info")
+                    if _ct0 is None or _mi is None:
+                        continue
+                    _cands_t0.append((_proc, float(_ct0.user + _ct0.system), int(_mi.rss)))
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):  # muet-ok : processus
+                    continue  # disparu ou d'un autre compte pendant le parcours = pas un candidat, pas une erreur
+            if _cands_t0:
+                time.sleep(0.2)
+                _inactifs: list[tuple[int, int]] = []
+                for _proc, _cpu0, _rss in _cands_t0:
+                    try:
+                        _ct1 = _proc.cpu_times()
+                        if float(_ct1.user + _ct1.system) == _cpu0:
+                            _inactifs.append((_proc.pid, _rss))
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):  # muet-ok : sorti
+                        continue  # entre les deux lectures CPU = plus rien a vider
+                _inactifs.sort(key=lambda _item: _item[1], reverse=True)
+                for _pid, _rss in _inactifs:
+                    _avant_ws = _free_now()
+                    if _avant_ws >= needed:
+                        break
+                    _res_ws = _vider_ws(_pid)
+                    _ok_ws = bool(_res_ws[0]) if isinstance(_res_ws, tuple) else bool(_res_ws)
+                    if not _ok_ws:
+                        _det_ws = _res_ws[1] if isinstance(_res_ws, tuple) and len(_res_ws) > 1 else ""
+                        actions.append(f"ws_trim_refuse:{_pid}({str(_det_ws)[:60]})")
+                        continue
+                    _gain_ws = round(_refresh_free() - _avant_ws, 2)
+                    actions.append(f"ws_trim:{_pid}({_gain_ws}GB)")
+                    _audit_lifecycle("ws_trim", "process", "reclaim RAM (soi inactif, gain mesure)",
+                                     target=str(_pid), ram_gb=_gain_ws, pid=_pid)
+        except Exception as _ex:  # noqa: BLE001
+            logging.getLogger(__name__).warning("[evict] ws_trim soi inactif KO (%s)", type(_ex).__name__)
+
     # Step 2b-bis — Gros consommateurs identifiés par CAPACITÉ (owner 2026-07-24).
     # Les étapes 2a/2b ne connaissent que des cibles NOMMÉES à l'avance ; celle-ci
     # part des process réels et n'endort que ce que le world-model juge `safe`.
@@ -6822,16 +8137,20 @@ def request_resources(
                                      "reclaim RAM (evictable, verdict safe)")
 
     # Step 2b-ter — CUMUL au-dessus de 90 % : candidats Hamilton ordonnes par cout, jusqu'au manque.
+    _noop_motifs: list[str] = []
     cur_free = _free_now()
     if cur_free < needed:
         try:
             _pct = float(psutil.virtual_memory().percent)
-            if _pct > _EVICT_CUMUL_SEUIL_PCT:
+            _adm = cur_free < _ADMISSION_RESERVE_GB
+            if _pct > 100.0 - _EVICT_URGENCE_LIBRE_PCT or _adm:
                 _plan = plan_hamilton(detresse=cur_free < _seuil_detresse)
                 _cum = delester_jusqu_au_manque(needed - cur_free, _plan.get("delester") or [],
                                                 vetos_sommeil_actifs(),
-                                                _sleep_service_verdict, _pct)
+                                                _sleep_service_verdict, _pct, admission_refuse=_adm)
                 actions.extend(_cum["actions"])
+                if not _cum["actions"]:
+                    _noop_motifs.append(motif_noop_candidats(_cum["ecartes"]))
                 for _e in _cum["ecartes"]:
                     _audit_lifecycle("sleep_refused", "service", str(_e["motif"])[:160], target=_e["service"])
                 if _cum["actions"]:
@@ -6840,6 +8159,13 @@ def request_resources(
                     actions.append("non_couvert:%.2fGB(RAM %.1f%%)" % (_cum["reste_gb"], _pct))
         except Exception as _ex:  # noqa: BLE001
             logging.getLogger(__name__).warning("[evict] cumul >90%% KO (%s)", type(_ex).__name__)
+
+    # Step 2b-quater — executeurs OISIFS (aucune tache en vol ni pending), gain mesure.
+    if _free_now() < needed:
+        try:
+            actions.extend(endormir_executeurs_inactifs(needed, refresh=_refresh_free))
+        except Exception as _ex:  # noqa: BLE001
+            logging.getLogger(__name__).warning("[evict] executeurs inactifs KO (%s)", type(_ex).__name__)
 
     # Step 2c — Pause all Docker containers
     cur_free = _free_now()
@@ -6916,14 +8242,36 @@ def request_resources(
     after = _free_now()
     freed = round(after - free0, 2)
 
+    if after >= needed and _garde_detail and not actions:
+        # Rien n'a ete endormi et la lecture du garde reste sous le besoin : NE PAS dire « noop ok ».
+        _reste = round(needed - free0, 2)
+        _raison = ("rien endormi : aucun levier n'a agi (%s) ; reste %.2f Go a liberer selon la mesure du garde"
+                   % (_garde_detail, _reste))
+        return {"ok": False, "action": ["noop:" + _raison] + _noop_motifs, "raison": _raison,
+                "freed_gb": 0.0, "before_free": free0, "after_free": free0, "missing_gb": _reste}
     if after >= needed:
-        return {
-            "ok": True,
+        _sa1 = None
+        try:
+            _s1 = get_snapshot()
+            if _s1.get("ram_free_gb") is not None and 0.0 <= time.time() - float(_s1.get("ts") or 0.0) < _GARDE_FRAICHE_S:
+                _sa1 = float(_s1["ram_free_gb"])
+        except (TypeError, ValueError):  # muet-ok : sampler illisible -> gain dit ILLISIBLE par le bilan
+            _sa1 = None
+        _sa0 = snap0.get("ram_free_gb")
+        _bilan = bilan_liberation(actions, free0, after, None if _sa0 is None else float(_sa0), _sa1)
+        _res = {
+            "ok": _bilan["ok"],
             "action": actions or ["noop"],
             "freed_gb": freed,
             "before_free": free0,
             "after_free": after,
+            "endormis": _bilan["endormis"],
+            "gain_psutil_gb": _bilan["gain_psutil_gb"],
+            "gain_sampler_gb": _bilan["gain_sampler_gb"],
         }
+        if not _bilan["ok"]:
+            _res["raison"] = _bilan["raison"]
+        return _res
     # Echec : dire QUI porte la pression. Une eviction qui n'a rien rendu parce que la
     # memoire est hors du corps n'est pas la meme panne qu'une eviction refusee.
     global _ATTRIB_DERNIER_AUDIT_TS
@@ -6938,7 +8286,9 @@ def request_resources(
                          target="request_resources", missing_gb=round(needed - after, 2))
     return {
         "ok": False,
-        "action": actions or ["noop"],
+        # Les motifs des ecartes accompagnent TOUJOURS le compte rendu : « non_couvert » seul (sans dire
+        # pourquoi aucun candidat n'a ete endormi) etait le noop muet que le correctif devait supprimer.
+        "action": (actions + _noop_motifs) or ["noop"],
         "freed_gb": freed,
         "before_free": free0,
         "after_free": after,

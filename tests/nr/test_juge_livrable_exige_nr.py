@@ -24,6 +24,13 @@ def _m(monkeypatch, effet):
     spec.loader.exec_module(m)
     monkeypatch.setattr(m, "_effet_observe", lambda w, a: effet)
     monkeypatch.setattr(m, "_contenu_livre", lambda w, a, autorises=None: None)
+    # 23/11 (CI lot 1a) : contrat change VOLONTAIREMENT le 20/11 (94dba59ca, « Consigne F ») -- la garde
+    # « NR apportes » rend desormais `git illisible -> jamais vert` : sur un workdir FACTICE (tmp_path, pas un
+    # depot git) elle rend ILLISIBLE -> ok=False, meme en lecture seule. Deux NR le VEULENT (test_illisible_jamais_
+    # compte_reussi_nr, test_executeur_rend_la_ram_nr::test_git_illisible_jamais_vert_au_jugement) ; le sujet de ce
+    # test est la lecture seule, pas la lisibilite de git -> neutralisee (aucun NR apporte), comme dans
+    # test_livraison_nom_nu_et_tests_illisibles_nr et test_juge_fichier_hors_contrat_nr. Aucune assertion touchee.
+    monkeypatch.setattr(m, "_nr_apportes", lambda *a, **k: [])
     return m
 
 

@@ -1,6 +1,6 @@
 # 04 — PRD : perimetre produit, anatomie et acteurs mesures
 
-> Genere par `tools/forge_spec_extractor.py` (introspection deterministe, aucun horodatage) -- commit `bffa9f1a0`. Ne pas editer : relancer l'extracteur.
+> Genere par `tools/forge_spec_extractor.py` (introspection deterministe, aucun horodatage) -- commit `ca2ec3fcf`. Ne pas editer : relancer l'extracteur.
 
 
 ## 1. ETAT STATIQUE — Architecture, capacites et contrats (genere au commit)
@@ -43,7 +43,7 @@ Paquet `nokido-agent` — licence `AGPL-3.0-or-later`.
 
 ### 1.3 Surface contractuelle MCP (`tests/schemas_mcp_structure.json`)
 
-Outils declares au contrat CI (detail complet dans `01_SCHEMA.md`) : `absorb_rfc_knowledge`, `acp`, `agy_add_dir`, `agy_config`, `agy_run`, `ask`, `auto_ingest`, `auto_test`, `biblio`, `blackboard_propose_fact`, `blackboard_read_zone`, `bundle`, `crawl`, `cross_platform_fs`, `delegate_to_local_scout`, `docker_action`, `event`, `forge_call_dynamic`, `forge_deep_explore`, `forge_list_dynamic_tools`, `forge_spawn_swarm`, `forge_stats`, `forge_trigger_audit`, `get_file_skeleton`, `get_function_dependencies`, `github`, `governed_edit`, `graph_cve_propagate`, `graph_edge_score`, `graph_ppr`, `hub`, `introspect`, `loop_orchestrate`, `manage_forge_lifecycle`, `md`, `memory`, `netcfg`, `nokido_ensure_service`, `oracle_python_repl`, `orchestrate`, `plan`, `query`, `query_documentation`, `query_local_json`, `rag`, `read`, `read_function_body`, `research_agent`, `route_task`, `run`, `search_local_file`, `secret`, `skill`, `task`, `tool_scope`, `trigger_autonomous_evolution`, `web_search`, `write`.
+Outils declares au contrat CI (detail complet dans `01_SCHEMA.md`) : `absorb_rfc_knowledge`, `acp`, `agy_add_dir`, `agy_config`, `agy_run`, `ask`, `auto_ingest`, `auto_test`, `biblio`, `blackboard_propose_fact`, `blackboard_read_zone`, `bundle`, `conseiller`, `crawl`, `cross_platform_fs`, `delegate_to_local_scout`, `docker_action`, `event`, `forge_call_dynamic`, `forge_deep_explore`, `forge_list_dynamic_tools`, `forge_spawn_swarm`, `forge_stats`, `forge_trigger_audit`, `get_file_skeleton`, `get_function_dependencies`, `github`, `governed_edit`, `graph_cve_propagate`, `graph_edge_score`, `graph_ppr`, `hub`, `introspect`, `loop_orchestrate`, `manage_forge_lifecycle`, `md`, `memory`, `netcfg`, `nokido_ensure_service`, `oracle_python_repl`, `orchestrate`, `plan`, `query`, `query_documentation`, `query_local_json`, `rag`, `read`, `read_function_body`, `research_agent`, `route_task`, `run`, `search_local_file`, `secret`, `skill`, `task`, `tool_scope`, `trigger_autonomous_evolution`, `web_search`, `write`.
 
 ### 1.4 Acteurs CLI et anneaux RBAC (`config/agent_identities.json`)
 
@@ -76,10 +76,9 @@ Outils declares au contrat CI (detail complet dans `01_SCHEMA.md`) : `absorb_rfc
 | Item | Etat | Prio | Categorie | Reste |
 |---|---|---|---|---|
 | `P0_audit_dist_publique_mesure_20261020` | PARTIEL | P0 | autonome P0 | (a) Windows/macOS chiffrement NON_TESTE -> provisionnement CI e7888a61c a publier ; (b) Docker conte |
-| `P0_jetons_clients_coffre_seul_rfc_20261024` | PARTIEL | P0 | autonome P0 | MESURER en sandbox ce que Codex desktop sait lire (bearer_token_env_var seul ? commande/helper ?) AV |
 | `P0_veille_outils_economie_contexte_20261022` | PARTIEL | P0 | autonome P0 | AUCUN GAIN MESURE : rejouer tools/forge_contexte_par_source.py avant/apres P1a (et un filtre de sort |
 | `P0_veracrypt_obligatoire_par_defaut_20261020` | PARTIEL | P0 | autonome P0 | volume chiffre monte portant data/ ; docs / installateur public ; le bilan (refus_consignes) ne dit  |
-| `reprise_session_22_10_matin_pilotage` | OUVERT | P0 | autonome P0 | (non dit) |
+| `reprise_session_22_10_matin_pilotage` | PARTIEL | P0 | arbitrage/geste owner | option recommandee retenue (mandat owner 2026-11-13) : mesurer le temps de relachement ; mesurer le  |
 
 ## 2. ETAT DYNAMIQUE — Pointeurs vers les sources vivantes (aucun chiffre fige)
 

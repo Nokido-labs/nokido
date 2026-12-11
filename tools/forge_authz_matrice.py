@@ -36,7 +36,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT))
 
-SORTIE = ROOT / "sandbox" / "authz_matrice.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees(), repli sur la racine du code
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    def _racine_donnees():
+        return ROOT
+SORTIE = _racine_donnees() / "sandbox" / "authz_matrice.json"
 
 # Capability proposee d'apres le CHEMIN. Volontairement grossier et declare
 # comme tel : c'est un point de depart pour la revue, jamais un verdict. Le

@@ -12,7 +12,10 @@ forge_guarded_change et nokido_core (learn_from_error, apply_smart_patch).
 from __future__ import annotations
 
 # Import oublie, mesure le 2026-09-08 : time.time() L760.
+import logging
 import time
+
+logger = logging.getLogger(__name__)
 
 # -*- coding: utf-8 -*-
 """
@@ -146,7 +149,9 @@ def _fts5_search(query: str, limit: int = 10, pannes: list | None = None) -> lis
         conn = sqlite3.connect(str(_DB))
         cur = conn.cursor()
         # bm25() retourne negatif (plus proche de 0 = meilleur), on trie ASC
-        cur.execute(
+        from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+        results = executer_fts_classe(
+            conn,
             "SELECT bm25(rag_fts) as rank, text, source, chunk_id "
             "FROM rag_fts "
             "WHERE rag_fts MATCH ? "
@@ -155,10 +160,11 @@ def _fts5_search(query: str, limit: int = 10, pannes: list | None = None) -> lis
             "LIMIT ?",
             (fts_query, limit),
         )
-        results = cur.fetchall()
         conn.close()
-        # Transforme en format uniforme (score positif = meilleur)
-        return [(-r[0], r[1], r[2]) for r in results]
+        # Transforme en format uniforme (score positif = meilleur). Le 4e champ est
+        # l'IDENTIFIANT du chunk : il sert a relire la gravite declaree dans `meta`
+        # au moment du rang (`_classer_resultats`).
+        return [(-r[0], r[1], r[2], r[3]) for r in results]
     except Exception as e:  # 19/10 : la panne est NOTEE -- un [] muet se lisait « aucune lecon » (feu vert)
         if pannes is not None:
             pannes.append("fts5:%s" % type(e).__name__)
@@ -202,7 +208,8 @@ def _ragengine_search(query: str, limit: int = 10, pannes: list | None = None) -
         try:
             docs = asyncio.run(engine.search(query, k=limit, rerank=True, compress=False))
             return [
-                (d.get("rerank_score", d.get("score", 0.0)), d.get("content", ""), d.get("source", ""))
+                (d.get("rerank_score", d.get("score", 0.0)), d.get("content", ""),
+                 d.get("source", ""), d.get("id") or d.get("chunk_id"))
                 for d in docs
                 if isinstance(d, dict)
             ]
@@ -228,7 +235,7 @@ def _like_fallback(query: str, limit: int = 20, pannes: list | None = None) -> l
     try:
         conn = sqlite3.connect(str(_DB))
         rows = conn.execute(
-            "SELECT text, source FROM rag_chunks "
+            "SELECT text, source, id FROM rag_chunks "
             "WHERE (role_hint='rule' "
             "   OR source LIKE '%error%' "
             "   OR source LIKE '%lesson%' "
@@ -240,12 +247,12 @@ def _like_fallback(query: str, limit: int = 20, pannes: list | None = None) -> l
         conn.close()
 
         results = []
-        for text, source in rows:
+        for text, source, chunk_id in rows:
             text_lower = text.lower()
             # Score = nombre de keywords presents (pas juste 2+)
             score = sum(1 for kw in keywords if kw in text_lower)
             if score >= 1:  # assouplissement : 1 match suffit
-                results.append((score, text, source))
+                results.append((score, text, source, chunk_id))
 
         results.sort(key=lambda x: -x[0])
         return results[:limit]
@@ -253,6 +260,199 @@ def _like_fallback(query: str, limit: int = 20, pannes: list | None = None) -> l
         if pannes is not None:
             pannes.append("like:%s" % type(e).__name__)
         return []
+
+
+# =============================================================================
+# GRAVITE DECLAREE — ecriture dans le `meta` existant, rang BORNE
+# =============================================================================
+#
+# Gain 5 de la veille du 22/11 (patron `generative_agents`, qui pondere sa memoire
+# par [recence, importance, pertinence]). Nokido ne pesait que la pertinence de
+# retrieval : une lecon qui a coute une panne grave etait classee comme une lecon
+# anodine, a egalite de score lexical.
+#
+# AUCUNE table, AUCUNE colonne : la gravite est une metadonnee de la lecon, ecrite
+# dans le `meta` JSON qui existe deja. Elle est DECLAREE par l'appelant (1 a 10),
+# jamais devinee par un modele : aucun appel LLM n'entre ici.
+
+GRAVITE_MIN = 1
+GRAVITE_MAX = 10
+
+# PLAFOND du multiplicateur de rang. 1.25 est un choix DIT : il faut plus de 25 %
+# d'ecart de score pour que la gravite renverse la pertinence. Au-dela, une lecon
+# grave mais HORS SUJET prendrait la place d'une lecon pertinente — le boost
+# remplacerait le classement au lieu de le corriger.
+GRAVITE_BOOST_MAX = 1.25
+
+
+def _gravite_normalisee(gravite) -> int | None:
+    """Entier 1..10, ou None si absent, illisible ou hors bornes.
+
+    `None` est le comportement d'AVANT (aucune gravite declaree) : le rang vaut
+    alors le score de retrieval, sans correction. On REFUSE d'ecrire une valeur
+    hors bornes plutot que de la corriger en silence.
+    """
+    if gravite is None:
+        return None
+    try:
+        g = int(gravite)
+    except (TypeError, ValueError):
+        return None
+    if g < GRAVITE_MIN or g > GRAVITE_MAX:
+        return None
+    return g
+
+
+def gravite_facteur(gravite) -> float:
+    """Multiplicateur de rang, BORNE dans [1.0, GRAVITE_BOOST_MAX].
+
+    Une gravite absente ou illisible rend 1.0 : neutre, comportement d'avant.
+    Une gravite LUE au-dela de 10 est PLAFONNEE : un lecteur ne doit pas s'effondrer
+    sur une valeur ecrite par un autre outil. C'est l'ECRITURE, elle, qui refuse
+    les valeurs hors bornes (`_gravite_normalisee`).
+    """
+    try:
+        g = int(gravite)
+    except (TypeError, ValueError):
+        return 1.0
+    if g <= GRAVITE_MIN:
+        return 1.0
+    g = min(g, GRAVITE_MAX)
+    return 1.0 + (GRAVITE_BOOST_MAX - 1.0) * (g - GRAVITE_MIN) / (GRAVITE_MAX - GRAVITE_MIN)
+
+
+def rang_lecon(pertinence: float, gravite) -> float:
+    """Rang d'une lecon = pertinence x facteur de gravite BORNE.
+
+    La pertinence reste PREPONDERANTE : c'est ce qui empeche une lecon grave mais
+    hors sujet de prendre la place d'une lecon pertinente.
+    """
+    try:
+        p = float(pertinence)
+    except (TypeError, ValueError):
+        p = 0.0
+    return p * gravite_facteur(gravite)
+
+
+def classer_lecons(lecons) -> list:
+    """Classe des lecons par rang decroissant, tri STABLE.
+
+    `lecons` : iterable de `(id, pertinence, gravite|None)` — la forme exacte d'un
+    `SELECT id, pertinence, gravite` sur une table de lecons. Rend `[(id, rang)]`
+    du meilleur au moins bon ; a rang egal, l'ordre d'entree est conserve.
+    """
+    classement = []
+    for ligne in lecons:
+        try:
+            ident, pertinence, gravite = ligne[0], ligne[1], ligne[2]
+        except (TypeError, IndexError) as exc:
+            logger.debug("classer_lecons ligne ignoree (%s): %s", type(exc).__name__, exc)
+            continue
+        classement.append((ident, rang_lecon(pertinence, gravite)))
+    classement.sort(key=lambda t: -t[1])
+    return classement
+
+
+def _maj_gravite_meta(cur, chunk_id: str, gravite: int | None) -> bool:
+    """Ecrit `gravite` dans le `meta` EXISTANT d'une lecon deja ancree.
+
+    Rend True si la metadonnee a change. Sans gravite declaree (None), on n'ecrit
+    RIEN : une redite muette ne doit pas effacer une gravite deja declaree.
+    Fail-open : une metadonnee illisible est remplacee, une erreur d'ecriture est
+    journalisee et n'invalide pas l'ancrage (la lecon, elle, existe).
+    """
+    if gravite is None or not chunk_id:
+        return False
+    try:
+        row = cur.execute(
+            "SELECT meta FROM rag_chunks WHERE id = ? LIMIT 1", (chunk_id,)
+        ).fetchone()
+        if not row:
+            return False
+        try:
+            meta = json.loads(row[0]) if row[0] else {}
+        except (TypeError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        if meta.get("gravite") == gravite:
+            return False
+        meta["gravite"] = gravite
+        cur.execute(
+            "UPDATE rag_chunks SET meta = ? WHERE id = ?", (json.dumps(meta), chunk_id)
+        )
+        return True
+    except Exception as e:  # noqa: BLE001 - l'ancrage prime sur la metadonnee
+        __import__("logging").getLogger(__name__).debug(
+            "gravite non mise a jour sur %s (%s) — l'ancrage reste valide",
+            str(chunk_id)[:40], type(e).__name__)
+        return False
+
+
+def _gravites_par_id(ids) -> dict:
+    """{chunk_id: gravite} lu dans le `meta` EXISTANT de rag_chunks.
+
+    Fail-open : une base muette ou en panne rend `{}` (aucune gravite), donc le
+    rang reste le score de retrieval. On ne degrade JAMAIS un classement sur une
+    panne de lecture — mais on ne la cache pas non plus : elle est journalisee.
+    """
+    uniques = [str(i) for i in dict.fromkeys(ids) if i]
+    if not uniques:
+        return {}
+    try:
+        # Timeout COURT et borne : ce lookup ne doit jamais retarder un preflight.
+        # Une lecture WAL ne bloque pas sur les ecrivains ; si elle traine, on rend
+        # un rang neutre plutot que de faire attendre l'appelant.
+        conn = sqlite3.connect(str(_DB), timeout=5.0)
+        try:
+            marques = ",".join("?" * len(uniques))
+            rows = conn.execute(
+                "SELECT id, meta FROM rag_chunks WHERE id IN (%s)" % marques, uniques
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 - rang neutre, panne dite
+        __import__("logging").getLogger(__name__).debug(
+            "gravites illisibles -> rang neutre (%s)", type(e).__name__)
+        return {}
+    gravites = {}
+    for cid, meta in rows:
+        try:
+            m = json.loads(meta) if meta else {}
+        except (TypeError, ValueError) as exc:
+            logger.debug("gravites meta illisible ignoree (%s): %s", type(exc).__name__, exc)
+            continue
+        if not isinstance(m, dict):
+            continue
+        g = _gravite_normalisee(m.get("gravite"))
+        if g is not None:
+            gravites[cid] = g
+    return gravites
+
+
+def _classer_resultats(results: list) -> list:
+    """Re-classe des resultats de retrieval `(score, text, source, chunk_id)` par rang.
+
+    Sans AUCUNE gravite lisible, la liste est rendue TELLE QUELLE : le comportement
+    d'avant le gain est preserve a l'identique, ce qui compte pour les milliers
+    d'ancrages existants qui ne portent aucune gravite. Les niveaux qui rendent
+    3 champs (doublures de test, ragengine sans identifiant) sont acceptes : sans
+    identifiant, pas de gravite, donc rang = score.
+    """
+    if len(results) < 2:
+        return results
+    ids = [r[3] for r in results if len(r) > 3 and r[3]]
+    gravites = _gravites_par_id(ids)
+    if not gravites:
+        return results
+    # On classe des POSITIONS (tri stable : a rang egal, l'ordre d'entree gagne),
+    # puis on rend les resultats dans cet ordre. Meme fonction que le rang des
+    # lecons en base : une seule formule, pas deux jumelles.
+    positions = []
+    for i, r in enumerate(results):
+        cid = r[3] if len(r) > 3 else None
+        positions.append((i, r[0], gravites.get(cid) if cid else None))
+    return [results[i] for i, _rang in classer_lecons(positions)]
 
 
 # =============================================================================
@@ -332,6 +532,11 @@ def preflight_check(action: str, context: str = "", limit: int = 5) -> Optional[
                     "n'a eu lieu -- ce n'est PAS une absence de lecon" % (", ".join(pannes), action[:40]))
         return None
 
+    # LA GRAVITE DECLAREE corrige le rang AVANT le tri de provenance. Le boost est
+    # BORNE (plafond 1.25) : a pertinence voisine la lecon grave remonte, mais une
+    # lecon grave et hors sujet ne passe pas devant une lecon pertinente.
+    results = _classer_resultats(results)
+
     # PROVENANCE AVANT PERTINENCE (2026-09-20).
     #
     # MESURE, sur une erreur REELLE tiree de network_log (ERR:401 agent=RESCUE,
@@ -365,7 +570,8 @@ def preflight_check(action: str, context: str = "", limit: int = 5) -> Optional[
     results = _du_corps
 
     # Meilleure correspondance : extraire SOLUTION ou snippet utile
-    best_score, best_text, best_source = results[0]
+    _best = results[0]
+    best_score, best_text, best_source = _best[0], _best[1], _best[2]
 
     # Prioriser le champ SOLUTION si present (anchor_solution format)
     snippet = ""
@@ -426,6 +632,11 @@ def preflight_check_verbose(action: str, context: str = "", limit: int = 5) -> d
                            and any(p.startswith("like") for p in pannes))
         tier = "illisible" if sqlite_en_panne else "none"
 
+    # Meme correction de rang que `preflight_check` (le chemin du corps passe ICI :
+    # 10 appelants). Boost BORNE, applique AVANT le tri de provenance, qui reste
+    # stable et ne rebat pas les cartes a l'interieur de chaque groupe.
+    results = _classer_resultats(results)
+
     # LE CORPS D'ABORD (2026-09-20). Mesure des appelants reels :
     #
     #   preflight_check_verbose  ->  10 sites (forge_dsl, forge_epistemic_veille,
@@ -450,9 +661,9 @@ def preflight_check_verbose(action: str, context: str = "", limit: int = 5) -> d
         "query": query,
         "tier": tier,
         "pannes": pannes,
-        "results": [{"score": round(s, 3), "source": src, "preview": text[:250],
-                     "du_corps": _est_source_du_corps(src)}
-                    for s, text, src in results],
+        "results": [{"score": round(r[0], 3), "source": r[2], "preview": (r[1] or "")[:250],
+                     "du_corps": _est_source_du_corps(r[2])}
+                    for r in results],
     }
 
 
@@ -466,10 +677,15 @@ def anchor_error(
     context: str = "",
     solution: str = "",
     domain: str = "systeme",
+    gravite: int | None = None,
 ) -> dict:
     """
     Ancre une erreur dans le RAG au moment ou elle se produit.
     Met aussi a jour logs/lessons_learned.md et synchronise rag_fts.
+
+    `gravite` (1-10, optionnelle) : gravite DECLAREE par l'appelant, stockee dans
+    le `meta` existant de la lecon. Elle fait remonter la lecon au rang, avec un
+    boost BORNE (cf. `gravite_facteur`). Aucun modele n'est appele pour la deviner.
 
     A appeler dans chaque except, IMMEDIATEMENT apres l erreur.
     """
@@ -489,25 +705,29 @@ def anchor_error(
         + context[:200]
         + chr(10)
         + ("SOLUTION : " + solution[:300] + chr(10) if solution else "")
+        # Date au JOUR, comme `anchor_solution` : l'empreinte anti-redite porte sur ce texte. A la minute, la meme
+        # erreur redevenait « neuve » a chaque minute (rejeu c7cf18c50). L'instant exact reste dans l'id et le journal.
         + "DATE : "
-        + date_str
+        + date_str[:10]
     )
-    source = "session:" + _dt.now().strftime("%Y-%m-%d") + ":error_learning"
+    source = "session:" + date_str[:10] + ":error_learning"
     try:
         from nokido_agent.app.forge_trace_context import get_trace_id
 
         _tid = get_trace_id()
     except Exception:
         _tid = "system"
-    meta = json.dumps(
-        {
-            "ring": 1,
-            "trust_score": 0.85,
-            "auto_learned": True,
-            "tags": ["erreur", "auto_correction"],
-            "trace_id": _tid,
-        }
-    )
+    _grav = _gravite_normalisee(gravite)
+    _meta_lecon = {
+        "ring": 1,
+        "trust_score": 0.85,
+        "auto_learned": True,
+        "tags": ["erreur", "auto_correction"],
+        "trace_id": _tid,
+    }
+    if _grav is not None:
+        _meta_lecon["gravite"] = _grav
+    meta = json.dumps(_meta_lecon)
 
     try:
         # Ecriture gouvernee sur `_DB` : cf. la note de `anchor_solution` -- ne PAS
@@ -536,8 +756,12 @@ def anchor_error(
             ("lesson_err_" + _empreinte + "_*", text),
         ).fetchone()
         if _deja:
+            # Une gravite declaree met a jour la METADONNEE de la lecon existante ;
+            # une redite muette n'efface rien (cf. `_maj_gravite_meta`).
+            _maj_gravite_meta(cur, _deja[0], _grav)
             conn.commit()
             conn.close()
+            _vitalite_ancrage(True)  # une redite dedupliquee est un ancrage officiel qui a fonctionne
             return {"ok": True, "anchored": error_msg[:60], "chunk_id": _deja[0],
                     "deja_connue": True,
                     "note": "erreur identique deja ancree — non dupliquee"}
@@ -549,13 +773,7 @@ def anchor_error(
         new_id = chunk_id
 
         # 2. Synchroniser rag_fts (lecon searchable immediatement)
-        try:
-            cur.execute(
-                "INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?, ?, ?, ?)",
-                (chunk_id, text, source, domain),
-            )
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_self_correction.py', 539, exc_info=True)
+        # rag_fts : indexe par les triggers rag_fts_* (contenu externe, docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
 
         conn.commit()
         conn.close()
@@ -575,10 +793,28 @@ def anchor_error(
             + chr(10)
         )
 
+        _vitalite_ancrage(True)
         return {"ok": True, "anchored": error_msg[:60], "chunk_id": new_id}
 
     except Exception as e:
+        _vitalite_ancrage(False, str(e))
         return {"ok": False, "error": str(e)}
+
+
+def _vitalite_ancrage(ok: bool, erreur: str = "") -> None:
+    """Vitalite du pipeline officiel `ancrage_lecons` (config/pipelines_officiels.json, owner 23/11).
+
+    Sans ancrage reel dans sa fenetre, le pipeline devient ANERGIQUE au demarrage ; un ancrage qui
+    echoue a chaque invocation devient CASSE. Sous pytest non isole : rien n'est ecrit. Jamais bloquant.
+    """
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        except ImportError:
+            from app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        _enreg_pipe("ancrage_lecons", ok, erreur=erreur[:160])
+    except Exception:  # noqa: BLE001 - muet-ok : la vitalite ne casse jamais un ancrage
+        pass
 
 
 # =============================================================================
@@ -591,10 +827,15 @@ def anchor_solution(
     solution: str,
     example: str = "",
     domain: str = "systeme",
+    gravite: int | None = None,
 ) -> dict:
     """
     Ancre une solution validee. Renforce la memoire positive (pas juste erreurs).
     Synchronise rag_fts pour retrieval immediat via preflight_check.
+
+    `gravite` (1-10, optionnelle) : gravite DECLAREE par l'appelant, stockee dans
+    le `meta` existant de la lecon. Elle fait remonter la lecon au rang, avec un
+    boost BORNE (cf. `gravite_facteur`). Aucun modele n'est appele pour la deviner.
     """
     # DLP log Tier 1 : scrub PII/secrets AVANT ancrage RAG (indexé rag_fts = searchable)
     try:
@@ -622,15 +863,17 @@ def anchor_solution(
         _tid = get_trace_id()
     except Exception:
         _tid = "system"
-    meta = json.dumps(
-        {
-            "ring": 1,
-            "trust_score": 0.95,
-            "auto_learned": True,
-            "tags": ["solution", "pattern_correct"],
-            "trace_id": _tid,
-        }
-    )
+    _grav = _gravite_normalisee(gravite)
+    _meta_lecon = {
+        "ring": 1,
+        "trust_score": 0.95,
+        "auto_learned": True,
+        "tags": ["solution", "pattern_correct"],
+        "trace_id": _tid,
+    }
+    if _grav is not None:
+        _meta_lecon["gravite"] = _grav
+    meta = json.dumps(_meta_lecon)
 
     # P2a memory gate : rejeter bruit/placeholder/contenu trivial AVANT consolidation
     # (anti-confabulation). Gate sur le contenu BRUT (pas le text prefixe). Fail-open.
@@ -695,12 +938,16 @@ def anchor_solution(
         if _deja:
             # La lecon EXISTE : on ne la re-ecrit pas. Une redite n'apporte aucune
             # information et degrade la recherche, qui remonterait N fois la meme chose.
+            # Une gravite declaree met a jour la METADONNEE de cette lecon ; une
+            # redite muette n'efface rien (cf. `_maj_gravite_meta`).
+            _maj_gravite_meta(cur, _deja[0], _grav)
             conn.commit()
             conn.close()
             # Meme forme de retour que le chemin nominal (`anchored` = le probleme,
             # `chunk_id` = l'identifiant) : un appelant ne doit pas avoir a savoir
             # laquelle des deux branches l'a servi. `deja_connue` le DIT quand meme,
             # pour qui veut compter les redites evitees.
+            _vitalite_ancrage(True)  # une redite dedupliquee est un ancrage officiel qui a fonctionne
             return {"ok": True, "anchored": problem[:60], "chunk_id": _deja[0],
                     "deja_connue": True,
                     "note": "lecon identique deja ancree — non dupliquee"}
@@ -713,13 +960,7 @@ def anchor_solution(
         new_id = chunk_id
 
         # Sync rag_fts
-        try:
-            cur.execute(
-                "INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?, ?, ?, ?)",
-                (chunk_id, text, source, domain),
-            )
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_self_correction.py', 703, exc_info=True)
+        # rag_fts : indexe par les triggers rag_fts_* (contenu externe, docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
 
         conn.commit()
         conn.close()
@@ -738,9 +979,11 @@ def anchor_solution(
             + chr(10)
         )
 
+        _vitalite_ancrage(True)
         return {"ok": True, "anchored": problem[:60], "chunk_id": new_id}
 
     except Exception as e:
+        _vitalite_ancrage(False, str(e))
         return {"ok": False, "error": str(e)}
 
 
@@ -783,158 +1026,12 @@ _FTS_BATCH = 500  # rows per commit — keeps write-lock window to ~50ms
 
 
 def rebuild_fts_index() -> dict:
-    """Resynchronise rag_fts depuis rag_chunks — shadow table swap (stratégie 5).
-
-    Pipeline sans lock production :
-    1. Construit rag_fts_build (shadow) en batches → lock uniquement sur shadow
-    2. Swap atomique: DROP fts_old, RENAME rag_fts→fts_old, RENAME shadow→rag_fts
-    3. Lock production = quelques ms (le RENAME final)
-    Advisory lock file + busy_timeout pour coordination inter-process.
+    """SANS OBJET depuis la migration de rag_fts en contenu externe (2026-11-18) : les triggers rag_fts_* tiennent
+    l'index a chaque ecriture de rag_chunks, il n'y a plus rien a resynchroniser. Une reconstruction complete, si
+    l'integrity-check l'exige, se fait par la commande FTS5 'rebuild' (tools/forge_rag_fts_migration.py), stack
+    arretee. Rend un succes nul ; retrait des appelants a l'etape 5 du plan. Ancien swap shadow : historique git.
     """
-    # Le verrou etait ECRIT sans jamais etre LU : deux reconstructions
-    # simultanees pouvaient se marcher dessus, et un process tue laissait un
-    # fichier trompeur que personne n'interrogeait. Un garde qu'on ne consulte
-    # pas ne garde rien — motif recurrent corrige le 2026-08-14.
-    if _FTS_LOCK.exists():
-        try:
-            _pid_tenu = int(_FTS_LOCK.read_text(encoding="utf-8").strip() or 0)
-        except (OSError, ValueError):
-            _pid_tenu = 0
-        _vivant = False
-        if _pid_tenu:
-            try:
-                import psutil as _ps
-
-                _vivant = _ps.pid_exists(_pid_tenu)
-            except ImportError:
-                # Sans psutil on ne PEUT pas trancher : refuser plutot que de
-                # supposer le verrou orphelin et ecraser un rebuild en cours.
-                return {"ok": False, "refus": "verrou present, vivacite "
-                        "indeterminee (psutil absent)", "pid": _pid_tenu}
-        if _vivant:
-            return {"ok": False, "refus": "reconstruction deja en cours",
-                    "pid": _pid_tenu}
-        # Orphelin : le process est mort sans passer par son `finally` (kill).
-        _FTS_LOCK.unlink(missing_ok=True)
-
-    _FTS_LOCK.write_text(str(_os.getpid()))
-    try:
-        conn = sqlite3.connect(str(_DB), timeout=30)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        from nokido_agent.app.forge_db_path import busy_ms
-        conn.execute(f"PRAGMA busy_timeout={busy_ms()}")
-        cur = conn.cursor()
-
-        # 1. Récupère tous les chunks manquants dans rag_fts
-        cur.execute("""
-            SELECT rc.id, rc.text, rc.source, rc.domain
-            FROM rag_chunks rc
-            LEFT JOIN rag_fts f ON f.chunk_id = rc.id
-            WHERE f.chunk_id IS NULL
-              AND rc.id IS NOT NULL
-              AND rc.text IS NOT NULL
-              AND LENGTH(rc.text) > 20
-        """)
-        missing = cur.fetchall()
-
-        if not missing:
-            conn.close()
-            return {"ok": True, "synced": 0}
-
-        # 2. Si peu de chunks (<= batch), insert direct sur rag_fts (pas besoin de shadow)
-        if len(missing) <= _FTS_BATCH:
-            cur.executemany(
-                "INSERT OR IGNORE INTO rag_fts (chunk_id, text, source, domain) VALUES (?, ?, ?, ?)",
-                [(str(r[0]), r[1], r[2] or "", r[3] or "general") for r in missing],
-            )
-            conn.commit()
-            conn.close()
-            return {"ok": True, "synced": len(missing)}
-
-        # 3. Shadow table : construction en batches sans toucher rag_fts
-        cur.execute("DROP TABLE IF EXISTS rag_fts_build")
-        # `source` et `domain` sont INDEXES depuis le 2026-09-03. En UNINDEXED,
-        # FTS5 les STOCKE mais refuse de les interroger : un `MATCH 'source:rfc'`
-        # y rend 0 — mesure faite ce jour-la, alors que la meme requete rendait
-        # 58 sources sur `rag_chunks_fts`, qui les declare indexees. Ce zero a ete
-        # lu comme « aucune RFC ingeree » alors que 2 582 chunks etaient en base.
-        # Les indexer rend possible le PREFILTRAGE lexical (par source, par
-        # domaine) avant meme le calcul BM25. Cout : un index un peu plus gros.
-        # `chunk_id` reste UNINDEXED : c'est une clef de jointure, jamais un terme
-        # de recherche — et l'indexer gonflerait le vocabulaire pour rien.
-        cur.execute("""
-            CREATE VIRTUAL TABLE rag_fts_build
-            USING fts5(chunk_id UNINDEXED, text, source, domain)
-        """)
-        conn.commit()
-
-        # Copier les entrées existantes — SEULEMENT celles dont le chunk vit
-        # encore. Le `SELECT ... FROM rag_fts` sans jointure recopiait TOUT,
-        # fantômes compris : la reconstruction ajoutait les manquants sans
-        # jamais retirer les morts, et l'index ne pouvait que gonfler.
-        # Mesure du 2026-08-14 : 1 186 356 entrées d'index pour 1 150 407
-        # chunks — 35 949 références vers des chunks supprimés, que toute
-        # recherche RAG pouvait ramener.
-        cur.execute("""
-            INSERT INTO rag_fts_build (chunk_id, text, source, domain)
-            SELECT f.chunk_id, f.text, f.source, f.domain
-            FROM rag_fts f
-            JOIN rag_chunks rc ON rc.id = f.chunk_id
-        """)
-        conn.commit()
-        reprises = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
-        cur.execute("SELECT count(*) FROM rag_fts")
-        avant = cur.fetchone()[0]
-        fantomes = max(0, avant - reprises) if reprises else 0
-
-        # Ajouter les nouvelles en batches
-        synced = 0
-        _t0 = time.time()
-        _lots = (len(missing) + _FTS_BATCH - 1) // _FTS_BATCH
-        # `print` et non un logger : ce module n'importe pas `logging` et sort
-        # deja par print. Un `_log` inexistant aurait leve un NameError DANS la
-        # boucle — le chemin d'alerte aurait tue la tache qu'il devait suivre.
-        print("[fts] %d chunks a indexer en %d lots ; %d fantome(s) ecarte(s)"
-              % (len(missing), _lots, fantomes), flush=True)
-        for i in range(0, len(missing), _FTS_BATCH):
-            batch = missing[i : i + _FTS_BATCH]
-            cur.executemany(
-                "INSERT OR IGNORE INTO rag_fts_build (chunk_id, text, source, domain) VALUES (?, ?, ?, ?)",
-                [(str(r[0]), r[1], r[2] or "", r[3] or "general") for r in batch],
-            )
-            conn.commit()
-            synced += len(batch)
-            # JALON : sans lui, une reconstruction de plusieurs heures est
-            # indiscernable d'un blocage — constate le 2026-08-14, 30 min sans
-            # savoir si l'on etait a 5 % ou a 90 %.
-            _lot = i // _FTS_BATCH + 1
-            if _lot % 10 == 0 or _lot == _lots:
-                _ecoule = time.time() - _t0
-                _reste = (_ecoule / synced) * (len(missing) - synced) if synced else 0
-                print("[fts] lot %d/%d — %d/%d chunks (%.1f %%) — "
-                      "ecoule %.0f s, reste ~%.0f s"
-                      % (_lot, _lots, synced, len(missing),
-                         100.0 * synced / len(missing), _ecoule, _reste),
-                      flush=True)
-
-        # 4. Swap atomique — lock production = quelques ms
-        cur.execute("BEGIN")
-        cur.execute("DROP TABLE IF EXISTS rag_fts_old")
-        cur.execute("ALTER TABLE rag_fts RENAME TO rag_fts_old")
-        cur.execute("ALTER TABLE rag_fts_build RENAME TO rag_fts")
-        cur.execute("COMMIT")
-        cur.execute("DROP TABLE IF EXISTS rag_fts_old")
-        conn.commit()
-
-        conn.close()
-        return {"ok": True, "synced": synced, "fantomes_ecartes": fantomes,
-                "duree_s": round(time.time() - _t0, 1)}
-
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-    finally:
-        _FTS_LOCK.unlink(missing_ok=True)
+    return {"ok": True, "synced": 0, "raison": "sans objet : rag_fts en contenu externe"}
 
 
 # =============================================================================
@@ -1030,136 +1127,12 @@ def rebuild_chunks_fts_index(verbeux: bool = True) -> dict:
 
 
 def purge_rag_fts_fantomes(limite: int = 200_000, verbeux: bool = False) -> dict:
-    """Archive PUIS supprime les entrees de `rag_fts` qui ne joignent plus a rien.
-
-    POURQUOI CETTE FONCTION EXISTE. Supprimer un chunk de `rag_chunks` ne supprime
-    PAS son entree lexicale : `rag_fts` est un index AUTONOME, personne ne le
-    previent. La fuite est lente et silencieuse, et elle avait accumule 501 255
-    entrees mortes au 2026-08-23 pour 1 328 447 chunks — soit 27 % de l'index. Un
-    index gonfle de mort fausse les frequences documentaires de BM25, donc degrade
-    le classement de TOUTES les recherches, pas seulement celles qui touchent un
-    fantome. Le stock a ete purge ce jour-la ; SANS CETTE PASSE, il repart.
-
-    Elle ne fait pas doublon avec `rebuild_fts_index` : celle-la RECOPIE les entrees
-    existantes sans jointure, donc elle preserve les fantomes au lieu de les enlever
-    (piege mesure le 2026-08-14). Ni avec `rebuild_chunks_fts_index`, qui vise
-    l'AUTRE table et s'appuie sur la commande 'rebuild' de FTS5 — impossible ici,
-    `rag_fts` n'etant pas a contenu externe : son texte n'existe QUE dans l'index.
-
-    C'est aussi pourquoi on ARCHIVE avant de supprimer. Ces entrees portent le texte
-    de chunks disparus de `rag_chunks` : pour certaines, c'est la derniere copie.
-    Regle owner : rien ne se supprime dans la base. La suppression n'a lieu QUE si
-    l'archive est complete — sinon on abandonne sans rien toucher.
-
-    BORNEE, et elle le DIT. Au-dela de `limite` entrees, la passe s'arrete et rend
-    `plafonne: True` : une troncature silencieuse se lirait comme un travail fini.
+    """SANS OBJET depuis la migration de rag_fts en contenu externe (2026-11-18) : l'index lit la vue v_rag_fts
+    (chunks actifs), un chunk retire sort de l'index par le trigger rag_fts_ad/au, aucun fantome ne peut naitre.
+    Rend un succes nul ; retrait de l'appel NREM3 a l'etape 5 du plan. Ancienne purge archivee : historique git.
+    NR : tests/nr/test_circadian_sans_rebuild_auto_nr.py
     """
-    import time as _t
-
-    t0 = _t.time()
-    try:
-        from nokido_agent.app.forge_db_path import db_path, open_writer
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "raison": "writer gouverne injoignable: %s: %s"
-                                       % (type(exc).__name__, str(exc)[:160])}
-
-    archive = "rag_fts_fantomes"
-
-    # DETECTER EN LECTURE, N'ECRIRE QUE S'IL Y A A FAIRE (mesure 2026-08-23).
-    # Le balayage de detection coute ~78 s et ne trouve RIEN la plupart des nuits.
-    # Le faire depuis une connexion d'ECRITURE revenait a tenir un writer pendant
-    # 78 s chaque nuit sur une base partagee avec le hub — un cout impose aux
-    # voisins pour un travail qui n'existe pas. La sonde passe donc en mode=ro ; le
-    # writer n'est ouvert que si la sonde a trouve quelque chose. La nuit rare ou il
-    # y a du travail paie le balayage deux fois : c'est le bon sens du compromis.
-    try:
-        _sonde = sqlite3.connect("file:%s?mode=ro" % db_path(), uri=True, timeout=30)
-        try:
-            n_vus = _sonde.execute(
-                "SELECT COUNT(*) FROM rag_fts f LEFT JOIN rag_chunks c "
-                "ON c.id = f.chunk_id WHERE c.id IS NULL").fetchone()[0]
-        finally:
-            _sonde.close()
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "raison": "sonde illisible: %s: %s"
-                                       % (type(exc).__name__, str(exc)[:160]),
-                "duree_s": round(_t.time() - t0, 1)}
-    if n_vus == 0:
-        return {"ok": True, "mortes": 0, "supprimees": 0,
-                "duree_s": round(_t.time() - t0, 1)}
-
-    try:
-        with open_writer() as cx:
-            cx.execute("PRAGMA temp_store=FILE")
-            cx.execute("PRAGMA cache_size=-16000")
-            cx.execute("DROP TABLE IF EXISTS temp.fts_morts")
-            cx.execute(
-                "CREATE TEMP TABLE fts_morts AS "
-                "SELECT f.rowid AS rid, "
-                "       CASE WHEN f.chunk_id IS NULL OR f.chunk_id = '' "
-                "            THEN 'cle_absente' ELSE 'id_disparu' END AS motif "
-                "FROM rag_fts f LEFT JOIN rag_chunks c ON c.id = f.chunk_id "
-                "WHERE c.id IS NULL LIMIT %d" % int(limite))
-            n = cx.execute("SELECT COUNT(*) FROM temp.fts_morts").fetchone()[0]
-            if n == 0:
-                return {"ok": True, "mortes": 0, "supprimees": 0,
-                        "duree_s": round(_t.time() - t0, 1)}
-
-            cx.execute("CREATE TABLE IF NOT EXISTS %s ("
-                       " chunk_id TEXT, text TEXT, source TEXT, domain TEXT,"
-                       " motif TEXT, archived_at TEXT)" % archive)
-            avant = cx.execute("SELECT COUNT(*) FROM %s" % archive).fetchone()[0]
-            cx.execute(
-                "INSERT INTO %s(chunk_id, text, source, domain, motif, archived_at) "
-                "SELECT f.chunk_id, f.text, f.source, f.domain, m.motif, datetime('now') "
-                "FROM temp.fts_morts m JOIN rag_fts f ON f.rowid = m.rid" % archive)
-            archivees = cx.execute("SELECT COUNT(*) FROM %s" % archive).fetchone()[0] - avant
-
-            # GARDE : pas d'archive complete, pas de suppression.
-            if archivees < n:
-                return {"ok": False, "raison": "archive incomplete", "mortes": n,
-                        "archivees": archivees, "supprimees": 0,
-                        "duree_s": round(_t.time() - t0, 1)}
-
-            rmin, rmax = cx.execute(
-                "SELECT MIN(rid), MAX(rid) FROM temp.fts_morts").fetchone()
-            supprimees, cur = 0, rmin
-            while cur <= rmax:
-                hi = cur + 50_000
-                supprimees += cx.execute(
-                    "DELETE FROM rag_fts WHERE rowid IN "
-                    "(SELECT rid FROM temp.fts_morts WHERE rid >= ? AND rid < ?)",
-                    (cur, hi)).rowcount or 0
-                cur = hi
-            par_motif = dict(cx.execute(
-                "SELECT motif, COUNT(*) FROM temp.fts_morts GROUP BY motif").fetchall())
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "raison": "%s: %s" % (type(exc).__name__, str(exc)[:200]),
-                "duree_s": round(_t.time() - t0, 1)}
-
-    res = {"ok": supprimees == n, "mortes": n, "archivees": archivees,
-           "supprimees": supprimees, "par_motif": par_motif,
-           "plafonne": n >= int(limite), "archive": archive,
-           "duree_s": round(_t.time() - t0, 1)}
-    if res["plafonne"]:
-        # Mesure 2026-09-19 : cette ligne appelait `logger`, nom inexistant -> et
-        # elle ne s'execute QUE dans le cas `plafonne`, c'est-a-dire exactement
-        # quand il y a quelque chose a signaler. Le garde mourait sur son propre
-        # journal (motif du 06/09).
-        #
-        # ⚠️ Premiere correction FAUSSE, gardee en memoire ici : j'ai ecrit `_lg`
-        # parce que ce nom apparait L95 -- mais cet import est LOCAL a une autre
-        # fonction, donc invisible d'ici. Voir un nom DANS LE FICHIER ne dit pas
-        # qu'il est lie DANS LA PORTEE. On importe donc ici, ou l'on s'en sert.
-        import logging as _journal  # noqa: PLC0415
-
-        _journal.getLogger(__name__).warning(
-            "[fts] purge PLAFONNEE a %d entrees : il en reste — "
-            "la prochaine passe continuera", limite)
-    if verbeux:
-        print("[fts] purge fantomes : %d archivees, %d supprimees, %.1f s"
-              % (archivees, supprimees, res["duree_s"]))
-    return res
+    return {"ok": True, "supprimees": 0, "raison": "sans objet : contenu externe, aucun fantome possible"}
 
 
 def read_lessons(last_n_chars: int = 3000) -> str:

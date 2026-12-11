@@ -69,7 +69,10 @@ def test_le_point_d_entree_reel_rend_le_code_de_retour():
 def test_le_repli_nssm_a_disparu():
     src = (ROOT / "tools" / "nokido_launcher.py").read_text(encoding="utf-8")
     import re
-    corps = re.search(r"def _action_restart_hub\(\):(.*?)\ndef ", src, re.S).group(1)
+    # 2026-11-13 : la fonction expose des points d'injection NR (requete_http, sonde,
+    # pause) -- la regex accepte la signature parameterisee, l'intention (corps sans
+    # repli NSSM) ne change pas.
+    corps = re.search(r"def _action_restart_hub\(.*?\):(.*?)\ndef ", src, re.S).group(1)
     assert "_service_action(" not in corps, "Restart-Service NokidoMCP relancerait un 2e hub sur :8766"
     # Le message dit comment relancer la stack : menu du tray (l'icone « Restart stack » a quitte le
     # Bureau le 2026-10-13, une seule icone « Nokido » y reste).

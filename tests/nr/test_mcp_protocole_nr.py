@@ -48,7 +48,9 @@ def test_le_hub_passe_par_la_negociation_et_publie_les_consignes():
     src = _hub()
     i = src.find('if method == "initialize":')
     assert i > 0
-    bloc = src[i:i + 4000]
+    # 21/11 : borne = la branche `initialize` entiere (le code S1 l'a allongee au-dela d'une fenetre fixe de 4000 car.).
+    j = src.find('if method == "tools/list"', i)
+    bloc = src[i:j] if j > i else src[i:i + 8000]
     # Le hub importe la fonction sous un alias : on verifie l'import ET l'appel.
     assert "forge_mcp_protocole" in bloc and "negocier_version as _negocier" in bloc \
         and "_negocier(" in bloc, "le hub renvoie encore la version en echo"

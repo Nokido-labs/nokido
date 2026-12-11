@@ -41,9 +41,13 @@ def test_le_registre_appelle_la_source_legere():
 
 def test_evaluate_intent_reste_le_meme_et_dit_ses_echecs(monkeypatch):
     from nokido_agent.app import forge_intent_risk as fir
-    from nokido_agent.app import forge_npu_embedder as emb
+    from nokido_agent.app import forge_embed_router as rt
 
     assert fir.evaluate_intent({"tools": []})["status"] == "safe"
-    monkeypatch.setattr(emb, "get_embed", lambda textes: None)
+    # 22/11 : le garde passe par :8099 (bge-m3), plus par la voie NPU.
+    monkeypatch.setattr(fir, "get_static_embedder", lambda: (None, "absent", "test"))
+    monkeypatch.setattr(rt, "_llama8099_call", lambda textes, timeout=60.0: None)
     rendu = fir.evaluate_intent({"tools": [{"name": "rm", "arguments": {}}]})
-    assert rendu["status"] == "error", "un embedder muet ne vaut pas « safe »"
+    # 22/11 : « error » laissait passer les appelants ; l'embedder muet donne un repli LEXICAL, jamais « safe ».
+    assert rendu["status"] != "safe", "un embedder muet ne vaut pas « safe »"
+    assert rendu["mode"] == "LEXICAL_DEGRADE", rendu

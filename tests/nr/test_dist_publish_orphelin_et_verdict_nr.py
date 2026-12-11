@@ -191,8 +191,24 @@ def test_un_push_rejete_ne_passe_PAS_pour_un_succes(tmp_path, monkeypatch, _port
         ("ls-remote",): (0, "9a75a53bbbbbbbbb\trefs/heads/main\n"),  # distant != local
     }, journal))
     with pytest.raises(SystemExit) as e:
-        fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True)
+        fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True, sans_bot=True)
     assert "aucun remote ne porte le commit local" in str(e.value)
+
+
+def test_le_chemin_BOT_refuse_sans_jamais_joindre_le_hub(tmp_path, monkeypatch, _porte_ouverte):
+    """Chemin par defaut (bot publieur) : l'appel hub est SIMULE, un echec = SystemExit, aucun reseau."""
+    import forge_github_app as fga
+    appels = []
+
+    def _faux_bot(*a, **k):
+        appels.append(a)
+        raise fga.GitHubAppError("simule : hub non joint")
+
+    monkeypatch.setattr(fga, "bot_publier_arbre_via_hub", _faux_bot)
+    monkeypatch.setattr(fdp, "run", _faux_run({("rev-parse", "HEAD"): (0, "21450f4aaaaaaaaa\n")}, []))
+    with pytest.raises(SystemExit) as e:
+        fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True)
+    assert "ECHEC bot publieur" in str(e.value) and len(appels) == 1
 
 
 def test_un_ls_remote_refuse_donne_ILLISIBLE_jamais_PUBLIE(tmp_path, monkeypatch,
@@ -203,7 +219,7 @@ def test_un_ls_remote_refuse_donne_ILLISIBLE_jamais_PUBLIE(tmp_path, monkeypatch
         ("ls-remote",): (128, ""),
     }, journal))
     with pytest.raises(SystemExit):
-        fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True)
+        fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True, sans_bot=True)
     sortie = capsys.readouterr().out
     assert "ILLISIBLE" in sortie and "NON PROUVEE" in sortie
     assert "PUBLIE  " not in sortie.replace("NON PUBLIE", "")
@@ -218,5 +234,5 @@ def test_un_push_REUSSI_est_reconnu_malgre_un_rc_menteur(tmp_path, monkeypatch,
         ("push",): (1, ""),                       # le rc ment
         ("ls-remote",): (0, "21450f4aaaaaaaaa\trefs/heads/main\n"),
     }, journal))
-    fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True)  # ne leve pas
+    fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True, sans_bot=True)  # ne leve pas
     assert "PUBLIE" in capsys.readouterr().out

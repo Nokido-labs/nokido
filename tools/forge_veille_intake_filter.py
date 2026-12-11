@@ -275,6 +275,22 @@ def est_autolance(chemin: str, contenu: str = "") -> tuple[bool, str]:
     return False, ""
 
 
+# Depots REFUSES a l'ingestion, par NOM (decision owner 2026-11-17 « ecarte bien les keepass ») : dechiffrement de
+# bases KeePass = offensif, jamais au RAG. Nom normalise (casse, tirets, owner/, .git, URL) : la meme regle tient
+# pour un slug GitHub, une URL ou un nom de registre de veille (`scubajorgen_keepassdecrypt`).
+DEPOTS_REFUSES = ("lawless-m/Keepass-access-libs", "scubajorgen/KeepassDecrypt")
+_NOMS_REFUSES = tuple(re.sub(r"[^a-z0-9]", "", d.split("/")[-1].lower()) for d in DEPOTS_REFUSES)
+
+
+def depot_refuse(slug: str) -> bool:
+    """Vrai si ce depot (slug, URL ou nom de registre) est refuse par decision owner."""
+    s = (slug or "").strip().lower().rstrip("/")
+    if s.endswith(".git"):
+        s = s[:-4]
+    s = re.sub(r"[^a-z0-9]", "", s.split("github.com/")[-1])
+    return any(s.endswith(nom) for nom in _NOMS_REFUSES)
+
+
 def _rejeu(conn) -> tuple[dict, dict, int]:
     """Ce que le filtre AURAIT refuse sur le corpus deja ingere.
 

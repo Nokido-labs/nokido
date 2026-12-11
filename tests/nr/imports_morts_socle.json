@@ -26,6 +26,5 @@
 "tools/forge_memory_consolidator.py|forge_ollama|chat_ollama": 1,
 "tools/forge_privileged_bridge.py|forge_job_notify|notify": 1,
 "tools/hub_live_patch.py|forge_db|db": 1,
-"tools/hub_live_patch.py|forge_db|db_evt": 1,
-"tools/nokido_hub.py|forge_system_mood|init_db": 1
+"tools/hub_live_patch.py|forge_db|db_evt": 1
 }

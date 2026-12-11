@@ -118,6 +118,23 @@ CAPABILITIES: Dict[str, bool] = {
 # =============================================================================
 
 
+def _snmp_community():
+    """Communaute SNMP lue au coffre (SNMP_COMMUNITY), jamais une valeur par defaut.
+
+    08/12 (audit du partage owner) : la communaute `public` etait codee en dur dans les deux sondes.
+    Sans communaute declaree au coffre, la sonde SNMP ne part pas : retour None, la sonde s'abstient.
+    """
+    try:
+        try:
+            from nokido_agent.app.forge_secrets import get_secret
+        except ImportError:
+            from forge_secrets import get_secret
+        valeur = get_secret("SNMP_COMMUNITY")
+    except Exception:
+        return None
+    return valeur or None
+
+
 @dataclass
 class Device:
     """Représentation d'un équipement réseau découvert."""
@@ -193,13 +210,14 @@ class NetworkDiscovery:
         Args:
             device: Description.
         """
-        if not HAS_SNMP:
+        communaute = _snmp_community()
+        if not HAS_SNMP or not communaute:
             return
         try:
             err_ind, err_st, _, vbs = next(
                 getCmd(
                     SnmpEngine(),
-                    CommunityData("public"),
+                    CommunityData(communaute),
                     UdpTransportTarget((device.ip, 161), timeout=1, retries=0),
                     ContextData(),
                     ObjectType(ObjectIdentity("1.3.6.1.2.1.1.1.0")),
@@ -623,13 +641,14 @@ class NetworkRecoveryAgent:
 
     def _snmp_fp(self) -> str:
         """Snmp fp."""
-        if not HAS_SNMP or not (self._r.services or {}).get("snmp"):
+        communaute = _snmp_community()
+        if not HAS_SNMP or not communaute or not (self._r.services or {}).get("snmp"):
             return "generic"
         try:
             err_ind, err_st, _, vbs = next(
                 getCmd(
                     SnmpEngine(),
-                    CommunityData("public"),
+                    CommunityData(communaute),
                     UdpTransportTarget((self.ip, 161), timeout=2, retries=1),
                     ContextData(),
                     ObjectType(ObjectIdentity("1.3.6.1.2.1.1.1.0")),

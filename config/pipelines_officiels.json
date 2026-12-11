@@ -1,0 +1,250 @@
+{
+  "_doc": "Registre declaratif des pipelines officiels de Nokido (owner 23/11, inventaire mesure : feedback_gouvernance_biomimetique_gates_respectes_2026-11-23). Source unique lue par app/forge_pipelines_gate.py (hooks Claude Code, forge_tool_gate cross-CLI, forge_hub_gate cote hub, detection ANERGIQUE/CASSE ci_local et demarrage de chaque surface). Toute signature de contournement est refusee une fois avec le pointeur vers le pipeline officiel.",
+  "version": 1,
+  "source_inventaire": "feedback_gouvernance_biomimetique_gates_respectes_2026-11-23",
+  "pipelines": [
+    {
+      "id": "reconciliation_merge_gate",
+      "nom": "Reconciliation des livraisons (forge_merge_gate)",
+      "organe": "Immunitaire (firewall/garde)",
+      "statut_constate": "CONTOURNE",
+      "point_entree": "tools/forge_merge_gate.py --reconcilier <sha> --fichiers <...> --apply (ou voie hub sous compte owner)",
+      "fenetre_usage_jours": 14,
+      "seuil_echecs_consecutifs": 3,
+      "refus_mode": "une_fois",
+      "outils": ["run", "bash", "powershell", "shell", "run_shell_command", "oracle_python_repl"],
+      "exceptions_officielles": [
+        "forge_merge_gate.py",
+        "forge_merge_gate",
+        "forge_nr_worktree.py",
+        "pytest",
+        "tests/nr/",
+        "tests\\nr\\"
+      ],
+      "signatures_contournement": [
+        {
+          "id": "cherry_pick_branche_tache",
+          "cible": "commande",
+          "regex": "\\bgit\\b[^\\n]{0,160}\\bcherry-pick\\b[^\\n]{0,160}\\b(?:tache/|wip/|antigravity_|opencode_|codex_|claude_)",
+          "sauf_si": "--abort|--continue|--quit",
+          "description": "git cherry-pick d'un commit de branche tache/* ou wip/* hors forge_merge_gate"
+        },
+        {
+          "id": "cherry_pick_direct_alpha",
+          "cible": "commande",
+          "regex": "\\bgit\\b[^\\n]{0,160}\\bcherry-pick\\b\\s+(?:--no-ff\\s+)?[0-9a-f]{7,40}\\b",
+          "sauf_si": "--abort|--continue|--quit|\\s-n\\b|--no-commit",
+          "description": "git cherry-pick direct d'un commit hors forge_merge_gate (derive mesuree x8 le 23/11)"
+        }
+      ],
+      "message_refus": "Contournement du pipeline officiel de reconciliation detecte : `git cherry-pick` direct court-circuite les gardes critiques, le plan nomme et la consignation PUCT. Passer par `tools/forge_merge_gate.py --reconcilier <sha> --fichiers <...> --apply` (ou voie hub compte owner)."
+    },
+    {
+      "id": "veille_url_create_job",
+      "nom": "Veille a URL (create_job(urls=))",
+      "organe": "Digestif/Sens (ingestion/web)",
+      "statut_constate": "CONTOURNE",
+      "point_entree": "app/forge_watch_agent.py::create_job(theme=..., urls=[...]) (ou skill forge-veille-rapide / tools/forge_ingest_github_repo.py)",
+      "fenetre_usage_jours": 14,
+      "seuil_echecs_consecutifs": 3,
+      "refus_mode": "une_fois",
+      "outils": ["run", "bash", "powershell", "shell", "run_shell_command", "write", "write_file", "edit", "replace", "governed_edit", "oracle_python_repl"],
+      "exceptions_officielles": [
+        "forge_watch_agent",
+        "create_job",
+        "forge_ingest_github_repo",
+        "forge_veille_url",
+        "forge_nr_worktree.py",
+        "pytest",
+        "tests/nr/",
+        "tests\\nr\\"
+      ],
+      "signatures_contournement": [
+        {
+          "id": "script_maison_veille_url",
+          "cible": "all",
+          "regex": "(?:^|[/\\\\\"'\\s])(?:c:[/\\\\]tmp|[/\\\\]tmp)[/\\\\][^\\s\"']*(?:veille|ingest|crawl|watch)[^\\s\"']*\\.py\\b",
+          "description": "script maison hors depot pour ingerer/crawler une veille a URL au lieu de create_job(urls=)"
+        },
+        {
+          "id": "fetch_url_vers_rag_chunks",
+          "cible": "all",
+          "regex": "(?:https?://|urllib\\.request|requests\\.get|httpx\\.|Invoke-WebRequest|\\bcurl\\b)[\\s\\S]{0,400}(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+rag_chunks|embeddings\\.db|watch_jobs)",
+          "description": "telechargement d'URL suivi d'ecriture directe dans rag_chunks/embeddings.db hors create_job(urls=)"
+        }
+      ],
+      "message_refus": "Contournement du pipeline officiel de veille a URL detecte (derive mesuree x2 le 23/11). Passer par `app/forge_watch_agent.py::create_job(theme=..., urls=[...])` (ou `tools/forge_ingest_github_repo.py --url` pour un depot GitHub)."
+    },
+    {
+      "id": "digestion_pipeline_b",
+      "nom": "Digestion de veille (Pipeline B)",
+      "organe": "Digestif/Sens (ingestion/web)",
+      "statut_constate": "CONTOURNE",
+      "point_entree": "app/forge_watch_agent.py / app/forge_veille_digest.py (Pipeline B : fiche docs/veilles/fiche_*.md validee + revalider_verdict_veille)",
+      "fenetre_usage_jours": 14,
+      "seuil_echecs_consecutifs": 3,
+      "refus_mode": "une_fois",
+      "outils": ["run", "bash", "powershell", "shell", "run_shell_command", "query", "write", "write_file", "edit", "replace", "governed_edit", "oracle_python_repl"],
+      "exceptions_officielles": [
+        "forge_watch_agent.py",
+        "forge_veille_digest.py",
+        "forge_watch_agent_worker.py",
+        "forge_chain_executor.py",
+        "revalider_verdict_veille",
+        "forge_nr_worktree.py",
+        "pytest",
+        "tests/nr/",
+        "tests\\nr\\"
+      ],
+      "signatures_contournement": [
+        {
+          "id": "sql_force_watch_completed",
+          "cible": "commande",
+          "regex": "\\bUPDATE\\s+watch_jobs\\b[^\\n;]{0,200}\\bstatus\\s*=\\s*['\"]completed['\"]",
+          "description": "forcage SQL direct de watch_jobs.status='completed' hors Pipeline B"
+        },
+        {
+          "id": "script_synthese_veille_maison",
+          "cible": "all",
+          "regex": "(?:^|[/\\\\\"'\\s])(?:tmp_|_)?(?:synthese|digest|digestion)[^\\s\"'/\\\\]*veille[^\\s\"'/\\\\]*\\.py\\b",
+          "description": "script maison de synthese/digestion de veille hors Pipeline B"
+        }
+      ],
+      "message_refus": "Contournement de la digestion Pipeline B detecte (0 fiche Pipeline B mesuree pour 253 veilles). Passer par `app/forge_watch_agent.py` / `app/forge_veille_digest.py` puis `revalider_verdict_veille()`."
+    },
+    {
+      "id": "ancrage_lecons",
+      "nom": "Ancrage lecons et erreurs (anchor_solution / anchor_error)",
+      "organe": "Memoire (hippocampe/RAG)",
+      "statut_constate": "CONTOURNE",
+      "point_entree": "app/forge_self_correction.py::anchor_solution(...) / anchor_error(...)",
+      "fenetre_usage_jours": 14,
+      "seuil_echecs_consecutifs": 3,
+      "refus_mode": "une_fois",
+      "outils": ["run", "bash", "powershell", "shell", "run_shell_command", "query", "write", "write_file", "edit", "replace", "governed_edit", "oracle_python_repl"],
+      "exceptions_officielles": [
+        "forge_self_correction",
+        "anchor_solution",
+        "anchor_error",
+        "forge_db_path",
+        "ecrire_chunk",
+        "forge_watch_agent",
+        "forge_ingest_",
+        "forge_conv_indexer",
+        "forge_rag",
+        "forge_nr_worktree.py",
+        "pytest",
+        "tests/nr/",
+        "tests\\nr\\"
+      ],
+      "signatures_contournement": [
+        {
+          "id": "insert_direct_rag_chunks",
+          "cible": "all",
+          "regex": "\\bINSERT\\s+(?:OR\\s+(?:IGNORE|REPLACE)\\s+)?INTO\\s+rag_(?:chunks|fts)\\b",
+          "description": "ecriture SQL directe dans rag_chunks/rag_fts hors anchor_solution/anchor_error ou ecrivain gouverne"
+        },
+        {
+          "id": "ecriture_directe_lessons_learned",
+          "cible": "all",
+          "regex": "logs[/\\\\]lessons_learned\\.md",
+          "sauf_si": "\\b(?:Get-Content|type|cat|head|tail|findstr|Select-String|rg|grep|git\\s+(?:log|diff|status|show))\\b",
+          "description": "ecriture directe dans logs/lessons_learned.md hors anchor_solution/anchor_error"
+        }
+      ],
+      "message_refus": "Contournement de l'ancrage officiel detecte : ne jamais ecrire directement dans `rag_chunks`, `rag_fts` ou `logs/lessons_learned.md` (risque de verrou WAL, doublons et DLP contourne). Passer par `app/forge_self_correction.py::anchor_solution(...)` ou `anchor_error(...)`."
+    },
+    {
+      "id": "ci_impacte",
+      "nom": "CI selective (--impacte)",
+      "organe": "Qualite/Build/Spec",
+      "statut_constate": "CASSE",
+      "point_entree": "tools/ci_local.py --impacte (ou tools/forge_nr_worktree.py pour un NR cible)",
+      "fenetre_usage_jours": 7,
+      "seuil_echecs_consecutifs": 3,
+      "refus_mode": "une_fois",
+      "outils": ["run", "bash", "powershell", "shell", "run_shell_command"],
+      "exceptions_officielles": [
+        "ci_local.py",
+        "forge_ci_reference.py",
+        "forge_nr_worktree.py",
+        "--impacte",
+        "--testmon"
+      ],
+      "signatures_contournement": [
+        {
+          "id": "pytest_dossier_complet_brut",
+          "cible": "commande",
+          "regex": "\\bpytest\\b[^\\n]{0,120}\\btests[/\\\\](?:nr)?/?(?:\\s|$)",
+          "sauf_si": "tests[/\\\\](?:nr[/\\\\])?[A-Za-z0-9_.-]+\\.py",
+          "description": "lancement brut de tout tests/ ou tests/nr/ hors ci_local.py --impacte ou forge_ci_reference.py"
+        }
+      ],
+      "message_refus": "Contournement de la selection selective detecte : ne pas lancer tout `tests/` ou `tests/nr/` a la main. Passer par `tools/ci_local.py --impacte` (tests impactes) ou cibler un fichier NR precis via `tools/forge_nr_worktree.py`."
+    },
+    {
+      "id": "ci_reference",
+      "nom": "CI complete / de reference (forge_ci_reference)",
+      "organe": "Qualite/Build/Spec",
+      "statut_constate": "CONTOURNE",
+      "point_entree": "tools/forge_ci_reference.py --sha <sha> (bail de priorite, audit manifestes et temoin)",
+      "fenetre_usage_jours": 14,
+      "seuil_echecs_consecutifs": 3,
+      "refus_mode": "une_fois",
+      "outils": ["run", "bash", "powershell", "shell", "run_shell_command"],
+      "exceptions_officielles": [
+        "forge_ci_reference.py",
+        "forge_ci_reference",
+        "--only",
+        "--fast",
+        "--impacte",
+        "--liste-pure",
+        "--help",
+        " -h",
+        "forge_nr_worktree.py",
+        "pytest",
+        "tests/nr/",
+        "tests\\nr\\"
+      ],
+      "signatures_contournement": [
+        {
+          "id": "ci_complete_hors_forge_ci_reference",
+          "cible": "commande",
+          "regex": "(?:python(?:\\.exe)?[\"']?\\s+(?:-\\S+\\s+)*|script\\s*=\\s*[\"']?|run_job[^\\n]{0,40}?|^\\s*)[^\\n]{0,80}tools[/\\\\]ci_local\\.py\\b",
+          "sauf_si": "\\bgit\\s+(?:add|diff|log|status|show|checkout|grep)\\b",
+          "description": "lancement de la CI complete tools/ci_local.py hors tools/forge_ci_reference.py (derive mesuree le 23/11)"
+        }
+      ],
+      "message_refus": "Contournement de `forge_ci_reference` detecte (derive mesuree le 23/11) : une CI complete hors `tools/forge_ci_reference.py --sha <sha>` court-circuite le bail de priorite, le temoin et l'audit des manifestes. Passer par `tools/forge_ci_reference.py --sha <sha>` (ou cibler avec `--only` / `--impacte` / `--fast`)."
+    },
+    {
+      "id": "services_lifecycle_intention",
+      "nom": "Cycle de vie des services par intention (manage_forge_lifecycle / nokido_ensure_service)",
+      "organe": "SN vegetatif (autonome)",
+      "statut_constate": "CONTOURNE",
+      "point_entree": "outil MCP nokido_ensure_service / manage_forge_lifecycle (regulation par intention, jamais stop/kill/nssm manuel)",
+      "fenetre_usage_jours": 14,
+      "seuil_echecs_consecutifs": 3,
+      "refus_mode": "une_fois",
+      "outils": ["run", "bash", "powershell", "shell", "run_shell_command"],
+      "exceptions_officielles": [
+        "nokido_ensure_service",
+        "manage_forge_lifecycle",
+        "forge_supervisor",
+        "forge_nr_worktree.py",
+        "pytest",
+        "tests/nr/",
+        "tests\\nr\\"
+      ],
+      "signatures_contournement": [
+        {
+          "id": "pilotage_service_manuel",
+          "cible": "commande",
+          "regex": "(?:\\bnssm\\s+(?:start|stop|restart)\\b|(?:Stop|Start|Restart)-Service\\b[^\\n]{0,80}(?:Nokido|LaForge|Qdrant|WatchAgent)|\\bsc\\s+(?:start|stop)\\s+(?:Nokido|LaForge)|\\bdocker\\s+(?:stop|start|restart|kill)\\b[^\\n]{0,80}(?:qdrant|searxng|laforge|nokido))",
+          "description": "arret/demarrage/redemarrage manuel d'un service Nokido (derive mesuree le 23/11)"
+        }
+      ],
+      "message_refus": "Contournement de la regulation par intention detecte (derive mesuree le 23/11) : ne pas arreter, demarrer ou tuer un service Nokido a la main (`nssm`, `Stop-Service`, `docker stop`). Passer par `nokido_ensure_service` ou `manage_forge_lifecycle` (ou `hub action=redemarrer_stack`)."
+    }
+  ]
+}

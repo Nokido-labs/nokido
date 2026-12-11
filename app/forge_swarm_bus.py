@@ -33,7 +33,8 @@ _RING_MAX = 60
 
 # Miroir JSONL persistant pour consumers cross-process (CLI/web viz du flux de
 # réflexion). In-process ring = late-join UI ; ce fichier = tailable hors-hub.
-_REFLEX_LOG = str(Path(__file__).resolve().parent.parent / "sandbox" / "reflexion.jsonl")
+_REFLEX_LOG = os.environ.get("NOKIDO_SWARM_MIRROR") or str(
+    Path(__file__).resolve().parent.parent / "sandbox" / "reflexion.jsonl")
 _MIRROR_MAX_BYTES = 5_000_000
 _pub_count = 0
 
@@ -90,8 +91,69 @@ def _mirror(line: str) -> None:
         _mirror_close()                  # handle douteux : on repart proprement
 
 
+# 23/11 (owner : « si ca passe bien par le hub, afficher les flux devrait etre simple ») : le bus etait IN-PROCESS,
+# or forge_postal._emit publie depuis les EXECUTEURS (autres processus) -> la vue live du hub ne recevait rien. Le
+# miroir JSONL est deja ecrit par tous : un RELAIS, demarre au premier abonne, le suit et pousse aux abonnes les
+# evenements d'un AUTRE pid (les siens arrivent deja en memoire : jamais deux fois). NR test_bus_postal_inter_processus.
+_RELAIS = None
+
+
+def _pousser(line: str) -> None:
+    with _LOCK:
+        _RING.append(line)
+        if len(_RING) > _RING_MAX:
+            del _RING[0]
+        for q in list(_SUBS):
+            try:
+                q.put_nowait(line)
+            except queue.Full:
+                _SUBS.remove(q)
+
+
+def _relais_boucle() -> None:
+    chemin, pos, reste, moi = None, 0, "", os.getpid()
+    while True:
+        try:
+            if chemin != _REFLEX_LOG:
+                chemin, reste = _REFLEX_LOG, ""
+                pos = os.path.getsize(chemin) if os.path.exists(chemin) else 0
+            taille = os.path.getsize(chemin) if os.path.exists(chemin) else 0
+            if taille < pos:          # trim du miroir : on repart de la fin, sans rejouer
+                pos, reste = taille, ""
+            if taille > pos:
+                with open(chemin, "rb") as f:
+                    f.seek(pos)
+                    bloc = f.read(taille - pos)
+                pos = taille
+                lignes = (reste + bloc.decode("utf-8", "replace")).split("\n")
+                reste = lignes.pop()
+                for line in lignes:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        if json.loads(line).get("pid") == moi:
+                            continue
+                    except ValueError:  # muet-ok : ligne JSONL partielle ou corrompue, ignoree par le relais
+                        continue
+                    _pousser(line)
+        except Exception:  # noqa: BLE001 - muet-ok : relais best-effort, jamais d'exception au hub
+            pass
+        time.sleep(0.3)
+
+
+def _demarrer_relais() -> None:
+    global _RELAIS
+    with _LOCK:
+        if _RELAIS is not None and _RELAIS.is_alive():
+            return
+        _RELAIS = threading.Thread(target=_relais_boucle, name="swarm_bus_relais", daemon=True)
+        _RELAIS.start()
+
+
 def subscribe() -> queue.Queue:
-    """Nouvel abonné. Rejoue le ring récent puis reçoit le live."""
+    """Nouvel abonné. Rejoue le ring récent puis reçoit le live (y compris des AUTRES processus)."""
+    _demarrer_relais()
     q: queue.Queue = queue.Queue(maxsize=500)
     with _LOCK:
         backlog = list(_RING)
@@ -113,7 +175,7 @@ def unsubscribe(q: queue.Queue) -> None:
 def publish(kind: str, data: dict | None = None, topic: str = "swarm") -> None:
     """Publie un event. Best-effort, n'élève jamais d'exception au producteur."""
     try:
-        ev = {"ts": round(time.time(), 3), "topic": topic, "kind": kind, "data": data or {}}
+        ev = {"ts": round(time.time(), 3), "topic": topic, "kind": kind, "data": data or {}, "pid": os.getpid()}
         line = json.dumps(ev, ensure_ascii=False)
     except Exception:
         return

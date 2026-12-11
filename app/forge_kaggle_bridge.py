@@ -96,6 +96,153 @@ def _get(endpoint: str, params: dict = None, timeout: int = 10) -> dict | list:
 # ── Bridge principal ──────────────────────────────────────────────────────────
 
 
+# --- MCP officiel Kaggle (owner 02/12) : write-ups de hackathons ---------------------------------------------------
+# Doc ingeree : source https://www.kaggle.com/docs/mcp (chunks watch_453acc2a2d_13 adresse, _83 Hackathons).
+# Client minimal JSON-RPC sur HTTP ; app/forge_github_mcp_connector.GitHubMCPSession est lie a GitHub (non repris).
+KAGGLE_MCP_URL = "https://www.kaggle.com/mcp"
+
+
+def _transport_urllib(url, corps, entetes, timeout=30):
+    req = urllib.request.Request(url, data=json.dumps(corps).encode("utf-8"), headers=entetes, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, dict(r.headers), r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers or {}), (e.read() or b"").decode("utf-8", "replace")
+
+
+def _decoder_mcp(texte):
+    """Corps JSON, ou flux SSE (dernier `data:` JSON) -> dict JSON-RPC ; illisible -> None."""
+    t = (texte or "").strip()
+    if t.startswith("{"):
+        try:
+            return json.loads(t)
+        except ValueError:
+            return None
+    dernier = None
+    for ligne in t.splitlines():
+        if ligne.startswith("data:"):
+            try:
+                dernier = json.loads(ligne[5:].strip())
+            except ValueError:
+                continue  # muet-ok : evenement SSE non JSON, le suivant peut porter la reponse
+    return dernier
+
+
+def _motif_http(phase, statut, texte, jeton, entetes=None):
+    """`<phase> HTTP <statut> [server=.. via=..] : <extrait du corps>` ; le jeton est expurge, jamais rendu.
+    server/via disent QUI a repondu (Kaggle, frontal, filtre de sortie local) : un 404 a corps vide est ambigu."""
+    extrait = " ".join(str(texte or "").split())
+    bas = {str(k).lower(): str(v) for k, v in (entetes or {}).items()}
+    qui = " ".join("%s=%s" % (k, bas[k][:60]) for k in ("server", "via", "content-type") if bas.get(k))
+    motif = "%s HTTP %d%s : %s" % (phase, statut, (" [" + qui + "]") if qui else "", extrait[:240])
+    return motif.replace(jeton, "[jeton]") if jeton else motif
+
+
+def _mcp_appel(outil, arguments, transport=None, dormir=None, essais=3, timeout=30, methode="tools/call"):
+    """tools/call sur le MCP officiel -> (resultat, erreur). initialize d'abord ; Mcp-Session-Id renvoye s'il est rendu.
+    429 : Retry-After (defaut 5 s), `essais` tentatives. Le jeton n'entre JAMAIS dans une erreur rendue.
+    methode="tools/list" (owner 02/12 : consulter LEUR MCP par le hub) : sans parametres, rend le resultat brut."""
+    import time as _time
+    jeton = _token()
+    if not jeton:
+        return None, "jeton Kaggle absent"
+    transport = transport or (lambda u, c, h: _transport_urllib(u, c, h, timeout))
+    dormir = dormir or _time.sleep
+    base = {"Authorization": "Bearer " + jeton, "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream", "User-Agent": "nokido-kaggle-bridge/1"}
+    session = {}
+
+    def _post(corps):
+        return transport(KAGGLE_MCP_URL, corps, dict(base, **session))
+
+    try:
+        st, ent, texte = _post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "nokido-kaggle-bridge", "version": "1"}}})
+        if st and st >= 400:
+            return None, _motif_http("initialize", st, texte, jeton, ent)
+        sid = {k.lower(): v for k, v in (ent or {}).items()}.get("mcp-session-id")
+        if sid:
+            session["Mcp-Session-Id"] = sid
+            _post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        for n in range(essais):
+            params = {"name": outil, "arguments": arguments} if methode == "tools/call" else {}
+            st, ent, texte = _post({"jsonrpc": "2.0", "id": 2 + n, "method": methode, "params": params})
+            if st == 429:
+                if n + 1 < essais:
+                    ra = {k.lower(): v for k, v in (ent or {}).items()}.get("retry-after")
+                    try:
+                        dormir(float(ra) if ra else 5.0)
+                    except ValueError:
+                        dormir(5.0)
+                continue
+            if st and st >= 400:
+                return None, _motif_http("tools/call", st, texte, jeton, ent)
+            data = _decoder_mcp(texte)
+            if not isinstance(data, dict):
+                return None, "reponse MCP illisible"
+            if data.get("error"):
+                err = data["error"]
+                return None, "MCP %s : %s" % (err.get("code"), str(err.get("message", ""))[:200])
+            res = data.get("result") or {}
+            if res.get("isError"):
+                txt = " ".join(" ".join(str(b.get("text") or "") for b in (res.get("content") or [])
+                                        if isinstance(b, dict)).split())
+                txt = txt.replace(jeton, "[jeton]") if jeton else txt
+                return None, "outil en erreur : %s" % (txt[:300] or "(sans texte)")
+            if isinstance(res.get("structuredContent"), dict):
+                return res["structuredContent"], None
+            for bloc in res.get("content") or []:
+                if bloc.get("type") == "text":
+                    try:
+                        return json.loads(bloc.get("text") or ""), None
+                    except ValueError:
+                        return {"texte": bloc.get("text")}, None
+            return res, None
+        return None, "HTTP 429 persistant (%d essais)" % essais
+    except Exception as e:  # noqa: BLE001 - type seul : le message pourrait porter un en-tete
+        return None, "transport %s" % type(e).__name__
+
+
+def _camel(champs):
+    """Cles snake_case -> lowerCamelCase (JSON proto). Mesure 02/12 par le hub : la doc nomme les champs en
+    snake_case, mais get_competition {competition_name} echoue et {competitionName} repond. Le camelCase passe intact.
+    Aucun convertisseur existant dans app/ ni tools/ (introspect 02/12)."""
+    def _c(k):
+        tete, *reste = str(k).split("_")
+        return tete + "".join(p[:1].upper() + p[1:] for p in reste)
+
+    # Recursif (mesure 02/12, job_9422b3db58b2) : filters.competition_ids restait en snake_case, Kaggle l'ignorait
+    # EN SILENCE et search_content rendait 3255 documents hors competition. Aucun equivalent (introspect 02/12 soir).
+    def _r(v):
+        if isinstance(v, dict):
+            return {_c(k): _r(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [_r(x) for x in v]
+        return v
+    return _r(dict(champs or {}))
+
+
+def _mcp_appel_enveloppe(outil, champs, transport=None, dormir=None):
+    """Arguments enveloppes `{"request": champs}` (types Api*Request de la doc) ; -32602 ou outil en erreur -> un
+    essai a plat (02/12 : Kaggle repond isError, pas -32602). Cles converties en lowerCamelCase."""
+    champs = _camel(champs)
+    res, err = _mcp_appel(outil, {"request": champs}, transport=transport, dormir=dormir)
+    if err and ("-32602" in err or err.startswith("outil en erreur")):
+        res2, err2 = _mcp_appel(outil, dict(champs), transport=transport, dormir=dormir)
+        if not err2:
+            return res2, None
+        # Mesure 02/12 : l'essai a plat rend « An error occurred invoking ... » (generique) et masquait la vraie
+        # cause de l'enveloppe (« Only hosts, judges, or teammates... ») : l'erreur generique ne remplace plus l'autre.
+        if "An error occurred invoking" not in err2:
+            err = err2
+    # Mesure 02/12 (save_notebook) : Kaggle rend {"error": "Invalid slug: ..."} sans isError -> c'est un ECHEC.
+    if not err and isinstance(res, dict) and set(res) == {"error"}:
+        return None, "erreur Kaggle : %s" % str(res["error"])[:300]
+    return res, err
+
+
 class KaggleBridge:
     """
     Connecteur Kaggle pour Nokido.
@@ -267,6 +414,153 @@ class KaggleBridge:
             }
         except Exception as e:
             return {"ok": False, "error": str(e)[:120]}
+
+    def list_hackathon_write_ups(self, competition, track_ids=None, page_size=50, max_pages=20, transport=None,
+                                 dormir=None) -> dict:
+        """Write-ups d'un hackathon, toutes pages (jusqu'a max_pages), dedupliques par id. Page illisible ->
+        complet=False : une liste partielle n'est JAMAIS presentee comme complete (inconnu != vide)."""
+        vus, out, pages, jeton_page = set(), [], 0, ""
+        while pages < max_pages:
+            champs = {"competition_name": competition, "page_size": page_size}
+            if track_ids:
+                champs["hackathon_track_ids"] = list(track_ids)
+            if jeton_page:
+                champs["page_token"] = jeton_page
+            res, err = _mcp_appel_enveloppe("list_hackathon_write_ups", champs, transport=transport, dormir=dormir)
+            if err:
+                return {"writeups": out, "pages": pages, "complet": False, "erreur": err}
+            pages += 1
+            res = res if isinstance(res, dict) else {}
+            for w in res.get("writeUps") or res.get("write_ups") or res.get("writeups") or []:
+                cle = w.get("id") if isinstance(w, dict) else None
+                if cle is None or cle not in vus:
+                    vus.add(cle)
+                    out.append(w)
+            jeton_page = res.get("nextPageToken") or res.get("next_page_token") or ""
+            if not jeton_page:
+                return {"writeups": out, "pages": pages, "complet": True, "erreur": None}
+        return {"writeups": out, "pages": pages, "complet": False, "erreur": "max_pages atteint (%d)" % max_pages}
+
+    def get_hackathon_write_up(self, writeup_id, competition=None, transport=None, dormir=None) -> dict:
+        """Champs de la doc (ApiGetHackathonWriteUpRequest) : competition_name + hackathon_write_up_id."""
+        champs = {"competition_name": competition or "", "hackathon_write_up_id": int(writeup_id)}
+        res, err = _mcp_appel_enveloppe("get_hackathon_write_up", champs, transport=transport, dormir=dormir)
+        return {"erreur": err} if err else (res if isinstance(res, dict) else {"resultat": res})
+
+    def download_hackathon_write_ups(self, competition, transport=None, dormir=None) -> dict:
+        """Tous les write-ups d'un hackathon en CSV, en UN appel (outil download_hackathon_write_ups)."""
+        res, err = _mcp_appel_enveloppe("download_hackathon_write_ups", {"competition_name": competition},
+                                        transport=transport, dormir=dormir)
+        if err:
+            return {"csv": None, "erreur": err}
+        if isinstance(res, dict) and isinstance(res.get("texte"), str):
+            return {"csv": res["texte"], "erreur": None}
+        if isinstance(res, dict) and isinstance(res.get("csv"), str):
+            return {"csv": res["csv"], "erreur": None}
+        return {"csv": None, "erreur": "reponse sans CSV", "brut": res}
+
+    # Lecture generique du MCP officiel (owner 02/12) : LISTE BLANCHE lecture seule. Tout outil qui ecrit chez Kaggle
+    # (submit_*, create_*, save_*, upload_*, update_*, cancel_*, authorize) est refuse ici, sans appel.
+    # download_ : tools/list mesure 02/12 (download_dataset, download_competition_data_file, download_notebook_output,
+    # download_model_variation_version...) = lectures ; sans ce prefixe, elles passaient pour des ecritures gardees.
+    PREFIXES_LECTURE = ("list_", "get_", "search_", "download_")
+    OUTILS_LECTURE = ("download_hackathon_write_ups",)
+
+    def appel_lecture(self, outil, champs=None, dossier=None, transport=None, dormir=None) -> dict:
+        """Appelle un outil de LECTURE ; le resultat complet va dans un fichier (sandbox/workspace/kaggle/), seul un
+        apercu de 600 car. est rendu : un CSV de 1000 write-ups ne doit pas remonter dans un contexte d'agent."""
+        outil = str(outil or "")
+        if outil == "tools/list":
+            res, err = _mcp_appel("", {}, transport=transport, dormir=dormir, methode="tools/list")
+            if err:
+                return {"ok": False, "erreur": err}
+            r = self._ecrire_resultat("tools_list", res, dossier)
+            r["outils"] = [t.get("name") for t in (res or {}).get("tools") or [] if isinstance(t, dict)]
+            return r
+        if not (outil.startswith(self.PREFIXES_LECTURE) or outil in self.OUTILS_LECTURE):
+            return {"ok": False, "erreur": "outil hors liste lecture seule : %r" % outil[:80]}
+        res, err = _mcp_appel_enveloppe(outil, dict(champs or {}), transport=transport, dormir=dormir)
+        if err:
+            return {"ok": False, "erreur": err}
+        return self._ecrire_resultat(outil, res, dossier)
+
+    def appel_ecriture(self, outil, champs=None, confirme=False, dossier=None, transport=None, dormir=None) -> dict:
+        """Outil MCP hors liste lecture (session notebook GPU, soumission, creation...). Owner 02/12 : ecriture GARDEE,
+        `confirme` ne vient que de confirmer_owner (etat ACCEPTE) dans le handler du hub ; sans lui, rien ne part."""
+        outil = str(outil or "")
+        if not confirme:
+            return {"ok": False, "erreur": "ecriture Kaggle sans confirmation owner : %r" % outil[:80]}
+        champs = dict(champs or {})
+        # Pilote bge-m3 02/12 : `text_depuis_fichier` -> `text` lu ICI (source de notebook de ~470 Ko, lot inclus),
+        # jamais dans le contexte de l'agent ni dans la confirmation ; borne a l'espace Kaggle du depot.
+        chemin = champs.pop("text_depuis_fichier", None)
+        if chemin:
+            base = Path(self.DOSSIER_KAGGLE).resolve()
+            p = Path(str(chemin)).resolve()
+            if base not in p.parents:
+                return {"ok": False, "erreur": "text_depuis_fichier hors de %s" % base}
+            champs["text"] = p.read_text(encoding="utf-8")
+        res, err = _mcp_appel_enveloppe(outil, champs, transport=transport, dormir=dormir)
+        if err:
+            return {"ok": False, "erreur": err}
+        return self._ecrire_resultat(outil, res, dossier)
+
+    DOSSIER_KAGGLE = Path(__file__).resolve().parents[1] / "sandbox" / "workspace" / "kaggle"
+    FONCTIONS_KAGGLEHUB = ("model_download", "dataset_download", "notebook_output_download", "competition_download")
+
+    def kagglehub_telecharger(self, fonction, champs=None) -> dict:
+        """kagglehub (owner 02/12) par le processus du hub : telechargements en cache seulement, `handle` requis,
+        jeton du coffre pose le temps de l'appel. Fichiers laisses sur disque, seul le chemin remonte."""
+        fonction = str(fonction or "")
+        if fonction not in self.FONCTIONS_KAGGLEHUB:
+            return {"ok": False, "erreur": "fonction kagglehub hors liste : %r" % fonction[:80]}
+        champs = dict(champs or {})
+        handle = str(champs.pop("handle", "") or "").strip()
+        if not handle:
+            return {"ok": False, "erreur": "handle requis"}
+        try:
+            import kagglehub
+        except ImportError:
+            return {"ok": False, "erreur": "kagglehub non installe dans l'environnement du hub"}
+        jeton = _token()
+        # Mesure 02/12 : le hub tourne en compte systeme, le cache par defaut tombait dans
+        # C:\WINDOWS\system32\config\systemprofile\.cache ; il va dans l'espace Kaggle de Nokido (sauf KAGGLEHUB_CACHE pose).
+        cache = os.environ.get("KAGGLEHUB_CACHE") or str(
+            Path(__file__).resolve().parents[1] / "sandbox" / "workspace" / "kaggle" / "kagglehub")
+        poses = {"KAGGLEHUB_CACHE": cache}
+        if jeton:
+            poses["KAGGLE_API_TOKEN"] = jeton
+        avant = {k: os.environ.get(k) for k in poses}
+        try:
+            os.environ.update(poses)
+            chemin = getattr(kagglehub, fonction)(handle, **champs)
+        except Exception as e:  # noqa: BLE001
+            msg = str(e).replace(jeton, "[jeton]") if jeton else str(e)
+            return {"ok": False, "erreur": "%s : %s" % (type(e).__name__, msg[:300])}
+        finally:
+            for k, v in avant.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        p = Path(str(chemin))
+        n = sum(1 for f in p.rglob("*") if f.is_file()) if p.is_dir() else int(p.is_file())
+        return {"ok": True, "chemin": str(p), "fichiers": n, "erreur": None}
+
+    def _ecrire_resultat(self, outil, res, dossier=None) -> dict:
+        import time as _time
+        base = Path(dossier) if dossier else Path(__file__).resolve().parents[1] / "sandbox" / "workspace" / "kaggle"
+        base.mkdir(parents=True, exist_ok=True)
+        if isinstance(res, dict) and set(res) == {"texte"}:
+            contenu, ext = str(res["texte"]), "txt"
+        else:
+            contenu, ext = json.dumps(res, ensure_ascii=False, indent=1, default=str), "json"
+        jeton = _token()
+        if jeton:
+            contenu = contenu.replace(jeton, "[jeton]")
+        f = base / ("%s_%s.%s" % (outil, _time.strftime("%Y%m%d_%H%M%S"), ext))
+        f.write_text(contenu, encoding="utf-8")
+        return {"ok": True, "fichier": str(f), "taille": len(contenu), "apercu": contenu[:600], "erreur": None}
 
     def ingest_to_rag(self, ref: str, max_files: int = 20, domain: str = "kaggle") -> dict:
         """

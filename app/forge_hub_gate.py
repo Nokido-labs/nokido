@@ -38,7 +38,7 @@ if str(ROOT / "app") not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 # Checks GOUVERNÉS = fail-closed (deny ou exception -> refus). firewall = best-effort.
-_GOVERNED = ("rbac", "ring", "switches", "author", "portee")
+_GOVERNED = ("rbac", "ring", "switches", "author", "portee", "digestion", "pipelines")
 # Tools dont CHAQUE appel est trace nominativement : ecriture et execution.
 # Mesure du 2026-08-17 : le journal du videur n'enregistre que `_resolve_ring`,
 # c'est-a-dire l'identite qui se PRESENTE — jamais le tool DEMANDE. Impossible
@@ -46,7 +46,7 @@ _GOVERNED = ("rbac", "ring", "switches", "author", "portee")
 # ring sur donnees. On ne trace que ces quatre-la : les lectures (majoritaires)
 # ne gonflent pas le journal.
 _AUDITED_TOOLS = ("write", "run", "governed_edit", "set_mode")
-_ORDER = ("rbac", "ring", "switches", "firewall", "author", "portee")
+_ORDER = ("rbac", "ring", "switches", "firewall", "author", "portee", "digestion", "pipelines")
 _MAX_ARG_CHARS = 4000  # borne la sérialisation des args pour le firewall
 
 
@@ -180,9 +180,39 @@ async def _check_portee(name: str, args: dict, agent: str, ring: int, token: str
     return False, "insufficient_scope : %s hors de [%s]" % (requise, " ".join(portees))
 
 
+async def _check_digestion(name: str, args: dict, agent: str, ring: int, token: str = ""):
+    """Gate de digestion de veille BLOQUANT cote hub pour TOUTES les surfaces (owner 25/11).
+
+    Gouverne (fail-closed) : refuse toute digestion/synthese hors organe (consigne manuelle,
+    script maison, appel direct digest(), contournement SQL watch_jobs, fiche Pipeline B non
+    conforme, theme T10) quelle que soit la surface appelante (Claude, AGY, OpenCode, Mistral,
+    Mammouth, headless). Delegue au coeur unique `forge_watch_agent.verifier_gate_digestion`.
+    """
+    try:
+        from nokido_agent.app.forge_watch_agent import verifier_gate_digestion
+    except ImportError:
+        from app.forge_watch_agent import verifier_gate_digestion
+    return verifier_gate_digestion(name, args, agent=agent)
+
+
+async def _check_pipelines(name: str, args: dict, agent: str, ring: int, token: str = ""):
+    """Gate des pipelines officiels cote hub pour TOUTES les surfaces (owner 23/11).
+
+    Lit le registre unique `config/pipelines_officiels.json` via `forge_pipelines_gate` :
+    meme registre et meme message que les hooks Claude Code (`hook_capability_gate`,
+    `forge_tool_gate`). Refuse une fois par surface avec le pointeur officiel.
+    """
+    try:
+        from nokido_agent.app.forge_pipelines_gate import verifier_contournement_pipeline
+    except ImportError:
+        from app.forge_pipelines_gate import verifier_contournement_pipeline
+    return verifier_contournement_pipeline(name, args, agent=agent, session=f"hub:{agent}")
+
+
 _DEFAULT_CHECKS = {"rbac": _check_rbac, "ring": _check_ring,
                    "switches": _check_switches, "firewall": _check_firewall,
-                   "author": _check_author, "portee": _check_portee}
+                   "author": _check_author, "portee": _check_portee,
+                   "digestion": _check_digestion, "pipelines": _check_pipelines}
 
 
 def _is_breakglass(token: str) -> bool:

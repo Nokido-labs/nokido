@@ -43,6 +43,54 @@ STALE_THRESHOLD_SEC = 60
 # ── Helpers légers ────────────────────────────────────────────────────────────
 
 
+# HEAD du depot lu au PREMIER pouls du process (~ demarrage) ; [] = pas encore lu, [None] = ILLISIBLE.
+_GIT_HEAD_DEMARRAGE: list = []
+
+
+def _git_head(racine) -> "str | None":
+    """sha12 du commit HEAD lu dans `.git` SANS subprocess (depot, ou sous-module `gitdir:`), None si ILLISIBLE --
+    jamais une chaine vide. Aucun lecteur equivalent au depot (forge_retrieval_sweep git_head, 06/12)."""
+    try:
+        g = racine / ".git"
+        if g.is_file():
+            t = g.read_text(encoding="utf-8").strip()
+            if not t.startswith("gitdir:"):
+                return None
+            g = (racine / t.split(":", 1)[1].strip()).resolve()
+        head = (g / "HEAD").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref:"):
+            return head[:12] or None
+        ref = head.split(":", 1)[1].strip()
+        if (g / ref).exists():
+            return (g / ref).read_text(encoding="utf-8").strip()[:12] or None
+        for ligne in (g / "packed-refs").read_text(encoding="utf-8").splitlines():
+            if ligne.endswith(" " + ref):
+                return ligne.split(" ", 1)[0][:12] or None
+        return None
+    except OSError:
+        return None
+
+
+def _identite_du_code() -> dict:
+    """06/12 (5e critique ChatGPT item 5, NR test_pouls_identite_du_code_nr) : QUEL code bat. Cinq keepers seulement
+    fusionnaient forge_code_identity.fields() ; les autres daemons (WatchAgent compris) ne disaient pas quel code ils
+    executaient -- « committe » et « execute » restaient indiscernables (REQUESTED != ACHIEVED). Script principal :
+    code_sha (au demarrage), code_sha_now, code_stale (None = ILLISIBLE). git_head_demarrage : HEAD au premier pouls,
+    APPROXIMATION du commit charge (un module importe plus tard peut differer) ; code_sha fait foi pour le script."""
+    import sys as _sys
+
+    if not _GIT_HEAD_DEMARRAGE:
+        _GIT_HEAD_DEMARRAGE.append(_git_head(_ROOT))
+    out = {"git_head_demarrage": _GIT_HEAD_DEMARRAGE[0]}
+    main = getattr(_sys.modules.get("__main__"), "__file__", None)
+    if main:
+        from nokido_agent.tools.forge_code_identity import fields
+
+        out.update(fields(main))
+        out["code_fichier"] = os.path.basename(str(main))
+    return out
+
+
 def beat_daemon(name: str, **extra) -> bool:
     """Pouls d'un DAEMON (distinct du heartbeat mmap du bridge MCP ci-dessous).
 
@@ -66,6 +114,28 @@ def beat_daemon(name: str, **extra) -> bool:
         p = _ROOT / "sandbox" / ("%s.heartbeat" % name)
         p.parent.mkdir(parents=True, exist_ok=True)
         payload = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "pid": os.getpid()}
+        # PERFUSION (owner 18/11, « un battement de coeur n'est jamais aussi lent », « synchro entre LLM ») : le pouls
+        # de chaque organe EST l'onde du coeur. Inventaire job_12f604429482 : 10 pouls sur 73 portaient tick_coeur
+        # (Cadence), aucun executeur de modele. Lu EN DIRECT (forge_cardiac_node.phase_courante, interoception) ; une
+        # Cadence qui porte deja le sien le garde ; le coeur ne se lit pas lui-meme ; coeur illisible = aucun champ.
+        if name != "cardiac_node" and "tick_coeur" not in extra:
+            try:
+                from nokido_agent.app.forge_cardiac_node import phase_courante
+
+                payload.update(phase_courante())
+            except Exception:  # noqa: BLE001
+                pass  # muet-ok : un coeur illisible ne coute jamais le pouls de l'organe perfuse
+        # IDENTITE DU CODE (NR test_pouls_identite_du_code_nr) : un keeper qui porte deja la sienne la garde ;
+        # identite illisible = DITE, jamais un pouls perdu.
+        try:
+            if "code_sha" not in extra:
+                payload.update(_identite_du_code())
+            elif "git_head_demarrage" not in extra:
+                if not _GIT_HEAD_DEMARRAGE:
+                    _GIT_HEAD_DEMARRAGE.append(_git_head(_ROOT))
+                payload["git_head_demarrage"] = _GIT_HEAD_DEMARRAGE[0]
+        except Exception as exc:  # noqa: BLE001
+            payload["identite_code"] = "ILLISIBLE %s" % type(exc).__name__
         payload.update(extra)
         # `default=str` : plusieurs implementations maison serialisaient ainsi, et
         # leurs charges portent des valeurs non JSON (dates, objets). Sans lui, la
@@ -359,6 +429,16 @@ class Cadence:
             charge["progres_age_s"] = round(time.time() - self._dernier_cycle_ts, 1)
         charge.update(self._extra)
         return beat_daemon(self.nom, **charge)
+
+    def pouls_de_tick(self) -> bool:
+        """Pouls au tick du coeur PENDANT un travail long (owner 03/12 : « le rythme du pouls est trop lent ! »).
+
+        `tour()` ne bat qu'a l'ENTREE en travail : un `execute_pending` de dix minutes laissait le pouls fige, lu STALE.
+        L'appelant attend son travail par tranches de `tick_s` (periode du coeur) et appelle ceci entre deux : aucun
+        thread, aucun timer propre, et une boucle bloquee n'emet toujours rien (le blocage reste visible).
+        `travail_depuis_s` croit a chaque battement : occupe depuis longtemps != mort."""
+        self._accorder()
+        return self.battre()
 
     def dormir(self, stop=None) -> None:
         """Pouls de fin de tick, puis attente d'un tick.

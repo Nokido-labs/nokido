@@ -325,16 +325,39 @@ def _wait_for_any(pool: list[str], max_wait: float = 30.0) -> Optional[str]:
 
 
 def _fallback_to_local(messages: list, max_tokens: int) -> str:
-    """Bascule sans douleur vers LiteLLM :4000 (Ryzen 8700G) quand OpenRouter
-    est saturé. Tente qwen32b puis qwen7b en séquentiel.
+    """Bascule sans douleur vers Ollama :11434 (chargement a la demande) quand OpenRouter
+    est saturé. Tente qwen7b puis qwen32b en séquentiel, sous réserve de présence.
     Retourne le texte généré ou [ERR:local_*] si Ollama ne répond pas.
     """
     import urllib.request, json as _json
 
-    local_models = [
-        ("qwen2.5-coder:32b-instruct-q3_K_M", "forge32"),
+    # Lecture préalable de /api/tags pour éviter de solliciter un modèle absent
+    # ou d'appeler inutilement le 32B s'il n'est pas sur le disque.
+    try:
+        req_tags = urllib.request.Request("http://127.0.0.1:11434/api/tags", method="GET")
+        with urllib.request.urlopen(req_tags, timeout=10) as resp_tags:
+            tags_body = _json.loads(resp_tags.read())
+            installed = {m.get("name", "") for m in tags_body.get("models", [])}
+            installed.update({m.get("model", "") for m in tags_body.get("models", [])})
+    except Exception as e:
+        print(f"[LOCAL] tags ERR — {str(e)[:60]}")
+        return f"[ERR:local_tags_unreadable] Ollama /api/tags ILLISIBLE: {e}"
+
+    # Ordre strict : 7b tenté AVANT 32b pour préserver la RAM (~85-90%)
+    candidate_models = [
         ("qwen2.5-coder:7b-instruct-q4_K_M", "laforge"),
+        ("qwen2.5-coder:32b-instruct-q3_K_M", "forge32"),
     ]
+
+    # Ne retenir que les modèles effectivement présents sur disque
+    local_models = []
+    for model_id, label in candidate_models:
+        # Match exact ou avec tag (ex: :latest)
+        if any(model_id == inst or inst.startswith(model_id + ":") or model_id.startswith(inst.split(":")[0]) and ":" in inst and model_id in inst for inst in installed):
+            local_models.append((model_id, label))
+
+    if not local_models:
+        return "[ERR:local_nomodel] Aucun modèle local compatible trouvé dans /api/tags"
 
     for model_id, label in local_models:
         try:

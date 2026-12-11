@@ -486,6 +486,26 @@ def _routes_du_contrat():
     return None
 
 
+# Page d'un composant OPTIONNEL : non jugeable la ou il n'est pas installe (owner 11/12). Installe mais eteint = refus.
+_PAGES_OPTIONNELLES = {"@7430/": "laforge-redteam"}
+
+
+def _paquet_absent(nom: str) -> bool:
+    """True seulement si l'absence est PROUVEE (dossiers voisins lus, module introuvable). Illisible -> False."""
+    import importlib.util
+    rc, commun, _err = _git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if rc != 0 or not commun:
+        return False
+    try:
+        # Depuis un worktree, le voisinage du depot PRINCIPAL compte autant que le sien.
+        for racine in {ROOT.parent, Path(commun).parent.parent}:
+            if nom in {e.name.lower() for e in racine.iterdir()}:
+                return False
+        return importlib.util.find_spec(nom.replace("-", "_")) is None
+    except (OSError, ImportError, ValueError):
+        return False
+
+
 def ctrl_parcours_ui():
     """Le PARCOURS utilisateur a-t-il ete verifie dans un vrai navigateur ?
 
@@ -513,6 +533,8 @@ def ctrl_parcours_ui():
         return ILLISIBLE, "campagne non concluante (verdict=%s, %.0f h)" % (verdict, age_h)
     if verdict == "VIOLE" or en_cause:
         return ROUGE, "contrat UI VIOLE sur %s" % (en_cause[:4] or "route(s) non nommee(s)")
+    exemptees = [p for p in non_jugees if p in _PAGES_OPTIONNELLES and _paquet_absent(_PAGES_OPTIONNELLES[p])]
+    non_jugees = [p for p in non_jugees if p not in exemptees]
     if non_jugees:
         return ILLISIBLE, "%d route(s) NON JUGEE(S) : %s" % (len(non_jugees), non_jugees[:4])
     if age_h > _AGE_UI_MAX_H:
@@ -539,7 +561,8 @@ def ctrl_parcours_ui():
                            "ete visitees -- rejouer la campagne"
                            % (vues, attendu, attendu - vues))
     return VERT, ("parcours UI conforme, campagne de %.0f h, %d/%d routes couvertes"
-                  % (age_h, vues, attendu))
+                  % (age_h, vues, attendu)) + "".join(
+        " ; %s NON TESTEE : %s non installe" % (p, _PAGES_OPTIONNELLES[p]) for p in exemptees)
 
 
 CONTROLES_PUBLICS = [

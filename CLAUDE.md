@@ -1,8 +1,9 @@
 # CLAUDE.md — Protocole de session pour LLMs travaillant sur Nokido
 
-Point d entree obligatoire pour tout LLM (Claude, Gemini, Cline, Roo, Codex,
-etc.) qui ouvre une session de travail sur Nokido. Ce fichier documente
-les outils internes et les reflexes a avoir AVANT toute action.
+Protocole propre a Claude Code. Entree generique de tout autre agent :
+`AGENTS.md` (hierarchie des points d'entree, mode clone froid) ; socle commun :
+`RULES_SHARED.md`. Ce fichier documente les outils internes et les reflexes
+a avoir AVANT toute action.
 
 Nokido est le cerveau central. Toute intelligence accumulee doit y revenir
 sous forme d entree RAG indexee. Toute intelligence existante doit y etre

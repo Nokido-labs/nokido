@@ -119,15 +119,26 @@ def _signature_valide(header: dict, signing_input: bytes, sig: bytes) -> bool:
     return False  # `none`, RS*, HS384... : jamais
 
 
+# Meme regle que `web_hub/auth.py::_MIN_CLE_HMAC` (RFC 7518 3.2 : cle HS256 >= taille de sortie SHA-256).
+# CRYPTO-HMAC-KEYLEN-001, matrice R10 ; NR tests/nr/test_cle_hmac_longueur_minimale_nr.py.
+_MIN_CLE_HMAC = 32
+
+
 def _get_secret() -> bytes:
     """Secret de signature DEDIE, LAFORGE_JWT_SECRET, et lui seul.
 
     Plus de repli sur le jeton maitre (2026-09-28) : signer avec le porteur maitre
     liait deux secrets, et sa rotation invalidait tous les JWT. Absent -> b"" :
     `issue_token` leve, `verify_token` rend None (fail-closed des deux cotes).
+    Trop court (< 32 octets) -> b"" aussi, et le journal le dit : une cle courte ne
+    signe ni ne verifie, jamais de repli silencieux.
     """
-    s = get_secret("LAFORGE_JWT_SECRET") or ""
-    return s.encode("utf-8")
+    s = (get_secret("LAFORGE_JWT_SECRET") or "").encode("utf-8")
+    if s and len(s) < _MIN_CLE_HMAC:
+        _log.error("[auth_jwt] LAFORGE_JWT_SECRET trop court (%d octets < %d, RFC 7518 3.2) : refuse",
+                   len(s), _MIN_CLE_HMAC)
+        return b""
+    return s
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -156,7 +167,8 @@ def issue_token(sub: str, scopes: list[str] | None = None, ttl_s: int = 3600, ex
     cle_ed = _cle_ed25519()
     secret = b"" if cle_ed else _get_secret()
     if not cle_ed and not secret:
-        raise RuntimeError("LAFORGE_JWT_SECRET manquant pour signer JWT (plus de repli sur le jeton maitre)")
+        raise RuntimeError("LAFORGE_JWT_SECRET manquant ou trop court (< %d octets) pour signer JWT "
+                           "(plus de repli sur le jeton maitre)" % _MIN_CLE_HMAC)
     now = int(time.time())
     payload = {
         "iat": now,

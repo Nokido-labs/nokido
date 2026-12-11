@@ -19,6 +19,9 @@ def test_injection_du_lanceur_pas_de_lecture_au_chargement(monkeypatch):
 
 
 def test_sans_injection_comportement_d_avant(monkeypatch):
+    # Hermetique (08/12) : sans ce patch, le verdict dependait du COMPTE qui lance pytest -- en bac,
+    # `_dans_bac` court-circuitait en « bac_sans_lecture_import » avant le coffre mocke.
+    monkeypatch.setattr(HC, "_dans_bac", lambda env=None: False)
     monkeypatch.setattr(HC, "_resoudre_jeton", lambda agent: ("t", "coffre:FORGE_TOKEN_SERVICES"))
     monkeypatch.setattr(HC, "_echange_arme", lambda: False)
     assert HC._resolution_au_chargement({}) == ("t", "coffre:FORGE_TOKEN_SERVICES")
@@ -39,6 +42,7 @@ def test_repli_malgre_identite_declaree_se_dit(monkeypatch, caplog):
     FORGE_TOKEN_SERVICES au chargement -- cause ILLISIBLE. Le repli sur le coffre alors qu'une identite injectee est
     declaree s'ECRIT avec ses raisons (noms seulement) : la prochaine occurrence sera lisible."""
     import logging
+    monkeypatch.setattr(HC, "_dans_bac", lambda env=None: False)  # hermetique : independant du compte (08/12)
     monkeypatch.setattr(HC, "_resoudre_jeton", lambda agent: ("t", "coffre:FORGE_TOKEN_SERVICES"))
     monkeypatch.setattr(HC, "_echange_arme", lambda: False)
     with caplog.at_level(logging.WARNING):

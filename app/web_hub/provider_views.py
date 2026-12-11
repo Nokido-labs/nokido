@@ -234,6 +234,7 @@ async def api_catalogue() -> JSONResponse:
         surs.append({k: p.get(k) for k in (
             "name", "tier", "capabilities", "context", "quota", "vault_key",
             "has_key", "notes", "perime", "monthly_calls", "daily_calls",
+            "disabled_by_policy",
         )})
 
     # FUSION (demande owner 2026-09-18) : la table « ou s'inscrire » vivait sur une
@@ -391,7 +392,7 @@ _PAGE = """<!DOCTYPE html>
     </div>
     <nav class="ailleurs">
       <a href="/launcher">Lanceur</a>
-      <a href="/">Tuiles</a>
+      <a href="/hub">Tuiles</a>
     </nav>
   </header>
 
@@ -462,6 +463,17 @@ async def api_souverainete() -> JSONResponse:
                              "error": "journal d'usage illisible (%s)"
                                       % type(exc).__name__}, status_code=200)
     return JSONResponse({"ok": True, "fenetres": mesures})
+
+
+@router.get("/api/providers/census")
+async def api_census() -> JSONResponse:
+    """Census vivant : appels/latence 24h, quota restant si mesurable (forge_quota_tracker)."""
+    try:
+        from nokido_agent.app.forge_quota_tracker import census_providers
+        return JSONResponse({"ok": True, **await asyncio.to_thread(census_providers)})
+    except Exception as exc:  # noqa: BLE001 — INCONNU n'est pas zero
+        return JSONResponse({"ok": False, "mesure": "INCONNU",
+                             "error": "census illisible (%s)" % type(exc).__name__})
 
 
 @router.get("/providers")

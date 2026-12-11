@@ -273,6 +273,31 @@ def insert_biblio_raw(entry: Dict[str, Any], db_path: Optional[str] = None) -> D
             )
             conn.commit()
         except sqlite3.IntegrityError:
+            # Owner 30/11 (URL explicites admises, b96cb8396) : une entree REJETEE une fois occupait son empreinte pour
+            # toujours -- une nouvelle tentative legitime (politique changee) etait refusee en `duplicate_hash`, que le
+            # store compte « deja possede » alors que la base ne possede que le REJET. Mesure : wj_046bca2744 et
+            # wj_cb2d937a0c, 3 pages Wikipedia, 0 retenue. Si la ligne existante est `rejected` et que l'entree passe
+            # MAINTENANT la sanitization, elle est READMISE (statut unverified) ; rien n'est supprime, l'ancien motif
+            # reste trace (`readmis:<motif>`).
+            if san_passed:
+                ancien = conn.execute(
+                    "SELECT id, status, rejection_reason FROM biblio_raw WHERE payload_hash = ?", (payload_hash,)
+                ).fetchone()
+                if ancien and ancien[1] == "rejected":
+                    conn.execute(
+                        "UPDATE biblio_raw SET status = 'unverified', rejection_reason = ? WHERE id = ?",
+                        ("readmis:%s" % (ancien[2] or "?"), ancien[0]),
+                    )
+                    conn.commit()
+                    logger.info(f"insert_biblio_raw: readmis id={ancien[0]} (ancien motif {ancien[2]})")
+                    return {
+                        "id": ancien[0],
+                        "ok": True,
+                        "status": "unverified",
+                        "rejection_reason": None,
+                        "payload_hash": payload_hash,
+                        "readmis": True,
+                    }
             return {
                 "id": None,
                 "ok": False,

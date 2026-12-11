@@ -39,10 +39,11 @@ def _demander(monkeypatch, demandeur, prouve, surface):
 
 def test_cli_pilote_prouve_demande_dans_sa_session(monkeypatch):
     r, d = _demander(monkeypatch, "CLAUDE", True, "interactive")
+    # 03/12 (forge_ordres_bureau, 1er usage reel de 8106b88a7) : un ordre du pair demande par le CLI pilote prouve
+    # est DEPOSE a valider -- fenetre Oui/Non au tray, le hub execute sur le Oui ; plus de commande a coller.
     assert d.appels == 0
-    assert r.get("etat") == "A_DEMANDER" and r.get("a_demander_dans_la_session") is True
-    assert "forge_pair_quarantaine" in (r.get("commande") or "") and "pair_abc" in r.get("commande", "")
-    assert r.get("question")
+    assert r.get("etat") == "DEPOSE" and r.get("depose") is True and r.get("a_valider") is True
+    assert str(r.get("ordre", "")).startswith("ordre-")
 
 
 def test_identite_declaree_non_prouvee_garde_le_dialogue(monkeypatch):

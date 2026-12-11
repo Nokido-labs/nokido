@@ -43,6 +43,11 @@ def _throttle(monkeypatch, snap):
     # a son defaut de code, 85, pour juger le PLANCHER et non la configuration du poste.
     monkeypatch.delenv("LAFORGE_RAM_THRESHOLD", raising=False)
     monkeypatch.setattr(R, "get_snapshot", lambda: dict(snap))
+    # fresh_ram_pct recroise avec psutil direct si le snapshot a > 15 s : isole de la RAM reelle de la machine
+    # (horloge figee sur le snapshot, psutil simule = la meme RAM que le snapshot, aucun desaccord).
+    import psutil
+    monkeypatch.setattr(R.time, "time", lambda: snap["ts"])
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("VM", (), {"percent": R.ram_pct_decision(snap)[0]})())
     return R.should_throttle(ram_pct_threshold=85.0, cortisol_threshold=1.01, tdr_quarantine=False)
 
 

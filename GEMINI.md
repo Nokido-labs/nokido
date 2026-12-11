@@ -1,30 +1,3 @@
-## BOOT CONTEXT — 2026-09-08 17:39
-
-**Modèle recommandé :** `gemini-3.1-pro-preview`
-**Session ID :** `gemini_20260908_173944`
-
-**État quota (reporté session précédente) :**
-  Flash      : 0.0%
-  Flash-Lite : 0.0%
-  Pro 2.5    : 0.0%
-  Pro 3.1    : 0.0%  ← pool séparé
-
-**Messages en attente :**
-```
-GATE_DENIED: ring:ring 4 <= requis 3
-```
-
-**🔎 CONTEXTE NOKIDO (lazy-load) :**
-  known_issues  → `query sql="SELECT id,SUBSTR(text,1,80) FROM rag_chunks WHERE domain='known_issues'"`
-  policy_rules  → `query sql="SELECT id,SUBSTR(text,1,80) FROM rag_chunks WHERE domain='policy_rules'"`
-  snapshot      → `query sql="SELECT text FROM rag_chunks WHERE id='snapshot_20260429'"`
-
-**Actions OBLIGATOIRES au boot :**
-1. `/model` → noter les % réels → `hub action=quota_report flash=X flash_lite=Y pro=Z preview_pro=W`
-2. Appliquer le bon modèle selon les vrais %
-3. Lire les messages en attente ci-dessus
-
----
 # 🧠 CENTRE DE L'INTELLIGENCE — NOKIDO
 *Protocole tools centralisé v3 — 2026-05-06*
 

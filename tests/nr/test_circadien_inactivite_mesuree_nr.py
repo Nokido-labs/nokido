@@ -45,8 +45,9 @@ def _homeo(tmp_path, age_s=30, urgent=False):
 
 
 def test_inactif_quand_tout_est_prouve_calme(tmp_path):
+    (tmp_path / "jobs").mkdir()  # registre des run_job vide (NR 06/12) : sinon le vrai dossier rend le test aleatoire
     ok, motif = C.inactivite_mesuree(tasks_db=_base(tmp_path, "done", 90), ram=55.0, cpu=8.0,
-                                     homeo=_homeo(tmp_path))
+                                     homeo=_homeo(tmp_path), jobs_dir=tmp_path / "jobs")
     assert ok is True, motif
 
 

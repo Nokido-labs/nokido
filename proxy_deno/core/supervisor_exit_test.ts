@@ -63,3 +63,21 @@ Deno.test("classerSortie : 75 apres 60 s -> instance_deja_vivante", () => {
   const res = classerSortie(75, 60_000, codes, 30_000);
   verifier(res === "instance_deja_vivante", `Attendu instance_deja_vivante, recu ${res}`);
 });
+
+// 19/11 : NokidoSearxng en quarantaine apres 43 relances alors que son gardien s'endormait VOLONTAIREMENT (Docker,
+// prothese, retiree par politique). Une sortie 0 rapide reste un echec rapide : il faut un code du contrat.
+Deno.test("chargerCodesSortie : lit PROTHESE_RETIREE = 69 dans le VRAI contrat", () => {
+  const codes = chargerCodesSortie(CONTRAT_PATH);
+  verifier(codes.PROTHESE_RETIREE === 69, `Attendu PROTHESE_RETIREE = 69, recu ${codes.PROTHESE_RETIREE}`);
+});
+
+Deno.test("chargerCodesSortie : repli PROTHESE_RETIREE = 69 si fichier absent", () => {
+  const repli = chargerCodesSortie(join(ROOT, "config", "fichier_totalement_inexistant.json"));
+  verifier(repli.PROTHESE_RETIREE === 69, `Attendu repli 69, recu ${repli.PROTHESE_RETIREE}`);
+});
+
+Deno.test("classerSortie : 69 en 70 ms -> prothese_retiree (dormant, ni echec rapide ni relance)", () => {
+  const codes = chargerCodesSortie(CONTRAT_PATH);
+  const res = classerSortie(69, 70, codes, 30_000);
+  verifier(res === "prothese_retiree", `Attendu prothese_retiree, recu ${res}`);
+});

@@ -48,7 +48,9 @@ _BUILD_LOCK = threading.Lock()
 _BUILD_TTL_S = 600.0
 
 
-def _parse_one(path: Path) -> tuple[list[str], list[str]]:
+def _parse_one(path: Path, lignes: "dict | None" = None) -> tuple[list[str], list[str]]:
+    """(imports, appels). `lignes` (07/12, Atlas vivant) : si fourni, recoit {import: [lignes]} -- une arete
+    d'import doit porter fichier:ligne ; les appelants existants n'en passent pas et ne changent pas."""
     try:
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
     except (SyntaxError, OSError, ValueError) as exc:
@@ -60,11 +62,15 @@ def _parse_one(path: Path) -> tuple[list[str], list[str]]:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imports.append(alias.name)
+                if lignes is not None:
+                    lignes.setdefault(alias.name, []).append(node.lineno)
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             for alias in node.names:
                 target = f"{mod}.{alias.name}" if mod else alias.name
                 imports.append(target)
+                if lignes is not None:
+                    lignes.setdefault(target, []).append(node.lineno)
         elif isinstance(node, ast.Call):
             f = node.func
             if isinstance(f, ast.Attribute):

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,83 +7,224 @@
 <link rel="icon" type="image/svg+xml" href="/static/nokido-favicon.svg">
 <link rel="stylesheet" href="/static/nokido.css">
 <style>
-:root{--v:#8b5cf6;--v2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bd:rgba(139,92,246,.28);--glass:rgba(139,92,246,.06);}
-body{max-width:920px;margin:0 auto;padding:28px 20px 80px;font-family:Inter,system-ui,sans-serif;color:#e5e7eb;background:#0d0c14;}
-h1{font-size:1.5rem;margin:0 0 4px;background:linear-gradient(90deg,var(--v2),var(--v));-webkit-background-clip:text;background-clip:text;color:transparent;}
-.sub{color:#9ca3af;font-size:.85rem;margin-bottom:22px;}
-.card{background:var(--glass);border:1px solid var(--bd);border-radius:14px;padding:18px;margin-bottom:16px;backdrop-filter:blur(8px);}
-label{display:block;font-size:.8rem;color:#c4b5fd;margin:12px 0 5px;font-weight:600;}
-textarea,input[type=text],select{width:100%;box-sizing:border-box;background:rgba(0,0,0,.35);border:1px solid var(--bd);border-radius:9px;color:#f3f4f6;padding:10px 12px;font:inherit;}
-textarea{min-height:76px;resize:vertical;}
-.row{display:flex;gap:16px;flex-wrap:wrap;align-items:center;}
-.row>div{flex:1;min-width:130px;}
-.toggle{display:flex;align-items:center;gap:9px;margin-top:16px;cursor:pointer;color:#e5e7eb;font-weight:500;}
-.toggle input{width:18px;height:18px;accent-color:var(--v);}
-.toggle small{color:#9ca3af;font-weight:400;}
-button{margin-top:18px;background:linear-gradient(90deg,var(--v),var(--v2));color:#fff;border:0;border-radius:10px;padding:12px 22px;font-weight:700;font-size:.95rem;cursor:pointer;transition:opacity .15s;}
-button:disabled{opacity:.5;cursor:progress;}
-#status{margin:14px 0;font-size:.9rem;color:var(--v2);min-height:1.2em;}
-.badge{display:inline-block;font-size:.68rem;padding:2px 8px;border-radius:999px;background:rgba(139,92,246,.18);border:1px solid var(--bd);color:var(--v2);margin-left:8px;vertical-align:middle;}
-.turn{border-left:3px solid var(--v);padding:10px 14px;margin:10px 0;background:rgba(0,0,0,.22);border-radius:0 10px 10px 0;}
-.turn .who{font-weight:700;color:#f3f4f6;}
-.turn .txt{white-space:pre-wrap;color:#d1d5db;margin-top:6px;font-size:.9rem;line-height:1.5;}
-.econ{border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.06);}
-.econ h3{margin:0 0 10px;color:var(--ok);font-size:1rem;}
-.metrics{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:10px;}
-.metrics b{display:block;font-size:1.4rem;color:var(--ok);}
-.metrics span{font-size:.72rem;color:#9ca3af;}
-table{width:100%;border-collapse:collapse;font-size:.82rem;}
-th,td{text-align:left;padding:5px 8px;border-bottom:1px solid rgba(255,255,255,.06);}
-th{color:#9ca3af;font-weight:600;}
-.note{border-color:rgba(251,191,36,.4);background:rgba(251,191,36,.07);color:var(--warn);}
-.intents li{color:#c4b5fd;font-size:.85rem;margin:3px 0;}
-.synthesis{white-space:pre-wrap;color:#e5e7eb;font-size:.92rem;line-height:1.6;}
+/* Style :8766 hérité de /static/nokido.css (jetons, en-tête console, champs, boutons). */
+.db-main{padding:16px 20px 60px;max-width:1100px;min-width:0}
+.card{background:var(--bg-2);border:1px solid var(--border);border-radius:var(--radius-md);padding:14px;margin-bottom:14px;min-width:0}
+.card h3{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--text-dim);margin:0 0 8px}
+label.lbl{display:block;font-size:12px;color:var(--text-secondary);margin:10px 0 4px;font-weight:600}
+textarea.laforge-input{min-height:70px;resize:vertical;width:100%;box-sizing:border-box}
+.row{display:flex;gap:14px;flex-wrap:wrap}
+.row>div{flex:1;min-width:150px}
+.src{font-size:11px;font-family:var(--font-mono);color:var(--text-dim);overflow-wrap:anywhere}
+#participants{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;margin-top:8px}
+.dp-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0;padding:8px 10px;background:var(--bg-1);border:1px solid var(--border);border-radius:var(--radius-md)}
+.dp-row label{font-family:var(--font-mono);font-size:12px;font-weight:700;display:flex;gap:6px;align-items:center}
+.dp-row select{width:auto;min-width:0;padding:3px 6px;font-size:12px}
+.dp-row .motif{flex-basis:100%;font-size:11px;color:var(--text-dim);overflow-wrap:anywhere}
+.etat{font-family:var(--font-mono);font-size:10.5px;padding:1px 7px;border-radius:var(--radius-pill);border:1px solid var(--border)}
+.etat.ELIGIBLE{color:var(--green);border-color:var(--green)}
+.etat.INCONNU{color:var(--yellow);border-color:var(--yellow)}
+.etat.INELIGIBLE{color:var(--red);border-color:var(--red)}
+.toggle{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--text-secondary);font-size:13px}
+#status{margin:12px 0;font-size:13px;color:var(--text-secondary);min-height:1.2em;overflow-wrap:anywhere}
+.turn{border-left:3px solid var(--purple);padding:8px 12px;margin:8px 0;background:var(--bg-1);border-radius:0 var(--radius-md) var(--radius-md) 0;min-width:0}
+.turn .who{font-weight:700;color:var(--text-primary)}
+.turn .txt{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text-secondary);margin-top:6px;font-size:13px;line-height:1.5}
+.badge{display:inline-block;font-size:11px;font-family:var(--font-mono);padding:1px 7px;border-radius:var(--radius-pill);border:1px solid var(--border);color:var(--purple);margin-left:8px}
+.note{border-left:3px solid var(--yellow);color:var(--yellow)}
+.metrics{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:10px}
+.metrics b{display:block;font-size:1.3rem;color:var(--green)}
+.metrics span{font-size:11px;color:var(--text-dim)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--border-subtle)}
+.synthesis{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text-primary);font-size:13px;line-height:1.55}
+.intents li{color:var(--text-secondary);font-size:13px;margin:3px 0;overflow-wrap:anywhere}
+#combos{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;margin:8px 0}
+.combo{display:flex;flex-direction:column;gap:6px;min-width:0;padding:10px;background:var(--bg-1);border:1px solid var(--border);border-radius:var(--radius-md);font-size:12px;overflow-wrap:anywhere}
+.combo button{margin-top:auto;align-self:flex-start}
+#cout{margin-top:10px;font-size:13px;color:var(--text-primary);overflow-wrap:anywhere}
 </style>
 </head>
 <body>
-<h1>Débat inter-agents</h1>
-<div class="sub">Orchestration multi-tour souveraine. Mode <b>latent</b> = relais self-model LOCAL (RecursiveMAS, ~&minus;60&nbsp;% tokens d'input, 0 cloud) &middot; sinon texte-cloud.</div>
-
+<header class="nk-console-head">
+  <div class="nk-console-title"><strong>Débat inter-agents</strong><span>POST /api/debate/run · panel mesuré provider_scores</span></div>
+</header>
+<main class="db-main">
 <form id="debate-form" data-testid="debate-form" class="card">
-  <label for="obj">Objectif du débat</label>
-  <textarea id="obj" data-testid="debate-objective" placeholder="Ex: Faut-il cristalliser un état transient d'agent en blackboard, ou le jeter ? Donne un seuil."></textarea>
-  <label for="cons">Contrainte</label>
-  <input type="text" id="cons" data-testid="debate-constraint" value="Répondre concis, mécanique concrète.">
+  <h3>Objet</h3>
+  <label class="lbl" for="obj">Objectif du débat</label>
+  <textarea id="obj" class="laforge-input" data-testid="debate-objective" placeholder="Ex : faut-il cristalliser un état transient d'agent en blackboard, ou le jeter ? Donne un seuil."></textarea>
+  <label class="lbl" for="cons">Contrainte</label>
+  <input type="text" id="cons" class="laforge-input" data-testid="debate-constraint" value="Répondre concis, mécanique concrète.">
+
+  <h3 style="margin-top:16px">Combinaisons proposées</h3>
+  <div id="combos" data-testid="debate-combos"></div>
+  <div id="combos-note" class="src"></div>
+
+  <h3 style="margin-top:16px">Participants et rôles</h3>
+  <div id="participants-source" class="src">source : chargement…</div>
+  <div id="participants" data-testid="debate-participants"></div>
+
+  <h3 style="margin-top:16px">Déroulé</h3>
   <div class="row">
     <div>
-      <label for="rounds">Rounds</label>
-      <select id="rounds" data-testid="debate-rounds"><option>1</option><option>2</option><option>3</option></select>
+      <label class="lbl" for="effort">Effort</label>
+      <select id="effort" class="laforge-input" data-testid="debate-effort"><option value="bas">bas</option><option value="moyen" selected>moyen</option><option value="haut">haut</option></select>
+    </div>
+    <div>
+      <label class="lbl" for="rounds">Tours</label>
+      <select id="rounds" class="laforge-input" data-testid="debate-rounds"><option>1</option><option>2</option><option>3</option></select>
+    </div>
+    <div>
+      <label class="lbl" for="arret">Critère d'arrêt</label>
+      <select id="arret" class="laforge-input" data-testid="debate-arret"><option value="tours_fixes">tours fixes</option></select>
+    </div>
+    <div>
+      <label class="lbl" for="juge">Juge (synthèse)</label>
+      <select id="juge" class="laforge-input" data-testid="debate-juge"><option value="router">router</option></select>
     </div>
   </div>
-  <!-- `for` EXPLICITE : l'imbrication label>input suffit au navigateur, mais le
-       recensement statique (forge_ui_nervous_census, sans navigateur) ne calcule
-       pas le nom accessible par le label englobant -- il classait donc ce controle
-       `invisible_agent`, « a l'ecran mais hors de l'arbre accessible ». On ne met
-       PAS d'aria-label : il ecraserait le texte du span et priverait un lecteur
-       d'ecran du detail (modele, cout, duree). -->
+  <div id="arret-desc" class="src" style="margin-top:6px"></div>
+  <div id="cout" data-testid="debate-cout"></div>
+  <div id="cout-formule" class="src"></div>
   <label class="toggle" for="latent" data-testid="debate-latent-toggle-wrap">
     <input type="checkbox" id="latent" data-testid="debate-latent-toggle">
-    <span>Mode latent <small>(self-model local Qwen-0.5B, ~&minus;60&nbsp;% tokens &middot; CPU ~30-90&nbsp;s)</small></span>
+    <span>Mode latent <small>(self-model local Qwen-0.5B, ~&minus;60&nbsp;% tokens &middot; CPU ~30-90&nbsp;s ; le juge est alors local)</small></span>
   </label>
-  <button type="submit" data-testid="debate-submit">Lancer le débat</button>
+  <button type="submit" class="lf-btn lf-btn--primary" style="margin-top:14px" data-testid="debate-submit">Lancer le débat</button>
 </form>
 
 <div id="status" data-testid="debate-status"></div>
-<section id="econ" data-testid="debate-econ" class="card econ" hidden></section>
+<section id="econ" data-testid="debate-econ" class="card" hidden></section>
 <section id="note" data-testid="debate-note" class="card note" hidden></section>
 <section id="transcript" data-testid="debate-transcript"></section>
-<section id="synthWrap" class="card" hidden><h3 style="margin-top:0;color:var(--v2)">Synthèse</h3><div id="synth" data-testid="debate-synthesis" class="synthesis"></div></section>
-<section id="intentsWrap" class="card" hidden><h3 style="margin-top:0;color:var(--v2)">Intentions captées <small style="color:#9ca3af;font-weight:400">(rapportées, jamais auto-exécutées)</small></h3><ul id="intents" data-testid="debate-intents" class="intents"></ul></section>
+<section id="synthWrap" class="card" hidden><h3>Synthèse</h3><div id="synth" data-testid="debate-synthesis" class="synthesis"></div></section>
+<section id="intentsWrap" class="card" hidden><h3>Intentions captées (rapportées, jamais auto-exécutées)</h3><ul id="intents" data-testid="debate-intents" class="intents"></ul></section>
+</main>
 
 <script>
 (function(){
   var form=document.getElementById('debate-form');
   var btn=form.querySelector('[data-testid=debate-submit]');
   var statusEl=document.getElementById('status');
+  var partsEl=document.getElementById('participants');
+  var ROLES=[], ARRETS=[];
   var setTxt=function(el,s){el.textContent=(s==null?'':String(s));};
   var show=function(id,on){document.getElementById(id).hidden=!on;};
   var clear=function(el){while(el.firstChild){el.removeChild(el.firstChild);}};
   var mk=function(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=String(txt);return e;};
+  var opt=function(sel,val,txt){var o=mk('option',null,txt==null?val:txt);o.value=val;sel.appendChild(o);};
+
+  function majArret(){
+    var a=document.getElementById('arret').value, d=ARRETS.filter(function(x){return x.id===a;})[0];
+    setTxt(document.getElementById('arret-desc'), d?('arrêt : '+d.description):'');
+  }
+
+  var EFFORTS={}, PRIX={}, EST=null;
+  var el=function(id){return document.getElementById(id);};
+
+  // Même règle que forge_debate_job.cout_estime : un prix absent => INCONNU, jamais 0.
+  function majCout(){
+    var e=EFFORTS[el('effort').value];
+    if(el('latent').checked){setTxt(el('cout'),'coût estimé : 0 $ (mode latent, modèle local)');return;}
+    var parts=participants();
+    if(!e||!EST){setTxt(el('cout'),'coût estimé : INCONNU (options non chargées)');return;}
+    if(!parts.length){setTxt(el('cout'),'coût estimé : INCONNU (aucun participant coché, panel choisi au lancement)');return;}
+    var tours=parseInt(el('rounds').value,10)||1;
+    var appels=parts.map(function(p){return [p.provider,tours,e.max_tokens];});
+    appels.push([el('juge').value,1,EST.juge_max_tokens]);
+    var tokens=0, usd=0, payant=false, inconnus=[], quotas=[];
+    appels.forEach(function(a){
+      var p=a[0], n=a[1], s=a[2], x=PRIX[p]||{};
+      tokens+=n*(EST.prompt_moyen+s);
+      if(x.tier==='subscription_quota'){if(quotas.indexOf(p)<0)quotas.push(p);}
+      else if(x.tier==='local'||x.tier==='free'){return;}
+      else if(x.tier==='paid_api'&&x.cost_usd_per_1m_in!=null&&x.cost_usd_per_1m_out!=null){
+        payant=true; usd+=n*(EST.prompt_moyen*x.cost_usd_per_1m_in+s*x.cost_usd_per_1m_out)/1e6;}
+      else if(inconnus.indexOf(p)<0){inconnus.push(p);}
+    });
+    var q=quotas.length?' + quota abonnement ('+quotas.join(', ')+')':'';
+    var txt=inconnus.length?'INCONNU (prix absent : '+inconnus.join(', ')+')'+q:
+      payant?'≈ '+usd.toFixed(4)+' $'+q:
+      quotas.length?'quota abonnement ('+quotas.join(', ')+'), pas de facturation au token':'0 $ (local / gratuit)';
+    setTxt(el('cout'),'coût estimé : '+txt+' · ≈ '+tokens+' tokens');
+  }
+
+  function remplir(c){
+    Array.prototype.forEach.call(partsEl.querySelectorAll('.dp-row'),function(r){
+      var cb=r.querySelector('input');
+      var p=c.participants.filter(function(x){return x.provider===cb.value;})[0];
+      cb.checked=!!p;
+      if(p){r.querySelector('select').value=p.nom;}
+    });
+    el('juge').value=c.juge; el('effort').value=c.effort;
+    el('rounds').value=String(c.tours); el('arret').value=c.arret;
+    el('latent').checked=false;
+    majArret(); majCout();
+  }
+
+  function cartes(j){
+    var cards=(j.combinaisons||[]).map(function(c){
+      var d=mk('div','combo');
+      d.appendChild(mk('strong',null,c.nom));
+      d.appendChild(mk('span',null,c.intention));
+      d.appendChild(mk('span','src',c.participants.map(function(p){
+        return p.nom+' : '+p.provider+(p.modele?' ('+p.modele+')':'');}).join(' · ')));
+      d.appendChild(mk('span','src','juge '+c.juge+' · '+c.tours+' tour(s) · effort '+c.effort+' · arrêt '+c.arret));
+      d.appendChild(mk('span',null,'coût estimé : '+c.cout.libelle+' · ≈ '+c.cout.tokens+' tokens'));
+      var b=mk('button','lf-btn','Remplir le formulaire'); b.type='button';
+      b.addEventListener('click',function(){remplir(c);});
+      d.appendChild(b);
+      return d;
+    });
+    el('combos').replaceChildren.apply(el('combos'),cards);
+    var notes=[j.combinaisons_raison?'aucune combinaison : '+j.combinaisons_raison:null];
+    (j.indisponibles||[]).forEach(function(x){notes.push(x.provider+' indisponible : '+x.raison);});
+    setTxt(el('combos-note'),notes.filter(Boolean).join(' · '));
+  }
+
+  el('effort').addEventListener('change',function(){
+    var e=EFFORTS[el('effort').value]; if(e){el('rounds').value=String(e.tours);}
+  });
+  form.addEventListener('change',majCout);
+
+  // Options MESURÉES : participants (provider_scores), rôles (forge_debate_job._ROLES), arrêts, juges.
+  fetch('/api/debate/options',{credentials:'same-origin'}).then(function(r){return r.json();}).then(function(j){
+    ROLES=j.roles||[]; ARRETS=j.arrets||[];
+    setTxt(document.getElementById('participants-source'),'source : '+(j.source||'—')+
+      (j.lisible?'':' — illisible : '+(j.raison||'raison inconnue'))+' · quorum '+(j.quorum||'—'));
+    var arret=document.getElementById('arret'); clear(arret);
+    ARRETS.forEach(function(a){opt(arret,a.id,a.id.replace('_',' '));});
+    arret.addEventListener('change',majArret); majArret();
+    var juge=document.getElementById('juge'); clear(juge);
+    (j.juges||['router']).forEach(function(x){opt(juge,x);});
+    var rows=(j.participants||[]).map(function(p,i){
+      var row=mk('div','dp-row'), lab=mk('label'), cb=document.createElement('input');
+      cb.type='checkbox'; cb.value=p.provider; cb.checked=(p.etat==='ELIGIBLE');
+      lab.appendChild(cb); lab.appendChild(document.createTextNode(p.provider)); row.appendChild(lab);
+      row.appendChild(mk('span','etat '+p.etat,p.etat));
+      var sel=mk('select','laforge-input dp-role'); sel.setAttribute('aria-label','rôle de '+p.provider);
+      ROLES.forEach(function(r){opt(sel,r.nom);});
+      if(ROLES.length){sel.value=ROLES[i%ROLES.length].nom;}
+      row.appendChild(sel);
+      row.appendChild(mk('span','motif',[p.grade?('grade '+p.grade):null,
+        p.ttft_ms!=null?('ttft '+p.ttft_ms+' ms'):null,
+        p.age_s!=null?('mesuré il y a '+Math.round(p.age_s/60)+' min'):'mesure absente',p.motif].filter(Boolean).join(' · ')));
+      return row;
+    });
+    if(!rows.length){rows.push(mk('div','motif','— aucun provider mesuré'+(j.raison?' : '+j.raison:'')+' ; le panel sera construit par le preflight au lancement.'));}
+    partsEl.replaceChildren.apply(partsEl,rows);
+    (j.efforts||[]).forEach(function(e){EFFORTS[e.id]=e;});
+    PRIX=j.prix||{}; EST=j.estimation||null;
+    setTxt(el('cout-formule'),EST?EST.formule:'');
+    cartes(j); majCout();
+  }).catch(function(e){setTxt(document.getElementById('participants-source'),'source : — ('+e+')');});
+
+  function participants(){
+    return Array.prototype.filter.call(partsEl.querySelectorAll('.dp-row'),function(r){var c=r.querySelector('input');return c&&c.checked;})
+      .map(function(r){var nom=r.querySelector('select').value, role=ROLES.filter(function(x){return x.nom===nom;})[0];
+        return {nom:nom, provider:r.querySelector('input').value, role:role?role.consigne:nom};});
+  }
 
   function render(res){
     var econ=document.getElementById('econ');
@@ -106,15 +247,15 @@ th{color:#9ca3af;font-weight:600;}
     } else { show('econ',false); }
 
     var note=document.getElementById('note');
-    if(res.latent_note){ setTxt(note,'⚠ '+res.latent_note); show('note',true); } else { show('note',false); }
+    var notes=[res.latent_note, res.verdict_motif].filter(Boolean);
+    if(notes.length){ setTxt(note,'⚠ '+notes.join(' · ')); show('note',true); } else { show('note',false); }
 
     var tr=document.getElementById('transcript');
     clear(tr);
     (res.transcript||[]).forEach(function(t,i){
       var card=mk('div','turn');card.setAttribute('data-testid','debate-turn-'+i);
       var who=mk('div','who',t.name);
-      var badge=mk('span','badge',t.provider+(t.ok?'':' FAIL'));
-      who.appendChild(badge);card.appendChild(who);
+      who.appendChild(mk('span','badge',t.provider+(t.ok?'':' FAIL')));card.appendChild(who);
       card.appendChild(mk('div','txt',t.text));
       tr.appendChild(card);
     });
@@ -134,6 +275,10 @@ th{color:#9ca3af;font-weight:600;}
       objective:document.getElementById('obj').value.trim(),
       constraint:document.getElementById('cons').value.trim(),
       rounds:parseInt(document.getElementById('rounds').value,10)||1,
+      arret:document.getElementById('arret').value,
+      juge:document.getElementById('juge').value,
+      participants:participants(),
+      effort:document.getElementById('effort').value,
       latent:latent
     };
     if(!payload.objective){ setTxt(statusEl,'Objectif requis.'); return; }
@@ -143,11 +288,13 @@ th{color:#9ca3af;font-weight:600;}
     clear(document.getElementById('transcript'));
     var ctl=new AbortController();
     var to=setTimeout(function(){ctl.abort();},160000);
-    fetch('/api/debate/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:ctl.signal})
+    fetch('/api/debate/run',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:ctl.signal})
       .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
       .then(function(o){
-        if(!o.ok || o.j.ok===false){ setTxt(statusEl,'Erreur : '+((o.j&&o.j.error)||('HTTP '+o.ok))); return; }
-        setTxt(statusEl,'Mode : '+o.j.mode+' - '+((o.j.transcript||[]).length)+' tours.');
+        if(!o.ok || o.j.ok===false){ setTxt(statusEl,'Erreur : '+((o.j&&o.j.error)||'HTTP')); return; }
+        var n=o.j.tours_joues;
+        setTxt(statusEl,'Mode : '+o.j.mode+' · '+(n!=null?n+' tour(s) joué(s) sur '+o.j.rounds:'tours —')+
+          ' · arrêt '+(o.j.arret||'—')+' · juge '+(o.j.juge||'—')+' · '+((o.j.transcript||[]).length)+' prises de parole · verdict '+(o.j.verdict||'—'));
         render(o.j);
       })
       .catch(function(e){ setTxt(statusEl,'Échec : '+(e&&e.name==='AbortError'?'timeout client (>160 s)':e)); })

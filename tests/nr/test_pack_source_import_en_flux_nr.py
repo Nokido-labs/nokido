@@ -64,10 +64,12 @@ def _tar(tmp_path):
 
 def _destination(tmp_path):
     dst = tmp_path / "dst.db"
-    con = sqlite3.connect(dst)
-    con.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, text TEXT, source TEXT, domain TEXT, embedding BLOB)")
-    con.execute("CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id UNINDEXED, text, source UNINDEXED, domain UNINDEXED)")
-    con.commit()
+    con = sqlite3.connect(dst, isolation_level=None)
+    con.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, text TEXT, source TEXT, domain TEXT, embedding BLOB,"
+                " active INTEGER DEFAULT 1)")
+    # Monde migre (2026-11-18) : rag_fts a contenu externe, tenu par les triggers rag_fts_*.
+    etat = _charger("tools/forge_rag_fts_migration.py", "rag_fts_migration_nr").appliquer(con)
+    assert etat.get("ok"), etat
     con.close()
     return dst
 

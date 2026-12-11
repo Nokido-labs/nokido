@@ -649,6 +649,21 @@ def redact_for_log(obj, reversible: bool = False):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _voie_basse_amygdale(motif: str) -> None:
+    """VOIE BASSE (thalamus -> amygdale, LeDoux) : stimulus BRUT, reponse immediate, AUCUNE habituation -- une
+    menace reelle sensibilise au lieu d'habituer. Seul le MOTIF detecte est evalue, jamais le texte de la tache.
+
+    18/11 (B1c, owner) : l'amygdale n'etait raccordee a aucun parcours vivant (0 emission de threat_salience).
+    Ne leve jamais : le pare-feu refuse l'injection quoi qu'il arrive a l'amygdale."""
+    try:
+        from nokido_agent.app import forge_amygdala as _am
+
+        _am.appraise_and_publish("prompt injection attack detected: %s" % str(motif)[:200], floor=0.4,
+                                 source="semantic_firewall")
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[firewall] amygdale indisponible (%s) : injection refusee, non ressentie", type(e).__name__)
+
+
 class SemanticFirewall:
     """
     Pare-feu sémantique 4 couches.
@@ -738,6 +753,7 @@ class SemanticFirewall:
                 self._stats["injection_hits"] += 1
                 self._stats["pre_blocked"] += 1
                 logger.warning(f"[firewall] Injection dans prompt: {inj.pattern[:60]}")
+                _voie_basse_amygdale(inj.pattern)
                 return PreFlightResult(
                     ok=False,
                     reason=f"Prompt injection détectée : {inj.pattern[:60]}",

@@ -19,7 +19,7 @@ from nokido_agent.app.forge_hub_client import HubClient
 
 import json as _json
 import urllib.request as _urllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 
 # Chemin DERIVE du fichier (phase 0 renommage) : le test temporaire du GOAP vit dans
 # tools/ du depot. Il part dans un payload destine a un shell externe, donc il ne peut
@@ -53,6 +53,84 @@ class Action:
     effects: dict[str, bool]
     hub_tool: str
     hub_args: dict = field(default_factory=dict)
+    # Sous-GOAP : si present, appliquer l'action = planifier RECURSIVEMENT ce sous-but
+    # depuis l'etat courant (sous-plan inline AVANT l'action), garde de cycle + profondeur bornee.
+    sous_but: "Goal | None" = None
+    # 27/11 : capteur -> faits MESURES apres execution (REQUESTED n'est pas ACHIEVED) ; absent = UNKNOWN si delegation (`task`), recu du hub lu sinon.
+    capteur: "object | None" = field(default=None, compare=False, repr=False)
+
+
+# --- Planificateur symbolique solide (consigne goap_symbolique_solide, lot A) ---------
+# Tri-etat : un fait vaut True, False ou UNKNOWN. Liste blanche : seule une valeur
+# booleenne PROUVEE egale a l'attendu satisfait une precondition ou un but.
+UNKNOWN = "UNKNOWN"
+__FORGE_COLOR__ = "cognition/planification : planificateur GOAP A* a refus nommes, pont vers les outils du hub"  # organe declare le 2026-11-26 (lot A)
+
+REFUS_INATTEIGNABLE = "INATTEIGNABLE"
+REFUS_BORNE_ATTEINTE = "BORNE_ATTEINTE"
+REFUS_DEJA_SATISFAIT = "DEJA_SATISFAIT"
+REFUS_CYCLE_SOUS_BUT = "CYCLE_SOUS_BUT"
+REFUS_PROFONDEUR_ATTEINTE = "PROFONDEUR_HIERARCHIQUE_ATTEINTE"
+BORNE_EXPANSIONS = 5000  # borne nommee du nombre d'expansions A* par (sous-)planification
+PROFONDEUR_HIERARCHIQUE_MAX = 3  # niveaux de sous-buts imbriques autorises
+
+
+class PlanResult(list):
+    """Plan = liste d'Action (compatible avec l'ancien `list[Action]`) + refus NOMME.
+
+    `refus` vaut None si le plan atteint le but, sinon un code REFUS_* ; `details`
+    porte la preuve (faits manquants, borne chiffree, sous-plans, sous-refus)."""
+
+    def __init__(self, actions=(), *, refus: str | None = None, cout: int = 0,
+                 details: dict | None = None):
+        super().__init__(actions)
+        self.refus = refus
+        self.cout = cout
+        self.details = details or {}
+
+    @property
+    def ok(self) -> bool:
+        return self.refus is None
+
+    def as_dict(self) -> dict:
+        return {"plan": [a.name for a in self], "cout": self.cout,
+                "refus": self.refus, **self.details}
+
+
+def _fait_prouve(etat: dict, cle: str, attendu) -> bool:
+    """Tri-etat, liste blanche : UNKNOWN/None/absent/non booleen ne satisfait JAMAIS."""
+    val = etat.get(cle)
+    return isinstance(attendu, bool) and isinstance(val, bool) and val == attendu
+
+
+def _satisfait(etat: dict, faits: dict) -> bool:
+    return all(_fait_prouve(etat, k, v) for k, v in faits.items())
+
+
+def _cle_etat(etat: dict):
+    return frozenset(etat.items())
+
+
+def _faits_inatteignables(etat: dict, goal: "Goal", actions: list) -> tuple[list, list]:
+    """Atteignabilite RELAXEE (sans suppression) : sur-approximation, donc un fait
+    absent du point fixe est PROUVE inatteignable. Rend (manquants, jamais_produits)."""
+    atteint = {(k, v) for k, v in etat.items() if isinstance(v, bool)}
+    change = True
+    while change:
+        change = False
+        for a in actions:
+            if all(isinstance(v, bool) and (k, v) in atteint for k, v in a.preconditions.items()):
+                for k, v in a.effects.items():
+                    if isinstance(v, bool) and (k, v) not in atteint:
+                        atteint.add((k, v))
+                        change = True
+    produits = {(k, v) for a in actions for k, v in a.effects.items() if isinstance(v, bool)}
+    manquants = sorted(k for k, v in goal.effects.items()
+                       if not isinstance(v, bool) or (k, v) not in atteint)
+    jamais = sorted(k for k, v in goal.effects.items()
+                    if not _fait_prouve(etat, k, v)
+                    and (not isinstance(v, bool) or (k, v) not in produits))
+    return manquants, jamais
 
 
 def _log_action(action: "Action", result: dict) -> None:
@@ -153,11 +231,13 @@ class GOAPPlanner:
     def plan(self, world_state: dict[str, bool], goal: Goal, *, intuition: bool = True,
              providers=None, top_k: int = 4, conf_threshold: float = 0.25,
              doubt_reflex: bool = True,
-             risky_effects=frozenset({"file_written", "module_generated", "python_run"})) -> list[Action]:
-        """BFS forward-chaining, mais l'ordre + l'élagage des actions viennent de l'INTUITION
-        (Système 1) au lieu du coût statique. Porte signal/bruit : intuition NETTE
-        (confidence>=seuil) → élague aux top_k ; PLATE → garde tout. Garde-fou correctness :
-        si la voie étroite de l'intuition échoue, on RÉ-ÉLARGIT (Système 2)."""
+             risky_effects=frozenset({"file_written", "module_generated", "python_run"}),
+             max_expansions: int = BORNE_EXPANSIONS) -> PlanResult:
+        """A* OPTIMAL en cout (cf. `_astar`) ; l'INTUITION (Systeme 1) n'ordonne plus
+        l'expansion (l'optimalite ne depend pas de l'ordre) mais peut ELAGUER : intuition
+        NETTE (confidence>=seuil) -> top_k ; PLATE -> tout. Garde-fou correctness :
+        si la voie etroite echoue, on RE-ELARGIT (Systeme 2). Rend un PlanResult (liste
+        d'Action + `refus` nomme : INATTEIGNABLE, BORNE_ATTEINTE, DEJA_SATISFAIT)."""
         ordered = sorted(self.actions, key=lambda a: a.cost)  # fallback déterministe
         allowed = None
         # UNKNOWN par défaut, jamais 1.0 : tant que l'intuition n'a rien MESURÉ, la
@@ -193,8 +273,8 @@ class GOAPPlanner:
             guarded, triggered = [], False
             for a in ordered:
                 if any(e in risky_effects for e in a.effects):
-                    guarded.append(Action(a.name, a.cost, {**a.preconditions, "hypothesis_tested": True},
-                                          a.effects, a.hub_tool, a.hub_args))
+                    guarded.append(_dc_replace(
+                        a, preconditions={**a.preconditions, "hypothesis_tested": True}))
                     triggered = True
                 else:
                     guarded.append(a)
@@ -202,45 +282,132 @@ class GOAPPlanner:
                 ordered = guarded
                 _log_doubt_reflex(goal, conf)
 
-        result = self._bfs(world_state, goal, ordered, allowed)  # Système 1 (élagué)
-        if not result and allowed is not None:  # l'intuition étroite a échoué → Système 2
-            result = self._bfs(world_state, goal, ordered, None)
+        result = self._astar(world_state, goal, ordered, allowed,
+                             max_expansions=max_expansions)  # Systeme 1 (elague)
+        if result.refus not in (None, REFUS_DEJA_SATISFAIT) and allowed is not None:
+            # l'intuition etroite a echoue -> Systeme 2 (toutes les actions)
+            result = self._astar(world_state, goal, ordered, None, max_expansions=max_expansions)
         return result
 
-    def _bfs(self, world_state: dict[str, bool], goal: Goal, ordered: list[Action],
-             allowed: set | None) -> list[Action]:
-        """BFS forward-chaining lowest-cost. `ordered` = ordre d'expansion (intuition/coût),
-        `allowed` = sous-ensemble d'actions autorisées (None = toutes)."""
-        from collections import deque
+    def _bfs(self, world_state: dict, goal: Goal, ordered: list[Action],
+             allowed: set | None) -> PlanResult:
+        """Compatibilite : l'ancien BFS (cout ignore, profondeur 6, `[]` muet) est
+        remplace par l'A* optimal ; le nom reste pour les appelants existants."""
+        return self._astar(world_state, goal, ordered, allowed)
 
-        queue = deque([(world_state.copy(), [], 0)])
-        visited: set = set()
+    def _astar(self, world_state: dict, goal: Goal, ordered: list[Action],
+               allowed: set | None, *, pile: tuple | None = None, profondeur: int = 0,
+               max_expansions: int = BORNE_EXPANSIONS, _memo: dict | None = None) -> PlanResult:
+        """A* (heapq) OPTIMAL en cout. Heuristique admissible ET consistante :
+        cout_min x ceil(faits_du_but_non_prouves / max_effets_par_action) (une action
+        peut produire plusieurs faits du but : diviser par ce maximum garde h <= h*).
+        Egalites departagees par la suite des NOMS d'actions : meme entree = meme plan.
+        Refus nommes : DEJA_SATISFAIT, INATTEIGNABLE (faits manquants prouves par
+        atteignabilite relaxee, ou espace epuise), BORNE_ATTEINTE (borne chiffree)."""
+        import heapq
 
-        while queue:
-            state, plan, cost = queue.popleft()
+        pile = (goal.name,) if pile is None else pile
+        memo = {} if _memo is None else _memo
+        actions = sorted((a for a in ordered if allowed is None or a.name in allowed),
+                         key=lambda a: a.name)
+        start = dict(world_state)
+        base = {"but": goal.name}
+        if _satisfait(start, goal.effects):
+            return PlanResult([], refus=REFUS_DEJA_SATISFAIT, details=base)
+        manquants, jamais = _faits_inatteignables(start, goal, actions)
+        if manquants:
+            return PlanResult([], refus=REFUS_INATTEIGNABLE, details={
+                **base, "faits_manquants": manquants, "jamais_produits": jamais,
+                "motif": "aucune sequence d'actions ne produit ces faits"})
 
-            if all(state.get(k) == v for k, v in goal.effects.items()):
-                return plan
+        cout_min = min((max(0, a.cost) for a in actions), default=0)
+        effets_max = max((len(a.effects) for a in actions), default=1) or 1
 
-            if len(plan) > 6:  # depth limit
+        def h(etat: dict) -> int:
+            reste = sum(1 for k, v in goal.effects.items() if not _fait_prouve(etat, k, v))
+            return cout_min * (-(-reste // effets_max))
+
+        sous_refus: dict = {}
+        compteur = 0
+        tas = [(h(start), 0, (), compteur, start, (), ())]
+        meilleur_g = {_cle_etat(start): 0}
+        fermes: set = set()
+        expansions = 0
+        while tas:
+            _f, g, noms, _c, etat, chemin, sous = heapq.heappop(tas)
+            cle = _cle_etat(etat)
+            if cle in fermes:
                 continue
-
-            state_key = frozenset(state.items())
-            if state_key in visited:
-                continue
-            visited.add(state_key)
-
-            for action in ordered:
-                if allowed is not None and action.name not in allowed:
+            if _satisfait(etat, goal.effects):
+                return PlanResult(list(chemin), cout=g, details={
+                    **base, "expansions": expansions,
+                    "sous_plans": [{"action": n, "sous_but": sb, "plan": list(p)}
+                                   for n, sb, p in sous],
+                    "sous_refus": list(sous_refus.values())})
+            fermes.add(cle)
+            if expansions >= max_expansions:
+                return PlanResult([], refus=REFUS_BORNE_ATTEINTE, details={
+                    **base, "borne": "BORNE_EXPANSIONS", "borne_expansions": max_expansions,
+                    "expansions": expansions})
+            expansions += 1
+            for a in actions:
+                if not _satisfait(etat, a.preconditions):
                     continue
-                if not all(state.get(k) == v for k, v in action.preconditions.items()):
+                etapes, cout_a, ajout = (a,), max(0, a.cost), ()
+                nouveau = dict(etat)
+                if a.sous_but is not None:
+                    sr = self._resoudre_sous_but(etat, a, ordered, pile, profondeur,
+                                                 max_expansions, memo)
+                    if sr.refus not in (None, REFUS_DEJA_SATISFAIT):
+                        sous_refus.setdefault((a.name, sr.refus), {
+                            "action": a.name, "sous_but": a.sous_but.name,
+                            "refus": sr.refus, "details": sr.details})
+                        continue
+                    for b in sr:
+                        nouveau.update(b.effects)
+                    etapes = tuple(sr) + (a,)
+                    cout_a += sr.cout
+                    ajout = tuple((d["action"], d["sous_but"], tuple(d["plan"]))
+                                  for d in sr.details.get("sous_plans", []))
+                    ajout += ((a.name, a.sous_but.name, tuple(b.name for b in sr)),)
+                nouveau.update(a.effects)
+                nc = _cle_etat(nouveau)
+                if nc in fermes:
                     continue
-                new_state = {**state}
-                for k, v in action.effects.items():
-                    new_state[k] = v
-                queue.append((new_state, plan + [action], cost + action.cost))
+                ng = g + cout_a
+                if nc in meilleur_g and ng > meilleur_g[nc]:
+                    continue
+                meilleur_g[nc] = min(ng, meilleur_g.get(nc, ng))
+                compteur += 1
+                heapq.heappush(tas, (ng + h(nouveau), ng, noms + tuple(b.name for b in etapes),
+                                     compteur, nouveau, chemin + etapes, sous + ajout))
 
-        return []
+        return PlanResult([], refus=REFUS_INATTEIGNABLE, details={
+            **base, "faits_manquants": sorted(k for k, v in goal.effects.items()
+                                              if not _fait_prouve(start, k, v)),
+            "jamais_produits": [], "motif": "espace d'etats epuise",
+            "expansions": expansions, "sous_refus": list(sous_refus.values())})
+
+    def _resoudre_sous_but(self, etat: dict, action: Action, ordered: list[Action],
+                           pile: tuple, profondeur: int, max_expansions: int,
+                           memo: dict) -> PlanResult:
+        """Sous-GOAP : planifie RECURSIVEMENT `action.sous_but` depuis `etat`.
+        Garde de cycle (un sous-but deja sur la pile ne se reinvoque pas) et
+        profondeur hierarchique bornee nommee (PROFONDEUR_HIERARCHIQUE_MAX)."""
+        sb = action.sous_but
+        if sb.name in pile:
+            return PlanResult([], refus=REFUS_CYCLE_SOUS_BUT,
+                              details={"sous_but": sb.name, "pile": list(pile)})
+        if profondeur + 1 > PROFONDEUR_HIERARCHIQUE_MAX:
+            return PlanResult([], refus=REFUS_PROFONDEUR_ATTEINTE, details={
+                "sous_but": sb.name, "borne": "PROFONDEUR_HIERARCHIQUE_MAX",
+                "profondeur_max": PROFONDEUR_HIERARCHIQUE_MAX})
+        cle = (sb.name, pile, _cle_etat(etat))
+        if cle not in memo:
+            memo[cle] = self._astar(etat, sb, ordered, None, pile=pile + (sb.name,),
+                                    profondeur=profondeur + 1,
+                                    max_expansions=max_expansions, _memo=memo)
+        return memo[cle]
 
     def _hub_call(self, action: Action) -> dict:
         payload = _json.dumps(
@@ -279,7 +446,11 @@ class GOAPPlanner:
         done: list[str] = []
         for action in tqdm(plan, desc="executing plan", unit="action"):
             print(f"  -> {action.name} ({action.hub_tool})")
-            result = self._hub_call(action)
+            if action.sous_but is not None and not action.hub_tool:
+                # action composite pure : son sous-plan est deja inline avant elle
+                result = {"ok": True, "text": f"sous_but {action.sous_but.name} atteint"}
+            else:
+                result = self._hub_call(action)
             _log_action(action, result)  # LOG systématique (event-bus) — couvre tout nouvel ajout
             if record_trajectory_step is not None:  # PERSISTE la transition → execution_traces.db
                 st = " -> ".join(done) or "start"
@@ -294,6 +465,163 @@ class GOAPPlanner:
             results.append({"action": action.name, "result": result})
         return results
 
+    # ---- 27/11 couplage conseiller + delegation, owner « Trois points » (NR test_goap_conseiller_trois_points_nr) ----
+    # Le conseiller CONSEILLE, A* DECIDE : aucun texte de LLM ne devient action ni fait hors du catalogue.
+    conseiller_fn = None  # callable(phase, capsule) -> str ; None = conseiller de Nokido (_appeler_conseiller)
+    conseil_max = 3       # plafond d'avis par planificateur (rationner les surfaces fortes)
+    PENALITE_ECHEC = 10   # cout ajoute a une action par echec mesure (le plan suivant l'evite s'il peut)
+
+    def _conseil(self, phase: str, capsule: str) -> tuple[str, str]:
+        """(avis, etat) ; etat DESACTIVE | PLAFOND | SANS_AVIS | AVIS. Ne leve jamais."""
+        if os.environ.get("LAFORGE_CONSEILLER", "1").strip() == "0":
+            return "", "DESACTIVE"
+        n = getattr(self, "_n_conseils", 0)
+        if n >= self.conseil_max:
+            return "", "PLAFOND"
+        self._n_conseils = n + 1
+        try:
+            avis = str((self.conseiller_fn or _conseiller_nokido)(phase, capsule) or "").strip()
+        except Exception:  # noqa: BLE001 - le conseil n'est jamais bloquant
+            avis = ""
+        return avis, ("AVIS" if avis else "SANS_AVIS")
+
+    def _capsule(self, etat: dict, goal: Goal, plan=None, details=None) -> str:
+        cat = "; ".join("%s(cout %d, pre %s, eff %s)" % (a.name, a.cost, a.preconditions, a.effects)
+                        for a in self.actions)
+        parts = ["But %s : %s" % (goal.name, goal.effects), "Etat : %s" % dict(etat), "Catalogue : " + cat]
+        if plan is not None:
+            parts.append("Plan A* : %s" % [a.name for a in plan])
+        if details:
+            parts.append("Refus : %s" % str(details)[:800])
+        return "\n".join(parts)[:6000]
+
+    def _plan_avec(self, actions: list, world_state: dict, goal: Goal, **kw) -> PlanResult:
+        garde = self.actions
+        self.actions = list(actions)
+        try:
+            return self.plan(world_state, goal, **kw)
+        finally:
+            self.actions = garde
+
+    def plan_relu(self, world_state: dict, goal: Goal, **kw) -> PlanResult:
+        """A* puis conseiller : (a) relecture d'un plan, une OBJECTION sur une action du plan fait replanifier sans
+        elle ; (b) sur refus, un SOUS-BUT de faits connus donne un plan PARTIEL_CONSEIL."""
+        r = self.plan(world_state, goal, **kw)
+        if r.ok:
+            avis, et = self._conseil("plan", "Relis ce plan GOAP. Reponds en JSON {\"verdict\": \"OK\" ou "
+                                     "\"OBJECTION\", \"action\": <nom d'une action du plan>, \"motif\": ...}.\n"
+                                     + self._capsule(world_state, goal, plan=r))
+            d = _json_avis(avis)
+            verdict = str(d.get("verdict", "")).upper()
+            info = {"verdict": "OK" if verdict == "OK" else et}
+            cible = d.get("action")
+            if verdict == "OBJECTION" and cible in {a.name for a in r}:
+                info.update(verdict="OBJECTION", objection=cible, motif=str(d.get("motif", ""))[:300], remplace=False)
+                r2 = self._plan_avec([a for a in self.actions if a.name != cible], world_state, goal, **kw)
+                if r2.ok:
+                    r2.details["conseil_plan"] = {**info, "remplace": True}
+                    return r2
+            r.details["conseil_plan"] = info
+            return r
+        if r.refus == REFUS_DEJA_SATISFAIT:
+            return r
+        avis, et = self._conseil("refus", "A* refuse ce but. Propose un SOUS-BUT intermediaire fait UNIQUEMENT de "
+                                 "faits produits par le catalogue, en JSON {\"sous_but\": {\"fait\": true}}.\n"
+                                 + self._capsule(world_state, goal, details=r.as_dict()))
+        sb = _json_avis(avis).get("sous_but")
+        sb = sb if isinstance(sb, dict) else {}
+        connus = {k for a in self.actions for k in a.effects}
+        retenus = {k: bool(v) for k, v in sb.items() if k in connus}
+        info = {"verdict": et, "ecartes": sorted(k for k in sb if k not in connus), "avis": avis[:300]}
+        if retenus:
+            r2 = self.plan(world_state, Goal(goal.name + ":conseil", goal.priority, {}, retenus), **kw)
+            if r2.ok:
+                return PlanResult(list(r2), refus=REFUS_PARTIEL_CONSEIL, cout=r2.cout,
+                                  details={**r.details, "refus_initial": r.refus, "sous_but": retenus,
+                                           "conseil_refus": info})
+        r.details["conseil_refus"] = info
+        return r
+
+    def _mesurer(self, a: Action, res: dict | None = None) -> dict:
+        """Faits MESURES par le capteur ; cles reservees : __en_cours__ (demande, pas encore atteint), __echec__
+        (action non aboutie), __illisible__ (rien de lisible : effet non prouve, journalise). Sans capteur propre,
+        une action synchrone est mesuree sur le recu du hub `res` ; une delegation (`task`) ne l'est pas."""
+        if a.capteur is None:
+            if a.hub_tool == "task":
+                return {"__illisible__": None}  # le recu d'un `task assign` dit demande, jamais fait
+            return _lire_recu(a, res)
+        try:
+            return dict(a.capteur() or {})
+        except Exception as e:  # noqa: BLE001 - capteur illisible : effet NON prouve
+            __import__("logging").getLogger(__name__).warning(
+                "capteur de %s illisible : effet non prouve", a.name, exc_info=True)
+            return {"__illisible__": "capteur illisible: %s" % type(e).__name__}
+
+    def poursuivre(self, world_state: dict, goal: Goal, *, max_replans: int = 3, en_attente: dict | None = None,
+                   **kw) -> dict:
+        """(c) Boucle GOAP : planifier (plan_relu), executer pas a pas, MESURER (capteur), et replanifier depuis l'etat
+        courant quand une action echoue ou que son effet n'est pas atteint. Un echec penalise l'action. Borne dite."""
+        etat, journal, replans, echecs = dict(world_state), [], 0, {}
+        base = list(self.actions)
+
+        def bilan(atteint, motif, attente=None):
+            return {"atteint": atteint, "motif": motif, "etat": etat, "journal": journal, "replans": replans,
+                    "en_attente": attente}
+        if en_attente:  # REPRISE : mesurer l'action en attente AVANT tout plan, jamais la redeleguer
+            a = next((x for x in base if x.name == en_attente.get("action")), None)
+            if a is not None and a.capteur is not None:
+                mes = self._mesurer(a)
+                if mes.get("__en_cours__"):
+                    return bilan(False, "EN_ATTENTE", en_attente)
+                etat.update({k: v for k, v in mes.items() if not str(k).startswith("__")})
+                ok = not mes.get("__echec__") and _satisfait(etat, a.effects)
+                journal.append({"action": a.name, "ok": ok, "atteint": ok, "reprise": True,
+                                "erreur": None if ok else (mes.get("__illisible__") or "delegation non aboutie")})
+                if not ok:
+                    echecs[a.name] = echecs.get(a.name, 0) + 1
+        while True:
+            if _satisfait(etat, goal.effects):
+                return bilan(True, None)
+            actions = [_dc_replace(a, cost=a.cost + self.PENALITE_ECHEC * echecs[a.name]) if a.name in echecs else a
+                       for a in base]
+            garde = self.actions
+            self.actions = actions
+            try:
+                r = self.plan_relu(etat, goal, **kw)
+            finally:
+                self.actions = garde
+            if r.refus == REFUS_DEJA_SATISFAIT:
+                return bilan(True, None)
+            if not r.ok and r.refus != REFUS_PARTIEL_CONSEIL:
+                return bilan(False, r.refus)
+            for a in r:
+                res = ({"ok": True} if a.sous_but is not None and not a.hub_tool else self._hub_call(a)) or {}
+                _log_action(a, res)
+                ok = bool(res.get("ok"))
+                atteint, mes = False, {}
+                if ok and a.capteur is None and a.sous_but is not None and not a.hub_tool:
+                    atteint = _satisfait(etat, a.effects)  # composite pure : seuls ses pas mesures comptent
+                elif ok:
+                    mes = self._mesurer(a, res)
+                    if mes.get("__en_cours__"):  # REQUESTED, pas ACHIEVED : on rend la main, sans penalite
+                        journal.append({"action": a.name, "ok": ok, "atteint": False, "en_cours": True, "erreur": None})
+                        return bilan(False, "EN_ATTENTE", {"action": a.name, "task_id": _task_id(res)})
+                    if mes.get("__illisible__"):
+                        res = {**res, "error": mes["__illisible__"]}
+                    etat.update({k: v for k, v in mes.items() if not str(k).startswith("__")})
+                    atteint = not mes.get("__echec__") and _satisfait(etat, a.effects)
+                journal.append({"action": a.name, "ok": ok, "atteint": atteint, "erreur": res.get("error")})
+                if "__illisible__" in mes:
+                    journal[-1]["mesure"] = UNKNOWN  # non mesure : effet jamais suppose
+                if not atteint:
+                    echecs[a.name] = echecs.get(a.name, 0) + 1
+                    break
+            if _satisfait(etat, goal.effects):
+                return bilan(True, None)
+            replans += 1
+            if replans > max_replans:
+                return bilan(False, "BORNE_REPLANS")
+
 
 # ─── Scorecard routing ────────────────────────────────────────────────────────
 # Pont entre forge_mcp_registry.handle_task_result (qui ecrit
@@ -303,6 +631,70 @@ class GOAPPlanner:
 # Chemin DERIVE du fichier (phase 0 du renommage vers Nokido) : le dossier du
 # depot doit pouvoir etre renomme sans casser ce pont. tools/ -> parent.parent.
 _TASKS_DB = str(__import__("pathlib").Path(__file__).resolve().parent.parent / "sandbox" / "tasks.db")
+
+
+REFUS_PARTIEL_CONSEIL = "PARTIEL_CONSEIL"
+
+
+def _task_id(res: dict) -> str:
+    """task_id d'une reponse `task assign` du hub (texte JSON) ; illisible = '' (dit par l'appelant)."""
+    d = _json_avis(str((res or {}).get("text") or ""))
+    return str(d.get("task_id") or "")
+
+
+def _lire_recu(a: Action, res: dict | None) -> dict:
+    """Capteur d'une action SYNCHRONE : lit le recu de `_hub_call`, dont `ok` dit seulement « reponse HTTP lue ».
+    Erreur portee par le recu = __echec__ ; recu muet = __illisible__ ; sinon les effets sont tenus pour mesures."""
+    res = res or {}
+    if res.get("ok") is not True:
+        return {"__illisible__": "recu sans ok booleen"}
+    if res.get("error"):
+        return {"__echec__": True}
+    if "raw" in res:
+        raw = res["raw"] if isinstance(res["raw"], dict) else {}
+        if raw.get("error"):
+            return {"__echec__": True}
+        if not isinstance(raw.get("result"), dict):
+            return {"__illisible__": "recu sans resultat"}
+        if raw["result"].get("isError"):
+            return {"__echec__": True}
+    if _json_avis(res.get("text") or "").get("ok") is False:
+        return {"__echec__": True}
+    return dict(a.effects)
+
+
+def _json_avis(avis: str) -> dict:
+    """Premier objet JSON d'un avis ; illisible = {} (jamais une exception)."""
+    s = str(avis or "")
+    i, j = s.find("{"), s.rfind("}")
+    if i < 0 or j <= i:
+        return {}
+    try:
+        d = _json.loads(s[i:j + 1])
+    except ValueError:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _conseiller_nokido(phase: str, capsule: str) -> str:
+    """Point d'appel unique du conseiller de Nokido (borne en duree, chaine `conseil` du routeur)."""
+    try:
+        from nokido_agent.tools import forge_task_executor as _fte
+    except ImportError:
+        from tools import forge_task_executor as _fte
+    r = _fte._appeler_conseiller(capsule.split("\n", 1)[0][:500], "goap_" + phase, capsule) or {}
+    return str(r.get("avis") or "")
+
+
+def action_deleguee(name: str, cost: int, preconditions: dict, effects: dict, *, agent: str, consigne: str,
+                    contrat: dict | None = None, capteur=None, priority: int | None = None) -> Action:
+    """Action GOAP executee par DELEGATION (`task assign`) ; ses effets ne valent que mesures par `capteur`."""
+    args = {"action": "assign", "agent": agent, "description": consigne}
+    if contrat:
+        args["contrat"] = contrat
+    if priority is not None:
+        args["priority"] = priority
+    return Action(name, cost, preconditions, effects, "task", args, capteur=capteur)
 
 
 def read_task_scorecard(task_id: str, db_path: str | None = None):

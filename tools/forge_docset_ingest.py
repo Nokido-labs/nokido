@@ -112,14 +112,34 @@ def _semantic_chunks(text: str, symbol: str, dtype: str) -> list[str]:
     return out
 
 
+def _chemin_page(rel_path: str) -> str:
+    """Le FICHIER que designe une entree du dsidx : metadonnees Dash et ancre `#` retirees.
+
+    Certains docsets prefixent le chemin par « <dash_entry_name=...><dash_entry_originalName=...> » (mesure 2026-07-31 :
+    Redis, tous ses chemins introuvables donc 0 chunk, en silence)."""
+    return re.sub(r"<dash_entry_[^>]*>", "", rel_path or "").split("#")[0]
+
+
+def taches_par_page(tasks: list) -> list[tuple]:
+    """[(name, type, path)] du dsidx -> [(name, type, path)] avec UNE entree par page.
+
+    19/11 (NR test_docset_une_page_une_fois_nr) : chaque symbole relisait et redecoupait la page ENTIERE ; la page Go
+    `simd/archsimd` entrait des centaines de fois (copies exactes et fenetres decalees). Representant d'une page = son
+    nom le PLUS COURT (en pratique le paquet ou la classe), a egalite le premier vu. Les autres symboles sont dans le
+    texte de la page, ou la recherche lexicale les trouve."""
+    pages: dict = {}
+    for name, dtype, path in tasks:
+        cle = _chemin_page(path)
+        vu = pages.get(cle)
+        if vu is None or len(str(name or "")) < len(str(vu[0] or "")):
+            pages[cle] = (name, dtype, path)
+    return list(pages.values())
+
+
 def _process_file(args: tuple) -> list[tuple]:
-    """Worker ProcessPool (module-level = picklable). Retourne [(id, source, text)] pour 1 symbole."""
+    """Worker ProcessPool (module-level = picklable). Retourne [(id, source, text)] pour 1 PAGE (son representant)."""
     docs_dir, rel_path, name, dtype, docset = args
-    # Certains docsets prefixent le chemin par des metadonnees Dash
-    # « <dash_entry_name=...><dash_entry_originalName=...> » (mesure 2026-07-31 :
-    # Redis, tous ses chemins introuvables donc 0 chunk, en silence). Les retirer
-    # avant de resoudre le fichier.
-    chemin = re.sub(r"<dash_entry_[^>]*>", "", rel_path).split("#")[0]
+    chemin = _chemin_page(rel_path)
     fpath = os.path.join(docs_dir, chemin)
     if not os.path.exists(fpath):
         return [("__ERR__", "introuvable", chemin)]
@@ -134,6 +154,50 @@ def _process_file(args: tuple) -> list[tuple]:
         cid = hashlib.sha256(f"{source}\x00{chunk[:120]}".encode("utf-8")).hexdigest()[:16]
         rows.append((cid, source, chunk))
     return rows
+
+
+def _ecrire_nouveaux(wcon, lot: list[tuple]) -> int:
+    """Insere les seuls chunks ABSENTS (2026-10-01), et un texte deja porte devient un ALIAS (2026-11-19).
+
+    Le trigger `rag_chunks_fts_bi` (BEFORE INSERT) retire l'entree lexicale de l'id existant AVANT que l'INSERT OR
+    IGNORE soit ignore : re-ingerer un docset sortait du lexical tous ses chunks INCHANGES. On ecarte donc les ids
+    deja presents, en UNE requete par lot. existence-verifiee
+    Identite par contenu (owner 19/11) : un texte que porte deja un autre fragment n'entre pas une seconde fois ;
+    sa source est gardee en alias (`forge_ingest_pipeline.aliaser_ou_garder`, interrupteur LAFORGE_RAG_ALIAS_CONTENU).
+    """
+    ids = [r[0] for r in lot]
+    deja = {r[0] for r in wcon.execute(
+        "SELECT id FROM rag_chunks WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)}
+    from nokido_agent.app.forge_prompt_guard import (
+        admis_a_l_ingestion,
+        enregistrer_chunk_quarantaine,
+        verdict_ingestion,
+    )
+    neufs = []
+    for r in lot:
+        if r[0] in deja:
+            continue
+        if admis_a_l_ingestion(r[1], r[2]):
+            neufs.append(r)
+        elif verdict_ingestion(r[1], r[2]) == "QUARANTAINE":
+            enregistrer_chunk_quarantaine(wcon, r[0], r[1], r[2], r[3], "doc_officielle", r[4])
+    if neufs:
+        from nokido_agent.app.forge_ingest_pipeline import (
+            alias_contenu_actif,
+            aliaser_ou_garder,
+            assurer_tables_contenu,
+        )
+        if alias_contenu_actif():
+            assurer_tables_contenu(wcon)
+            neufs, _alias = aliaser_ou_garder(wcon, neufs)
+    if not neufs:
+        return 0
+    # existence-verifiee : les ids deja presents sont ecartes plus haut (`deja`) ; le marqueur vit ici, au plus
+    # pres de l'insertion, depuis que le tri de quarantaine (16/11) l'avait eloigne du regard de la regle d'or.
+    cur = wcon.executemany(
+        "INSERT OR IGNORE INTO rag_chunks(id,source,text,domain,ingested_at) VALUES(?,?,?,?,?)",
+        neufs)
+    return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
 
 
 def ingest(docset_name: str, max_workers: int = 0) -> dict:
@@ -175,7 +239,15 @@ def ingest(docset_name: str, max_workers: int = 0) -> dict:
         con.close()
     if not tasks:
         return {"docset": docset_name, "error": "index lisible mais AUCUN symbole"}
-    workers = max_workers or max(2, (os.cpu_count() or 4) - 2)
+    # 16/11 (alerte #715, NR test_docset_ingest_workers_bornes_nr) : cpu_count-2 = 14 workers sur 16 fils, CPU a 99 %,
+    # EMBOLIE event_loop du hub + battements des demons en retard. Borne au quart des coeurs, reglable.
+    try:
+        _env_w = int(os.environ.get("LAFORGE_DOCSET_WORKERS", "0") or 0)
+    except ValueError:
+        _env_w = 0
+    workers = max_workers or _env_w or max(2, (os.cpu_count() or 4) // 4)
+    n_symboles = len(tasks)
+    tasks = taches_par_page(tasks)
     inserted = seen = 0
     echecs: dict = {}
     now = datetime.now(timezone.utc).isoformat()
@@ -184,29 +256,32 @@ def ingest(docset_name: str, max_workers: int = 0) -> dict:
         wcon.execute("PRAGMA busy_timeout=30000")
         batch: list[tuple] = []
 
-        def _ecrire_nouveaux(lot: list[tuple]) -> int:
-            """Insere les seuls chunks ABSENTS (2026-10-01).
-
-            Le trigger `rag_chunks_fts_bi` (BEFORE INSERT) retire l'entree lexicale
-            de l'id existant AVANT que l'INSERT OR IGNORE soit ignore : re-ingerer un
-            docset sortait du lexical tous ses chunks INCHANGES. On ecarte donc les
-            ids deja presents, en UNE requete par lot. existence-verifiee
-            """
-            ids = [r[0] for r in lot]
-            deja = {r[0] for r in wcon.execute(
-                "SELECT id FROM rag_chunks WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)}
-            from nokido_agent.app.forge_prompt_guard import admis_a_l_ingestion
-            neufs = [r for r in lot if r[0] not in deja and admis_a_l_ingestion(r[1], r[2])]
-            if not neufs:
-                return 0
-            cur = wcon.executemany(
-                "INSERT OR IGNORE INTO rag_chunks(id,source,text,domain,ingested_at) VALUES(?,?,?,?,?)",
-                neufs)
-            return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        # L'ecriture des seuls chunks absents vit au niveau module (`_ecrire_nouveaux`, 19/11) : testable, et alias de contenu.
 
         with ProcessPoolExecutor(max_workers=workers) as ex:
-            futs = [ex.submit(_process_file, (str(docs_dir), p, n, t, docset_name)) for n, t, p in tasks]
-            for fut in as_completed(futs):
+            # 16/11 (job_abda1da82dcd tue a rc=137, 5,3 a 7 Go ; NR test_resultats_en_vol_bornes) : tout soumettre d'un
+            # coup gardait chaque Future -- et ses chunks -- jusqu'a la fin. Fenetre bornee : au plus 4 x workers en vol,
+            # chaque resultat relache apres ecriture.
+            def _au_fil():
+                from concurrent.futures import wait, FIRST_COMPLETED
+                restant = iter(tasks)
+                en_vol: set = set()
+
+                def _remplir():
+                    for n, t, p in restant:
+                        en_vol.add(ex.submit(_process_file, (str(docs_dir), p, n, t, docset_name)))
+                        if len(en_vol) >= workers * 4:
+                            return
+
+                _remplir()
+                while en_vol:
+                    faits, _ = wait(en_vol, return_when=FIRST_COMPLETED)
+                    for f in faits:
+                        en_vol.discard(f)
+                        yield f
+                    _remplir()
+
+            for fut in _au_fil():
                 for cid, source, chunk in (fut.result() or []):
                     if cid == "__ERR__":
                         # « je n'ai pas pu lire » n'est pas « rien a lire » : compte
@@ -216,11 +291,11 @@ def ingest(docset_name: str, max_workers: int = 0) -> dict:
                     seen += 1
                     batch.append((cid, source, chunk, "reference", now))
                     if len(batch) >= 200:  # WRITE sérialisé batch (1 writer, anti-contention)
-                        inserted += _ecrire_nouveaux(batch)
+                        inserted += _ecrire_nouveaux(wcon, batch)
                         wcon.commit()
                         batch = []
         if batch:
-            inserted += _ecrire_nouveaux(batch)
+            inserted += _ecrire_nouveaux(wcon, batch)
             wcon.commit()
         wcon.close()
     finally:
@@ -229,7 +304,7 @@ def ingest(docset_name: str, max_workers: int = 0) -> dict:
                 rel("docset_ingest", "claude")
             except Exception:
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_docset_ingest.py', 229, exc_info=True)
-    res = {"docset": docset_name, "symbols": len(tasks), "chunks_seen": seen,
+    res = {"docset": docset_name, "symbols": n_symboles, "pages": len(tasks), "chunks_seen": seen,
            "inserted": inserted, "workers": workers,
            "note": "embedding=NULL -> daemon :8099 remplit (Axe A) + FTS5 (Axe B). domain=reference."}
     if echecs:

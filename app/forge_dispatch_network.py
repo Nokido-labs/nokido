@@ -119,7 +119,11 @@ async def handle_scan(app, args: str) -> tuple:
     @scan [subnet]  — découverte réseau nmap+SNMP+mDNS+UPnP+NetBIOS.
     """
     chat = app._chat_log()
-    subnet = args.strip() or "localhost/24"
+    subnet = args.strip()
+    if not subnet:
+        # 08/12 (audit du partage owner) : aucun scan ACTIF sur une plage supposee ; l'owner la nomme.
+        chat.write("[yellow]@scan : sous-reseau explicite requis (ex. @scan localhost/24) -- aucun scan par defaut.[/]")
+        return None
     reg = _g("_forge_registry")
     rag = _g("rag_engine")
 

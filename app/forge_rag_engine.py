@@ -1524,9 +1524,43 @@ class RAGEngine:
                 scores[idx] = scores.get(idx, 0.0) + 1.0 / (k + rank + 1)
         return sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
+    # Compteurs de demande du reranker (mesure avant deport NPU) : lus via rerank_stats().
+    _RERANK_STATS: dict = {}
+
+    @staticmethod
+    def rerank_stats_reset() -> None:
+        RAGEngine._RERANK_STATS.clear()
+        RAGEngine._RERANK_STATS.update(
+            calls_total=0, latency_ms_total=0.0, backend_last=None,
+            backend_counts={"cross_encoder": 0, "cohere": 0, "lexical": 0})
+
+    @staticmethod
+    def rerank_stats() -> dict:
+        """Compteurs du rerank servi : appels, latence cumulee, backend effectif."""
+        if not RAGEngine._RERANK_STATS:
+            RAGEngine.rerank_stats_reset()
+        s = dict(RAGEngine._RERANK_STATS)
+        s["backend_counts"] = dict(s["backend_counts"])
+        return s
+
     @staticmethod
     def _rerank(query: str, docs: list, top_n: int = 5) -> object:
+        """Rerank instrumente : delegue a _rerank_backend et compte appel/latence/backend."""
+        if not RAGEngine._RERANK_STATS:
+            RAGEngine.rerank_stats_reset()
+        t0 = time.perf_counter()
+        out, backend = RAGEngine._rerank_backend(query, docs, top_n)
+        st = RAGEngine._RERANK_STATS
+        st["calls_total"] += 1
+        st["latency_ms_total"] += (time.perf_counter() - t0) * 1000.0
+        st["backend_counts"][backend] = st["backend_counts"].get(backend, 0) + 1
+        st["backend_last"] = backend
+        return out
+
+    @staticmethod
+    def _rerank_backend(query: str, docs: list, top_n: int = 5) -> tuple:
         """Rerank cross-encoder (bge-reranker-v2-m3, :8100) + fallback lexical.
+        Retourne (docs, backend) avec backend in cross_encoder|cohere|lexical.
 
         Etage 1 : cross-encoder bge-reranker via llama-server :8100 (precision,
         bench mesure +0.10 R@1 / +0.06 NDCG@10). Etage 2 (fallback si le serveur
@@ -1561,7 +1595,7 @@ class RAGEngine:
                 for _it in _res:
                     docs[_it["index"]]["rerank_score"] = _it.get("relevance_score", 0.0)
                 docs.sort(key=lambda d: d.get("rerank_score", 0.0), reverse=True)
-                return docs[:top_n]
+                return docs[:top_n], "cross_encoder"
         except Exception as _e:  # noqa: BLE001 - fallback lexical si reranker down
             # DECLARER, pas seulement subir. Le keeper sait ETEINDRE le reranker
             # (_piliers_on_demand) mais ne le rallumera JAMAIS sans intention posee :
@@ -1631,7 +1665,7 @@ class RAGEngine:
                         docs[_it["index"]]["rerank_score"] = _it.get("relevance_score", 0.0)
                     docs.sort(key=lambda d: d.get("rerank_score", 0.0), reverse=True)
                     logger.info("rerank: fallback Cohere Cloud Reranker appliqué avec succès")
-                    return docs[:top_n]
+                    return docs[:top_n], "cohere"
         except Exception as _ce:  # noqa: BLE001
             logger.debug("rerank Cohere Cloud indisponible: %s", _ce)
 
@@ -1649,7 +1683,7 @@ class RAGEngine:
                 d.get("score", 0) * 0.5 + ov * 0.3 + ex - max(0, (len(t) - 2000) / 10000) * 0.1, 4
             )
         docs.sort(key=lambda d: d["rerank_score"], reverse=True)
-        return docs[:top_n]
+        return docs[:top_n], "lexical"
 
     @staticmethod
     def _compress_context(query: str, text: str, max_chars: int = 800) -> bool:
@@ -2286,6 +2320,15 @@ class RAGEngine:
 
         # Tri final
         final_candidates.sort(key=lambda x: x[1], reverse=True)
+        # TEXTES IDENTIQUES = UN resultat (owner 2026-11-19). 23,1 % des places du top 10 etaient un texte deja rendu
+        # plus haut, range sous une autre source ; le premier reste, ses copies sont comptees et nommees plus bas.
+        _copies: dict = {}
+        try:
+            from nokido_agent.app.forge_rag_qualify import regrouper_textes_identiques as _regrouper
+
+            final_candidates, _copies = _regrouper(final_candidates, self.chunks)
+        except Exception as _rg_e:  # noqa: BLE001 - regrouper ne doit jamais casser une recherche
+            logger.debug("[regroupement] ignore (%r)", _rg_e)
         cands = final_candidates[: k * 3]
 
         # ── 6. SIGReg anti-collapse (Stabilisation) ──────────────────────
@@ -2310,6 +2353,10 @@ class RAGEngine:
                 "type": "rag",
                 "domain": self.chunks[i].get("domain", "general"),
                 "role_hint": self.chunks[i].get("role_hint", "chat"),
+                # Copies au texte identique fondues dans ce resultat : leur nombre, et jusqu'a 5 de leurs sources.
+                **({"copies": len(_copies[i]),
+                    "autres_sources": [f"rag:{self.chunks[j]['source']}" for j in _copies[i][:5]]}
+                   if _copies.get(i) else {}),
             }
             for i, s in cands
         ]

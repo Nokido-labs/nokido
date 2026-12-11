@@ -82,7 +82,7 @@ def _deleguer(tmp_path, monkeypatch, inst, cles):
                         lambda ok, detail, wt_, avant, autorises=None, desc=None, **_k: (ok, "commits produits : 1", "OK_DONE"))
     monkeypatch.setattr(T, "_jeton_opencode_instance", lambda i: "jeton_coffre_%s" % i)
     vus = {}
-    monkeypatch.setattr(T, "_clore_delegation", lambda task_id, token, ok, detail, intent=None: vus.setdefault("d", detail))
+    monkeypatch.setattr(T, "_clore_delegation", lambda task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None: vus.setdefault("d", detail))
     T._delegate_to_opencode({"id": "job_cle_01", "agent": inst,
                              "description": "Consigne de test assez longue pour etre extraite par l'executeur."},
                             "JETON_EXECUTEUR")

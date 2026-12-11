@@ -1,0 +1,23 @@
+{
+  "eval_set_id": "multi_step",
+  "name": "Multi-step trajectory evalset",
+  "eval_cases": [
+    {
+      "eval_id": "inspect_and_edit",
+      "conversation": "Inspect the module then patch it",
+      "expected_tool_uses": [
+        {"tool_name": "read", "args": {"path": "tools/forge_replay_bench.py"}},
+        {"tool_name": "edit", "args": {"path": "tools/forge_replay_bench.py"}}
+      ],
+      "reference": "Patched successfully."
+    },
+    {
+      "eval_id": "list_then_glob",
+      "query": "List tests and find evalset fixtures",
+      "expected_tool_uses": [
+        {"tool_name": "glob", "args": {"pattern": "tests/fixtures/evalset/*.json"}}
+      ],
+      "reference": "Found 2 fixtures."
+    }
+  ]
+}

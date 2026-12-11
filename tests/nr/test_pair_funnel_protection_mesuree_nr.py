@@ -110,7 +110,8 @@ def test_c2_avec_jeton_de_pair_la_surface_est_la_liste_figee_sans_admin(banc):
         r = _rpc(c, "tools/list", jeton=_jeton(serveur))
         assert r.status_code == 200
         noms = {t["name"] for t in r.json()["result"]["tools"]}
-        assert noms == set(m.OUTILS) | {"lire_annexe", "lire_vivant"}
+        # 18/11 (decision owner : le ring 2 decouvre l'architecture) : carte_organes + chercher_code, lecture seule.
+        assert noms == set(m.OUTILS) | {"lire_annexe", "lire_vivant", "carte_organes", "chercher_code"}
         for faux in ("run", "governed_edit", "hub", "task", "shell"):
             r = _rpc(c, "tools/call", {"name": faux, "arguments": {}}, jeton=_jeton(serveur))
             corps = r.json()

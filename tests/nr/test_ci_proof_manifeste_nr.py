@@ -30,7 +30,8 @@ def _m(**kw):
     base = dict(target_sha="e5ab874eb3af", observed_head="e5ab874eb3af",
                 process_state="CAPTURED", certification_state="SUITE_COMPLETE",
                 test_plan_hash="p", ci_contract_hash="c",
-                environment_fingerprint="e")
+                environment_fingerprint="e",
+                dependency_lock_hash="lockhash", dependency_match="CONFORME")
     base.update(kw)
     return fcp.manifeste(**base)
 
@@ -156,8 +157,7 @@ def test_un_schema_inconnu_REFUSE():
 def test_la_promotion_peut_EXIGER_davantage():
     """`dependency_lock_hash` arrive avec le chantier B : aujourd'hui absent,
     donc DECLARE non couvert. Une promotion qui l'exige doit etre refusee."""
-    m = _m()
-    assert fcp.certifie(m)[0], "la certification de base passe sans le lock"
+    m = _m(dependency_lock_hash=None, dependency_match=None)
     assert "dependency_lock_hash" in m["non_couvert"], \
         "un manque tu se lirait comme un poste couvert"
     ok, motif = fcp.certifie(m, exiger=("dependency_lock_hash",))
@@ -177,7 +177,7 @@ def test_un_lock_DECLARE_sans_reconciliation_ne_certifie_PAS():
     qui a produit la preuve — et avec un env PERMANENT partage avec le hub, c'est
     precisement l'ecart a fermer.
     """
-    ok, motif = fcp.certifie(_m(dependency_lock_hash="abc"))
+    ok, motif = fcp.certifie(_m(dependency_lock_hash="abc", dependency_match=None))
     assert not ok and "NON RECONCILIE" in motif
 
     for etat in ("DIVERGENT", "ILLISIBLE"):
@@ -189,12 +189,16 @@ def test_un_lock_DECLARE_sans_reconciliation_ne_certifie_PAS():
                            dependency_match="CONFORME"))[0]
 
 
-def test_sans_lock_du_tout_la_certification_de_BASE_reste_possible():
-    """Ne pas fermer la porte avant que B soit livre : le manque est DECLARE."""
-    m = _m()
-    assert fcp.certifie(m)[0]
+def test_sans_lock_du_tout_ne_certifie_PAS_et_le_motif_est_lisible():
+    """P0-C : liste BLANCHE, n'est certifiant que ce qui est prouve."""
+    m = _m(dependency_lock_hash=None, dependency_match=None)
+    ok, motif = fcp.certifie(m)
+    assert not ok and "lock" in motif and "absent" in motif
     assert "dependency_lock_hash" in m["non_couvert"]
-    assert not fcp.certifie(m, exiger=("dependency_lock_hash",))[0]
+    ok, motif = fcp.certifie(_m(dependency_lock_hash=None, dependency_match="ILLISIBLE"))
+    assert not ok and "lock" in motif
+    assert fcp.certifie(_m())[0]
+    assert not fcp.certifie(_m(dependency_match="DIVERGENT"))[0]
 
 
 def test_le_manifeste_ne_PORTE_pas_de_booleen_certified():

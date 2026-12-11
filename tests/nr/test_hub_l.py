@@ -58,6 +58,23 @@ def client(monkeypatch):
 DASHBOARD = "/dashboard"
 
 
+def _rendu_dashboard() -> str:
+    """Le rendu des tuiles, appele DIRECTEMENT. 09/12 (CI run 48186393838) : le portail unique (owner 23/11,
+    config/ui_navigation.json) declare /dashboard ALIAS de /hub ; NavCommuneMiddleware le redirige en 308, et
+    client.get suivait vers la coquille du hub -- ces tests verifiaient une autre page. Le renderer reste du code."""
+    from app.web_hub.app import SERVICES, __version__
+    from app.web_hub.dashboard_html import render_dashboard
+
+    rendu = render_dashboard(SERVICES, __version__)
+    rendu = getattr(rendu, "body", rendu)
+    return rendu.decode("utf-8") if isinstance(rendu, bytes) else str(rendu)
+
+
+def test_dashboard_est_un_alias_du_portail_unique(client):
+    r = client.get(DASHBOARD, follow_redirects=False)
+    assert r.status_code == 308 and r.headers["location"] == "/hub"
+
+
 class TestDashboardFeatureFlags:
     def test_has_data_feature_key(self, client):
         """Chaque carte de SERVICES dotee d'un drapeau `feature_*` DECLARE porte sa cle.
@@ -68,7 +85,7 @@ class TestDashboardFeatureFlags:
         from app.web_hub.app import SERVICES
         from app.web_hub.config import _SCHEMA
 
-        html = client.get(DASHBOARD).text
+        html = _rendu_dashboard()
         drapeaux = {f.key for f in _SCHEMA if f.key.startswith("feature_")}
         portes = [s for s in SERVICES if f"feature_{s}" in drapeaux]
         assert portes, "aucune carte n'a de drapeau declare : le test ne verifierait rien"
@@ -77,7 +94,7 @@ class TestDashboardFeatureFlags:
                 f"card {svc} manque data-feature-key"
 
     def test_js_apply_feature_flags(self, client):
-        html = client.get(DASHBOARD).text
+        html = _rendu_dashboard()
         assert "applyFeatureFlags" in html
         assert "/api/config" in html  # le JS fetch la config
         assert "data-feature-key" in html  # selector utilise
@@ -87,7 +104,7 @@ class TestDashboardFeatureFlags:
         assert 'href="/launcher"' in html
 
     def test_refresh_all_startup(self, client):
-        html = client.get(DASHBOARD).text
+        html = _rendu_dashboard()
         # refreshAll() est appele au demarrage et en interval
         assert "refreshAll" in html
 

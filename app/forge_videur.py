@@ -382,6 +382,28 @@ def _delegation_de(nom: str) -> dict:
         return {}
 
 
+_MASTER_ALLOWLIST_PATH = ROOT / "config" / "master_whitelist.yml"
+_MASTER_ALLOWLIST_CACHE: dict = {"mtime": -1.0, "whitelist": set()}
+
+
+def _charger_liste_blanche_maitre() -> set:
+    """Noms autorises a se presenter avec le jeton maitre. Illisible/absent -> vide (fail-closed)."""
+    try:
+        m = _MASTER_ALLOWLIST_PATH.stat().st_mtime
+        if m != _MASTER_ALLOWLIST_CACHE["mtime"]:
+            import yaml
+            data = yaml.safe_load(_MASTER_ALLOWLIST_PATH.read_text(encoding="utf-8")) or {}
+            _MASTER_ALLOWLIST_CACHE["whitelist"] = {
+                str(x).upper().strip() for x in (data.get("whitelist") or []) if str(x).strip()}
+            _MASTER_ALLOWLIST_CACHE["mtime"] = m
+        return set(_MASTER_ALLOWLIST_CACHE["whitelist"])
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug(
+            "liste blanche maitre illisible", exc_info=True)
+        _MASTER_ALLOWLIST_CACHE["mtime"] = -1.0
+        return set()
+
+
 def _chemin_auth_events() -> Path:
     """Journal des evenements d'authentification (chemin via le module de chemins, jamais en dur)."""
     try:
@@ -418,6 +440,8 @@ def _emettre_evenement_auth(agent_hdr: str, token: str, sortie: dict, provenance
             via_ev, decision, motif = "token", "accepte", "jeton verifie"
         elif via == "master_token":
             via_ev, decision, motif = "master_token", "accepte", "jeton maitre, sujet non prouve"
+        elif via == "master_token_refuse":
+            via_ev, decision, motif = "master_token_refuse", "refuse", "jeton maitre: nom hors liste blanche"
         elif via == "delegation_refusee_hors_local":
             via_ev, decision, motif = "bad_token", "refuse", "delegation refusee hors local"
         elif via == "header" and token:
@@ -436,6 +460,9 @@ def _emettre_evenement_auth(agent_hdr: str, token: str, sortie: dict, provenance
               "canal": sortie.get("channel"), "provenance": (provenance or "").strip() or "INCONNUE",
               "decision": decision, "motif": motif,
               "token_sha8": hashlib.sha256(token.encode()).hexdigest()[:8] if token else ""}
+        if sortie.get("master_allowlist") is not None:
+            ev["master_allowlist"] = sortie.get("master_allowlist")
+            ev["master_allowlist_mode"] = sortie.get("master_allowlist_mode")
         chemin = _chemin_auth_events()
         chemin.parent.mkdir(parents=True, exist_ok=True)
         _pivoter_auth_events(chemin)
@@ -634,11 +661,28 @@ def _resolve_identity_core(agent_hdr: str, token: str = "", local: bool = True,
         if ring < _plancher:
             ring = _plancher
 
+    _meta_lb: dict = {}
     # 4. master token : garde l'agent identifié + son ring mappé (jamais downgrade fantôme)
     if hub_token and token and agent:
         try:
             if _h.compare_digest(token.encode(), str(hub_token).encode()):
                 via = "master_token"
+                _nom_lb = (principal_header or declared_header or agent).upper().strip()
+                _enforce = (_os.environ.get("LAFORGE_MASTER_LISTE_BLANCHE") or "").strip().lower() == "enforce"
+                _hors = _nom_lb not in _charger_liste_blanche_maitre()
+                _meta_lb = {"master_allowlist": "hors_liste" if _hors else "ok",
+                            "master_allowlist_mode": "enforce" if _enforce else "observation"}
+                if _hors and _enforce:
+                    _m = _cache["meta"].get("UNKNOWN", {})
+                    refus = {"agent": "UNKNOWN", "ring": _UNTRUSTED_RING, "via": "master_token_refuse",
+                             "channel": _m.get("channel", "HTTP_DIRECT"),
+                             "transport": _m.get("transport", "http"),
+                             "token_h": _token_hash(token), "principal": "",
+                             "principal_annonce": principal_header,
+                             "declared": declared_header or (agent_hdr or "").upper().strip(),
+                             "sujet_prouve": False}
+                    refus.update(_meta_lb)
+                    return refus
         except Exception:  # noqa: BLE001
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_videur.py', 484, exc_info=True)
 
@@ -702,6 +746,8 @@ def _resolve_identity_core(agent_hdr: str, token: str = "", local: bool = True,
     #
     # Le champ est desormais TOUJOURS present, pour TOUS les chemins.
     sortie["sujet_prouve"] = via in _VIA_PROUVES
+    if via == "master_token" and _meta_lb:
+        sortie.update(_meta_lb)
 
     # ACTEUR EXPLICITE -- conformite RFC 8693, lue a la source (RFC en base).
     # La RFC distingue nettement deux semantiques :
@@ -868,27 +914,52 @@ _HMAC_KEY_FILE = ROOT / "sandbox" / ".videur_hmac.key"
 _hmac_key_cache: bytes | None = None
 
 
+_MIN_CLE_HMAC = 32
+
+
+class CleVideurIllisible(RuntimeError):
+    """Clé HMAC du videur illisible : fail-closed, jamais de repli."""
+
+
+def _compte_courant() -> str:
+    try:
+        return _os.getlogin()
+    except Exception:  # noqa: BLE001
+        return "inconnu"
+
+
+def _lire_cle_fichier() -> bytes:
+    import logging
+    log = logging.getLogger(__name__)
+    try:
+        raw = _HMAC_KEY_FILE.read_bytes()
+    except Exception as e:  # noqa: BLE001
+        log.error("cle videur illisible (compte=%s): %s", _compte_courant(), type(e).__name__)
+        raise CleVideurIllisible("fichier de clé illisible") from e
+    if raw.startswith(b"DPAPI:"):
+        try:
+            import win32crypt
+            _d, key = win32crypt.CryptUnprotectData(base64.b64decode(raw[6:]), None, None, None, 0)
+        except Exception as e:  # noqa: BLE001
+            log.error("cle videur DPAPI indechiffrable (compte=%s)", _compte_courant(), exc_info=True)
+            raise CleVideurIllisible("blob DPAPI indéchiffrable") from e
+        return key
+    log.warning("cle videur en clair (heritee, degrade) compte=%s", _compte_courant())
+    if len(raw) < _MIN_CLE_HMAC:
+        log.error("cle videur en clair trop courte (< %d)", _MIN_CLE_HMAC)
+        raise CleVideurIllisible("clé en clair trop courte")
+    return raw
+
+
 def _hmac_key() -> bytes:
     """Clé HMAC machine-locale (non-répudiation). Créée 1x atomique (O_EXCL, 0o600),
     DPAPI-protégée si dispo. La chaîne HMAC rend tamper/suppression/réordre détectables."""
     global _hmac_key_cache
     if _hmac_key_cache is not None:
         return _hmac_key_cache
-    try:
-        if _HMAC_KEY_FILE.exists():
-            raw = _HMAC_KEY_FILE.read_bytes()
-            if raw.startswith(b"DPAPI:"):
-                try:
-                    import win32crypt
-                    _d, key = win32crypt.CryptUnprotectData(base64.b64decode(raw[6:]), None, None, None, 0)
-                    _hmac_key_cache = key
-                    return key
-                except Exception:  # noqa: BLE001
-                    __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_videur.py', 700, exc_info=True)
-            _hmac_key_cache = raw  # dégradé : clé en clair
-            return raw
-    except Exception:  # noqa: BLE001
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_videur.py', 704, exc_info=True)
+    if _HMAC_KEY_FILE.exists():
+        _hmac_key_cache = _lire_cle_fichier()
+        return _hmac_key_cache
     key = _os.urandom(32)
     blob = key
     try:
@@ -904,15 +975,7 @@ def _hmac_key() -> bytes:
         finally:
             _os.close(fd)
     except FileExistsError:  # course : créée entre-temps -> relire la vraie clé
-        try:
-            raw = _HMAC_KEY_FILE.read_bytes()
-            if raw.startswith(b"DPAPI:"):
-                import win32crypt
-                _d, key = win32crypt.CryptUnprotectData(base64.b64decode(raw[6:]), None, None, None, 0)
-            else:
-                key = raw
-        except Exception:  # noqa: BLE001
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_videur.py', 728, exc_info=True)
+        key = _lire_cle_fichier()  # échec -> CleVideurIllisible, jamais la clé neuve
     except Exception:  # noqa: BLE001
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_videur.py', 730, exc_info=True)
     _hmac_key_cache = key
@@ -975,7 +1038,42 @@ def _append_audit(rec: dict) -> None:
         with open(_LOG, "ab") as f:
             f.write(blob + b"|" + chain.encode("ascii") + b"\n")
     except Exception:  # noqa: BLE001
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_videur.py', 791, exc_info=True)
+        __import__("logging").getLogger(__name__).error("ECHEC ecriture audit videur (ligne perdue)", exc_info=True)
+
+
+import threading as _threading  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor as _TPE  # noqa: E402
+
+# UN SEUL ecrivain : l'ordre de soumission = l'ordre des lignes (chaine HMAC intacte).
+_AUDIT_EXEC = _TPE(max_workers=1, thread_name_prefix="videur-audit")
+_AUDIT_LOCK = _threading.Lock()
+
+
+def _append_audit_locked(rec: dict) -> None:
+    with _AUDIT_LOCK:
+        _append_audit(rec)
+
+
+def _append_audit_hors_boucle(rec: dict) -> None:
+    """Dans une boucle asyncio : ecriture chiffree deleguee a l'ecrivain unique (non bloquant).
+    Hors boucle : ecriture synchrone inchangee."""
+    import asyncio
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        _append_audit_locked(rec)
+        return
+    _AUDIT_EXEC.submit(_append_audit_locked, rec)
+
+
+def flush_audit(timeout: float = 30.0) -> None:
+    """Attend que les ecritures d'audit en attente soient terminees."""
+    _AUDIT_EXEC.submit(lambda: None).result(timeout)
+
+
+#  Arret : le module concurrent.futures enregistre deja sa propre sortie (threading._register_atexit)
+#  qui ferme l'executeur ET attend la file : aucune ligne en attente n'est perdue a la sortie normale.
+#  Un atexit supplementaire echouerait (submit apres shutdown) : volontairement absent.
 
 
 def capture(identity: dict, tool: str, extra: dict | None = None) -> None:
@@ -992,7 +1090,7 @@ def capture(identity: dict, tool: str, extra: dict | None = None) -> None:
     rec.update({"ts": round(time.time(), 1), "agent": identity.get("agent"),
                 "ring": identity.get("ring"), "via": identity.get("via"),
                 "tool": tool, "token_h": identity.get("token_h")})
-    _append_audit(rec)
+    _append_audit_hors_boucle(rec)
     # VUE AGREGEE (observation seule). Le journal ci-dessus est chiffre en DPAPI
     # USER scope et appartient au compte OWNER : mesure 2026-09-02, le compte de
     # service ne peut pas le dechiffrer -- frontiere voulue, pas panne. Aucune
@@ -1032,7 +1130,10 @@ def verify_log() -> dict:
         lines = [l for l in _LOG.read_bytes().splitlines() if l.strip()] if _LOG.exists() else []
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "lines": 0, "broken_at": -1, "error": str(e)}
-    key = _hmac_key()
+    try:
+        key = _hmac_key()
+    except CleVideurIllisible as e:
+        return {"ok": False, "lines": len(lines), "broken_at": -1, "error": f"clé illisible: {e}"}
     prev = ""
     for idx, line in enumerate(lines):
         if b"|" not in line:

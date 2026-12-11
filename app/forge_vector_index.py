@@ -39,6 +39,23 @@ except ImportError:
     logger.warning("FAISS non disponible — fallback numpy brute-force")
 
 
+MANIFEST_SCHEMA = "nokido.index_manifest/1"
+
+
+def _declared_embed_model() -> str | None:
+    """Modele d'embedding tel que le routeur le DECLARE (jamais une constante recopiee ici).
+
+    Lit `forge_embed_router.EMBED_MODEL_ID`. Absent/illisible -> None (= inconnu, jamais devine).
+    """
+    try:
+        from nokido_agent.app import forge_embed_router as _r  # convention du depot (pas `from app`)
+
+        v = getattr(_r, "EMBED_MODEL_ID", None)
+        return str(v) if v else None
+    except Exception:  # noqa: BLE001 - routeur indisponible : inconnu, pas une panne
+        return None
+
+
 class VectorIndex:
     """
     Index HNSW en RAM sur les embeddings rag_chunks.
@@ -56,7 +73,15 @@ class VectorIndex:
         dim: int = 1024,
         index_type: str = "hnsw",  # "hnsw" | "flat" | "ivf"
         checkpoint_path: str | Path | None = None,
+        embed_model: str | None = None,
+        normalisation: str = "l2",
+        metric: str = "ip",
     ):
+        self.embed_model = embed_model if embed_model else _declared_embed_model()
+        self.normalisation = normalisation
+        self.metric = metric
+        # "CONFORME" | "DERIVE" | "INCONNU" ; None tant qu'aucun load_checkpoint n'a eu lieu
+        self.manifest_state: Optional[str] = None
         self._db = Path(db_path) if db_path else (Path(__file__).resolve().parent.parent / "RAG" / "embeddings.db")
         self.dim = dim
         self.index_type = index_type
@@ -302,17 +327,79 @@ class VectorIndex:
         """Sauvegarde l'index FAISS sur disque (restore rapide au démarrage)."""
         if not HAS_FAISS or self._index is None:
             return
-        self._checkpoint.parent.mkdir(exist_ok=True)
+        self._checkpoint.parent.mkdir(parents=True, exist_ok=True)
         faiss.write_index(self._index, str(self._checkpoint))
+        self._write_manifest()
         logger.info(f"VectorIndex checkpoint: {self._checkpoint}")
 
+    def _manifest_path(self) -> Path:
+        return self._checkpoint.with_name(self._checkpoint.name + ".manifest.json")
+
+    def _write_manifest(self) -> None:
+        import json
+        from datetime import datetime, timezone
+
+        m = {
+            "schema": MANIFEST_SCHEMA,
+            "embed_model": self.embed_model or "UNKNOWN",
+            "dim": self.dim,
+            "normalisation": self.normalisation,
+            "index_type": type(self._index).__name__,
+            "metric": self.metric,
+            "n_vecteurs": int(self._index.ntotal),
+            "cree_le": datetime.now(timezone.utc).isoformat(),
+            "source_config": "app/forge_embed_router.py:EMBED_MODEL_ID" if self.embed_model else "UNKNOWN",
+        }
+        dest = self._manifest_path()
+        tmp = dest.with_name(dest.name + ".tmp")
+        tmp.write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, dest)
+
+    def _check_manifest(self) -> str:
+        """CONFORME | DERIVE | INCONNU (jamais deux ; absent/illisible/modele courant inconnu = INCONNU)."""
+        import json
+
+        try:
+            m = json.loads(self._manifest_path().read_text(encoding="utf-8"))
+            if not isinstance(m, dict):
+                raise ValueError("manifeste non objet")
+        except Exception as e:  # noqa: BLE001 - absent ou corrompu : INCONNU, le chargement continue
+            logger.warning("VectorIndex: manifeste absent/illisible (%s) -> INCONNU", type(e).__name__)
+            return "INCONNU"
+        courant = {"embed_model": self.embed_model, "dim": self.dim,
+                   "normalisation": self.normalisation, "metric": self.metric}
+        inconnu = False
+        for champ, val in courant.items():
+            ecrit = m.get(champ)
+            if ecrit is None or ecrit == "UNKNOWN" or val is None:
+                inconnu = True
+                continue
+            if ecrit != val:
+                logger.warning("VectorIndex: DERIVE du manifeste, champ %s : checkpoint=%r courant=%r "
+                               "-> checkpoint refuse", champ, ecrit, val)
+                return "DERIVE"
+        return "INCONNU" if inconnu else "CONFORME"
+
     def load_checkpoint(self) -> bool:
-        """Charge depuis checkpoint si disponible (évite rebuild depuis DB)."""
+        """Charge depuis checkpoint si disponible (évite rebuild depuis DB).
+
+        Refuse (False) si le manifeste prouve une dérive d'espace vectoriel ; l'appelant
+        retombe alors sur la reconstruction ou le lexical, comme checkpoint absent.
+        """
         if not HAS_FAISS or not self._checkpoint.exists():
             return False
+        etat = self._check_manifest()
+        self.manifest_state = etat
+        if etat == "DERIVE":
+            return False
         self._index = faiss.read_index(str(self._checkpoint))
-        logger.info(f"VectorIndex: checkpoint chargé ({self._checkpoint})")
+        logger.info(f"VectorIndex: checkpoint chargé ({self._checkpoint}) manifeste={etat}")
         return True
+
+    def health(self) -> dict:
+        """Etat lisible par un bilan. `healthy` n'est vrai que pour CONFORME (liste blanche)."""
+        return {"manifest_state": self.manifest_state, "healthy": self.manifest_state == "CONFORME",
+                "embed_model": self.embed_model, "dim": self.dim}
 
 
 # ── Singleton ────────────────────────────────────────────────────────────────

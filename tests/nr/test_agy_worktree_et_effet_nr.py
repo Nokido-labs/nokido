@@ -171,7 +171,9 @@ def test_le_quota_codex_est_compte_par_jour_et_l_illisible_n_autorise_rien(tmp_p
     assert m._quota_codex("2026-10-16") == 0
     for attendu in (1, 2, 3):
         assert m._consommer_quota_codex("2026-10-16") == attendu
-    assert m._quota_codex("2026-10-16") == m.CODEX_QUOTA_JOUR == 3
+    assert m._quota_codex("2026-10-16") == 3
+    # 19/11 (decision owner) : plafond porte de 3 a 10. Le defaut se lit a l'import ; on fixe ici la valeur decidee.
+    assert m.CODEX_QUOTA_JOUR == 10
     assert m._quota_codex("2026-10-17") == 0, "le compteur repart chaque jour"
     (tmp_path / "q.json").write_text("{casse", encoding="utf-8")
     assert m._quota_codex("2026-10-16") == m.CODEX_QUOTA_JOUR, "illisible = plafond atteint (quota non paye)"
@@ -257,6 +259,8 @@ def test_codex_sans_effet_n_est_pas_un_succes(tmp_path, monkeypatch):
     (tmp_path / "jobs").mkdir()
     monkeypatch.setattr(m, "_HARNESS_JOBS", tmp_path / "jobs")
     monkeypatch.setattr(m, "_CODEX_QUOTA", tmp_path / "q.json")
+    # 21/11 consigne P : slot Codex autorise (profil dedie factice) -- couvert par test_headless_codex_profil_par_slot_nr
+    monkeypatch.setattr(m, "_env_codex", lambda slot=None: {"CODEX_HOME": str(tmp_path / "profil_slot")})
     monkeypatch.setattr(m, "_etat_git", lambda wd: ("a" * 40, 0))
     monkeypatch.setattr(m, "_effet_observe",
                         lambda wd, avant: "[effet observe] commits produits : 0 ; fichiers non commites : 0")
@@ -265,7 +269,7 @@ def test_codex_sans_effet_n_est_pas_un_succes(tmp_path, monkeypatch):
                         lambda job, delai, attente_file_s=None, task_id=None: {"ok": True, "output": "J'ai regarde le code."})
     clos = {}
     monkeypatch.setattr(m, "_clore_delegation",
-                        lambda tid, tok, ok, detail, intent=None: clos.update(ok=ok, detail=detail))
+                        lambda tid, tok, ok, detail, intent=None, workdir=None, *, verdict=None: clos.update(ok=ok, detail=detail))
     m._delegate_to_codex({"id": "t1", "description": "corrige X"}, "jeton")
     assert clos["ok"] is False and "AUCUN EFFET" in clos["detail"]
     j = json.loads(next((tmp_path / "jobs").glob("codex_*.json")).read_text(encoding="utf-8"))

@@ -34,10 +34,14 @@ BASE_ID = "watch_" + hashlib.md5(URL.encode()).hexdigest()[:10]
 def _base():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE rag_chunks(id TEXT PRIMARY KEY, text TEXT, source TEXT, domain TEXT)")
-    conn.execute("CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id UNINDEXED, text, source UNINDEXED, domain UNINDEXED)")
-    conn.execute("INSERT INTO rag_chunks VALUES (?,?,?,?)", (BASE_ID, "x" * 298, URL, "watch_veille"))
-    conn.execute("INSERT INTO rag_fts VALUES (?,?,?,?)", (BASE_ID, "x" * 298, URL, "watch_veille"))
+    conn.execute("CREATE TABLE rag_chunks(id TEXT PRIMARY KEY, text TEXT, source TEXT, domain TEXT,"
+                 " active INTEGER DEFAULT 1)")
+    # Monde migre (2026-11-18) : rag_fts a contenu externe, tenu par les triggers rag_fts_*.
+    import forge_rag_fts_migration as _mig
+    _iso, conn.isolation_level = conn.isolation_level, None
+    assert _mig.appliquer(conn).get("ok")
+    conn.isolation_level = _iso
+    conn.execute("INSERT INTO rag_chunks(id, text, source, domain) VALUES (?,?,?,?)", (BASE_ID, "x" * 298, URL, "watch_veille"))
     conn.commit()
     return conn
 
@@ -110,10 +114,10 @@ def _cabler(monkeypatch, conn, contenu: str, n_chunks: int):
     def _step_ingest(c, job_id, theme, refined):
         texte = refined[0]["content"]
         if n_chunks == 1:
-            c.execute("INSERT OR REPLACE INTO rag_chunks VALUES (?,?,?,?)", (BASE_ID, texte, URL, "watch_veille"))
+            c.execute("INSERT OR REPLACE INTO rag_chunks(id, text, source, domain) VALUES (?,?,?,?)", (BASE_ID, texte, URL, "watch_veille"))
         else:
             for i in range(n_chunks):
-                c.execute("INSERT OR REPLACE INTO rag_chunks VALUES (?,?,?,?)",
+                c.execute("INSERT OR REPLACE INTO rag_chunks(id, text, source, domain) VALUES (?,?,?,?)",
                           (f"{BASE_ID}_{i}", texte[i::n_chunks], URL, "watch_veille"))
         return n_chunks
 
@@ -139,6 +143,7 @@ def test_un_seul_chunk_reecrit_en_place_compte_comme_rattrape(monkeypatch):
     assert conn.execute("SELECT LENGTH(text) FROM rag_chunks WHERE id=?", (BASE_ID,)).fetchone()[0] == 3961
     fts = conn.execute("SELECT LENGTH(text) FROM rag_fts WHERE chunk_id=?", (BASE_ID,)).fetchall()
     assert [r[0] for r in fts] == [3961], "rag_fts doit servir le nouveau texte, une seule fois"
+    conn.execute("INSERT INTO rag_fts(rag_fts, rank) VALUES('integrity-check', 1)")  # index == contenu
 
 
 def test_plusieurs_chunks_gardent_le_chemin_suffixe(monkeypatch):

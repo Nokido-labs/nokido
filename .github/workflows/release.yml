@@ -102,6 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Garde — le tag v* doit == pyproject.version (anti-release incohérente)
         if: github.event_name == 'push'   # sur workflow_dispatch, ref = branche, pas un tag
         run: |
@@ -111,6 +112,8 @@ jobs:
           test "$TAG" = "$VER" || { echo "::error::tag $TAG != version $VER — bump pyproject ou retague"; exit 1; }
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          enable-cache: false
       # BUILD REPRODUCTIBLE — mesure du 2026-09-10, deux builds du MEME SHA :
       #
       #   sans SOURCE_DATE_EPOCH, mtime modifie -> 940c30c6... puis 1bf2af77...
@@ -211,7 +214,7 @@ jobs:
     # dependent et sautent avec lui.
     if: vars.NOKIDO_EDITEUR == 'true'
     # 21/10 (0.20.13 grillee) : televerser EST publier, et TestPyPI interdit tout re-televersement -- l'audit d'abord.
-    needs: [build, audit-deps]
+    needs: [build, audit-deps, garde-pack]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: testpypi
@@ -601,6 +604,36 @@ jobs:
           sortir("FAIL" if echecs else ("BLOCKED" if bloques else "PASS"))
           PY
 
+  # GARDE DU PACK (0.21.0, run 43002445636) : PyPI est parti alors que « Installation complete » rougissait sur
+  # `releases/download/v0.21.0/nokido_knowledge_pack_v0.21.0.npz` HTTP 404 -- aucune release brouillon, donc
+  # `create-release` a pris la branche « sans pack candidat » (simple warning). Un televersement est irreversible :
+  # le pack doit etre DEJA depose dans le brouillon du tag avant TestPyPI et PyPI. Pas de `if:` : un job saute
+  # ne doit jamais laisser publier. Lecture seule de la release (contents: write requis pour voir un brouillon).
+  garde-pack:
+    name: Garde - Knowledge Pack depose dans la release brouillon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Brouillon du tag present avec nokido_knowledge_pack_v<version>.npz, sinon refus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_EVENT_NAME}" != "push" ]; then
+            echo "essai a blanc (workflow_dispatch) : rien n'est publie sur PyPI, garde non requise"
+            exit 0
+          fi
+          noms=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.draft and .tag_name == \"v$V\") | .assets[].name")
+          echo "$noms" | grep -qx "nokido_knowledge_pack_v$V.npz" || {
+            echo "::error::release BROUILLON v$V absente ou sans nokido_knowledge_pack_v$V.npz : publication refusee (televerser le pack d'abord)"
+            exit 1
+          }
+          echo "pack v$V present dans le brouillon"
+
   # Audit des dependances LIVREES, au moment du tag (16/10, mesure 0.20.12) : la version est partie avec
   # mcp==1.28.1 (GHSA-84m7-p3x7-pcfv, avis public depuis 10 h, alerte Dependabot du depot public 7 min avant le
   # tag) parce que l'audit du poste avait 3 jours (temoin < 7 j accepte). Ici l'audit est FRAIS, porte sur les
@@ -617,6 +650,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.12"
@@ -668,7 +703,7 @@ jobs:
     # PyPI n'est atteignable QUE derriere la preuve TestPyPI. Propriete du GRAPHE,
     # pas consigne : le chemin `tag -> PyPI` devient impossible sans installation
     # reelle validee depuis l'index.
-    needs: [verify-testpypi, audit-deps]
+    needs: [verify-testpypi, audit-deps, garde-pack]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: pypi
@@ -717,11 +752,13 @@ jobs:
       # donc que PyPI sert bien ces octets-la — ce qui prouve du meme coup que
       # PyPI sert bien CETTE version.
       - name: PyPI sert-il EXACTEMENT les octets que la Release va joindre
+        env:
+          STEPS_V_OUTPUTS_VERSION: ${{ steps.v.outputs.version }}
         run: |
           python3 -m venv /tmp/verif
           for essai in 1 2 3 4 5 6; do
             /tmp/verif/bin/python -m pip download --no-deps --only-binary=:all: \
-              "nokido-agent==${{ steps.v.outputs.version }}" -d /tmp/servi && break
+              "nokido-agent==${STEPS_V_OUTPUTS_VERSION}" -d /tmp/servi && break
             echo "PyPI n a pas encore indexe la version - essai $essai/6"
             sleep 20
           done
@@ -744,6 +781,7 @@ jobs:
       - name: Notes de release — tracabilite d'abord
         env:
           GH_TOKEN: ${{ github.token }}
+          STEPS_V_OUTPUTS_VERSION: ${{ steps.v.outputs.version }}
         run: |
           gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
             -f tag_name="$GITHUB_REF_NAME" --jq .body > /tmp/notes_auto.md || : > /tmp/notes_auto.md
@@ -752,7 +790,7 @@ jobs:
             echo
             echo "| | |"
             echo "|---|---|"
-            echo "| Version PyPI | [\`nokido-agent ${{ steps.v.outputs.version }}\`](https://pypi.org/project/nokido-agent/${{ steps.v.outputs.version }}/) |"
+            echo "| Version PyPI | [\`nokido-agent ${STEPS_V_OUTPUTS_VERSION}\`](https://pypi.org/project/nokido-agent/${STEPS_V_OUTPUTS_VERSION}/) |"
             echo "| Tag | \`$GITHUB_REF_NAME\` |"
             echo "| SHA certifie | \`$GITHUB_SHA\` |"
             echo "| Run | [\`$GITHUB_RUN_ID\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) |"
@@ -768,6 +806,7 @@ jobs:
       - name: Creer la Release
         env:
           GH_TOKEN: ${{ github.token }}
+          STEPS_V_OUTPUTS_VERSION: ${{ steps.v.outputs.version }}
         run: |
           # Brouillon de la repetition (owner 16/10) : il porte DEJA le Knowledge Pack candidat teste sur les 3 OS. On
           # le PUBLIE avec les memes octets au lieu d'en creer un second -- un tag ne porte qu'une Release, et un pack
@@ -775,13 +814,13 @@ jobs:
           if [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
             gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --title "$GITHUB_REF_NAME — nokido-agent ${{ steps.v.outputs.version }}" \
+              --title "$GITHUB_REF_NAME — nokido-agent ${STEPS_V_OUTPUTS_VERSION}" \
               --notes-file /tmp/notes.md --draft=false --verify-tag
           else
             echo "::warning::aucun brouillon $GITHUB_REF_NAME : Release creee SANS pack candidat essaye"
             gh release create "$GITHUB_REF_NAME" dist/* \
               --repo "$GITHUB_REPOSITORY" \
-              --title "$GITHUB_REF_NAME — nokido-agent ${{ steps.v.outputs.version }}" \
+              --title "$GITHUB_REF_NAME — nokido-agent ${STEPS_V_OUTPUTS_VERSION}" \
               --notes-file /tmp/notes.md \
               --verify-tag
           fi
@@ -801,10 +840,12 @@ jobs:
     permissions:
       contents: write        # committer le README. PAS d'id-token : rien n'est publie ici.
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7  # zizmor: ignore[artipacked] -- job qui pousse le README (git push l.860)
         with:
           ref: ${{ github.event.repository.default_branch }}
       - name: Le bloc pip suit PyPI (refus si PyPI ne sert pas exactement cette version)
+        env:
+          GITHUB_EVENT_REPOSITORY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           V="${GITHUB_REF_NAME#v}"
           # L'API JSON de PyPI suit le telechargement avec un leger retard :
@@ -827,7 +868,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "docs(readme): pip install nokido-agent==$V, servi par PyPI"
-          git push origin "HEAD:${{ github.event.repository.default_branch }}"
+          git push origin "HEAD:${GITHUB_EVENT_REPOSITORY_DEFAULT_BRANCH}"
 
   # Test des LIVRABLES PUBLIES (owner 16/10 : « il faut etre sur d'avoir des livrables fonctionnels E2E ») : la Release
   # publiee, on rejoue l'installation des 3 OS avec ce que l'utilisateur recevra -- PyPI ==X et le pack de la Release X.
@@ -845,6 +886,7 @@ jobs:
       - name: Attendre que PyPI serve la version, puis lancer l'installation sur les livrables publies
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_EVENT_REPOSITORY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           V="${GITHUB_REF_NAME#v}"
           ok=0
@@ -857,6 +899,6 @@ jobs:
             exit 1
           fi
           gh workflow run installation-complete.yml --repo "$GITHUB_REPOSITORY" \
-            --ref "${{ github.event.repository.default_branch }}" \
+            --ref "${GITHUB_EVENT_REPOSITORY_DEFAULT_BRANCH}" \
             -f pack_version="$V" -f "paquet=nokido-agent[organisme]==$V"
           echo "Installation complete lancee sur les livrables publies $V (3 OS) : lire ses rapports avant de dire publiee"

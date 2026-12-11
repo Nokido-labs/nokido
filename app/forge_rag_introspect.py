@@ -75,10 +75,11 @@ def introspect(query: str, k: int = 8) -> dict:
     rows = []
     try:
         try:
-            rows = con.execute(
-                "SELECT source, substr(text,1,400) AS snip, bm25(rag_fts) AS rank "
+            from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+            rows = executer_fts_classe(
+                con, "SELECT source, substr(text,1,400) AS snip, bm25(rag_fts) AS rank "
                 "FROM rag_fts WHERE rag_fts MATCH ? ORDER BY rank LIMIT ?",
-                (match, k)).fetchall()
+                (match, k))
         except sqlite3.OperationalError as e:
             return {"query": query, "error": "FTS: %s" % str(e)[:80], "results": []}
     finally:

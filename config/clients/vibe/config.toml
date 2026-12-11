@@ -1,6 +1,5 @@
 default_agent = "laforge"
 models = [
-    { thinking = "high", alias = "mistral-medium-3.5" },
     { name = "codestral-latest", provider = "mistral", alias = "codestral", thinking = "off" },
 ]
 active_model = "codestral"

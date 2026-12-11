@@ -11,9 +11,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 import nokido_claude as L  # noqa: E402
 
 
-def _coffre(monkeypatch, valeurs):
+def _coffre(monkeypatch, valeurs, *, api_interdite: bool = False):
+    from nokido_agent.app import forge_cli_harness as h
     from nokido_agent.app import forge_secrets as s
     monkeypatch.setattr(s, "get_secret", lambda k: valeurs.get(k))
+    monkeypatch.setattr(h, "api_claude_interdite", lambda: api_interdite)
 
 
 def test_la_cle_du_coffre_est_posee_et_le_jeton_oauth_retire(monkeypatch):
@@ -29,6 +31,18 @@ def test_sans_cle_le_lanceur_refuse_sans_lancer(monkeypatch):
     lances = []
     monkeypatch.setattr(L.subprocess, "call", lambda *a, **k: lances.append(a) or 0)
     assert L.main([]) == 2 and lances == []
+
+
+def test_politique_claude_api_interdite_refuse_sans_lancer(monkeypatch):
+    import pytest
+    from nokido_agent.app.forge_secrets import PolicyDisabledError
+
+    _coffre(monkeypatch, {"ANTHROPIC_API_KEY_ORG": "sk-test-123"}, api_interdite=True)
+    lances = []
+    monkeypatch.setattr(L.subprocess, "call", lambda *a, **k: lances.append(a) or 0)
+    with pytest.raises(PolicyDisabledError, match="DISABLED_BY_POLICY"):
+        L.main([])
+    assert lances == []
 
 
 def test_avec_cle_claude_est_lance_avec_les_arguments(monkeypatch):

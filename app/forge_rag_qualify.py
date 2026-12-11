@@ -387,6 +387,50 @@ def apply_trust_weight(
     return round(weighted, 6), True
 
 
+def regrouper_textes_identiques(cands: list, chunks: list) -> tuple:
+    """(candidats uniques, {indice garde: [indices fondus]}) : les textes IDENTIQUES ne font qu'un resultat.
+
+    `cands` = [(indice dans `chunks`, score)] deja trie : le premier porteur d'un texte reste, a sa place et a son
+    score ; les suivants sont fondus et restent tracables. Mesure du 2026-11-19 : 23,1 % des places du top 10
+    lexical etaient un texte deja rendu plus haut (une page de docset rangee sous 69 a 95 symboles, le meme fichier
+    dans des forks), et un fragment distinct se retrouvait noye au-dela des rendus. Rien n'est ecrit en base.
+
+    Identite = texte normalise (espaces, casse). Un texte VIDE n'est jamais fondu : rien ne prouve que deux
+    fragments sans texte sont le meme document. Un indice hors bornes est rendu tel quel.
+    Interrupteur lu A CHAQUE APPEL : LAFORGE_RAG_REGROUPER_IDENTIQUES=0 rend l'entree inchangee.
+    """
+    import hashlib  # noqa: PLC0415
+    import os  # noqa: PLC0415
+
+    if os.environ.get("LAFORGE_RAG_REGROUPER_IDENTIQUES", "1").strip().lower() in ("0", "false", "non", "off"):
+        return cands, {}
+    uniques: list = []
+    copies: Dict[int, list] = {}
+    vus: Dict[bytes, int] = {}
+    from nokido_agent.app.forge_prompt_guard import est_source_fiable
+
+    for idx, score in cands:
+        texte = ""
+        if isinstance(idx, int) and 0 <= idx < len(chunks):
+            texte = " ".join(str(chunks[idx].get("text") or "").lower().split())
+        if not texte:
+            uniques.append((idx, score))
+            continue
+        # 05/12 soir (NR test_rag_regroupe_meme_classe_confiance_nr) : on ne fond qu'a l'interieur d'une MEME classe de
+        # confiance -- une copie tierce n'est jamais cachee sous un porteur fiable (ni l'inverse) ; des copies tierces
+        # se fondent sous un porteur tiers, qui garde son marqueur. Avant (577f25291) : aucun tiers jamais fondu, et le
+        # lexical, qui ne passait pas la source, ne fondait plus rien.
+        classe = b"F" if est_source_fiable(chunks[idx].get("source", "")) else b"T"
+        cle = classe + hashlib.sha1(texte.encode("utf-8", "replace")).digest()
+        garde = vus.get(cle)
+        if garde is None:
+            vus[cle] = idx
+            uniques.append((idx, score))
+        else:
+            copies.setdefault(garde, []).append(idx)
+    return uniques, copies
+
+
 def consensus_filter(
     chunks: List[Dict],
     min_consensus: str = "",

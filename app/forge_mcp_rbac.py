@@ -108,6 +108,11 @@ _TOOL_REQUIRED_RING: dict[str, int] = {
     "web_search_rag": int(IntegrityRing.UNTRUSTED),
     "research_agent": int(IntegrityRing.UNTRUSTED),
     "whoami": int(IntegrityRing.UNTRUSTED),
+    # 13/11 : outils livres le 06/11 (9c8efc1ae, 4a9f774b3) SANS declaration, donc admis par le defaut permissif
+    # du garde. Lecture seule bornee, sans effet de bord, « pour toute session » : meme plafond que whoami et poll.
+    # Les declarer ne change aucun acces, cela ferme le trou (NR tests/nr/test_completude_declaration_outils_nr.py).
+    "alertes": int(IntegrityRing.UNTRUSTED),
+    "formes": int(IntegrityRing.UNTRUSTED),
     "list_providers": int(IntegrityRing.UNTRUSTED),
     "task_status": int(IntegrityRing.UNTRUSTED),
     "quota_status": int(IntegrityRing.UNTRUSTED),
@@ -121,6 +126,10 @@ _TOOL_REQUIRED_RING: dict[str, int] = {
     "poll": int(IntegrityRing.UNTRUSTED),
     # COLLAB max (ring 3) : agents externes, action legere
     "ask": int(IntegrityRing.COLLAB),
+    # 06/12 (NR test_completude_declaration_outils_nr rouge job_8bb337cd24b7) : `conseiller` (owner 26/11, conseil tire
+    # en pleine tache, appelle un LLM comme `ask`) livre sans declaration ici ; registre = ring 3 (forge_mcp_registry
+    # « "conseiller": 3 ») -> meme plafond que `ask`, aucun acces change, le trou se ferme.
+    "conseiller": int(IntegrityRing.COLLAB),
     "ask_agent": int(IntegrityRing.COLLAB),
     "ask_claude": int(IntegrityRing.COLLAB),
     "ask_gemini": int(IntegrityRing.COLLAB),

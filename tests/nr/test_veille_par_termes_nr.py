@@ -24,14 +24,15 @@ def _creer(monkeypatch, **kw):
     conn = _FauxConn()
     monkeypatch.setattr(forge_db_path, "write_retry", lambda f: f(conn))
     monkeypatch.setattr(W, "_reveiller_consommateur", lambda: "ok")
-    W.create_job("agent output verification", idea_id="t", agent="T", **kw)
+    # 27/11 : la porte de digestion refuse une surface non repertoriee ('T') ; TEST est repertoriee (cf. par_urls)
+    W.create_job("agent output verification", idea_id="t", agent="TEST", **kw)
     return conn
 
 
 def test_termes_donnes_sautent_les_etapes_llm(monkeypatch):
     conn = _creer(monkeypatch, termes=["agent output verification", "llm hallucination detection"])
     noeuds = [p[3] for s, p in conn.lignes if "agent_chain_nodes" in s]
-    assert noeuds == ["search", "refine", "crawl", "ingest", "store"]
+    assert noeuds == ["search", "refine", "crawl", "ingest", "store", "digest"]  # 25/11 : noeud digest
     ctx = next(json.loads(p[1]) for s, p in conn.lignes if "agent_chain_context" in s)
     assert ctx["keywords_verified"] == ["agent output verification", "llm hallucination detection"]
     job = next(p for s, p in conn.lignes if "INTO watch_jobs" in s)

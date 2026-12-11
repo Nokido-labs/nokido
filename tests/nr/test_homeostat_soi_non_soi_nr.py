@@ -61,6 +61,9 @@ def _machine(monkeypatch, procs, registre):
         "noyau_pagine_gb": 0.5, "noyau_non_pagine_gb": 0.5, "handles_systeme": 19_000_000})
     rss = importlib.import_module("nokido_agent.app.forge_service_rss_watch")
     monkeypatch.setattr(rss, "_registre", lambda: dict(registre))
+    # 08/12 : depuis f1b806f35 (30/11) la classe 5 NT lit les processus que psutil refuse ; non isolee, elle lisait le
+    # VRAI pid 4 de la machine et le faux « System » illisible n'etait plus compte (0 != 1). Machine factice = NT muet.
+    monkeypatch.setattr(rm, "processus_systeme", lambda *_a, **_k: [])
     return rm.attribuer_pression(force=True)
 
 
@@ -146,6 +149,7 @@ def test_chemin_reel_request_resources_porte_le_refus_et_l_attribution(monkeypat
         "_free_now": lambda: 1.0,
         "run_reclaimers": lambda *_a, **_k: {"ok": False},
         "ollama_loaded_models": lambda: [],
+        "_rendre_runners_ollama_orphelins": lambda **_k: [],
         "get_active_intents": lambda: {},
         "llamacpp_native_status": lambda: {"verdict": "MORT", "port_listening": False},
         "_heavy_evictable_services": lambda **_k: [

@@ -38,11 +38,20 @@ def bb(tmp_path, monkeypatch):
     # connexion ecrivain persistante : elle ne doit pas pointer une base d'un autre test
     monkeypatch.setattr(bb_mod, "_writer_conn", None)
     monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_intention_journal", None)
+    # Journal des refus de la garde CLOS : sous tmp_path aussi. Mesure 16/11 : ce test ecrivait
+    # ses refus dans le VRAI sandbox/workspace/roadmap_clos_refus.log (45 lignes « lot_nr » depuis
+    # le 13/11), ce qui faisait passer du bruit de test pour le bruit de la garde en production.
+    keeper = bb_mod._keeper()
+    reel = Path(keeper.CLOS_JOURNAL)
+    empreinte = (reel.stat().st_size, reel.stat().st_mtime_ns) if reel.exists() else None
+    monkeypatch.setattr(keeper, "CLOS_JOURNAL", tmp_path / "roadmap_clos_refus.log")
     bb_mod.init_db()
     yield bb_mod
     if bb_mod._writer_conn is not None:
         bb_mod._writer_conn.close()
         bb_mod._writer_conn = None
+    apres = (reel.stat().st_size, reel.stat().st_mtime_ns) if reel.exists() else None
+    assert apres == empreinte, "le test a ecrit dans le journal REEL des refus CLOS : %s" % reel
 
 
 def _semer(bb_mod, zone, key, value, category="roadmap"):

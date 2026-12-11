@@ -215,9 +215,10 @@ def dense(question: str, con: sqlite3.Connection, k: int = 6):
 
 def lexical(expr: str, con: sqlite3.Connection, k: int = 6):
     try:
-        lignes = con.execute(
-            "SELECT source, substr(text,1,%d) FROM rag_fts WHERE rag_fts MATCH ? "
-            "ORDER BY bm25(rag_fts) LIMIT ?" % EXTRAIT, (expr, k * 5)).fetchall()
+        from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+        lignes = executer_fts_classe(
+            con, "SELECT source, substr(text,1,%d) FROM rag_fts WHERE rag_fts MATCH ? "
+            "ORDER BY bm25(rag_fts) LIMIT ?" % EXTRAIT, (expr, k * 5))
     except sqlite3.Error as exc:
         _dire("lexical illisible sur '%s' : %s" % (expr[:40], str(exc)[:90]))
         return None

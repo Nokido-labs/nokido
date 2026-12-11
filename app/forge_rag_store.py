@@ -26,8 +26,11 @@ Le RAG en mémoire reste le défaut. Qdrant est préparé pour migration future.
 """
 
 import re
+import json
 import logging
 import hashlib
+import os
+import subprocess
 import time
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
@@ -41,10 +44,14 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
+# Marqueur de page des convertisseurs PDF : format UNIQUE, ecrit par marquer_pages, lu par extraire_pages a la
+# conversion comme a l'ingestion (forge_watch_agent._step_ingest). Revue owner n°4 (04/12), provenance remontable.
+_RE_MARQUEUR_PAGE = re.compile(r"<!-- page (\d+) -->")
+
+
 class MarkerConverter:
     """
-    Convertit les PDFs en Markdown propre via Marker.
-    Fallback sur pdfplumber si Marker n'est pas installé.
+    Convertit les PDFs en Markdown propre : docling (venv heritier, pages gardees), sinon Marker, sinon pdfplumber.
     """
 
     _marker_available: Optional[bool] = None
@@ -75,20 +82,30 @@ class MarkerConverter:
         if not pdf_path.exists():
             return "", {"error": "fichier introuvable"}
 
+        # Essai 0 : docling (venv heritier, choix owner 04/12) -- la PAGE de chaque passage reste connue (revue owner
+        # n°4, provenance). Absent, coupe ou en echec : DIT dans meta["docling_ecarte"], et Marker puis pdfplumber.
+        md, meta, ecarte = cls._convert_docling(pdf_path)
+        if md:
+            return md, meta
+
         # ── Essai 1 : Marker (meilleure qualité) ─────────────────────────
         if cls.is_available():
             try:
-                return cls._convert_marker(pdf_path)
+                md, meta = cls._convert_marker(pdf_path)
+                meta["docling_ecarte"] = ecarte
+                return md, meta
             except Exception as e:
                 logger.warning(f"[Marker] Fallback pour {pdf_path.name}: {e}")
 
         # ── Essai 2 : pdfplumber (tableaux) ──────────────────────────────
         try:
-            return cls._convert_pdfplumber(pdf_path)
+            md, meta = cls._convert_pdfplumber(pdf_path)
+            meta["docling_ecarte"] = ecarte
+            return md, meta
         except Exception as e:
             logger.debug(f"[pdfplumber] {pdf_path.name}: {e}")
 
-        return "", {"error": "aucun backend PDF disponible"}
+        return "", {"error": "aucun backend PDF disponible", "docling_ecarte": ecarte}
 
     @classmethod
     def _convert_marker(cls, path: Path) -> Tuple[str, dict]:
@@ -153,13 +170,17 @@ class MarkerConverter:
                 if page_md:
                     parts.append(f"<!-- page {i + 1} -->\n" + "\n".join(page_md))
 
-        md = "\n\n".join(parts)
-        md = cls._clean_markdown(md, path.stem)
-        return md, {"backend": "pdfplumber", "pages": len(parts), "chars": len(md)}
+        # 04/12 (revue owner n°4) : les marqueurs ecrits ci-dessus etaient EFFACES par _clean_markdown ; ils deviennent
+        # des intervalles (page_spans). Seul le marqueur est retire, comme l'ancien nettoyage, pas le saut qui le suit.
+        md, spans = cls.extraire_pages(cls._clean_markdown("\n\n".join(parts), path.stem, garder_pages=True))
+        return md, {"backend": "pdfplumber", "pages": len(parts), "chars": len(md), "page_spans": spans}
 
     @staticmethod
-    def _clean_markdown(md: str, doc_name: str = "") -> str:
-        """Nettoyage post-conversion : headers/footers répétitifs, artefacts."""
+    def _clean_markdown(md: str, doc_name: str = "", garder_pages: bool = False) -> str:
+        """Nettoyage post-conversion : headers/footers répétitifs, artefacts.
+
+        garder_pages (04/12, revue owner n°4) : les marqueurs « <!-- page N --> » survivent, tout autre commentaire
+        HTML part toujours ; extraire_pages les convertit ensuite en intervalles (page_spans)."""
         # Supprimer les en-têtes/pieds de page répétitifs
         lines = md.split("\n")
         if len(lines) > 20:
@@ -175,12 +196,299 @@ class MarkerConverter:
         md = "\n".join(lines)
         # Supprimer les artefacts OCR courants
         md = re.sub(r"\[p\.\d+\]\s*", "", md)
-        md = re.sub(r"<!--.*?-->", "", md, flags=re.DOTALL)
+        md = re.sub(r"<!--(?! page \d+ -->).*?-->" if garder_pages else r"<!--.*?-->", "", md, flags=re.DOTALL)
         md = re.sub(r"\n{4,}", "\n\n", md)
-        # Ajouter un titre si absent
-        if not md.strip().startswith("#"):
+        # Ajouter un titre si absent (un marqueur de page n'est pas du texte)
+        if not _RE_MARQUEUR_PAGE.sub("", md).strip().startswith("#"):
             md = f"# {doc_name}\n\n{md}"
         return md.strip()
+
+    @staticmethod
+    def extraire_pages(md: str) -> Tuple[str, List[dict]]:
+        """Retire les marqueurs « <!-- page N --> » (le marqueur seul, comme l'ancien nettoyage) et rend
+        (texte, page_spans) : la page N couvre texte[debut:fin]. Ce qui precede le premier marqueur (titre ajoute)
+        n'appartient a aucune page : jamais une page devinee."""
+        md = md or ""
+        morceaux, spans, pos, page, dernier = [], [], 0, None, 0
+        for m in _RE_MARQUEUR_PAGE.finditer(md):
+            seg = md[dernier:m.start()]
+            morceaux.append(seg)
+            if page is not None:
+                spans.append({"page": page, "debut": pos, "fin": pos + len(seg)})
+            pos += len(seg)
+            page, dernier = int(m.group(1)), m.end()
+        seg = md[dernier:]
+        morceaux.append(seg)
+        if page is not None:
+            spans.append({"page": page, "debut": pos, "fin": pos + len(seg)})
+        return "".join(morceaux), spans
+
+    @staticmethod
+    def marquer_pages(texte: str, spans: Optional[List[dict]]) -> str:
+        """Inverse d'extraire_pages : le texte qui VOYAGE (crawl -> ingestion) porte ses pages en marqueurs."""
+        if not spans:
+            return texte
+        out, pos = [], 0
+        for s in sorted(spans, key=lambda s: int(s["debut"])):
+            d = int(s["debut"])
+            out.append(texte[pos:d])
+            out.append("<!-- page %d -->" % int(s["page"]))
+            pos = d
+        out.append(texte[pos:])
+        return "".join(out)
+
+    @staticmethod
+    def pages_des_fragments(texte: str, fragments: List[dict], spans: Optional[List[dict]]) -> None:
+        """Pose sur chaque fragment {"text": ...} sa position [debut, fin) dans `texte` et les pages qu'il couvre.
+        Un fragment introuvable tel quel (decoupeur qui retoucherait le texte) ne recoit RIEN : jamais une page
+        devinee. Recherche depuis le fragment precedent : les recouvrements du decoupeur restent dans l'ordre."""
+        if not spans:
+            return
+        curseur = 0
+        for f in fragments:
+            t = f.get("text") or ""
+            d = texte.find(t, curseur) if t else -1
+            if d < 0 and t:
+                d = texte.find(t)
+            if d < 0:
+                continue
+            fin = d + len(t)
+            f["position"] = [d, fin]
+            f["pages"] = [int(s["page"]) for s in spans if int(s["debut"]) < fin and int(s["fin"]) > d]
+            curseur = d + 1
+
+    @staticmethod
+    def _python_docling() -> Path:
+        """Interpreteur du venv heritier docling (choix owner 04/12 : --system-site-packages depuis laforge_py314,
+        torch de la base reutilise). NOKIDO_DOCLING_PYTHON le remplace (tests, autre venv)."""
+        env = os.environ.get("NOKIDO_DOCLING_PYTHON")
+        if env:
+            return Path(env)
+        return Path(__file__).resolve().parents[1] / "sandbox" / "venvs" / "docling" / "Scripts" / "python.exe"
+
+    @staticmethod
+    def _docling_cap_mb() -> int:
+        """Plafond RSS (Mo) de l'ARBRE docling, NOKIDO_DOCLING_RSS_CAP_MB lu a chaque appel. Defaut 6 000 Mo (meme
+        borne que les jobs) : mesure 07/12, un seul PDF arXiv a porte docling a 12,8 Go (RAM hote 88 %)."""
+        try:
+            v = int(os.environ.get("NOKIDO_DOCLING_RSS_CAP_MB", "6000"))
+        except ValueError:
+            v = 6000
+        return v if v > 0 else 6000
+
+    @staticmethod
+    def _ecarts_chemin() -> Path:
+        """Registre des PDF ecartes par docling (plafond, delai) ; NOKIDO_DOCLING_ECARTS le deplace."""
+        return Path(os.environ.get("NOKIDO_DOCLING_ECARTS")
+                    or Path(__file__).resolve().parents[1] / "sandbox" / "workspace" / "docling_ecartes.json")
+
+    @staticmethod
+    def _empreinte(path) -> str:
+        """sha256 du CONTENU (le chemin temporaire change a chaque crawl). Illisible -> '' : pas de cache."""
+        import hashlib
+
+        try:
+            h = hashlib.sha256()
+            with open(path, "rb") as fh:
+                for bloc in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(bloc)
+            return h.hexdigest()
+        except OSError:
+            return ""
+
+    @classmethod
+    def _lire_ecarts(cls) -> dict:
+        try:
+            d = json.loads(cls._ecarts_chemin().read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            logger.warning(f"[docling] registre des ecarts ILLISIBLE ({e}) : docling sera relance")
+            return {}
+
+    @classmethod
+    def _ecart_memorise(cls, cle: str, cap_mb: int, delai: int) -> str:
+        """Motif d'un ecart encore valable pour ce contenu, '' sinon. Une borne RELEVEE (plafond ou delai plus
+        grand que lors de l'ecart) ou un ecart plus vieux que NOKIDO_DOCLING_ECART_TTL_J (30 j) rend sa chance."""
+        e = cls._lire_ecarts().get(cle) if cle else None
+        if not e:
+            return ""
+        ttl = float(os.environ.get("NOKIDO_DOCLING_ECART_TTL_J", "30")) * 86400
+        if time.time() - float(e.get("ts", 0)) >= ttl:
+            return ""
+        if e.get("genre") == "plafond" and cap_mb > int(e.get("cap_mb", 0)):
+            return ""
+        if e.get("genre") == "delai" and delai > int(e.get("delai_s", 0)):
+            return ""
+        quand = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(e.get("ts", 0))))
+        return "docling deja ecarte le %s (%s) : %s" % (quand, e.get("fichier"), e.get("motif"))
+
+    @classmethod
+    def _memoriser_ecart(cls, cle: str, fichier: str, motif: str, cap_mb: int, delai: int) -> None:
+        """Seuls plafond et delai entrent : ils se reproduiraient a l'identique. Ecriture atomique."""
+        genre = "plafond" if "plafond" in motif else ("delai" if "delai" in motif else "")
+        if not (cle and genre):
+            return
+        d = cls._lire_ecarts()
+        d[cle] = {"ts": time.time(), "fichier": fichier, "motif": motif, "genre": genre,
+                  "cap_mb": int(cap_mb), "delai_s": int(delai)}
+        if len(d) > 500:
+            d = dict(sorted(d.items(), key=lambda kv: float(kv[1].get("ts", 0)))[-500:])
+        chemin = cls._ecarts_chemin()
+        tmp = chemin.with_name(chemin.name + ".%d.tmp" % os.getpid())
+        try:
+            chemin.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, chemin)
+        except OSError as e:
+            logger.warning(f"[docling] ecart NON memorise ({e}) : {fichier} sera reconverti")
+
+    @staticmethod
+    def _run_docling_borne(cmd: list, delai: int, cap_mb: int) -> Tuple[int, str, str, str]:
+        """Lance `cmd`, BORNE en duree ET en memoire. Rend (rc, stdout, stderr, motif) ; motif vide = termine.
+        Les pipes sont LUS pendant l'attente (communicate) : piege du 04/12, Popen stdout=PIPE jamais lu =
+        interblocage des que docling ecrit ses pages. Un fil gardien mesure le RSS de l'ARBRE (docling lance
+        des enfants) et le coupe au-dela de `cap_mb` -- le delai seul ne protege pas d'une allocation folle."""
+        import threading
+
+        try:
+            import psutil as _ps
+        except Exception:  # muet-ok : sans psutil, borne de duree seule
+            _ps = None
+        # ORPHELIN (07/12 23:15:55) : le sommeil du worker de veille (TerminateProcess du worker seul) laissait le
+        # docling vivre -- c'est le petit-enfant (lanceur du venv -> vrai python). Job Object KILL_ON_JOB_CLOSE :
+        # quand le worker meurt, quelle qu'en soit la cause, l'OS ferme le handle et emporte l'arbre. Cree SUSPENDU
+        # pour que le petit-enfant naisse DANS le job (sinon course avec le lanceur). Le superviseur, lui, ne coupe
+        # pas l'arbre de tout service : les run_job detaches du hub doivent survivre.
+        job = None
+        flags = 0x00000004 if os.name == "nt" else 0  # CREATE_SUSPENDED
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace", creationflags=flags)
+        if flags:
+            try:
+                from forge_soif_juges import _attacher_job_win32_ctypes
+                job = _attacher_job_win32_ctypes(proc.pid, None)
+            except Exception:  # repli dit ci-dessous
+                job = None
+            if job is None:
+                logger.warning("docling sans Job Object : un arret du worker l'ORPHELINERAIT (pid %s)", proc.pid)
+            try:
+                import ctypes
+                ctypes.WinDLL("ntdll").NtResumeProcess(ctypes.c_void_p(int(proc._handle)))
+            except Exception:  # sans reprise, le processus resterait gele : le dire et le tuer
+                logger.exception("docling : reprise du processus suspendu impossible, abandon")
+                proc.kill()
+        depasse = threading.Event()
+        pic = [0]
+
+        def _arbre():
+            try:
+                p = _ps.Process(proc.pid)
+                return [p] + p.children(recursive=True)
+            except Exception:  # muet-ok : processus fini entre deux mesures
+                return []
+
+        def _garde():
+            while proc.poll() is None:
+                total = 0
+                procs = _arbre()
+                for p in procs:
+                    try:
+                        total += p.memory_info().rss
+                    except Exception:  # muet-ok : enfant fini pendant la mesure
+                        pass
+                pic[0] = max(pic[0], total)
+                if total > cap_mb * 1024 * 1024:
+                    depasse.set()
+                    for p in reversed(procs):
+                        try:
+                            p.kill()
+                        except Exception:  # muet-ok : deja mort
+                            pass
+                    return
+                time.sleep(0.5)
+
+        def _fermer_job():
+            if job is not None:
+                from forge_soif_juges import _fermer_job_win32_ctypes
+                _fermer_job_win32_ctypes(job, terminer=True)  # emporte l'arbre, pas le lanceur seul
+
+        if _ps is not None:
+            threading.Thread(target=_garde, name="docling-garde-rss", daemon=True).start()
+        try:
+            out, err = proc.communicate(timeout=delai)
+        except subprocess.TimeoutExpired:
+            _fermer_job()
+            proc.kill()
+            try:
+                out, err = proc.communicate(timeout=10)
+            except Exception:  # muet-ok : kill fait, sortie partielle sans valeur
+                out, err = "", ""
+            return -1, out or "", err or "", "docling hors delai (%d s)" % delai
+        _fermer_job()
+        if depasse.is_set():
+            return (proc.returncode if proc.returncode is not None else -9, out or "", err or "",
+                    "docling au-dela du plafond memoire (%d Mo, pic %d Mo) : arbre coupe"
+                    % (cap_mb, pic[0] // (1024 * 1024)))
+        return proc.returncode, out or "", err or "", ""
+
+    @classmethod
+    def _convert_docling(cls, path: Path) -> Tuple[str, dict, str]:
+        """docling en sous-processus (tools/forge_docling_convert.py, python du venv heritier). Rend
+        (markdown, meta, ecarte) : markdown vide = docling ecarte, et `ecarte` dit POURQUOI. Interrupteur global
+        NOKIDO_DOCLING, lu a chaque appel ; delai NOKIDO_DOCLING_TIMEOUT_S (900 s : 1er appel = modeles a charger).
+        04/12 ~23 h (option owner « réactivation sur mesure ») : coupe un temps sur une mesure FAUSSE (1 500 s sans
+        page = interblocage du harnais, Popen stdout=PIPE jamais lu) ; chemin reel job_19596c24f82f : 26 pages en 47 s
+        (1,8 s/page). Actif par defaut, NOKIDO_DOCLING=0 le coupe. NR tests/nr/test_pdf_pages_gardees_nr.py."""
+        if os.environ.get("NOKIDO_DOCLING", "1") == "0":
+            return "", {}, "docling coupe (NOKIDO_DOCLING=0)"
+        py = cls._python_docling()
+        if not py.exists():
+            return "", {}, "venv docling absent (%s)" % py
+        # 04/12 job_9a100cc8ab68 : docling a PENDU 1 500 s sur un telechargement de modele reste a 0 octet. L'enfant
+        # tourne hors-ligne (HF_HUB_OFFLINE) ; ici, modele de mise en page absent du cache partage = ecart IMMEDIAT,
+        # sans lancer le sous-processus (meme cache que l'enfant : HF_HUB_CACHE, sinon sandbox/workspace/hf_cache).
+        # Les telecharger = geste explicite : l'enfant lance avec HF_HUB_OFFLINE=0, en job, sur un petit PDF.
+        racine = Path(__file__).resolve().parents[1]
+        cache = Path(os.environ.get("HF_HUB_CACHE") or racine / "sandbox" / "workspace" / "hf_cache")
+        snaps = cache / "models--docling-project--docling-layout-heron" / "snapshots"
+        if not (snaps.is_dir() and any(p.is_dir() and any(p.iterdir()) for p in snaps.iterdir())):
+            return "", {}, "modeles docling absents de %s (prefetch requis : HF_HUB_OFFLINE=0, en job)" % cache
+        script = racine / "tools" / "forge_docling_convert.py"
+        delai = int(os.environ.get("NOKIDO_DOCLING_TIMEOUT_S", "900"))
+        # 07/12 : borne MEMOIRE en plus de la duree (pid 17288, 12,8 Go sur un PDF arXiv, admission bloquee).
+        cap = cls._docling_cap_mb()
+        # 07/12 CACHE NEGATIF : arxiv 1307.5059v1 converti deux fois (12,8 puis 22 Go), deux dossiers temporaires.
+        cle = cls._empreinte(path)
+        deja = cls._ecart_memorise(cle, cap, delai)
+        if deja:
+            logger.info(f"[docling] {path.name} : {deja}")
+            return "", {}, deja
+        try:
+            rc, out, err, motif = cls._run_docling_borne([str(py), str(script), str(path)], delai, cap)
+        except OSError as e:
+            return "", {}, "docling non lancable : %s" % e
+        if motif:
+            logger.warning(f"[docling] {path.name} ecarte : {motif}")
+            cls._memoriser_ecart(cle, path.name, motif, cap, delai)
+            return "", {}, motif
+        lignes = [l for l in (out or "").splitlines() if l.strip()]
+        try:
+            res = json.loads(lignes[-1])
+        except (IndexError, ValueError):
+            return "", {}, "sortie docling illisible (rc=%s) : %s" % (rc, (err or "")[-300:])
+        if not res.get("ok"):
+            return "", {}, "docling : %s" % res.get("erreur")
+        pages = [p for p in res.get("pages") or [] if str(p.get("markdown") or "").strip()]
+        if not pages:
+            return "", {}, "docling : aucune page avec du texte (%s page(s), OCR coupe ?)" % res.get("n_pages")
+        md = "\n\n".join("<!-- page %d -->\n%s" % (int(p["page"]), p["markdown"]) for p in pages)
+        texte, spans = cls.extraire_pages(cls._clean_markdown(md, path.stem, garder_pages=True))
+        meta = {"backend": "docling", "docling_version": res.get("version"), "ocr": bool(res.get("ocr")),
+                "pages": int(res.get("n_pages") or len(pages)), "chars": len(texte), "page_spans": spans}
+        logger.info(f"[docling] {path.name} -> {len(texte):,} car., {meta['pages']} pages")
+        return texte, meta, ""
 
 
 # =============================================================================

@@ -133,20 +133,19 @@ def _ocr_pdf(path: Path) -> str:
 
 def _ecrire_fragments(source: str, domain: str, fragments: list) -> int:
     """Voie d'ecriture CANONIQUE (celle des veilles rapides) : `ecrire_chunk` (id canonique, aucune troncature muette)
-    dans `write_retry`, + `rag_fts` pour les seuls fragments NEUFS (existence par cle primaire -- jamais
-    `WHERE chunk_id` sur rag_fts, colonne UNINDEXED = plein scan). Rend le nombre de fragments neufs."""
+    dans `write_retry` ; rag_fts est indexe par les triggers. Rend le nombre de fragments neufs."""
     from nokido_agent.app import forge_db_path as D
 
     def ecrire(c):
         neufs = 0
         for t in fragments:
             cid = D.chunk_id(source, t)
+            # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+            # L'existence par cle primaire ne sert plus qu'au COMPTE de fragments neufs.
             existait = c.execute("SELECT 1 FROM rag_chunks WHERE id=?", (cid,)).fetchone() is not None
             if D.ecrire_chunk(c, source, domain, t).get("refuse"):
                 continue
             if not existait:
-                c.execute("INSERT INTO rag_fts(chunk_id, text, source, domain) VALUES(?,?,?,?)",
-                          (cid, t, source, domain))
                 neufs += 1
         return neufs
 

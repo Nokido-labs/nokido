@@ -158,27 +158,40 @@ def _jeton_hub() -> str:
 # llm, aichat, LobeHub…) → la barrière hémato-encéphalique vit ICI. Best-effort :
 # si le module est indisponible on logue + dégrade (ne brick pas le gateway),
 # mais il est normalement présent dans l'env Nokido.
+# 01/12 (decision owner « fermer + reparer », NR test_passerelle_pare_feu_ferme_nr) : pare-feu ABSENT = porte FERMEE
+# (aucune requete ne part, voies outils ET texte), plus de mode DEGRADE ; l'echec d'import n'est plus memorise pour la
+# vie du processus (nouvelle tentative toutes les _FW_REESSAI_S) ; la racine Nokido entre au sys.path avant
+# `nokido_agent` (meme trou que les hooks, 8480952c1). /health dit CHARGE (import reussi) ou ILLISIBLE.
 _FW = None
-_FW_TRIED = False
+_FW_ESSAI = 0.0
+_FW_ERREUR: str | None = None
+_FW_REESSAI_S = 30.0
+_FW_ILLISIBLE = "pare-feu ILLISIBLE (SemanticFirewall non charge) : requete NON envoyee"
+
+
+def _charger_pare_feu():
+    import sys as _s
+
+    for _p in (str(ROOT), str(ROOT / "app")):
+        if _p not in _s.path:
+            _s.path.insert(0, _p)
+    from nokido_agent.app.forge_semantic_firewall import get_firewall
+
+    return get_firewall()
 
 
 def _fw():
-    global _FW, _FW_TRIED
-    if not _FW_TRIED:
-        _FW_TRIED = True
+    global _FW, _FW_ESSAI, _FW_ERREUR
+    if _FW is None and time.monotonic() - _FW_ESSAI >= _FW_REESSAI_S:
+        _FW_ESSAI = time.monotonic()
         try:
-            import sys as _s
-
-            _s.path.insert(0, str(ROOT / "app"))
-            from nokido_agent.app.forge_semantic_firewall import get_firewall
-
-            _FW = get_firewall()
-        except Exception as e:  # noqa: BLE001
-            print(
-                f"[!] SemanticFirewall indisponible — gateway DEGRADE (pas de pre/post_flight): {e}",
-                flush=True,
-            )
+            _FW = _charger_pare_feu()
+            _FW_ERREUR = None
+        except Exception as e:  # noqa: BLE001 - porte FERMEE tant que le pare-feu manque, dit a chaque echec
             _FW = None
+            _FW_ERREUR = "%s: %s" % (type(e).__name__, e)
+            print(f"[!] SemanticFirewall ILLISIBLE -- passerelle FERMEE (aucune requete ne part) : {_FW_ERREUR}",
+                  flush=True)
     return _FW
 
 
@@ -462,6 +475,8 @@ async def health(request: Request) -> JSONResponse:
             "hub": HUB_URL,
             "version": "1.1",
             "concurrency": HUB_CONCURRENCY,
+            "firewall": "CHARGE" if _fw() is not None else "ILLISIBLE",
+            "firewall_erreur": _FW_ERREUR,
             "timestamp": int(time.time()),
         }
     )
@@ -591,6 +606,11 @@ def _resoudre_voie_outils(model: str) -> dict:
             f"<fournisseur>/<modele>, fournisseurs mesures : {', '.join(sorted(surfaces))}). "
             f"Modeles qui appellent REELLEMENT un outil : {servables}")}
     etat = verdicts.get((fournisseur, modele))
+    if etat is None and verdicts.get((fournisseur, demande)) is not None:
+        # 24/11 : NIM nomme ses modeles AVEC le prefixe du fournisseur (`nvidia/nemotron-...`) : la sonde les mesure
+        # sous l'identifiant COMPLET. Meme modele, pas un autre -- on retient l'identifiant mesure.
+        modele = demande
+        etat = verdicts.get((fournisseur, demande))
     if etat != "APPELLE":
         constat = f"mesure {etat}" if etat else "jamais mesure"
         return {"etat": "REFUSE", "motif": (
@@ -618,7 +638,7 @@ def _pare_feu_entree(messages: list, voie: dict) -> str | None:
     d'outil (fichiers lus) -- l'ancienne voie ne lisait que le dernier message user."""
     fw = _fw()
     if fw is None:
-        return None  # passerelle DEGRADE, annoncee au premier appel de _fw()
+        return _FW_ILLISIBLE  # porte FERMEE (01/12) : jamais un feu vert sans pare-feu
     fournisseur = "local" if voie["local"] else voie["fournisseur"]
     for i, m in enumerate(messages or []):
         if not isinstance(m, dict) or m.get("role") == "assistant":
@@ -646,7 +666,7 @@ def _pare_feu_sortie(message: dict) -> str | None:
     c'est par eux qu'une sortie piegee deviendrait une action."""
     fw = _fw()
     if fw is None:
-        return None
+        return _FW_ILLISIBLE  # porte FERMEE (01/12) : sortie et arguments d'outil non controles = refus
     morceaux = [message.get("content") or ""]
     for tc in message.get("tool_calls") or []:
         fn = (tc or {}).get("function") or {}
@@ -678,6 +698,23 @@ def _membrane_de(client: str):
 
         _MEMBRANES[client] = SovereignMembrane.for_mission("passerelle_%s" % client)
     return _MEMBRANES[client]
+
+
+def _servi_en_direct(model: str) -> bool:
+    """Modele NOMME `fournisseur/modele` et mesure APPELLE -> voie directe, AVEC ou SANS outils.
+
+    04/12 (n8n Assistant) : `nvidia/nemotron-...` etait servi avec outils, mais le test de connexion sans
+    outils partait vers `ask`, qui ne connait pas le fournisseur `nvidia` -> « Provider inconnu ». Un meme
+    nom = une meme voie (membrane, pare-feu entree/sortie, journal). La cascade et les alias `ask`
+    (MODEL_TO_PROVIDER) gardent leur voie ; une mesure illisible = pas de voie directe (refus inchange).
+    """
+    nom = str(model or "").strip()
+    if not nom or nom.lower() in MODEL_TO_PROVIDER or nom.lower() in MODELES_AUTO:
+        return False
+    try:
+        return _resoudre_voie_outils(nom)["etat"] == "SERVI"
+    except Exception:  # noqa: BLE001 - mesure illisible : on garde la voie historique, qui le DIRA
+        return False
 
 
 def _ouvrir_voie_outils(model: str, messages: list,
@@ -770,12 +807,18 @@ def _compter_jetons(voie: dict, donnees: dict, latence_ms: float, requete: str,
     usage = (donnees or {}).get("usage") or {}
     entree, sortie = usage.get("prompt_tokens"), usage.get("completion_tokens")
     rapporte = entree is not None and sortie is not None
+    # 04/12 (NR test_passerelle_reasoning_tokens_nr) : la part RAISONNEMENT etait jetee -- 250 appels de Nod a
+    # 1 502 jetons de sortie medians sans savoir combien etaient du raisonnement. Absent = None, jamais 0.
+    _details = usage.get("completion_tokens_details")
+    raisonnement = _details.get("reasoning_tokens") if isinstance(_details, dict) else None
+    if not isinstance(raisonnement, int):
+        raisonnement = None
     try:
         from nokido_agent.app.forge_token_monitor import log_call
 
         log_call(agent_id=_CLIENT_AGENT.get(), provider=voie["fournisseur"], model=voie["servi"],
                  prompt_tokens=entree, completion_tokens=sortie, latency_ms=round(latence_ms, 1),
-                 source="passerelle_7777", execution_id=requete, provenance=_CLIENT_AGENT.get(),
+                 reasoning_tokens=raisonnement, source="passerelle_7777", execution_id=requete, provenance=_CLIENT_AGENT.get(),
                  transport="openai_compat", measurement_kind="REPORTED" if rapporte else "UNKNOWN",
                  measurement_source=("api_usage:%s" % voie["fournisseur"]) if rapporte else None,
                  meta={"modele_logique": logique} if logique else None)
@@ -1065,8 +1108,10 @@ async def chat_completions(request: Request) -> JSONResponse | StreamingResponse
         try:
             from nokido_agent.app import forge_pair_local as _pl
 
+            # 28/11 (choix owner) : l'identite PROUVEE par jeton est confrontee a la provenance du processus
+            # (executeur de cette identite, worktree) -- forge_pair_local._verdict_provenance.
             _v = _pl.verdict(request.client.port if request.client else None,
-                             _politique_locale())
+                             _politique_locale(), identite=_nom if _prouve else None)
             if _v["etat"] == _pl.REFUSE and _PAIR_LOCAL_BLOQUANT:
                 return _openai_error(
                     "process non autorise sur cette passerelle",
@@ -1115,7 +1160,8 @@ async def chat_completions(request: Request) -> JSONResponse | StreamingResponse
 
         # Tool-calling : `ask` ne function-call PAS -> relai vers un backend OpenAI tool-capable
         # (BYOK Copilot/Cline agentique : COPILOT_PROVIDER_BASE_URL=http://127.0.0.1:7777/v1).
-        if body.get("tools"):
+        # 04/12 : un modele mesure NOMME prend la voie directe meme SANS outils (_servi_en_direct).
+        if body.get("tools") or _servi_en_direct(model):
             return await _toolcall_passthrough(body, stream)
 
         if stream:
@@ -1136,17 +1182,17 @@ async def chat_completions(request: Request) -> JSONResponse | StreamingResponse
         prompt = "\n\n".join(prompt_parts)
 
         fw = _fw()
-        pf = None
-        if fw is not None:
-            pf = fw.pre_flight(prompt, ring=3, provider=provider)
-            if not pf.ok:
-                return _openai_error(
-                    f"blocked by semantic firewall: {pf.reason}",
-                    etype="invalid_request_error",
-                    status=403,
-                    code="firewall_blocked",
-                )
-            prompt = pf.safe_task  # PII rédigées avant envoi upstream
+        if fw is None:
+            return _openai_error(_FW_ILLISIBLE, etype="upstream_error", status=503, code="firewall_illisible")
+        pf = fw.pre_flight(prompt, ring=3, provider=provider)
+        if not pf.ok:
+            return _openai_error(
+                f"blocked by semantic firewall: {pf.reason}",
+                etype="invalid_request_error",
+                status=403,
+                code="firewall_blocked",
+            )
+        prompt = pf.safe_task  # PII rédigées avant envoi upstream
 
         ask_args: dict[str, Any] = {
             "provider": provider,
@@ -1199,7 +1245,7 @@ async def chat_completions(request: Request) -> JSONResponse | StreamingResponse
 
         actual_provider = (inner.get("provider") if inner else None) or provider
 
-        if fw is not None and pf is not None:
+        if pf is not None:
             pfr = fw.post_flight(reply, task=prompt)
             if not pfr.ok:
                 return _openai_error(
@@ -1254,14 +1300,16 @@ async def stream_chat_completion(model, messages, max_tokens, temperature, body)
     prompt = "\n\n".join(prompt_parts)
 
     fw = _fw()
-    pf = None
-    if fw is not None:
-        pf = fw.pre_flight(prompt, ring=3, provider=provider)
-        if not pf.ok:
-            cid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
-            yield _stream_error_chunk(cid, int(time.time()), model, f"[ERR firewall blocked: {pf.reason}]")
-            return
-        prompt = pf.safe_task
+    if fw is None:
+        yield _stream_error_chunk(f"chatcmpl-{uuid.uuid4().hex[:24]}", int(time.time()), model,
+                                  f"[ERR {_FW_ILLISIBLE}]")
+        return
+    pf = fw.pre_flight(prompt, ring=3, provider=provider)
+    if not pf.ok:
+        cid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        yield _stream_error_chunk(cid, int(time.time()), model, f"[ERR firewall blocked: {pf.reason}]")
+        return
+    prompt = pf.safe_task
 
     ask_args: dict[str, Any] = {
         "provider": provider,
@@ -1294,7 +1342,7 @@ async def stream_chat_completion(model, messages, max_tokens, temperature, body)
             return
         reply = (inner.get("text") if inner else None) or raw_text or ""
 
-        if fw is not None and pf is not None:
+        if pf is not None:
             pfr = fw.post_flight(reply, task=prompt)
             if not pfr.ok:
                 yield _stream_error_chunk(
@@ -1462,13 +1510,13 @@ async def responses(request: Request) -> JSONResponse:
         provider, model_override = _model_to_provider(model)
         prompt = "\n\n".join(f"[{m.get('role', 'user')}]\n{m.get('content', '')}" for m in messages)
         fw = _fw()
-        pf = None
-        if fw is not None:
-            pf = fw.pre_flight(prompt, ring=3, provider=provider)
-            if not pf.ok:
-                return _openai_error(f"blocked by semantic firewall: {pf.reason}",
-                                     etype="invalid_request_error", status=403, code="firewall_blocked")
-            prompt = pf.safe_task
+        if fw is None:
+            return _openai_error(_FW_ILLISIBLE, etype="upstream_error", status=503, code="firewall_illisible")
+        pf = fw.pre_flight(prompt, ring=3, provider=provider)
+        if not pf.ok:
+            return _openai_error(f"blocked by semantic firewall: {pf.reason}",
+                                 etype="invalid_request_error", status=403, code="firewall_blocked")
+        prompt = pf.safe_task
         ask_args: dict[str, Any] = {"provider": provider, "message": prompt,
                                     "max_tokens": max_tokens, "thread_id": body.get("user", "codex_anon")}
         if model_override:
@@ -1499,15 +1547,16 @@ async def responses(request: Request) -> JSONResponse:
         if not reply or not str(reply).strip():
             return _openai_error("cascade returned empty response", etype="upstream_error",
                                  status=502, code="empty_response")
-        if fw is not None and pf is not None:
+        if pf is not None:
             try:
                 pfr = fw.post_flight(reply, task=prompt)
                 if not pfr.ok:
                     return _openai_error(f"response blocked by firewall: {pfr.reason}".strip(),
                                          etype="upstream_error", status=502, code="firewall_post_blocked")
                 reply = fw.restore(reply, pf.mapping)
-            except Exception:  # noqa: BLE001
-                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_openai_proxy.py', 1496, exc_info=True)
+            except Exception as exc:  # noqa: BLE001 - 01/12 : n'est plus avalee (reponse non controlee, alias non restitues)
+                return _openai_error("pare-feu de sortie ILLISIBLE (%s) : reponse NON rendue" % type(exc).__name__,
+                                     etype="upstream_error", status=502, code="firewall_post_illisible")
         return JSONResponse(_wrap_responses(str(reply), model, usage=(inner or {}).get("usage")))
     except Exception as e:  # noqa: BLE001
         return _openai_error(str(e), etype="internal_error", status=500)

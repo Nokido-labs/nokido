@@ -65,14 +65,16 @@ LLAMACPP_URL = "http://127.0.0.1:8080/v1/chat/completions"
 OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
 
 # ── Logging ──────────────────────────────────────────────────────────
-LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+_log_handlers: list[logging.Handler] = [logging.StreamHandler()]
+try:
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _log_handlers.insert(0, RotatingFileHandler(LOG_FILE, encoding="utf-8", maxBytes=10485760, backupCount=5))
+except OSError as _log_exc:
+    sys.stderr.write(f"[autonomous_loops] journal fichier indisponible ({LOG_FILE}): {_log_exc} -- repli StreamHandler\n")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        RotatingFileHandler(LOG_FILE, encoding="utf-8", maxBytes=10485760, backupCount=5),
-        logging.StreamHandler(),
-    ],
+    handlers=_log_handlers,
 )
 log = logging.getLogger("autonomous_loops")
 
@@ -649,6 +651,31 @@ def verifier_chaine_evolution() -> dict:
     return {"ok": True, "chainees": chainees, "heritees": heritees, "rupture": None}
 
 
+# Contrat de TRACE question -> decision (owner 02/12, jalon 4 des relectures externes) : une decision n'est « changee par
+# la connaissance » que si la chaine entiere est ecrite. Trois niveaux distincts : raccordement code != veille
+# retrouvee != decision changee ; seul le dernier se lit ici.
+CHAMPS_TRACE_DECISION = ("preuve", "question", "passages", "decision_avant", "decision_apres", "essai", "verdict",
+                         "decision_suivante")
+
+
+def tracer_decision(enregistrer=None, **champs) -> str:
+    """Ecrit une trace `decision_trace` au registre d'evolution (chaine, ajout seul) ; refuse une chaine incomplete.
+
+    `passages` = liste de pointeurs (`[rag_recherche:<id>]`, `chunk:<id>`) : la connaissance qui a pese, ou [] si la
+    decision s'est prise SANS elle (le dire est une donnee). Champ manquant ou vide (hors passages) -> ValueError.
+    """
+    manquants = [c for c in CHAMPS_TRACE_DECISION
+                 if c not in champs or (c != "passages" and not str(champs.get(c) or "").strip())]
+    if manquants:
+        raise ValueError("trace de decision incomplete : %s" % ", ".join(manquants))
+    if not isinstance(champs["passages"], (list, tuple)):
+        raise ValueError("trace de decision : `passages` doit etre une liste de pointeurs")
+    rec = {"kind": "decision_trace", "target": str(champs["question"])[:200], "verdict": str(champs["verdict"]),
+           "status": str(champs["verdict"]), **{c: champs[c] for c in CHAMPS_TRACE_DECISION},
+           "passages": [str(p) for p in champs["passages"]]}
+    return (enregistrer or record_evolution_experience)(rec)
+
+
 def record_evolution_experience(rec: dict) -> str:
     """Append une expérience d'évolution au ledger — jamais d'écrasement.
 
@@ -671,6 +698,10 @@ def record_evolution_experience(rec: dict) -> str:
             rec["parent_commit"] = r.stdout.strip() or f"inconnu ({r.stderr.strip()[:50]})"
         except Exception as e:
             rec["parent_commit"] = f"inconnu ({e})"
+    if _DANS_ADAPTATEUR:
+        # Lot R1 (28/11) : l'adaptateur EVALUE, le noyau DECIDE -- un adaptateur qui ecrit le registre fabrique ses
+        # propres preuves. NR tests/nr/test_noyau_rsi_contrat_candidat_nr.py.
+        raise PermissionError("registre d'evolution : ecriture refusee depuis un adaptateur")
     rec["exp_id"] = hashlib.sha256(
         json.dumps(rec, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
     _ensure_ledger_migrated()
@@ -680,6 +711,303 @@ def record_evolution_experience(rec: dict) -> str:
     with open(_EVOLUTION_LEDGER, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec["exp_id"]
+
+
+# ── Lot R1 (roadmap maitresse, docs/R_NOYAU_RSI_CONCEPTION.md) : noyau RSI GENERIQUE par adaptateur ────────────────
+# Le meme noyau (porte d'evolution, registre chaine, statut par LISTE BLANCHE) evalue n'importe quelle espece de
+# candidat ; l'adaptateur fournit phenotype / evaluer / juge_empreinte et ne peut ni ecrire le registre ni promouvoir.
+CHAMPS_CANDIDAT = ("candidate_id", "parent_id", "genotype_sha", "phenotype_sha", "operator", "executor_identity",
+                   "worktree_id", "baseline_sha", "adapter")
+STATUTS_EVALUATION = ("PASS", "FAIL", "ERROR", "TIMEOUT", "UNKNOWN")
+_STATUT_DECISION = {"PASS": "AWAITING_PROMOTION", "FAIL": "REJECTED"}  # liste BLANCHE ; le reste = INDECIDABLE
+_DANS_ADAPTATEUR = False
+
+
+def _appel_adaptateur(fn, *args):
+    """Appelle l'adaptateur avec le registre VERROUILLE (toute ecriture leve PermissionError)."""
+    global _DANS_ADAPTATEUR
+    _DANS_ADAPTATEUR = True
+    try:
+        return fn(*args)
+    finally:
+        _DANS_ADAPTATEUR = False
+
+
+def submit_candidate(adapter, candidat: dict, *, porte=None) -> dict:
+    """Soumet UN candidat de n'importe quelle espece via son adaptateur ; journalise le contrat complet.
+
+    `porte` (injectable, defaut forge_mutation_judge.evolution_autorisee) est verifiee AVANT toute evaluation ;
+    fermee = HALTED consigne. Evaluation hors {PASS, FAIL, ERROR, TIMEOUT, UNKNOWN} -> UNKNOWN ; exception -> ERROR.
+    Seul PASS attend une promotion (decision hors noyau) : UNKNOWN != FAIL, et aucun des deux n'est sain.
+    """
+    import hashlib
+    import json
+
+    if porte is None:
+        from nokido_agent.app import forge_mutation_judge as juge
+        porte = juge.evolution_autorisee
+    nom = str(getattr(adapter, "nom", type(adapter).__name__))
+    geno = candidat.get("genotype")
+    contrat = {c: candidat.get(c) for c in CHAMPS_CANDIDAT}
+    contrat["adapter"] = nom
+    if contrat["genotype_sha"] is None and geno is not None:
+        contrat["genotype_sha"] = hashlib.sha256(
+            json.dumps(geno, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+    p = porte()
+    if not p.get("autorisee"):
+        exp_id = record_evolution_experience({"kind": "candidate_eval", **contrat, "status": "HALTED", "porte": p})
+        return {"exp_id": exp_id, "status": "HALTED", "porte": p, **contrat}
+    try:
+        empreinte = _appel_adaptateur(adapter.juge_empreinte)
+        contrat["phenotype_sha"], artefact = _appel_adaptateur(adapter.phenotype, geno)
+        ev = dict(_appel_adaptateur(adapter.evaluer, artefact) or {})
+    except Exception as e:  # noqa: BLE001 -- une evaluation qui casse est ERROR, consignee, jamais un silence
+        empreinte = locals().get("empreinte")
+        ev = {"statut": "ERROR", "erreur": f"{type(e).__name__}: {str(e)[:200]}"}
+    if ev.get("statut") not in STATUTS_EVALUATION:
+        ev["statut_brut"], ev["statut"] = ev.get("statut"), "UNKNOWN"
+    status = _STATUT_DECISION.get(ev["statut"], "INDECIDABLE")
+    if candidat.get("ood"):
+        # Lot I : une evaluation hors distribution s'OBSERVE, elle ne se promeut jamais (meme PASS).
+        ev["ood"], status = True, "OOD_OBSERVE"
+    exp_id = record_evolution_experience({"kind": "candidate_eval", **contrat, "evaluation": ev,
+                                          "juge_empreinte": empreinte, "status": status})
+    return {"exp_id": exp_id, "status": status, "evaluation": ev, **contrat}
+
+
+# ── Lot R2 : archive d'elites GENERIQUE (MAP-Elites) -- la cellule vient de l'adaptateur, le noyau admet ──────────
+def archive_charger(path) -> dict:
+    """Archive {cellule: {metrique, valeur, sens, entree, ts}} ; absente ou illisible = {} (journalise)."""
+    import json
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError) as e:
+        log.warning("[evolution] archive d'elites ILLISIBLE %s : %s", p, e)
+        return {}
+
+
+def archive_sauver(archive: dict, path) -> Path:
+    """Ecriture ATOMIQUE (fichier temporaire puis os.replace)."""
+    import json
+    import os
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(archive, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
+def archive_admettre(archive: dict, cellule, evaluation: dict, entree: dict, metrique: str, *, path=None):
+    """Admet une evaluation PASS dans la cellule ; remplace l'elite seulement si STRICTEMENT meilleure dans le sens
+    (MIN/MAX) de `metrique`. Rend (archive, admis, progres). Hors PASS ou metrique absente = non admis."""
+    import time as _time
+    arch = dict(archive or {})
+    if (evaluation or {}).get("statut") != "PASS" or (evaluation or {}).get("ood"):
+        return arch, False, False
+    m = ((evaluation or {}).get("metriques") or {}).get(metrique)
+    if not m or m[1] not in ("MIN", "MAX"):
+        return arch, False, False
+    val, sens = m[0], m[1]
+    cle = "|".join(str(x) for x in (cellule if isinstance(cellule, (list, tuple)) else (cellule,)))
+    old = arch.get(cle)
+    progres = old is None or (val < old["valeur"] if sens == "MIN" else val > old["valeur"])
+    if progres:
+        arch[cle] = {"metrique": metrique, "valeur": val, "sens": sens, "entree": dict(entree or {}),
+                     "ts": _time.strftime("%Y-%m-%dT%H:%M:%S")}
+        if path is not None:
+            archive_sauver(arch, path)
+    return arch, True, progres
+
+
+def archive_selectionner_parent(archive: dict, rng=None):
+    """Une elite au hasard (uniforme sur les cellules) ; archive vide = None."""
+    import random as _random
+    if not archive:
+        return None
+    return (rng or _random).choice(list(archive.values()))
+
+
+# ── Lot F4 (roadmap maitresse) : budget de campagne -- postes SEPARES et regles STOP explicites ───────────────────────
+# NR tests/nr/test_noyau_rsi_budget_campagne_nr.py. Regle z.ai adoptee 28/11 : STOP si frontiere >= 870 apres ~2000 evals.
+POSTES_BUDGET = ("tokens_conseiller", "tokens_travailleurs", "tokens_cache", "evaluations", "usd")
+
+
+class BudgetCampagne:
+    """Compte par poste, note les evaluations, dit QUAND et POURQUOI arreter (jamais un arret muet)."""
+
+    def __init__(self, plafonds: dict, *, stop_sans_progres: int | None = None, seuil_frontiere=None,
+                 essai_min: int = 0, sens: str = "MIN"):
+        inconnus = set(plafonds or {}) - set(POSTES_BUDGET)
+        if inconnus:
+            raise ValueError(f"postes inconnus : {sorted(inconnus)}")
+        if sens not in ("MIN", "MAX"):
+            raise ValueError(f"sens inconnu : {sens!r}")
+        self.plafonds = dict(plafonds or {})
+        self.consomme = {k: 0 for k in self.plafonds}
+        self.stop_sans_progres, self.seuil, self.essai_min, self.sens = stop_sans_progres, seuil_frontiere, essai_min, sens
+        self.meilleur, self.n_eval, self.sans_progres = None, 0, 0
+
+    def consommer(self, poste: str, quantite) -> None:
+        if poste not in POSTES_BUDGET:
+            raise ValueError(f"poste inconnu : {poste!r}")
+        self.consomme[poste] = self.consomme.get(poste, 0) + quantite
+
+    def noter_evaluation(self, valeur) -> bool:
+        """Compte une evaluation ; valeur None (UNKNOWN) = aucun progres. Rend True si nouvelle frontiere."""
+        self.n_eval += 1
+        if "evaluations" in self.consomme or "evaluations" in self.plafonds:
+            self.consommer("evaluations", 1)
+        meilleur = valeur is not None and (self.meilleur is None or
+                                           (valeur < self.meilleur if self.sens == "MIN" else valeur > self.meilleur))
+        if meilleur:
+            self.meilleur, self.sans_progres = valeur, 0
+        else:
+            self.sans_progres += 1
+        return bool(meilleur)
+
+    def doit_arreter(self):
+        for poste, plafond in self.plafonds.items():
+            if self.consomme.get(poste, 0) >= plafond:
+                return True, f"plafond {poste} atteint ({self.consomme[poste]} >= {plafond})"
+        if self.stop_sans_progres and self.sans_progres >= self.stop_sans_progres:
+            return True, f"{self.sans_progres} evaluations sans progres (frontiere {self.meilleur})"
+        if self.seuil is not None and self.n_eval >= self.essai_min and self.essai_min:
+            bat = self.meilleur is not None and (self.meilleur < self.seuil if self.sens == "MIN" else self.meilleur > self.seuil)
+            if not bat:
+                return True, f"frontiere {self.meilleur} ne bat pas le seuil {self.seuil} apres {self.n_eval} evaluations"
+        return False, None
+
+    def etat(self) -> dict:
+        return {"consomme": dict(self.consomme), "plafonds": dict(self.plafonds), "meilleur": self.meilleur,
+                "n_eval": self.n_eval, "sans_progres": self.sans_progres}
+
+
+# ── Lot G (roadmap maitresse) : meta-controleur AB-MCTS minimal -- CHOISIT le prochain geste, ne juge jamais ──────────
+# NR tests/nr/test_noyau_rsi_controleur_ab_nr.py. Elargir = repartir d'une elite de l'archive ; approfondir = muter
+# l'elite courante. Thompson sur Beta(progres + 1, echecs + 1) ; une evaluation inconnue (None) n'apprend RIEN.
+class ControleurAB:
+    BRAS = ("elargir", "approfondir")
+
+    def __init__(self, rng=None):
+        import random as _random
+        self.rng = rng or _random.Random()
+        self.stats = {b: [1, 1] for b in self.BRAS}
+
+    def choisir(self) -> str:
+        tirages = {b: self.rng.betavariate(a, e) for b, (a, e) in self.stats.items()}
+        return max(tirages, key=tirages.get)
+
+    def retour(self, bras: str, progres) -> None:
+        if bras not in self.BRAS:
+            raise ValueError(f"bras inconnu : {bras!r}")
+        if progres is None:
+            return
+        self.stats[bras][0 if progres else 1] += 1
+
+    def etat(self) -> dict:
+        return {b: list(v) for b, v in self.stats.items()}
+
+
+# ── Lot H (roadmap maitresse) : boucle de campagne FERMEE -- deficit vs cible, reprise apres coupure ───────────────
+# NR tests/nr/test_noyau_rsi_campagne_fermee_nr.py. Chaque evaluation (succes ET echec) passe par submit_candidate donc
+# au registre chaine ; l'etat (compteurs, frontiere, controleur) est ecrit atomiquement a chaque tour.
+def _elite_courante(archive: dict):
+    if not archive:
+        return None
+    vals = list(archive.values())
+    return min(vals, key=lambda e: e["valeur"]) if vals[0].get("sens") == "MIN" else max(vals, key=lambda e: e["valeur"])
+
+
+def campagne(adapter, generer, *, budget, controleur, metrique: str, cible, archive_path, etat_path, porte=None,
+             rng=None) -> dict:
+    """Fait evoluer une espece jusqu'a fermeture du deficit (meilleur <= cible en MIN, >= en MAX) ou arret DIT
+    (budget, sans progres, seuil, porte fermee). `generer(parent_entree|None, bras, rng) -> genotype`. Reprend
+    depuis `etat_path` s'il existe (meme numerotation, memes compteurs, meme controleur)."""
+    import json
+    import random as _random
+    rng = rng or _random.Random()
+    etat_path = Path(etat_path)
+    etat = {}
+    if etat_path.is_file():
+        try:
+            etat = json.loads(etat_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.warning("[campagne] etat ILLISIBLE %s (%s) : reprise impossible, depart a zero DIT", etat_path, e)
+    n = int(etat.get("n", 0))
+    for k, v in (etat.get("budget_consomme") or {}).items():
+        budget.consomme[k] = v
+    budget.meilleur, budget.n_eval = etat.get("meilleur"), int(etat.get("n_eval", 0))
+    budget.sans_progres = int(etat.get("sans_progres", 0))
+    if etat.get("controleur"):
+        controleur.stats = {b: list(v) for b, v in etat["controleur"].items()}
+    arch = archive_charger(archive_path)
+    sens = budget.sens
+
+    def _ferme():
+        return budget.meilleur is not None and (budget.meilleur <= cible if sens == "MIN" else budget.meilleur >= cible)
+
+    arret = None
+    while True:
+        if _ferme():
+            arret = f"deficit ferme : {budget.meilleur} vs cible {cible}"
+            break
+        stop, motif = budget.doit_arreter()
+        if stop:
+            arret = motif
+            break
+        bras = controleur.choisir()
+        parent = (archive_selectionner_parent(arch, rng) if bras == "elargir" else _elite_courante(arch))
+        entree_parent = (parent or {}).get("entree") or None
+        geno = generer(entree_parent, bras, rng)
+        cid = f"c{n}"
+        r = submit_candidate(adapter, {"candidate_id": cid, "parent_id": (entree_parent or {}).get("candidate_id"),
+                                       "genotype": geno, "operator": bras}, porte=porte)
+        n += 1
+        if r.get("status") == "HALTED":
+            arret = f"HALTED : {(r.get('porte') or {}).get('motif')}"
+            break
+        ev = r.get("evaluation") or {}
+        m = (ev.get("metriques") or {}).get(metrique)
+        valeur = m[0] if (ev.get("statut") == "PASS" and m) else None
+        progres = budget.noter_evaluation(valeur)
+        controleur.retour(bras, progres if valeur is not None else None)
+        arch, _adm, _p = archive_admettre(arch, adapter.descripteur(ev), ev,
+                                          {"candidate_id": cid, "genotype": geno}, metrique, path=archive_path)
+        etat_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = etat_path.with_name(etat_path.name + ".tmp")
+        tmp.write_text(json.dumps({"n": n, "budget_consomme": budget.consomme, "meilleur": budget.meilleur,
+                                   "n_eval": budget.n_eval, "sans_progres": budget.sans_progres,
+                                   "controleur": controleur.etat()}), encoding="utf-8")
+        tmp.replace(etat_path)
+    deficit = None if budget.meilleur is None else budget.meilleur - cible
+    return {"n": n, "meilleur": budget.meilleur, "ferme": _ferme(), "arret": arret, "deficit": deficit}
+
+
+# ── Lot I : reproduction d'une elite -- N reevaluations, REPRODUIT seulement si toutes PASS et ecart <= tolerance ──
+# NR tests/nr/test_noyau_rsi_ood_reproduction_nr.py.
+def reproduire(adapter, genotype, *, n: int = 3, metrique: str, tolerance=0) -> dict:
+    valeurs, statuts = [], []
+    try:
+        _sha, artefact = _appel_adaptateur(adapter.phenotype, genotype)
+        for _ in range(int(n)):
+            ev = dict(_appel_adaptateur(adapter.evaluer, artefact) or {})
+            statuts.append(ev.get("statut"))
+            m = (ev.get("metriques") or {}).get(metrique)
+            valeurs.append(m[0] if (ev.get("statut") == "PASS" and m) else None)
+    except Exception as e:  # noqa: BLE001 -- une reproduction qui casse est NON_REPRODUIT, dite
+        statuts.append(f"ERROR {type(e).__name__}")
+    ok = (len(valeurs) == int(n) and all(s == "PASS" for s in statuts) and None not in valeurs
+          and (max(valeurs) - min(valeurs)) <= tolerance)
+    verdict = "REPRODUIT" if ok else "NON_REPRODUIT"
+    record_evolution_experience({"kind": "reproduction", "adapter": str(getattr(adapter, "nom", "?")),
+                                 "metrique": metrique, "valeurs": valeurs, "statuts": statuts, "tolerance": tolerance,
+                                 "verdict": verdict})
+    return {"verdict": verdict, "valeurs": valeurs, "statuts": statuts}
 
 
 def submit_candidate_to_judge(ref_exp: str, rel: str, nouveau: str,
@@ -879,7 +1207,7 @@ def _modules_absents_des_docs() -> list[dict]:
             if _est_plan_historique(txt):
                 historiques += 1
                 continue
-            for m in rx_mod.findall(txt):
+            for m in (m for _l in txt.splitlines() if "[PERIME]" not in _l for m in rx_mod.findall(_l)):
                 b = os.path.basename(m)
                 if b in present or b in ecarter or b in trouve:
                     continue
@@ -981,7 +1309,15 @@ def _trace_writer_stale() -> dict:
                 out["trace_age_s"] = round(time.time() - mx, 1)
         au, tr = out["audit_age_s"], out["trace_age_s"]
         if au is not None and tr is not None and au < _AUDIT_FRESH_S and tr > _TRACE_STALE_S:
-            out["stale"] = True
+            # Choix owner 29/11 : un sidecar ENDORMI par le budget de repos n'est pas une panne
+            # (DISABLED_BY_POLICY != RESOURCE_UNAVAILABLE). Superviseur illisible = rien n'est masque.
+            # NR tests/nr/test_trace_writer_endormi_par_politique_nr.py.
+            st = _statuts_superviseur().get("NokidoTraceSidecar")
+            if st == "sleeping":
+                out["etat"] = "ENDORMI_PAR_POLITIQUE"
+            else:
+                out["stale"] = True
+                out["etat_sidecar"] = st if st else "ILLISIBLE"
     except Exception as e:
         out["error"] = str(e)[:120]
     return out
@@ -4045,6 +4381,32 @@ def _proposer(param: str, current_value: str, suggested_value: str, reason: str,
             ).fetchone()
             if recent:
                 return False
+            # UNIQUE(param, pattern_code, suggested_value) : reproposer une valeur deja proposee (appliquee,
+            # annulee ou perimee) levait IntegrityError -- 55 WRITE_ERROR, boucle L1 du RSI muette du 19/10
+            # au 14/11. La ligne existante est ROUVERTE ; son passe reste lisible dans evidence.precedente.
+            existante = conn.execute(
+                "SELECT id, current_value, created_at, applied_at, applied_by, rolled_back_at, evidence "
+                "FROM orchestrator_recommendations WHERE param=? AND pattern_code=? AND suggested_value=?",
+                (param, "self_improvement_watch", suggested_value[:400]),
+            ).fetchone()
+            if existante:
+                try:
+                    ancienne = json.loads(existante[6]) if existante[6] else None
+                except (TypeError, ValueError):
+                    ancienne = existante[6]
+                preuve = dict(evidence or {})
+                preuve["precedente"] = {"current_value": existante[1], "created_at": existante[2],
+                                        "applied_at": existante[3], "applied_by": existante[4],
+                                        "rolled_back_at": existante[5], "evidence": ancienne}
+                conn.execute(
+                    "UPDATE orchestrator_recommendations SET current_value=?, reason=?, confidence=?, "
+                    "source_module=?, evidence=?, created_at=datetime('now'), applied_at=NULL, "
+                    "applied_by=NULL, rolled_back_at=NULL WHERE id=?",
+                    (current_value[:400], reason[:400], float(confidence),
+                     "forge_autonomous_loops.pat_self_improvement",
+                     json.dumps(preuve, ensure_ascii=False), existante[0]),
+                )
+                return True
             conn.execute(
                 "INSERT INTO orchestrator_recommendations "
                 "(param, current_value, suggested_value, reason, confidence, "
@@ -4089,13 +4451,64 @@ def _proposer(param: str, current_value: str, suggested_value: str, reason: str,
 # Mesure du jour : les 15 A_TRAITER etaient tous ECART_DOC_CODE -- une decision owner, pas un candidat.
 _TRAITEMENTS_POUR_LE_JUGE = frozenset({"MUTATION_CODE_JUGEE"})
 _TRAITEMENTS_OWNER = frozenset({"ECART_DOC_CODE", "RELANCE_OU_OWNER"})
+_DECISIONS_ARBITRAGE_OWNER = frozenset({"PERIMER", "NON_CIBLE", "CONSTRUIRE", "RETIRER_IMPORT"})
+
+
+def _arbitrage_owner_valide(entree: Any) -> tuple[str, str] | None:
+    """(dossier, cible) si une entree `arbitrage_owner` est valide et complete, sinon None (fail-closed)."""
+    if not isinstance(entree, dict) or entree.get("kind") != "arbitrage_owner":
+        return None
+    champs = [entree.get(k) for k in ("dossier", "cible", "decision", "ts", "pointer_ref")]
+    if not all(isinstance(v, str) and v.strip() for v in champs):
+        return None
+    if champs[2].strip() not in _DECISIONS_ARBITRAGE_OWNER:
+        return None
+    return (champs[0].strip(), champs[1].strip())
+
+
+def _cible_arbitree(cible: str, arbitrees: set[str]) -> bool:
+    if cible in arbitrees:
+        return True
+    if cible.endswith(".py"):
+        return cible[:-3] in arbitrees
+    return (cible + ".py") in arbitrees
+
+
+def enregistrer_arbitrage_owner(dossier: str, cible: str, decision: str, pointer_ref: str,
+                                ts: str | None = None) -> str:
+    """Enregistre un arbitrage owner (kind='arbitrage_owner') dans le registre chaine via
+    `record_evolution_experience`. ValueError si champ vide ou decision hors liste blanche."""
+    d, c, dec, ref = (str(v).strip() if isinstance(v, str) else "" for v in (dossier, cible, decision, pointer_ref))
+    if not d:
+        raise ValueError("dossier requis pour arbitrage_owner")
+    if not c:
+        raise ValueError("cible requise pour arbitrage_owner")
+    if dec not in _DECISIONS_ARBITRAGE_OWNER:
+        raise ValueError(f"decision arbitrage_owner invalide: {decision!r} (attendu: {sorted(_DECISIONS_ARBITRAGE_OWNER)})")
+    if not ref:
+        raise ValueError("pointer_ref requis pour arbitrage_owner")
+    rec: dict[str, Any] = {"kind": "arbitrage_owner", "dossier": d, "cible": c, "decision": dec, "pointer_ref": ref}
+    if ts is not None:
+        ts_s = ts.strip() if isinstance(ts, str) else ""
+        if not ts_s:
+            raise ValueError("ts invalide pour arbitrage_owner")
+        rec["ts"] = ts_s
+    return record_evolution_experience(rec)
 
 
 def file_owner_ombre(registre: list) -> list:
     """Dossiers A_TRAITER (au DERNIER reexamen) dont le traitement revient a l'owner : sortis du pont
-    ombre, ils attendent un arbitrage (construire / dater le doc / relancer). Ordre : premier vu."""
+    ombre, ils attendent un arbitrage (construire / dater le doc / relancer). Ordre : premier vu.
+
+    Exclut chaque CIBLE couverte par une entree `arbitrage_owner` valide pour ce dossier ; un arbitrage
+    illisible ou incomplet est ignore (fail-closed : la cible reste en file)."""
     dernier, premier = {}, {}
-    for e in sorted((e for e in registre if e.get("kind") == "triage" and e.get("dossier")),
+    arbitrees: dict[str, set[str]] = {}
+    for e in registre:
+        paire = _arbitrage_owner_valide(e)
+        if paire is not None:
+            arbitrees.setdefault(paire[0], set()).add(paire[1])
+    for e in sorted((e for e in registre if isinstance(e, dict) and e.get("kind") == "triage" and e.get("dossier")),
                     key=lambda e: str(e.get("ts") or "")):
         dernier[e["dossier"]] = e
         premier.setdefault(e["dossier"], str(e.get("ts") or "~"))
@@ -4104,8 +4517,14 @@ def file_owner_ombre(registre: list) -> list:
         rex = e.get("reexamen") or {}
         if rex.get("verdict") != "A_TRAITER" or e.get("treatment") not in _TRAITEMENTS_OWNER:
             continue
+        cibles = sorted(rex.get("par_cible") or {})
+        if cibles:
+            arb_d = arbitrees.get(d, set())
+            cibles = [c for c in cibles if not _cible_arbitree(c, arb_d)]
+            if not cibles:
+                continue
         file.append({"dossier": d, "treatment": e.get("treatment"), "organe": e.get("organ"),
-                     "cibles": sorted(rex.get("par_cible") or {}), "motif": e.get("motif"),
+                     "cibles": cibles, "motif": e.get("motif"),
                      "premier_vu": premier[d]})
     return sorted(file, key=lambda x: x["premier_vu"])
 
@@ -4200,6 +4619,41 @@ def pat_l1_calibration() -> dict:
     out["issue"] = ("NO_SIGNAL" if not issues else
                     ",".join("%s:%d" % (k, issues.count(k)) for k in sorted(set(issues))))
     return out
+
+
+@register_pattern(
+    "moltbook_battement",
+    interval_sec=60,  # owner 07/12 : 4 h = convention, pas limite (API 60 GET/min) ; detection 0 token, LLM sur evenement
+    description=(
+        "Decision owner 07/12 « couple au heartbeat emis par moltbook » : GET /home leger (entiers et "
+        "identifiants seuls, consignes de Moltbook jamais lues) ; capter seulement si l'activite change. "
+        "Les reponses captees alimentent nokido://moltbook/reponses (abonnable). Lecture seule, aucun envoi."
+    ),
+    preferred_window=None,
+)
+def pat_moltbook_battement() -> dict:
+    """Cadence de la veille Moltbook, portee par l'organe des boucles (pas un 2e planificateur). Rend
+    compteurs et POINTEURS ; un echec de lecture reste VISIBLE dans `issue` (UNKNOWN n'est pas NO_SIGNAL).
+    NR tests/nr/test_moltbook_battement_ressource_nr.py."""
+    import sys as _sys
+    from pathlib import Path as _P
+
+    _tools = str(_P(__file__).resolve().parent.parent / "tools")
+    if _tools not in _sys.path:
+        _sys.path.insert(0, _tools)
+    import forge_moltbook as _mb  # meme objet module que `import forge_moltbook` ailleurs (sys.modules)
+
+    r = _mb.battement()
+    if not r.get("ok"):
+        return {"issue": "ECHEC:%s" % (r.get("verdict") or "?"), "nouvelles": []}
+    nouvelles = list(r.get("nouvelles") or [])
+    # owner 07/12 « oui 1 » : brouillons des reponses captees, BORNES par heure, aucun envoi (Oui owner au tray)
+    red = _mb.rediger_en_attente()
+    brouillons = list(red.get("brouillons") or [])
+    issue = ("BROUILLON:%d" % len(brouillons) if brouillons else "CAPTE:%d" % len(nouvelles) if nouvelles
+             else "NON_REDIGE:%d" % len(red.get("echecs") or []) if red.get("echecs") else "NO_SIGNAL")
+    return {"issue": issue, "nouvelles": nouvelles, "brouillons": brouillons, "echecs": red.get("echecs") or [],
+            "notifications": r.get("notifications"), "declenche": bool(r.get("declenche"))}
 
 
 @register_pattern(

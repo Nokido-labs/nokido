@@ -60,8 +60,10 @@ def _cfg_blocks(tok: dict) -> str:
     b = []
     b.append("===== Claude Code  (~/.claude.json -> mcpServers ; puis /mcp pour se connecter) =====\n"
              + json.dumps({"nokido-oauth": oauth}, indent=2))
-    b.append("===== AGY / Gemini  (mcp_config.json -> mcpServers) =====\n"
-             + json.dumps({"mcpServers": {"nokido-oauth": {"httpUrl": URL}}}, indent=2))
+    # 21/11 : AGY (App/IDE/CLI) lit `serverUrl` (doc antigravity.google/docs/mcp) ; `httpUrl` etait la cle de l'ancien
+    # Gemini CLI, qui n'existe plus. NR tests/nr/test_provision_agy_serverurl_nr.py
+    b.append("===== AGY  (~/.gemini/config/mcp_config.json -> mcpServers) =====\n"
+             + json.dumps({"mcpServers": {"nokido-oauth": {"serverUrl": URL}}}, indent=2))
     b.append("===== Codex  (~/.codex/config.toml) =====\n"
              f'[mcp_servers.nokido-oauth]\nurl = "{URL}"\n'
              "# puis : codex mcp login nokido-oauth (consentement au tray)")

@@ -92,7 +92,7 @@ MODULES: dict[str, ModuleSpec] = {
     "tui_bridge": ModuleSpec(
         key="tui_bridge",
         title="TUI Bridge (xterm.js)",
-        description="textual-serve wrap app/Nokido.py sur port 7440",
+        description="Vitrine TUI (7 commandes, bandeau en push) servie par textual-serve sur port 7440",
         script="tools/nokido_tui_bridge.py",
         port_env="LAFORGE_TUI_PORT",
         default_port=7440,

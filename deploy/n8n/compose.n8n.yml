@@ -1,0 +1,41 @@
+# n8n verrouille (owner 06/12 « Compose dedie n8n ») : reproduit le conteneur `n8n` cree a la main (image 3.4.3,
+# volume n8n_data, 127.0.0.1:5678, 8 variables, reseau n8n-sandbox_default ; releve par inspect le 06/12) et AJOUTE
+# le blocage DNS de Moltbook : Moltbook se joint par le hub seul (run action=moltbook, filtres du hub), jamais en
+# direct depuis n8n (analyse Moltbook, regle 2). Verrou DNS = contournable par IP ou DoH, pas une garantie materielle.
+#
+# Geste owner (tray), une ligne chacun, conteneur `n8n` arrete :
+#   docker rm n8n                       (le volume n8n_data reste)
+#   docker compose -f deploy/n8n/compose.n8n.yml up -d
+# Constat : docker inspect n8n -> HostConfig.ExtraHosts porte moltbook.com et www.moltbook.com.
+name: n8n-nokido
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.4.3
+    container_name: n8n
+    restart: "no"
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    environment:
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_RUNNERS_TASK_TIMEOUT: "300"
+      N8N_SSRF_ALLOWED_HOSTNAMES: "host.docker.internal,searxng-laforge,sandbox-api"
+      N8N_METRICS: "true"
+      N8N_METRICS_INCLUDE_WORKFLOW_ID_LABEL: "true"
+      GENERIC_TIMEZONE: "Europe/Paris"
+      TZ: "Europe/Paris"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+    extra_hosts:
+      - "moltbook.com:0.0.0.0"
+      - "www.moltbook.com:0.0.0.0"
+    networks: [sandbox]
+
+volumes:
+  n8n_data:
+    external: true
+
+networks:
+  sandbox:
+    name: n8n-sandbox_default
+    external: true

@@ -91,13 +91,9 @@ def main():
 
     con.commit()
 
-    # Rebuild FTS
-    try:
-        cur.execute("INSERT INTO rag_fts(rag_fts) VALUES('rebuild')")
-        con.commit()
-        print("FTS rebuilt")
-    except Exception as e:
-        print(f"FTS rebuild: {e}")
+    # rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) ;
+    # le rebuild manuel est sans objet apres la migration (le trigger rag_fts_ai
+    # indexe chaque INSERT dans rag_chunks).
 
     con.close()
     print(f"\nDone: {inserted} chunks inserted in {time.time() - t0:.1f}s")

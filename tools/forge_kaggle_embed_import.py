@@ -46,10 +46,40 @@ def _norm(v):
     return v / n if n else v
 
 
+def _textes_du_lot(chemin) -> dict:
+    """id -> texte d'un lot exporte (jsonl ou jsonl.gz). Mesure seule : la porte ne lit pas la base RAG."""
+    import gzip
+    ouvrir = gzip.open if str(chemin).endswith(".gz") else open
+    textes = {}
+    with ouvrir(chemin, "rt", encoding="utf-8") as fh:
+        for ligne in fh:
+            if ligne.strip():
+                d = json.loads(ligne)
+                textes[str(d["id"])] = d["text"]
+    return textes
+
+
 def main() -> int:
-    files = sorted(glob.glob(str(IN_DIR / "vecs_*.npz")))
+    # Owner 02/12 soir (pilote bge-m3 T4, « mesure seule ») : --mesure-seule --lot <jsonl[.gz]> joue la porte
+    # cosinus sur les textes DU LOT, sans connexion a la base, et s'arrete au verdict (aucune ecriture).
+    argv = sys.argv[1:]
+    mesure_seule = "--mesure-seule" in argv
+    lot = argv[argv.index("--lot") + 1] if "--lot" in argv and argv.index("--lot") + 1 < len(argv) else None
+    if mesure_seule and not lot:
+        print("ABORT: --mesure-seule exige --lot <jsonl[.gz]> (textes du lot, jamais la base)")
+        return 2
+    textes_lot = _textes_du_lot(lot) if mesure_seule else None
+    # 08/12 : --in-dir <dossier de campagne> ; sans lui, IN_DIR historique.
+    in_dir = IN_DIR
+    if "--in-dir" in argv:
+        i = argv.index("--in-dir") + 1
+        if i >= len(argv):
+            print("ABORT: --in-dir exige un dossier")
+            return 2
+        in_dir = Path(argv[i])
+    files = sorted(glob.glob(str(in_dir / "vecs_*.npz")))
     if not files:
-        print(f"ABORT: aucun vecs_*.npz dans {IN_DIR}")
+        print(f"ABORT: aucun vecs_*.npz dans {in_dir}")
         return 2
 
     # ── Charge tout (ids -> vec fp16) ────────────────────────────────────────
@@ -66,10 +96,18 @@ def main() -> int:
     print(f"total vecteurs: {total}", flush=True)
 
     # ── GATE : échantillon vs :8099 ──────────────────────────────────────────
-    from nokido_agent.app.forge_embed_router import embed as sovereign_embed
+    # 19/11 : le contrat dit « via l'embedder SOUVERAIN :8099 ». `embed` est la CASCADE : llama8099 saute (disjoncteur,
+    # delai), la porte comparait contre Cloudflare et epuisait son quota (rc=2 sur deux relances, :8099 joignable).
+    # Comparateur = :8099 seul ; injoignable = abstention plus bas, jamais un autre fournisseur.
+    from nokido_agent.app.forge_embed_router import _embed_llama8099
 
-    con = sqlite3.connect(str(DB), timeout=60)
-    con.execute("PRAGMA busy_timeout=60000")
+    def sovereign_embed(texte):
+        return _embed_llama8099(texte, timeout=60.0)
+
+    con = None
+    if not mesure_seule:
+        con = sqlite3.connect(str(DB), timeout=60)
+        con.execute("PRAGMA busy_timeout=60000")
     rng = random.Random(42)
     sample = []
     for ids, vecs in pairs:
@@ -78,7 +116,10 @@ def main() -> int:
             sample.append((str(ids[k]), vecs[k]))
     sims = []
     for cid, kvec in sample[:GATE_N]:
-        row = con.execute("SELECT text FROM rag_chunks WHERE id=?", (cid,)).fetchone()
+        if mesure_seule:
+            row = (textes_lot.get(cid),)
+        else:
+            row = con.execute("SELECT text FROM rag_chunks WHERE id=?", (cid,)).fetchone()
         if not row or not row[0]:
             continue
         sv = sovereign_embed(row[0])
@@ -86,15 +127,21 @@ def main() -> int:
             continue
         sims.append(float(np.dot(_norm(kvec), _norm(sv))))
     if len(sims) < GATE_N // 2:
-        print(f"ABORT: gate insuffisant ({len(sims)} comparaisons, :8099 down ?)")
-        con.close()
+        print(f"ABORT: gate insuffisant ({len(sims)} comparaisons via :8099 seul -- injoignable ou refuse par l'arbitre)")
+        if con:
+            con.close()
         return 2
     mean_s, min_s = float(np.mean(sims)), float(np.min(sims))
     print(f"GATE: n={len(sims)} cos mean={mean_s:.4f} min={min_s:.4f}", flush=True)
     if mean_s < GATE_MEAN or min_s < GATE_MIN:
         print(f"ABORT: gate FAIL (requis mean>={GATE_MEAN} min>={GATE_MIN}) — AUCUNE écriture")
-        con.close()
+        if con:
+            con.close()
         return 3
+    if mesure_seule:
+        print("MESURE SEULE : porte passee, aucune ecriture.", "RESULT:", json.dumps(
+            {"gate_mean": round(mean_s, 4), "gate_min": round(min_s, 4), "n": len(sims)}))
+        return 0
 
     # ── Import idempotent par lots ───────────────────────────────────────────
     written = skipped = 0

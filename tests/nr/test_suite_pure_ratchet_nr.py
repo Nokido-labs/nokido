@@ -106,6 +106,14 @@ def test_PURE_TESTS_n_a_aucun_doublon():
 
 def test_aucun_test_nr_nouveau_hors_suite_pure():
     socle = set(json.loads(SOCLE.read_text(encoding="utf-8"))["fichiers"])
+    # 08/12 : les ecarts DECLARES et MOTIVES de config/suite_pure_poste_requis.txt (meme registre que la garde-pure du
+    # push, 1d017a4f3) valent declaration ; une ligne sans raison n'en est pas une.
+    reg = Path(__file__).resolve().parents[2] / "config" / "suite_pure_poste_requis.txt"
+    if reg.is_file():
+        for ligne in reg.read_text(encoding="utf-8").splitlines():
+            chemin, _, raison = ligne.partition("#")
+            if chemin.strip() and raison.strip() and not ligne.lstrip().startswith("#"):
+                socle.add(Path(chemin.strip()).name)
     orphelins = sorted(_hors_suite() - socle)
     assert not orphelins, (
         "%d fichier(s) de tests NR hors de la suite pure et absent(s) du socle :\n"

@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille V1 « Observabilité agentique / OTel GenAI » (2026-09-23)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Contrat : PATTERN → DÉJÀ DANS NOKIDO → GAP → EXPÉRIENCE MINIMALE → NR → DÉCISION. Cette fiche PROPOSE.
 
 ## 1. Patterns (`source LIKE 'watch:observabilite:%'`, spécifications complètes ingérées : 75 + 89 + 49 chunks)

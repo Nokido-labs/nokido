@@ -1,7 +1,7 @@
 ---
 type: guide
 title: 24 — Cloud peers (claude.ai, ChatGPT)
-status: draft
+status: deprecated
 resource: repo://docs/wiki/24-Cloud-Peers.md
 generated: {by: claude-code@25d7339de, at: 2026-09-28T16:30:00+02:00}
 sources:
@@ -10,7 +10,7 @@ sources:
   - {resource: "repo://tools/forge_passerelle_pair.py"}
   - {resource: "repo://tools/forge_bridge_oauth.py"}
   - {resource: "repo://tools/forge_bridge_launch.py"}
-empreinte: INCONNUE
+empreinte: 530391b1e96495c0
 ---
 
 # 24 — Cloud peers (claude.ai, ChatGPT)
@@ -37,7 +37,7 @@ claude.ai / ChatGPT ──HTTPS──▶ tunnel (Tailscale Funnel) ──▶ 127
 |---|---|---|
 | `etat_corps` | read | health score, confidence, gaps |
 | `point_ssot` | read | SSoT point for `roadmap` or `rules` only |
-| `recherche_rag` | read | RAG search restricted to exposable sources (`https:`, `http:`, `docset:`, `watch:`) — no repository code |
+| `recherche_rag` | read | RAG search bounded by the peer's ring (`sources_du_ring`). **Requirement** (owner, 10 Dec): ring ≤ `RING_MAX_VIVANT` (2) = public sources (`https:`, `http:`, `docset:`, `watch:`) + anchored lessons (`session:`) + memory notes (`memory:`); ring 3, unknown, anonymous or unexpected value = public sources only (fail-closed). Every internal excerpt goes through `_refus_sujet_prive` BEFORE sending: removed and counted (`retires_sujet_prive`). No repository code, no conversation. **Threat**: a private subject leaking to a cloud peer. **Proof**: `tests/nr/test_pair_rag_ring_nr.py` (positive and negative, fake FTS base) |
 | `journal_commits` | read | commits **published** on `origin/alpha` |
 | `derniere_capsule` | read | last RecursiveMAS deliberation capsule published for peers |
 | `proposer_fait` | deposit | SSoT fact proposal (`roadmap` / `rules`) → quarantine |

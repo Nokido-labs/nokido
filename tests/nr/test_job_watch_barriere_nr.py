@@ -23,11 +23,24 @@ from tools.forge_job_watch_cli import (
 )
 
 
+# 21/11 (NR test_guet_barriere_a_revoir_nr, contrat change et dit) : le guet ne compte plus reussi qu'un `done` dont la
+# livraison canonique est SUCCESS (liste blanche) ; un `done` sans result est A REVOIR. En production l'executeur ecrit
+# toujours le result a la cloture : une tache `done` de ces tests sans `result` explicite recoit une livraison prouvee.
+_RESULT_DONE_PROUVE = '{"status_code": "SUCCESS", "detail": "livraison ok"}'
+
+
 def _creer_base_tasks(chemin: Path, taches: list[dict]):
     con = sqlite3.connect(str(chemin))
     con.execute(
         "CREATE TABLE tasks (id TEXT PRIMARY KEY, agent TEXT, status TEXT, from_agent TEXT, "
         "created_at TEXT, progress_at TEXT, reaffectations INTEGER, result TEXT, cause_echec TEXT)"
+    )
+    # Meme regle pour les transitions `UPDATE ... status='done'` des faux sommeils : sans result explicite, la
+    # tache close porte la livraison prouvee (comme l'executeur a la cloture).
+    con.execute(
+        "CREATE TRIGGER done_porte_sa_livraison AFTER UPDATE OF status ON tasks "
+        "WHEN NEW.status = 'done' AND NEW.result IS NULL "
+        "BEGIN UPDATE tasks SET result = '%s' WHERE id = NEW.id; END" % _RESULT_DONE_PROUVE
     )
     for t in taches:
         con.execute(
@@ -41,7 +54,7 @@ def _creer_base_tasks(chemin: Path, taches: list[dict]):
                 t.get("created_at"),
                 t.get("progress_at"),
                 t.get("reaffectations", 0),
-                t.get("result"),
+                t.get("result", _RESULT_DONE_PROUVE if t.get("status") == "done" else None),
                 t.get("cause_echec"),
             ),
         )

@@ -1,0 +1,51 @@
+{
+  "ouvertures": [
+    {
+      "pair": "chatgpt",
+      "entrees": [
+        "mot #1",
+        "chemin #1",
+        "chemin #4",
+        "chemin #5",
+        "chemin #6",
+        "chemin #7"
+      ],
+      "mode": "lecture",
+      "jusqu_a": "2026-12-01T13:30:00+01:00",
+      "decision": "owner 24/11"
+    },
+    {
+      "pair": "chatgpt",
+      "entrees": [
+        "mot #2",
+        "mot #7",
+        "mot #8",
+        "mot #11",
+        "chemin #16",
+        "chemin #18",
+        "chemin #19"
+      ],
+      "fichiers": [
+        "tools/forge_bench_takehome.py",
+        "docs/bancs/CIBLES_METHODE_TAKEHOME.md",
+        "tools/forge_takehome_evolution.py",
+        "tools/bancs/banc_takehome_ood.py",
+        "tests/*test_bench_takehome_juge_nr.py",
+        "tests/*test_banc_takehome_reel_nr.py",
+        "sandbox/workspace/defi_anthropic/soumission/perf_takehome_soumission_953_20261129.py",
+        "formel/Formel/VLIW.lean",
+        "sandbox/workspace/defi_anthropic/lean/NOTE_P0_RECONCILIATION_953.md",
+        "sandbox/workspace/defi_anthropic/perfetto/rapport_d14b_953.md",
+        "sandbox/workspace/defi_anthropic/d15/SPEC_D15.md",
+        "sandbox/workspace/defi_anthropic/d16/a/CHARTE_D16A.md",
+        "sandbox/workspace/defi_anthropic/d16/a/NOTE_D16A_ETAPE1.md",
+        "sandbox/workspace/defi_anthropic/d16/b/NOTE_D16B.md",
+        "sandbox/workspace/defi_anthropic/lean/NOTE_P1B.md",
+        "sandbox/workspace/defi_anthropic/mission/JOURNAL_DECISIONS_PILOTE.md"
+      ],
+      "mode": "lecture",
+      "jusqu_a": "2026-12-01T13:30:00+01:00",
+      "decision": "owner 24/11 apres-midi : ouverture PAR FICHIER (take-home seul)"
+    }
+  ]
+}

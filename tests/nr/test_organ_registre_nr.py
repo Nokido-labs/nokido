@@ -28,6 +28,17 @@ if str(ROOT / "app") not in sys.path:
 import forge_organ_agents as oa  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _ram_suit_l_instantane_simule(monkeypatch):
+    """28/11 : `_pression_cause` passe par `fresh_ram_pct`, qui RECROISE l'instantane avec psutil direct (regle des deux
+    observateurs, 13/10) : la RAM simulee par `get_snapshot` (sans `ts`, donc perimee) n'etait plus vue et ces tests
+    mesuraient la machine REELLE (3 rouges : le frein ne mordait pas a 90/99 % simules). Ici la mesure fraiche suit
+    l'instantane simule ; le recroisement lui-meme reste couvert en production."""
+    import forge_resource_manager as rm
+    monkeypatch.setattr(rm, "fresh_ram_pct", lambda snap=None, max_age_s=15.0: (
+        float((snap if snap is not None else rm.get_snapshot()).get("ram_pct") or 0.0), "instantane_simule", False))
+
+
 def _wirings():
     return {n: p for p, n, _w in oa.ESSENTIAL_WIRINGS}
 

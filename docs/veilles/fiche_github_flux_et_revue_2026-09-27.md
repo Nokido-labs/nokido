@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille « github_best_practices » : flux de branches et revue de code (2026-09-27)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Corpus : `watch:github_best_practices:` — 13 pages, 105 chunks actifs (dossier
 `sandbox/workspace/veille_fiches_dossier_3themes_2026-09-27.md`, job `job_727e89aa4dc0`).
 **Nom trompeur, DIT** : aucune page sur la sécurité ni la protection de branches GitHub. Le corpus = GitHub flow (1),

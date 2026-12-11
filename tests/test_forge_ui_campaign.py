@@ -154,7 +154,9 @@ async def test_ui_gate_state_conforme(tmp_path: Path, monkeypatch: pytest.Monkey
 
         async def dom_text(self):
             # > 40 caracteres : depuis le 29/08 la campagne juge VIDE une page plus courte (signal « page vide »).
-            return "nokido hub web hub -- portail : services, agents, memoire et veille du poste"
+            # Tete REELLE de /dashboard (-> /hub depuis N6), relevee par la campagne (report.json) : le contrat du
+            # 08/12 exige « pilotage » et « accueil » ; l'ancien texte « nokido hub web hub » rendait ce test ROUGE.
+            return "Nokido\nPILOTAGE\nAccueil\nLanceur\nRapports\nDiagnostic\nAGENTS & CONVERSATIONS\nSwarm\nACP"
 
         async def url(self):
             return "http://127.0.0.1:7400/dashboard"

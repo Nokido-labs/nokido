@@ -14,15 +14,15 @@ disait avoir purge sans purger -- la pire des sorties, puisqu'elle rassure.
    vaut aujourd'hui `%NOKIDO_DATA%\\embeddings.db`. Mesure : les deux chemins DIFFERENT.
    Un etat partage se lit par son interrupteur, jamais par un chemin fige.
 
-2. IL NE PURGEAIT PAS LE LEXICAL. `DELETE FROM rag_fts WHERE source LIKE ?` :
-   `rag_fts` est un FTS5 AUTONOME, il STOCKE `source` mais ne l'interroge pas de
-   facon fiable -- et l'echec etait avale par un `try/except` qui imprimait un
-   simple warn. Les chunks disparaissaient de `rag_chunks` en restant
-   cherchables en BM25 : le lexical devenait un cache perime, ce qu'il ne doit
-   JAMAIS etre. On retire donc par `chunk_id`, seule clef que cette table sache
-   traiter, et en UNE passe (un `IN (SELECT ...)`), jamais un DELETE par chunk --
-   `rag_fts` n'a aucun index sur `chunk_id`, donc un DELETE par chunk balaierait
-   la table entiere a chaque fois (incident mesure : 5 documents en ~12 min).
+2. IL NE PURGEAIT PAS LE LEXICAL : une suppression du lexical par `source`,
+   avalee par un `try/except` qui imprimait un simple warn. Les chunks
+   disparaissaient de `rag_chunks` en restant cherchables en BM25 : le lexical
+   devenait un cache perime, ce qu'il ne doit JAMAIS etre. Correctif historique :
+   retrait par cle de chunk, en UNE passe (incident mesure : 5 documents en ~12 min).
+   2026-11-17 (migration rag_fts -> contenu externe, docs/
+   PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) : le lexical suit desormais les
+   triggers rag_fts_ad/_au sur `rag_chunks` -- cet outil ne purge plus le lexical
+   a la main ; son compteur de lignes FTS rend 0.
 
 3. IL BALAYAIT 1,3 M LIGNES. `WHERE source LIKE 'prefixe%'` rend
    `SCAN rag_chunks` malgre l'existence de `idx_rag_source` : SQLite n'emprunte
@@ -31,9 +31,10 @@ disait avoir purge sans purger -- la pire des sorties, puisqu'elle rassure.
    comptes en 0,001 s au lieu d'un balayage complet. D'ou `--prefixe`.
 
 CE QUI SE FAIT TOUT SEUL, et qu'il ne faut donc pas refaire : `rag_chunks_fts`
-est synchronisee par les triggers `rag_chunks_fts_ad/_ai/_au`, et
+est synchronisee par les triggers `rag_chunks_fts_ad/_ai/_au`, `rag_fts` par les
+triggers `rag_fts_bi/_ai/_ad/_au` (migration contenu externe, 2026-11-17), et
 `auto_snapshot_before_delete` ARCHIVE chaque ligne supprimee -- la purge est
-donc reversible. C'est `rag_fts`, l'autre table, qui n'a aucun trigger.
+donc reversible, sans aucune ecriture manuelle d'index.
 
 Usage :
     run action=run_job script=tools/forge_veille_purge.py \\
@@ -44,7 +45,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,11 +82,11 @@ def compter(con, prefixe: str) -> int:
 
 
 def purger(con, prefixe: str, appliquer: bool) -> dict:
-    """Retire un prefixe. L'ORDRE N'EST PAS COMMUTATIF.
+    """Retire un prefixe de `rag_chunks`.
 
-    `rag_fts` se purge AVANT `rag_chunks` : son critere est un `chunk_id` qu'on
-    lit dans `rag_chunks`. Dans l'autre sens, la sous-requete ne trouverait plus
-    rien et le lexical garderait les fantomes en silence.
+    rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) ;
+    les triggers rag_fts_ad/_au suivent le DELETE de `rag_chunks` ci-dessous : plus
+    aucune purge manuelle du lexical.
     """
     bas, haut = bornes(prefixe)
     avant = compter(con, prefixe)
@@ -95,15 +95,9 @@ def purger(con, prefixe: str, appliquer: bool) -> dict:
     if not appliquer or not avant:
         return rapport
 
-    t0 = time.time()
-    cur = con.execute(
-        "DELETE FROM rag_fts WHERE chunk_id IN ("
-        "  SELECT id FROM rag_chunks WHERE source >= ? AND source < ?)",
-        (bas, haut))
-    rapport["fts_retires"] = cur.rowcount
-    rapport["fts_secondes"] = round(time.time() - t0, 1)
-
     con.execute("DELETE FROM rag_chunks WHERE source >= ? AND source < ?", (bas, haut))
+    # Compteur de lignes FTS ecrites : 0 (indexe par les triggers rag_fts_*).
+    rapport["fts_retires"] = 0
     rapport["chunks_apres"] = compter(con, prefixe)
     return rapport
 
@@ -132,9 +126,9 @@ def main(argv=None) -> int:
             if not a.apply:
                 print("[dry-run] %-46s %6d chunk(s) cible(s)" % (pref, r["chunks_avant"]))
             else:
-                print("[purge  ] %-46s %6d -> %s | rag_fts: %s ligne(s) en %ss"
+                print("[purge  ] %-46s %6d -> %s | rag_fts: %s ligne(s) (indexe par les triggers rag_fts_*)"
                       % (pref, r["chunks_avant"], r["chunks_apres"],
-                         r["fts_retires"], r.get("fts_secondes")))
+                         r["fts_retires"]))
                 # Un retrait qui laisse des restes doit le DIRE, pas se taire.
                 if r["chunks_apres"]:
                     print("   [reste] %d chunk(s) NON retires : a instruire"
@@ -147,13 +141,10 @@ def main(argv=None) -> int:
                       % (pat, len(rows)))
                 total += len(rows)
                 if a.apply and rows:
-                    ids = [i for (i,) in rows]
-                    marques = ",".join("?" * len(ids))
-                    con.execute(
-                        "DELETE FROM rag_fts WHERE chunk_id IN (%s)" % marques, ids)
+                    # rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
                     con.execute("DELETE FROM rag_chunks WHERE source LIKE ?", (pat,))
         if a.apply:
-            print("[ok] purge appliquee : %d chunk(s). rag_chunks_fts suit par trigger ; "
+            print("[ok] purge appliquee : %d chunk(s). rag_chunks_fts et rag_fts suivent par triggers ; "
                   "auto_snapshot_before_delete a archive les lignes, le retrait est "
                   "reversible." % total)
         else:

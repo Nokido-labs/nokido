@@ -1,4 +1,6 @@
 """Nokido.py — GELÉ le 2026-10-01 (décision owner). Ne plus réparer, ne pas rebrancher.
+EXCEPTION 2026-12-08 (owner, « Réparer malgré le gel ») : /tui servie par NokidoTuiBridge (textual-serve) ;
+stdout = canal protocole sous le driver web, journal de session replié. NR tests/nr/test_tui_stdout_protocole_nr.py.
 
 Console terminal de la v13 (« La Forge TUI », v0.13.3, mars 2026) : chat LLM local et modes
 multi-agents, RAG, commandes SSH, réseau, code en sandbox, boucle d'auto-amélioration,
@@ -36,6 +38,12 @@ _os_early.environ.setdefault("MKL_NUM_THREADS", "1")
 del _os_early
 
 import sys, shutil as _shutil
+
+# Sous textual-serve (driver web), stdout EST le canal binaire du protocole (paquets D/M/P lus par readexactly) :
+# le driver ecrit sur sys.__stdout__ ; tout print de demarrage (purge pycache, secrets absents...) le corrompait et
+# la session se terminait aussitot (« Session ended »). Les messages humains partent sur stderr. (08/12, NR)
+if "web_driver" in __import__("os").environ.get("TEXTUAL_DRIVER", ""):
+    sys.stdout = sys.stderr
 
 # Fix path : ajouter la racine LaForge/ au sys.path pour permettre
 # "from app.core.settings import ..." depuis forge_startup.py et consorts.
@@ -735,11 +743,20 @@ from nokido_agent.app.forge_code_surgery import (
 _log_q = _log_queue.Queue(-1)
 
 # ── Handler texte (lisible, comme avant) ─────────────────────────────────────
-_text_handler = RotatingFileHandler(str(_SESSION_LOG), mode="w", encoding="utf-8", maxBytes=10485760, backupCount=5)
+try:
+    _text_handler = RotatingFileHandler(str(_SESSION_LOG), mode="w", encoding="utf-8", maxBytes=10485760, backupCount=5)
+except PermissionError:
+    # Compte sans droit d'ecriture sur logs/ (service, bac) : repli sur sandbox/logs, dit sur stderr. (08/12, NR)
+    _LOGS_DIR = _ROOT_DIR / "sandbox" / "logs"
+    _LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"  [!] logs/ non inscriptible : journal de session replie sur {_LOGS_DIR}", file=sys.stderr)
+    _SESSION_LOG = _LOGS_DIR / f"nokido_{_SESSION_TS}.log"
+    _SESSION_JSONL = _LOGS_DIR / f"nokido_{_SESSION_TS}.jsonl"
+    _text_handler = RotatingFileHandler(str(_SESSION_LOG), mode="w", encoding="utf-8", maxBytes=10485760, backupCount=5)
 _text_handler.setFormatter(
     logging.Formatter(
         "%(asctime)s.%(msecs)03d [%(levelname)s] %(name)s - %(message)s",
-        datefmt="%H:%M:%S",
+        datefmt="%Y-%m-%d %H:%M:%S",  # 2/12 : la DATE aussi (nokido_latest.log non datable, bilan sante)
     )
 )
 
@@ -3312,8 +3329,9 @@ if HAS_TEXTUAL:
             logger.info(f"[on_mount START] __version__={__version__!r}  workspace={version_manager.current_version!r}")
             logger.info(f"[on_mount] ROOT={_ROOT_DIR}  LOGS={_LOGS_DIR}")
             try:
-                _bak_dir = _APP_DIR / "backups"
-                _bak_dir.mkdir(exist_ok=True)
+                # Hors de app/ (owner 01/12, NR test_auto_boot_hors_app_nr) : les copies bruitaient tout lecteur du code.
+                _bak_dir = _APP_DIR.parent / "sandbox" / "backups" / "auto_boot"
+                _bak_dir.mkdir(parents=True, exist_ok=True)
                 _ts = datetime.now().strftime("%Y%m%d_%H%M%S")
                 _dst = _bak_dir / f"auto_boot_{_ts}.py"
                 if (_APP_DIR / "Nokido.py").exists():

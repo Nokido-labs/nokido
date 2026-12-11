@@ -48,6 +48,89 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "sandbox" / "flap_journal.json"
 SUPERVISOR_URL = "http://127.0.0.1:8765/supervisor/status"
 TIMEOUT_S = 8.0
+SOMMEIL_TRACE = ROOT / "sandbox" / "regulation_sommeils.json"
+FENETRE_SOMMEIL_S = 900.0  # sommeil/reveil voulu par la regulation : pas une instabilite
+SUPERVISOR_LOG = ROOT / "logs" / "supervisor" / "laforge-master.log"
+_LOG_TAIL_MAX = 2 * 1024 * 1024
+_BOOT_MARKER = "Démarrage Vague Physiologique 1"
+_BOOT_TS_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def _lire_fin_journal() -> list[str]:
+    """Lit au plus 2 Mio de fin de journal et écarte toute première ligne partielle."""
+    try:
+        with Path(SUPERVISOR_LOG).open("rb") as journal:
+            journal.seek(0, 2)
+            taille = journal.tell()
+            journal.seek(max(0, taille - _LOG_TAIL_MAX))
+            data = journal.read(_LOG_TAIL_MAX)
+        if taille > _LOG_TAIL_MAX:
+            _, _, data = data.partition(b"\n")
+        return data.decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def _supervisor_uptime(status: Optional[dict] = None) -> Optional[float]:
+    """Âge du dernier boot lu dans le journal; `status` gardé pour compatibilité."""
+    import datetime
+    import time
+
+    boots = []
+    for line in _lire_fin_journal():
+        if _BOOT_MARKER not in line:
+            continue
+        try:
+            prefix = line.split("]", 1)[0].lstrip("[")
+            started = datetime.datetime.strptime(prefix[:19], _BOOT_TS_FORMAT)
+            boots.append(started.timestamp())
+        except (ValueError, IndexError, OSError):
+            continue
+    return max(0.0, time.time() - boots[-1]) if boots else None
+
+
+def _sommeil_recent(name: str, sommeils: dict, t_now: float,
+                    boot_age: Optional[float]) -> bool:
+    if t_now - float(sommeils.get(name) or 0.0) < FENETRE_SOMMEIL_S:
+        return True
+    return boot_age is not None and boot_age < FENETRE_SOMMEIL_S
+
+
+def _trace_path():
+    import os
+    if SOMMEIL_TRACE == ROOT / "sandbox" / "regulation_sommeils.json" \
+            and os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    return SOMMEIL_TRACE
+
+
+def _lire_sommeils() -> dict:
+    p = _trace_path()
+    if p is None:
+        return {}
+    try:
+        return dict(json.loads(Path(p).read_text(encoding="utf-8")) or {})
+    except (OSError, ValueError):
+        return {}
+
+
+def noter_sommeil(service: str, ts: Optional[float] = None) -> None:
+    """Point unique : la regulation note ici qu'elle endort (ou reveille) un service."""
+    import time
+    p = _trace_path()
+    if p is None:
+        return
+    try:
+        now = time.time()
+        d = {k: v for k, v in _lire_sommeils().items()
+             if isinstance(v, (int, float)) and now - v < 86400}
+        d[service] = now if ts is None else float(ts)
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(p).with_suffix(".tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        tmp.replace(p)
+    except OSError as e:
+        print(f"[flap] sommeil NON note ({e})", flush=True)
 
 
 def _fetch_status() -> Optional[dict]:
@@ -105,6 +188,10 @@ def run_cycle() -> dict[str, Any]:
     if not services:
         return {"ok": False, "reason": "registre vide", "events": 0}
 
+    import time
+    sommeils = _lire_sommeils()
+    t_now = time.time()
+    boot_age = _supervisor_uptime(status)
     prev = _load_baseline()
     now: dict[str, dict] = {}
     candidates: list[dict] = []
@@ -131,6 +218,8 @@ def run_cycle() -> dict[str, Any]:
 
         delta = restarts - p_restarts
         if delta > 0 or uptime < p_uptime:
+            if _sommeil_recent(name, sommeils, t_now, boot_age):
+                continue
             candidates.append({"service": name, "delta_restarts": delta,
                                "restarts_total": restarts, "uptime_s": uptime,
                                "uptime_prev_s": p_uptime,

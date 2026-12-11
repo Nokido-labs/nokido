@@ -46,6 +46,17 @@ if os.path.exists(prepush):
                                  text=True).returncode
     if rc_cliquets != 0:
         sys.exit(rc_cliquets)
+# Garde de branche (wip/*, force-push alpha/beta/main) : tools/forge_pre_push_gate.py ne s'installait que dans
+# .git/hooks, inerte sous core.hooksPath. On l'appelle ici avec le stdin capture ; refus = exit 1, motif sur stderr.
+# NON redondant avec egress._protection_branche : celui-ci couvre force-push/suppression sur alpha/beta/main mais
+# PAS wip/* ; seul ce gate refuse wip/* (NR test_wip_refuse). Le force-push alpha est donc double garde.
+# Il porte aussi _avertir_changelog (avertissement seul, jamais bloquant).
+gate = os.path.join(root, "tools", "forge_pre_push_gate.py")
+if os.path.exists(gate):
+    rc_gate = subprocess.run([sys.executable, gate, *sys.argv[1:]], cwd=root, env=env, input=data,
+                             text=True).returncode
+    if rc_gate != 0:
+        sys.exit(1)
 import tempfile  # noqa: E402
 
 _entree = tempfile.TemporaryFile()
@@ -58,5 +69,5 @@ if not egress or not os.path.exists(egress):
     sys.exit(0)  # gate absent = ne pas bloquer (mais signaler dans les logs egress)
 # argv + stdin transmis tels quels à forge_git_egress.main() (stdin hérité).
 sys.exit(subprocess.run(
-    ["%USERPROFILE%/miniforge3/python.exe", egress, *sys.argv[1:]], cwd=root, env=env
+    [os.environ.get("NOKIDO_EGRESS_PYTHON", "%USERPROFILE%/miniforge3/python.exe"), egress, *sys.argv[1:]], cwd=root, env=env
 ).returncode)

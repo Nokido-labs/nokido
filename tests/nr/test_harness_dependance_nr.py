@@ -69,7 +69,7 @@ def test_harness_endormi_au_dela_de_la_duree_echec_explicite(tmp_path, monkeypat
     vieux = datetime.datetime.now().timestamp() - T._HARNESS_ATTENTE_MAX_S - 5
     T._HARNESS_ATTENTE.write_text(json.dumps({"t1": vieux}), encoding="utf-8")
     clos = []
-    monkeypatch.setattr(T, "_clore_delegation", lambda tid, tok, ok, detail, intent=None: clos.append((ok, detail)))
+    monkeypatch.setattr(T, "_clore_delegation", lambda tid, tok, ok, detail, intent=None, workdir=None, *, verdict=None: clos.append((ok, detail)))
     T._delegate_to_claude({"id": "t1", "agent": "CLAUDE_HEADLESS",
                            "description": "RESERVE A CLAUDE_HEADLESS x"}, "tok")
     assert clos and clos[0][0] is False

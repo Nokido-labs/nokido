@@ -27,8 +27,11 @@ import forge_lane_admission as LA  # noqa: E402
 def _admission(monkeypatch, dispo_avant, dispo_apres):
     vals = iter([dispo_avant, dispo_apres])
     monkeypatch.setattr(LA, "_ram_dispo_go", lambda: next(vals, dispo_apres))
+    # 30/11 : _try_reserve importe aussi besoin_admission (reserve + seuil %, test_liberer_ram_seuil_pct_nr) ; neutre
+    # ici pour garder CES tests sur leur objet (substrat seulement si la RAM reste sous le besoin demande).
     monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_resource_manager",
-                        types.SimpleNamespace(request_resources=lambda **k: {"evicted": []}))
+                        types.SimpleNamespace(request_resources=lambda **k: {"evicted": []},
+                                              besoin_admission=lambda b: b))
     appels = []
     monkeypatch.setattr(LA, "_relacher_substrat_async", lambda: appels.append(1) or {"substrat": "relache_demandee"})
     return appels

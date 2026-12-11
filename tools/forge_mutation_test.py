@@ -161,7 +161,10 @@ def _tests_passent(cmd_tests: list[str], timeout: int) -> tuple[bool, str]:
     return r.returncode == 0, queue
 
 
-def executer(cible: str, tests: str, max_mutants: int, timeout: int = 300) -> dict:
+def executer(cible: str, tests: str, max_mutants: int, timeout: int = 300,
+             zone: tuple[int, int] | None = None) -> dict:
+    """`zone=(debut, fin)` : ne muter que les sites dont la ligne tombe dans
+    l'intervalle (ex. la branche de blocage d'une garde). None = tout le module."""
     chemin = cible if os.path.isabs(cible) else os.path.join(ROOT, cible)
     rel = os.path.relpath(chemin, ROOT).replace("\\", "/")
     # Les OCTETS d'origine, pas seulement le texte. `open` en mode texte traduit
@@ -199,7 +202,8 @@ def executer(cible: str, tests: str, max_mutants: int, timeout: int = 300) -> di
 
     rec = _Recenseur()
     rec.visit(arbre)
-    sites = rec.sites[:max_mutants]
+    sites = [s for s in rec.sites
+             if zone is None or zone[0] <= s[2] <= zone[1]][:max_mutants]
 
     # `--basetemp` : TEMP est PARTAGE entre comptes (owner, runner, services) et
     # pytest balaie les anciens `pytest-of-<user>` au demarrage -- il meurt en
@@ -214,7 +218,7 @@ def executer(cible: str, tests: str, max_mutants: int, timeout: int = 300) -> di
     # l'arbre juge doit rester exclusivement le CODE juge.
     _rt = os.environ.get("NOKIDO_PROOF_DIR") or os.environ.get("RUNNER_TEMP")
     _btmp = os.path.join(_rt or os.path.join(ROOT, "sandbox"), "pytest_mutation_tmp")
-    cmd = [_PY, "-m", "pytest", *tests.split(), "-q", "--no-header",
+    cmd = [_PY, "-m", "pytest", tests, "-q", "--no-header",
            "-x", "-p", "no:cacheprovider", "--basetemp=%s" % _btmp]
 
     # Un mutant SURVIVANT n'a de sens que si la suite est VERTE au depart :

@@ -98,6 +98,9 @@ try:
         retry_if_rate_limited,
         wait_exp_jitter,
         CircuitBreaker,
+        status_http,
+        depassement_contexte,
+        fallback_larger_context,
     )
 
     _HAS_TENACITY = True
@@ -266,6 +269,24 @@ PROVIDERS = {
         "base_url": "https://ollama.com/v1", "openai_compat": True, "cost_tier": 0, "ring": 8,
         "latency": 3000, "rpm": 20, "use_case": ["conseil"], "routeur_seul": True,
         "note": "Ollama Cloud free gpt-oss:120b -- conseiller",
+    },
+    "cloudflare_workers_ai": {
+        # 02/12 MESURE (models/search, job_b6495ee17392) : les ids livres (`llama-3.3-70b-instruct`, `gemma-3-12b-it`)
+        # n'existent pas (HTTP 400 « No such model ») ; ids reels du catalogue Text Generation du compte.
+        # Quota PARTAGE avec l'embedder Cloudflare (memes secrets, 10 000 neurons/jour) : 429 si l'embed l'a vide.
+        "models": ["openai/@cf/meta/llama-3.3-70b-instruct-fp8-fast", "openai/@cf/openai/gpt-oss-120b"],
+        "env_key": "CLOUDFLARE_AI_API_KEY",
+        "account_env_key": "CLOUDFLARE_ACCOUNT_ID",
+        "base_url": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+        "openai_compat": True,
+        "cost_tier": 0,
+        "ring": 8,
+        "latency": 1500,
+        "rpm": 30,
+        "context": 32768,
+        "use_case": ["general", "chat", "code"],
+        "routeur_seul": True,
+        "note": "Cloudflare Workers AI free (10 000 Neurons/jour ~150 reponses), secrets embed reutilises",
     },
     "groq_gpt_oss_120b": {
         "models": ["groq/openai/gpt-oss-120b"], "env_key": "GROQ_API_KEY", "base_url": None,
@@ -691,6 +712,28 @@ _SEUIL_429 = 3          # RED6 (19/10) : echecs consecutifs pour qu'un 429 soit 
 _TTL_429_H = 6.0        # un quota 429 se rouvre vite : la preuve ne vaut que quelques heures
 
 
+# Recensement free tier garde en memoire par EMPREINTE du fichier (mtime_ns, taille) :
+# le routeur le relisait et le reanalysait a chaque appel. Une entree par chemin, remplacee
+# des que le fichier change : jamais de valeur perimee, jamais de croissance.
+_CENSUS_CACHE: dict = {}
+
+
+def _verdicts_census(chemin) -> dict:
+    """Verdicts du recensement, relus seulement si le fichier a change. Leve OSError / ValueError
+    comme la lecture directe : l'appelant garde son repli « incertitude = set() »."""
+    import json as _json
+
+    st = chemin.stat()
+    empreinte = (st.st_mtime_ns, st.st_size)
+    cle = str(chemin)
+    en_cache = _CENSUS_CACHE.get(cle)
+    if en_cache is not None and en_cache[0] == empreinte:
+        return en_cache[1]
+    verdicts = (_json.loads(chemin.read_text(encoding="utf-8")) or {}).get("verdicts") or {}
+    _CENSUS_CACHE[cle] = (empreinte, verdicts)
+    return verdicts
+
+
 def injoignables_prouves(chemin=None, maintenant=None, ttl_j: float = _PREUVE_TTL_J, ttl_429_h: float = _TTL_429_H) -> set:
     """{fournisseur:modele} que le registre free tier PROUVE morts ; set() a la moindre incertitude. Morts DEFINITIFS
     (402/404/410) sur `ttl_j` jours ; 429 PERSISTANT (>= _SEUIL_429 echecs consecutifs) sur `ttl_429_h` heures."""
@@ -700,7 +743,8 @@ def injoignables_prouves(chemin=None, maintenant=None, ttl_j: float = _PREUVE_TT
 
     chemin = _P(chemin) if chemin else _P(__file__).resolve().parent.parent / "sandbox" / "free_tier_census.json"
     try:
-        verdicts = (_json.loads(chemin.read_text(encoding="utf-8")) or {}).get("verdicts") or {}
+        verdicts = _verdicts_census(chemin)
+        verdicts.items  # muet-ok : un recensement dont `verdicts` n'est pas un dictionnaire = incertitude
     except (OSError, ValueError, AttributeError):
         return set()
     maintenant = _time.time() if maintenant is None else maintenant
@@ -724,6 +768,37 @@ def injoignables_prouves(chemin=None, maintenant=None, ttl_j: float = _PREUVE_TT
         if 0 <= maintenant - quand <= borne:
             prouves.add(cle)
     return prouves
+
+
+_RACINE = __import__("pathlib").Path(__file__).resolve().parent.parent
+_CENSUS_QUOTA = _RACINE / "sandbox" / "free_tier_census.json"
+
+
+def quota_constate(slot: str, modeles, maintenant=None) -> bool:
+    """True si un quota CONSTATE par l'executeur court encore pour ce slot (08/12 : list_providers disait available un
+    Ollama Cloud sans credit). Deux ecrivains, aucun registre de plus : surfaces_indisponibles.json (fournisseur
+    OLLAMA_CLOUD) et le census (`quota_epuise_jusqu_a`, TOUS les modeles du slot). Illisible ou muet -> False."""
+    import json as _json
+    import os as _os
+    from pathlib import Path as _P
+
+    t = time.time() if maintenant is None else float(maintenant)
+    if slot.startswith("ollama_cloud"):
+        chemin = _P(_os.environ.get("LAFORGE_SURFACES_INDISPO_FICHIER")
+                    or _RACINE / "sandbox" / "surfaces_indisponibles.json")
+        try:
+            marque = _json.loads(chemin.read_text(encoding="utf-8")).get("OLLAMA_CLOUD") or {}
+            if t < float(marque.get("jusqu_a") or 0.0):
+                return True
+        except (OSError, ValueError, TypeError, AttributeError):  # muet-ok : registre absent = aucun constat
+            pass
+    try:
+        verdicts = _verdicts_census(_CENSUS_QUOTA)
+        fins = [float((verdicts.get(str(m).replace("/", ":", 1)) or {}).get("quota_epuise_jusqu_a") or 0.0)
+                for m in modeles]
+    except (OSError, ValueError, TypeError, AttributeError):  # muet-ok : census absent = aucun constat
+        return False
+    return bool(fins) and all(t < f for f in fins)
 
 
 _SCORE_TTL_J = 7.0
@@ -1186,6 +1261,7 @@ class ProviderSlot:
         self._calls = []  # timestamps des appels
         self._cooldown = 0.0  # timestamp fin de cooldown (rate-limit)
         self._failures = 0
+        self._cooldown_modeles: dict = {}  # modele -> fin de cooldown (429)
         # Circuit breaker unifie (audit Gemini 2026-04)
         # Seuil 5 failures + recovery 120s (plus permissif que l'existant 3 failures)
         self._breaker = CircuitBreaker(
@@ -1220,9 +1296,37 @@ class ProviderSlot:
         except Exception:
             return os.environ.get(k, "")
 
+    def resolved_base_url(self) -> Optional[str]:
+        """base_url avec {account_id} resolu depuis account_env_key (coffre, puis env) ; None si le compte manque.
+        METHODE, pas propriete : le livrable AGY 166013249 avait deplace le @property d'is_configured sur elle
+        (tous les slots « configures », TypeError a chaque appel) -- NR test_cloudflare_chat_provider_nr."""
+        base = self.config.get("base_url")
+        if not base:
+            return None
+        acc_key = self.config.get("account_env_key", "")
+        if acc_key and "{account_id}" in base:
+            try:
+                from nokido_agent.app.forge_secrets import get_secret as _gs
+                acc = _gs(acc_key) or os.environ.get(acc_key, "")
+            except Exception:
+                acc = os.environ.get(acc_key, "")
+            if not acc:
+                return None
+            return base.replace("{account_id}", acc)
+        return base
+
     @property
     def is_configured(self) -> bool:
         """Is configured (rotation-aware : False si pool géré mais toutes les clés mortes -> skip)."""
+        acc_key = self.config.get("account_env_key", "")
+        if acc_key:
+            try:
+                from nokido_agent.app.forge_secrets import get_secret as _gs
+                if not (_gs(acc_key) or os.environ.get(acc_key, "")):
+                    return False
+            except Exception:
+                if not os.environ.get(acc_key, ""):
+                    return False
         k = self.env_key_name
         if not k:
             return True  # local — toujours dispo
@@ -1267,6 +1371,8 @@ class ProviderSlot:
         # Capacite OBSERVEE (19/10) : seule une capture FRAICHE epuisee ecarte ; un inconnu n'ecarte jamais.
         if capacite_epuisee(self.name):
             return False
+        if quota_constate(self.name, self.config.get("models", [])):
+            return False
         return self._within_rpm()
 
     def _within_rpm(self) -> bool:
@@ -1304,13 +1410,25 @@ class ProviderSlot:
                     "provider fiable peut rester deconsidere",
                     self.name, type(e).__name__, str(e)[:70], _n)
 
-    def record_rate_limit(self, retry_after: float = 60.0) -> None:
-        """Record rate limit.
+    def modele_actif(self) -> str:
+        """Premier modele du slot hors cooldown (models[0] si tous le sont)."""
+        now = time.monotonic()
+        modeles = self.config["models"]
+        return next((m for m in modeles if self._cooldown_modeles.get(m, 0.0) <= now), modeles[0])
 
-        Args:
-            retry_after: Description.
+    def record_rate_limit(self, retry_after: float = 60.0, model: str = "") -> None:
+        """429 : ecarte le seul `model` tant qu'un autre modele du slot reste servable.
+
+        Sans `model`, avec un modele hors liste (resident local) ou quand tous sont
+        ecartes : cooldown du slot entier.
         """
-        self._cooldown = time.monotonic() + retry_after
+        now = time.monotonic()
+        modeles = self.config.get("models", [])
+        if model in modeles:
+            self._cooldown_modeles[model] = now + retry_after
+            if any(self._cooldown_modeles.get(m, 0.0) <= now for m in modeles):
+                return
+        self._cooldown = now + retry_after
 
     def record_failure(self) -> None:
         """Record failure."""
@@ -1594,7 +1712,13 @@ class LLMRouter:
             if cortisol > 0.5:
                 # gemini_cli = AGY (agy.exe, abonnement owner = GRATUIT) : echappatoire
                 # cloud-qualite sous stress budget, sans toucher au budget $ (owner 23/07).
-                local_only = [s for s in chain if s in ("ollama_local", "llamacpp_local", "lmstudio_native", "docker_local", "gemini_cli")]
+                _loc = ("ollama_local", "llamacpp_local", "lmstudio_native", "docker_local")
+                try:  # LOT 2 : AGY reste echappatoire seulement si sa charge est MESUREE disponible
+                    from nokido_agent.app.forge_econome import etat_agy as _etat_agy
+                    _agy_ok = _etat_agy() == "DISPONIBLE"
+                except Exception:
+                    _agy_ok = False
+                local_only = [s for s in chain if s in _loc or (_agy_ok and s == "gemini_cli")]
                 if local_only:
                     chain = local_only
                     if hasattr(self, "log") or hasattr(self, "logger"):
@@ -1699,8 +1823,9 @@ class LLMRouter:
 
         attempts = []
         real_attempts = 0
+        file_slots = list(chain)  # reordonnable APRES la position courante (repli contexte)
 
-        for slot_name in chain:
+        for rang, slot_name in enumerate(file_slots):
             if real_attempts >= max_attempts:
                 break
             slot = self._slots.get(slot_name)
@@ -1732,6 +1857,7 @@ class LLMRouter:
                 continue
 
             real_attempts += 1
+            model = ""  # lu par le `except` : jamais celui du slot precedent
 
             # Tentative avec ce slot
             # ── SCAN OUTBOUND (session5 — forge_secret_guard) ──────────────
@@ -1761,7 +1887,8 @@ class LLMRouter:
                     messages.append({"role": "system", "content": _sys_c})
                 messages.append({"role": "user", "content": _prompt_c})
 
-                model = slot.config["models"][0]
+                _ma = getattr(slot, "modele_actif", None)  # doublures de slot sans la methode
+                model = _ma() if callable(_ma) else slot.config["models"][0]
                 _mt = max_tokens
                 # Option B : router vers le modele reellement CHARGE (capte par la sonde
                 # readiness) au lieu du models[0] force (qwen-7b) => zero cold-load/wedge.
@@ -1939,7 +2066,10 @@ class LLMRouter:
                 _capter_capacite(slot_name, e)  # une 429 porte AUSSI les en-tetes de limite
                 err = str(e)[:150]
                 attempts.append((slot_name, err))
-                slot.record_failure()
+                # 429 CONFIRMEE sur un slot cloud : ecarte le seul MODELE, sans compter contre le fournisseur.
+                _429_modele = _HAS_TENACITY and slot_name not in _LOCAL_SLOTS and status_http(e) == 429
+                if not _429_modele:
+                    slot.record_failure()
                 # Réactif (pas de schtask) : si l'échec = mort d'auth (≠ quota),
                 # alerte re-auth via forge_auth_sentinel. Best-effort, fail-open.
                 try:
@@ -1953,9 +2083,22 @@ class LLMRouter:
                         _auth_alert(slot_name, "cascade", err)
                 except Exception:
                     __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_llm_router.py', 1833, exc_info=True)
-                # Si rate-limit, marquer cooldown 60s
-                if "429" in err or "rate" in err.lower():
+                # Si rate-limit, marquer cooldown 60s (du modele, ou du slot si non confirme)
+                if _429_modele:
+                    slot.record_rate_limit(60.0, model)
+                elif "429" in err or "rate" in err.lower():
                     slot.record_rate_limit(60.0)
+                # Prompt trop long : essayer d'abord, DANS la chaine, une fenetre declaree plus grande.
+                if _HAS_TENACITY and depassement_contexte(e):
+                    _fen = {
+                        n: self._slots[n].config["context"]
+                        for n in file_slots[rang:]
+                        if n in self._slots and self._slots[n].config.get("context")
+                    }
+                    _grand = fallback_larger_context(slot_name, _fen)
+                    if _grand:
+                        file_slots.remove(_grand)
+                        file_slots.insert(rang + 1, _grand)
                 continue
 
         # Toute la cascade a echoue — repli OAuth (AGY puis Claude Code) si elle a ete epuisee par
@@ -2048,7 +2191,8 @@ class LLMRouter:
         if refus:
             return {"ok": False, "error": refus, "provider": slot.name, "garde_sortante": True}
 
-        model = slot.config["models"][0]
+        _ma = getattr(slot, "modele_actif", None)
+        model = _ma() if callable(_ma) else slot.config["models"][0]
         slot.record_call()
 
         try:
@@ -2067,8 +2211,10 @@ class LLMRouter:
                 "temperature": temperature,
                 "timeout": timeout,
             }
-            if slot.config.get("base_url"):
-                kwargs["api_base"] = slot.config["base_url"]
+            _rb = getattr(slot, "resolved_base_url", None)
+            base_url = _rb() if callable(_rb) else slot.config.get("base_url")
+            if base_url:
+                kwargs["api_base"] = base_url
             if slot.api_key and slot.api_key != "local":
                 kwargs["api_key"] = slot.api_key
 
@@ -2112,7 +2258,10 @@ class LLMRouter:
                             _retry_after = float(hdr)
                         except (TypeError, ValueError):
                             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_llm_router.py', 1990, exc_info=True)
-                slot.record_rate_limit(_retry_after)
+                if _HAS_TENACITY and slot.name not in _LOCAL_SLOTS and status_http(e) == 429:
+                    slot.record_rate_limit(_retry_after, model)
+                else:
+                    slot.record_rate_limit(_retry_after)
                 # Budget RPM partagé
                 if _HAS_TENACITY:
                     wait_rpm_budget._calls.setdefault(slot.name, []).append(time.time())
@@ -2148,7 +2297,8 @@ class LLMRouter:
     ) -> dict:
         """Appel direct sur un slot spécifique."""
         t0 = time.monotonic()
-        model = slot.config["models"][0]
+        _ma = getattr(slot, "modele_actif", None)
+        model = _ma() if callable(_ma) else slot.config["models"][0]
         slot.record_call()
         try:
             import litellm
@@ -2164,8 +2314,11 @@ class LLMRouter:
                 "temperature": temperature,
                 "timeout": timeout,
             }
-            if slot.config.get("base_url"):
-                kwargs["api_base"] = slot.config["base_url"]
+            # Un slot qui n'a pas resolved_base_url (doublure, slot externe) garde le comportement d'avant.
+            _rb = getattr(slot, "resolved_base_url", None)
+            base_url = _rb() if callable(_rb) else slot.config.get("base_url")
+            if base_url:
+                kwargs["api_base"] = base_url
             if slot.api_key and slot.api_key != "local":
                 kwargs["api_key"] = slot.api_key
             _t_appel = time.monotonic()

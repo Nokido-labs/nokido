@@ -143,10 +143,31 @@ def _action_rag_warmer() -> dict:
         sys.path.insert(0, str(ROOT))
         from nokido_agent.tools.forge_embed_backfill_cool import backfill  # type: ignore
 
-        res = backfill(limit=300, batch_size=32, sleep_between=0.0, cpu_max=92, ram_max=90)
+        batch_size = 32
+        insulin_level: float | None = None
+        try:
+            from nokido_agent.app.forge_endocrine import read as _hormone_read  # type: ignore
+
+            insulin_level = float(_hormone_read("INSULIN_VECTORIZATION"))
+            _observer_signal("INSULIN_VECTORIZATION")
+            if insulin_level > 0.4:
+                _facteur = 0.5 * (1.0 - 0.75 * (min(insulin_level, 1.0) - 0.4) / 0.6)
+                batch_size = max(16, min(32, int(batch_size * _facteur)))
+                _transduire_signal("INSULIN_VECTORIZATION")
+        except Exception:
+            # Insuline illisible -> lot inchange (32), pas de freinage invente ; la cause est journalisee, jamais avalee.
+            __import__("logging").getLogger(__name__).debug(
+                "insuline illisible, lot inchange 32 (%s)", 'app/forge_pluripotent_workers.py:_action_rag_warmer',
+                exc_info=True)
+            insulin_level = None
+            batch_size = 32
+
+        res = backfill(limit=300, batch_size=batch_size, sleep_between=0.0, cpu_max=92, ram_max=90)
         return {
             "role": "rag_warmer",
             "ok": True,
+            "batch_size": batch_size,
+            "insulin_level": insulin_level,
             "embed_drained": res.get("success", 0),
             "processed": res.get("processed", 0),
         }

@@ -44,13 +44,76 @@ def plan(sha: str, deux_etages: bool = False) -> list:
     return [("gates", ["--reference", sha, "--no-tests", "--no-mutation"], 3000), complete]
 
 
-def jouer(etage: str, args: list, delai: int, sha: str, dossier: Path, executer=subprocess.run) -> int:
+WORKFLOW = ROOT / ".github" / "workflows" / "ci-selfhosted.yml"
+VERDICTS_CERTIFIABLES = ("REPRISE_POSSIBLE", "REJEU_CERTIFIABLE", "REJEU_CERTIFIABLE_SI_ENV_LOCK_CONFORME")
+VERDICTS_REFUSES = ("REJEU_NON_CERTIFIABLE", "ILLISIBLE")
+
+
+def racine_preuves_workflow(workflow: Path = WORKFLOW) -> str:
+    """Racine des preuves partagees LUE dans le workflow (jamais inventee). Levee ValueError si absente ou ambigue."""
+    import re
+    try:
+        texte = workflow.read_text(encoding="utf-8")
+    except OSError as e:
+        raise ValueError("workflow illisible (%s)" % type(e).__name__) from e
+    valeurs = set(re.findall(r"NOKIDO_PREUVES_PARTAGEES:\s*'([^']+)'", texte))
+    if len(valeurs) != 1:
+        raise ValueError("NOKIDO_PREUVES_PARTAGEES du workflow absente ou ambigue : %s" % sorted(valeurs))
+    return valeurs.pop()
+
+
+def _env_voie(racine: str) -> dict:
+    """Environnement de la voie officielle : racine du workflow ; le turbo xdist reste interdit."""
+    env = dict(os.environ, NOKIDO_PREUVES_PARTAGEES=racine)
+    env.pop("NOKIDO_CI_TURBO_XDIST", None)
+    return env
+
+
+def lire_verdict_preflight(lignes: list, rc: int) -> tuple:
+    """(verdict, motif) lu sur la DERNIERE ligne machine `PREFLIGHT_VERDICT=` ; ILLISIBLE si absente, inconnue
+    ou contredite par le rc (0 certifiable, 2 non certifiable, 3 illisible)."""
+    verdict = None
+    for ligne in lignes:
+        if ligne.startswith("PREFLIGHT_VERDICT="):
+            verdict = ligne.split("=", 1)[1].strip()
+    if verdict is None:
+        return "ILLISIBLE", "ligne PREFLIGHT_VERDICT= absente (rc=%s)" % rc
+    attendu = 0 if verdict in VERDICTS_CERTIFIABLES else 2 if verdict == "REJEU_NON_CERTIFIABLE" else 3 \
+        if verdict == "ILLISIBLE" else None
+    if attendu is None:
+        return "ILLISIBLE", "verdict inconnu %r" % verdict
+    if attendu != rc:
+        return "ILLISIBLE", "rc=%s contredit le verdict %s (attendu %s)" % (rc, verdict, attendu)
+    return verdict, ""
+
+
+def preflight(sha: str, env: dict, dossier: Path, executer=subprocess.run) -> tuple:
+    """Premier etage : `ci_local --preflight --reference SHA --env-lock` (lecture seule, borne courte)."""
+    try:
+        r = executer([sys.executable, "tools/ci_local.py", "--preflight", "--reference", sha, "--env-lock"],
+                     cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=600, env=env)
+    except Exception as e:  # noqa: BLE001
+        return "ILLISIBLE", "preflight non execute (%s)" % type(e).__name__
+    sortie = (r.stdout or "") + "\n" + (r.stderr or "")
+    try:
+        dossier.mkdir(parents=True, exist_ok=True)
+        (dossier / ("ci_preflight_%s.txt" % sha)).write_text(sortie, encoding="utf-8")
+    except OSError:
+        pass  # muet-ok : le journal est un confort, le verdict est lu en memoire
+    return lire_verdict_preflight(sortie.splitlines(), r.returncode)
+
+
+def jouer(etage: str, args: list, delai: int, sha: str, dossier: Path, executer=subprocess.run,
+          env_extra: dict = None, sortie: list = None) -> int:
     # La CI de reference juge HEAD (baseline) : ses echecs nourrissent le self-patcher en REL, ecrits HORS du worktree
     # de preuve, dans le bac a sable du depot principal (owner 26/10 ; un candidat juge ne pose jamais ce role).
-    env = dict(os.environ, LAFORGE_PREUVE_ROLE="baseline", LAFORGE_REL_OUTBOX=str(ROOT / "sandbox"))
+    env = dict(env_extra if env_extra is not None else os.environ,
+               LAFORGE_PREUVE_ROLE="baseline", LAFORGE_REL_OUTBOX=str(ROOT / "sandbox"))
     r = executer([sys.executable, "tools/ci_local.py", *args], cwd=ROOT,
                  capture_output=True, text=True, errors="replace", timeout=delai, env=env)
     lignes = ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines()
+    if sortie is not None:
+        sortie.extend(lignes)
     dossier.mkdir(parents=True, exist_ok=True)
     (dossier / ("ci_%s_%s.txt" % (etage, sha))).write_text("\n".join(lignes), encoding="utf-8")
     cles = [l for l in lignes if "[preuve]" in l or (any(k in l for k in CLES) and "ci_proof.json" not in l)]
@@ -130,7 +193,19 @@ def _audit_manifestes(sha: str) -> tuple:
         return False, "lecture de l'audit des manifestes IMPOSSIBLE (%s) -- refus" % type(e).__name__
 
 
-def main(argv=None, executer=subprocess.run, bail=None, audit=None) -> int:
+def _garde_pure(sha: str) -> dict:
+    """Garde du push (import, jamais recopiee). Toute exception = ILLISIBLE, jamais un feu vert."""
+    try:
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tools"))
+        import forge_push_sovereign
+        return forge_push_sovereign.verifier_pure_tests_ajoutes("alpha", sha)
+    except Exception as e:  # noqa: BLE001
+        return {"etat": "ILLISIBLE", "ajoutes": [], "manquants": [],
+                "motif": "lecture de la garde-pure IMPOSSIBLE (%s: %s)" % (type(e).__name__, str(e)[:100])}
+
+
+def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_actif=None, garde_pure=None) -> int:
     ap = argparse.ArgumentParser(description="CI de reference d'un sha (un etage par defaut)")
     ap.add_argument("--sha", required=True, help="sha a certifier (celui qu'on poussera)")
     ap.add_argument("--deux-etages", action="store_true",
@@ -152,14 +227,55 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None) -> int:
                   "(la porte du tag la refuserait apres ~3 h) : %s" % motif, flush=True)
             return 3
         print("audit manifestes : %s" % motif, flush=True)
+    # Garde-pure du push, jouee AVANT toute certification (rejeu 7 : 0b0398f09 certifie 45 min puis refuse au push,
+    # 56 NR absents de PURE_TESTS). Meme patron d'injection que `audit` : un executeur simule ne lit pas le depot reel.
+    if garde_pure is None and executer is subprocess.run:
+        garde_pure = _garde_pure
+    if garde_pure is not None:
+        v_pure = garde_pure(sha)
+        etat = (v_pure or {}).get("etat")
+        if etat == "ILLISIBLE" or etat not in ("OK", "RED"):
+            print("REFUS : garde-pure ILLISIBLE -- CI de reference NON lancee, le push ne pourrait pas la juger : %s"
+                  % ((v_pure or {}).get("motif") or "etat %r" % etat), flush=True)
+            return 6
+        if etat == "RED":
+            print("REFUS : garde-pure RED -- le push refuserait ce sha (rc=7), CI de reference NON lancee. "
+                  "NR absents de PURE_TESTS : %s" % ", ".join(v_pure.get("manquants") or []), flush=True)
+            return 7
+        print("garde-pure : OK (%d NR ajoutes)" % len(v_pure.get("ajoutes") or []), flush=True)
     ch = executer([sys.executable, "tools/forge_changelog.py", "--check", "--jusqua", sha], cwd=ROOT,
                   capture_output=True, text=True, errors="replace", timeout=120)
-    print("changelog --check rc=%s : %s" % (ch.returncode, ((ch.stdout or ch.stderr) or "").strip()[:200]),
-          flush=True)
+    dit = ((ch.stdout or ch.stderr) or "").strip()
+    if ch.returncode != 0:
+        # 11/12 : le rc etait affiche sans refuser ; le push exige pourtant un CHANGELOG a jour. Non mesure = refus.
+        print("REFUS : CHANGELOG %s -- CI de reference NON lancee (rc=%s).\n%s" % (
+            "INCOMPLET" if ch.returncode == 1 else "NON MESURE", ch.returncode, dit), flush=True)
+        return 8
+    print("changelog --check rc=0 : %s" % dit[:200], flush=True)
+    reelle = executer is subprocess.run   # un test qui simule l'executeur ne pose pas de temoin dans le depot
+    try:
+        env_voie = _env_voie(racine_preuves_workflow())
+    except ValueError as e:
+        print("REFUS : %s -- CI de reference NON lancee" % e, flush=True)
+        return 4
+    # Un executeur simule n'a pas de ci_local : le preflight n'y est joue que sur demande explicite.
+    verdict = None
+    if preflight_actif if preflight_actif is not None else reelle:
+        verdict, motif = preflight(sha, env_voie, dossier, executer)
+        print("preflight : %s %s" % (verdict, motif), flush=True)
+        if verdict not in VERDICTS_CERTIFIABLES:
+            print("REFUS : preflight %s -- CI de reference NON lancee, aucun etage joue. %s" % (verdict, motif),
+                  flush=True)
+            return 5
     etapes = plan(sha, a.deux_etages)
+    # --env-lock AVANT --reference : la forme `... --reference SHA --turbo` de l'etage complet est inchangee.
+    etapes = [(e, (["--env-lock"] + ar) if e == "complete" else ar, d) for e, ar, d in etapes]
+    if verdict == "REPRISE_POSSIBLE":
+        # Forme que la garde de ci_local exige : gates seuls (--no-tests, sans --only/--fast) + --reprendre-preuve.
+        etapes.insert(0, ("reprise", ["--env-lock", "--reference", sha, "--no-tests", "--reprendre-preuve"], 3000))
+        etapes = [x for x in etapes if x[0] != "gates"]
     print("forme : %s" % (" puis ".join(e for e, _a, _d in etapes)), flush=True)
     rc = 0
-    reelle = executer is subprocess.run   # un test qui simule l'executeur ne pose pas de temoin dans le depot
     if reelle:
         poser_temoin(sha)
     if bail is None:
@@ -170,14 +286,49 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None) -> int:
         with bail(sha) as pris:
             print("bail de priorite : %s" % _dire_bail(pris), flush=True)
             for etage, args, delai in etapes:
-                rc = jouer(etage, args, delai, sha, dossier, executer)
+                sortie: list = []
+                rc = jouer(etage, args, delai, sha, dossier, executer, env_extra=env_voie, sortie=sortie)
+                if etage == "reprise":
+                    # Preuve reprise = « CERTIFIES » ET `[preuve-reprise] sha=<12>` du sha DEMANDE (jamais un autre).
+                    nomme = any("[preuve-reprise] sha=" in l and l.split("sha=", 1)[1].split()[0] == sha[:12]
+                                for l in sortie)
+                    if rc == 0 and nomme and any("[reprise] gates CERTIFIES" in l for l in sortie):
+                        if reelle:
+                            _vitalite_ci_reference(0)
+                        return 0
+                    if rc != 0:
+                        print("GATES ROUGES (reprise) : suite complete NON lancee", flush=True)
+                        if reelle:
+                            _vitalite_ci_reference(rc)
+                        return rc
+                    # Reprise refusee a l'execution : un vert sans « CERTIFIES » n'est pas une certification.
+                    print("reprise NON certifiee a l'execution : rejeu complet", flush=True)
+                    continue
                 if rc != 0 and etage != "complete":
                     print("GATES ROUGES : suite complete NON lancee", flush=True)
+                    if reelle:
+                        _vitalite_ci_reference(rc)
                     return rc
+            if reelle:
+                _vitalite_ci_reference(rc)
             return rc
     finally:
         if reelle:
             retirer_temoin()
+
+
+def _vitalite_ci_reference(rc: int) -> None:
+    """Vitalite du pipeline officiel `ci_reference` (config/pipelines_officiels.json, owner 23/11). Jamais bloquant."""
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        except ImportError:
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        _enreg_pipe("ci_reference", rc == 0, erreur="" if rc == 0 else f"rc={rc}")
+    except Exception:  # noqa: BLE001 - muet-ok : la vitalite ne change jamais le verdict de la CI
+        pass
 
 
 if __name__ == "__main__":

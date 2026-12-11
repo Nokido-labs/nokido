@@ -125,6 +125,40 @@ SCHEMA = {
     "izo": "inspecteur.zombies",
     "cgo": "coagulation.plaies_ouvertes",
     "cga": "coagulation.derniere_s",
+    # Lot A : machine (PDH en memoire / psutil / D3DKMT)
+    "cfq": "cpu.frequence_pct",
+    "cdpc": "cpu.dpc_pct",
+    "cirq": "cpu.irq_pct",
+    "cql": "cpu.file_attente",
+    "meb": "mem.engagee_go",
+    "mlim": "mem.limite_engagee_go",
+    "msb": "mem.standby_go",
+    "mmod": "mem.modifiee_go",
+    "mpp": "mem.pool_pagine_mo",
+    "mpnp": "mem.pool_non_pagine_mo",
+    "mpf": "mem.fautes_page_s",
+    "mpgs": "mem.pages_disque_s",
+    "dlm": "disque.latence_max_ms",
+    "dim": "disque.inactif_min_pct",
+    "dvlm": "disque.volume_libre_min_go",
+    "ner": "net.erreurs_s",
+    "npe": "net.pertes_s",
+    "nce": "net.connexions_etablies",
+    "gvid": "gpu.moteur_video_pct",
+    "gcpy": "gpu.moteur_copie_pct",
+    "gtmp": "gpu.temperature_c",
+    "gpwr": "gpu.puissance",
+    "accm": "accelerateur.memoire_mo",
+    "epkg": "energie.paquet_w",
+    # Lot C : Nokido interne (embedding, jobs, modeles)
+    "emrel": "embed.reliquat",
+    "emskp": "embed.sondages_sautes_pct",
+    "jbact": "jobs.actifs_n",
+    "jbenq": "jobs.en_attente_n",
+    "tqenq": "taches.en_attente_n",
+    "mdchg": "modeles.charges_n",
+    "mdtrt": "modeles.en_traitement_n",
+    "mdrss": "modeles.rss_go",
 }
 
 # Etat des compteurs cumulatifs entre deux appels (debits). Le sampler appelle ce
@@ -138,7 +172,7 @@ def _f(x):
         return None
     try:
         v = float(x)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # muet-ok : non numerique = canal absent (None), visible a la sortie
         return None
     return None if v != v else v
 
@@ -178,14 +212,33 @@ def grp_memoire(prev: dict) -> tuple[dict, str]:
     # panne systeme inexistante. Le canal est ILLISIBLE POUR CET APPELANT, ce qui
     # n'est pas "swap a zero" : une machine qui pagine ressemblerait au repos. On
     # rend la RAISON plutot qu'un chiffre invente.
+    vals: dict = {}
+    notes: list[str] = []
     try:
         sw = psutil.swap_memory()
+        vals["swp"] = _f(sw.percent)
+        notes.append("psutil.swap_memory")
     except Exception as e:  # noqa: BLE001
-        return {}, ("swap ILLISIBLE (%s: %s) -- compteurs de performance Windows "
-                    "inaccessibles A CE COMPTE (mesure : le compte du hub y accede, "
-                    "le compte sandbox non) ; ce n'est pas un swap a zero"
-                    % (type(e).__name__, str(e)[:90]))
-    return {"swp": _f(sw.percent)}, "psutil.swap_memory"
+        notes.append("swap ILLISIBLE (%s: %s)" % (type(e).__name__, str(e)[:60]))
+    if not _pdh_collecter():
+        for k in ("meb", "mlim", "mmod"):
+            v = _pdh_val(k)
+            if v is not None:
+                vals[k] = _f(round(v / 2**30, 3))
+        sb_parts = [_pdh_val(k) for k in ("msb_norm", "msb_res", "msb_core")]
+        if any(p is not None for p in sb_parts):
+            vals["msb"] = _f(round(sum(p for p in sb_parts if p is not None) / 2**30, 3))
+        for k in ("mpp", "mpnp"):
+            v = _pdh_val(k)
+            if v is not None:
+                vals[k] = _f(round(v / 2**20, 2))
+        for k in ("mpf", "mpgs"):
+            v = _pdh_val(k)
+            if v is not None:
+                vals[k] = _f(round(v, 2))
+    if not vals:
+        return {}, "; ".join(notes) or "memoire ILLISIBLE"
+    return vals, "; ".join(notes) + " + pdh.dll Memory"
 
 
 def grp_cpu(prev: dict) -> tuple[dict, str]:
@@ -193,13 +246,19 @@ def grp_cpu(prev: dict) -> tuple[dict, str]:
 
     par_coeur = psutil.cpu_percent(percpu=True)
     st = psutil.cpu_stats()
-    return ({
+    vals = {
         "cmax": _f(max(par_coeur) if par_coeur else None),
         "cect": _f(statistics.pstdev(par_coeur) if len(par_coeur) > 1 else None),
         "ctx": _debit(prev, "ctx", st.ctx_switches),
         "irq": _debit(prev, "irq", st.interrupts),
         "np": _f(len(psutil.pids())),
-    }, "psutil.cpu_percent(percpu) + cpu_stats")
+    }
+    if not _pdh_collecter():
+        for k in ("cfq", "cdpc", "cirq", "cql"):
+            v = _pdh_val(k)
+            if v is not None:
+                vals[k] = _f(round(v, 2))
+    return vals, "psutil.cpu_percent(percpu) + cpu_stats + pdh.dll"
 
 
 def grp_io(prev: dict) -> tuple[dict, str]:
@@ -214,9 +273,21 @@ def grp_io(prev: dict) -> tuple[dict, str]:
     if n is not None:
         vals["nr"] = _debit(prev, "nr", n.bytes_recv / 1e3)
         vals["ns"] = _debit(prev, "ns", n.bytes_sent / 1e3)
+    try:
+        pernic = psutil.net_io_counters(pernic=True)
+        if pernic:
+            vals["ner"] = _debit(prev, "ner", sum(c.errin + c.errout for c in pernic.values()))
+            vals["npe"] = _debit(prev, "npe", sum(c.dropin + c.dropout for c in pernic.values()))
+    except Exception:  # noqa: BLE001  # muet-ok : canal absent, visible a la sortie (60 s : journaliser inonderait)
+        pass
+    try:
+        conns = psutil.net_connections(kind="inet")
+        vals["nce"] = _f(sum(1 for c in conns if getattr(c, "status", None) == "ESTABLISHED"))
+    except Exception:  # noqa: BLE001  # muet-ok : canal absent, visible a la sortie
+        pass
     if not vals:
         return {}, "compteurs io indisponibles"
-    return vals, "psutil.disk_io_counters + net_io_counters"
+    return vals, "psutil.disk_io_counters + net_io_counters + net_connections"
 
 
 # --- Occupation du disque : le seul signal qui distingue « plein » de « saturé » ---
@@ -245,14 +316,50 @@ def grp_io(prev: dict) -> tuple[dict, str]:
 # chemin anglais passe en dur a `typeperf` echoue en « aucun compteur valide » --
 # un echec qui se lit comme une absence de compteurs et envoie chercher une panne
 # systeme qui n'existe pas.
-_PDH: dict = {"query": None, "compteurs": {}, "amorce": False, "panne": ""}
+_PDH: dict = {"query": None, "compteurs": {}, "amorce": False, "panne": "", "pdh": None, "collect_ts": 0.0}
 
 _PDH_COMPTEURS = (
     ("dbsy", r"\PhysicalDisk(_Total)\% Disk Time"),
     ("dq", r"\PhysicalDisk(_Total)\Current Disk Queue Length"),
+    ("dlm_arr", r"\PhysicalDisk(*)\Avg. Disk sec/Transfer"),
+    ("dim_arr", r"\PhysicalDisk(*)\% Idle Time"),
+    ("cfq", r"\Processor Information(_Total)\% Processor Performance"),
+    ("cdpc", r"\Processor(_Total)\% DPC Time"),
+    ("cirq", r"\Processor(_Total)\% Interrupt Time"),
+    ("cql", r"\System\Processor Queue Length"),
+    ("meb", r"\Memory\Committed Bytes"),
+    ("mlim", r"\Memory\Commit Limit"),
+    ("msb_norm", r"\Memory\Standby Cache Normal Priority Bytes"),
+    ("msb_res", r"\Memory\Standby Cache Reserve Bytes"),
+    ("msb_core", r"\Memory\Standby Cache Core Bytes"),
+    ("mmod", r"\Memory\Modified Page List Bytes"),
+    ("mpp", r"\Memory\Pool Paged Bytes"),
+    ("mpnp", r"\Memory\Pool Nonpaged Bytes"),
+    ("mpf", r"\Memory\Page Faults/sec"),
+    ("mpgs", r"\Memory\Pages/sec"),
+    ("epkg_arr", r"\Energy Meter(*)\Energy"),
 )
 
 
+import functools as _functools
+import threading as _threading
+
+# 09/12 : la requete PDH (_PDH, _PDH_GPU) est PARTAGEE par tous les fils qui echantillonnent (hub, fil
+# [otel-surfaces]). Sans verrou, une collecte d'un fil tombait entre les deux appels de lecture d'un tableau
+# d'un autre (taille puis contenu) : `Windows fatal exception: access violation` (job_6b09c91fdd72, CI run
+# 48186393838). Tout appel natif PDH passe par ce verrou ; reentrant car _pdh_collecter appelle _pdh_ouvrir.
+_PDH_VERROU = _threading.RLock()
+
+
+def _sous_verrou_pdh(fn):
+    @_functools.wraps(fn)
+    def _enveloppe(*a, **k):
+        with _PDH_VERROU:
+            return fn(*a, **k)
+    return _enveloppe
+
+
+@_sous_verrou_pdh
 def _pdh_ouvrir() -> str:
     """Ouvre la requete PDH une seule fois. Rend "" si prete, sinon la RAISON."""
     if _PDH["query"] is not None or _PDH["panne"]:
@@ -262,6 +369,8 @@ def _pdh_ouvrir() -> str:
         import ctypes.wintypes as wt
 
         pdh = ctypes.WinDLL("pdh.dll")
+        pdh.PdhGetFormattedCounterArrayW.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.DWORD),
+                                                     ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
         q = wt.HANDLE()
         rc = pdh.PdhOpenQueryW(None, 0, ctypes.byref(q)) & 0xFFFFFFFF
         if rc:
@@ -287,39 +396,103 @@ def _pdh_ouvrir() -> str:
         return _PDH["panne"]
 
 
-def grp_disque(prev: dict) -> tuple[dict, str]:
+@_sous_verrou_pdh
+def _pdh_collecter() -> str:
+    """Collecte la requete PDH partagee au plus une fois par tick (< 0,2 s)."""
     panne = _pdh_ouvrir()
     if panne:
-        return {}, "occupation disque ILLISIBLE (%s)" % panne
-    import ctypes
-
-    pdh, q = _PDH["pdh"], _PDH["query"]
-    if pdh.PdhCollectQueryData(q) & 0xFFFFFFFF:
-        return {}, "PdhCollectQueryData a echoue"
+        return panne
+    now = time.monotonic()
+    if now - _PDH["collect_ts"] < 0.2 and _PDH["amorce"]:
+        return ""
+    if _PDH["pdh"].PdhCollectQueryData(_PDH["query"]) & 0xFFFFFFFF:
+        return "PdhCollectQueryData a echoue"
+    _PDH["collect_ts"] = now
     if not _PDH["amorce"]:
-        # Meme contrat que `_debit` : un ratio n'existe pas avant sa deuxieme
-        # collecte. Rendre 0 ici ferait passer un disque satue pour un disque
-        # au repos a chaque demarrage du regulateur.
         _PDH["amorce"] = True
-        return {}, "premiere collecte (un ratio n'a pas de valeur sans reference)"
+        return "premiere collecte (un ratio n'a pas de valeur sans reference)"
+    return ""
+
+
+@_sous_verrou_pdh
+def _pdh_val(cle: str):
+    h = _PDH["compteurs"].get(cle)
+    if not h or not _PDH["pdh"]:
+        return None
+    import ctypes
 
     class _Fmt(ctypes.Structure):
         _fields_ = [("CStatus", ctypes.c_ulong), ("doubleValue", ctypes.c_double)]
 
-    vals: dict = {}
     v = _Fmt()
-    for cle, h in _PDH["compteurs"].items():
-        rc = pdh.PdhGetFormattedCounterValue(h, 0x00000200, None, ctypes.byref(v)) & 0xFFFFFFFF
-        if rc == 0:
-            # `% Disk Time` peut DEPASSER 100 : il somme le temps de service des
-            # requetes, et une file profonde en sert plusieurs a la fois. On ne
-            # borne donc PAS a 100 -- ce serait ecraser precisement le signal de
-            # saturation qu'on vient chercher. Deux decimales suffisent : la
-            # valeur brute en portait seize, illisibles dans le journal.
-            vals[cle] = _f(round(v.doubleValue, 2))
+    rc = _PDH["pdh"].PdhGetFormattedCounterValue(h, 0x00000200, None, ctypes.byref(v)) & 0xFFFFFFFF
+    return v.doubleValue if rc == 0 else None
+
+
+@_sous_verrou_pdh
+def _pdh_tableau(cle: str) -> list[tuple[str, float]]:
+    h = _PDH["compteurs"].get(cle)
+    if not h or not _PDH["pdh"]:
+        return []
+    import ctypes
+    import ctypes.wintypes as wt
+
+    class _Fmt(ctypes.Structure):
+        _fields_ = [("CStatus", wt.DWORD), ("doubleValue", ctypes.c_double)]
+
+    class _Item(ctypes.Structure):
+        _fields_ = [("szName", wt.LPWSTR), ("FmtValue", _Fmt)]
+
+    sz, n = wt.DWORD(0), wt.DWORD(0)
+    rc = _PDH["pdh"].PdhGetFormattedCounterArrayW(h, 0x00000200, ctypes.byref(sz), ctypes.byref(n), None) & 0xFFFFFFFF
+    if rc != 0x800007D2 or sz.value == 0:
+        return []
+    buf = ctypes.create_string_buffer(sz.value)
+    rc = _PDH["pdh"].PdhGetFormattedCounterArrayW(h, 0x00000200, ctypes.byref(sz), ctypes.byref(n), buf) & 0xFFFFFFFF
+    if rc != 0:
+        return []
+    items = ctypes.cast(buf, ctypes.POINTER(_Item))
+    return [(items[i].szName or "", items[i].FmtValue.doubleValue) for i in range(n.value) if items[i].FmtValue.CStatus == 0]
+
+
+def grp_disque(prev: dict) -> tuple[dict, str]:
+    vals: dict = {}
+    panne = _pdh_collecter()
+    if not panne:
+        for cle in ("dbsy", "dq"):
+            v = _pdh_val(cle)
+            if v is not None:
+                vals[cle] = _f(round(v, 2))
+        lat_inst = [v for nom, v in _pdh_tableau("dlm_arr") if nom != "_Total"]
+        if lat_inst:
+            vals["dlm"] = _f(round(max(lat_inst) * 1000.0, 2))
+        idle_inst = [v for nom, v in _pdh_tableau("dim_arr") if nom != "_Total"]
+        if idle_inst:
+            vals["dim"] = _f(round(min(idle_inst), 2))
+    try:
+        import psutil
+        libres = []
+        for p in psutil.disk_partitions(all=False):
+            if "fixed" in (p.opts or "").lower() or p.fstype:
+                try:
+                    du = psutil.disk_usage(p.mountpoint)
+                    # 24/11 : un volume de < 16 Go (G: 2,4 Go presque VIDE) dominait le minimum en Go absolus.
+                    if du.total / 2**30 < 16.0:
+                        continue
+                    libres.append(du.free / 2**30)
+                except Exception:  # noqa: BLE001  # muet-ok : volume ejecte ou refuse, les autres comptent
+                    pass
+        if libres:
+            vals["dvlm"] = _f(round(min(libres), 2))
+    except Exception:  # noqa: BLE001  # muet-ok : canal absent, visible a la sortie
+        pass
     if not vals:
-        return {}, "compteurs ajoutes mais aucune valeur formatable"
-    return vals, "pdh.dll PdhAddEnglishCounterW (PhysicalDisk _Total)"
+        return {}, "occupation disque ILLISIBLE (%s)" % (panne or "aucune valeur")
+    if panne:
+        # 09/12 : dvlm (psutil) remplissait `vals` et la note disait « pdh.dll PhysicalDisk » alors que PDH etait
+        # refuse ou non amorce -- UNKNOWN lu comme sain. La note nomme la panne ; dvlm seul est publie.
+        return vals, "ratios PDH ILLISIBLES (%s) ; psutil.disk_usage seul" % panne
+    return vals, "pdh.dll PhysicalDisk + psutil.disk_usage"
 
 
 # GPU et accelerateur (owner 4/11, « sans zone d'ombre »). Pre-vol job_b4188e7f3b58 : joker PDH en memoire, ~1,3 ms pour
@@ -329,12 +502,13 @@ _PDH_GPU_COMPTEURS = (
     ("moteur", r"\GPU Engine(*)\Utilization Percentage"),
     ("ded", r"\GPU Adapter Memory(*)\Dedicated Usage"),
     ("sha", r"\GPU Adapter Memory(*)\Shared Usage"),
+    ("npu_mem", r"\GPU Local Adapter Memory(*)\Local Usage"),
 )
 _RX_MOTEUR = re.compile(r"luid_(0x\w+?_0x\w+?)_phys_\d+_eng_\d+_engtype_(\w*)", re.I)
 _RX_ADAPTATEUR = re.compile(r"luid_(0x\w+?_0x\w+?)_phys", re.I)
 
 
-def agreger_gpu(moteurs, ded, sha) -> dict:
+def agreger_gpu(moteurs, ded, sha, npu_mem=()) -> dict:
     """Moteurs et memoires par adaptateur -> canaux. GPU principal = l'adaptateur a moteur 3D qui a le plus de memoire
     dediee (le rendu de base en a 0). Accelerateur = moteur compute sans moteur 3D : classe par forme, que ce soit le NPU
     reste a prouver sous charge. Un canal sans objet est ABSENT, jamais nul."""
@@ -344,8 +518,8 @@ def agreger_gpu(moteurs, ded, sha) -> dict:
         if m:
             cle = (m.group(1).lower(), m.group(2).lower())
             charge[cle] = charge.get(cle, 0.0) + float(v)
-    memoire = {"ded": {}, "sha": {}}
-    for sorte, lignes in (("ded", ded), ("sha", sha)):
+    memoire = {"ded": {}, "sha": {}, "npu": {}}
+    for sorte, lignes in (("ded", ded), ("sha", sha), ("npu", npu_mem)):
         for nom, v in lignes:
             m = _RX_ADAPTATEUR.search(nom or "")
             if m:
@@ -359,6 +533,9 @@ def agreger_gpu(moteurs, ded, sha) -> dict:
         principal = max(a_3d, key=lambda l: memoire["ded"].get(l, 0.0))
         out["g3d"] = round(charge.get((principal, "3d"), 0.0), 1)
         out["gcp"] = round(charge.get((principal, "compute"), 0.0), 1)
+        vid = sum(v for (l, t), v in charge.items() if l == principal and t.startswith("video"))
+        out["gvid"] = round(vid, 1)
+        out["gcpy"] = round(charge.get((principal, "copy"), 0.0), 1)
         if principal in memoire["ded"]:
             out["gded"] = round(memoire["ded"][principal] / 2**20)
         if principal in memoire["sha"]:
@@ -366,9 +543,13 @@ def agreger_gpu(moteurs, ded, sha) -> dict:
     accel = [l for l, t in types.items() if "compute" in t and "3d" not in t]
     if accel:
         out["acc"] = round(sum(charge[(l, "compute")] for l in accel), 1)
+        npu_bytes = sum(memoire["npu"][l] for l in accel if l in memoire["npu"])
+        if any(l in memoire["npu"] for l in accel):
+            out["accm"] = round(npu_bytes / 2**20, 1)
     return out
 
 
+@_sous_verrou_pdh
 def _pdh_gpu_ouvrir() -> str:
     """Ouvre la requete une seule fois. Rend "" si prete, sinon la RAISON (cachee : pas de reessai a chaque tick)."""
     if _PDH_GPU["query"] is not None or _PDH_GPU["panne"]:
@@ -399,10 +580,12 @@ def _pdh_gpu_ouvrir() -> str:
         return _PDH_GPU["panne"]
 
 
+@_sous_verrou_pdh
 def _pdh_gpu_collecter() -> bool:
     return (_PDH_GPU["pdh"].PdhCollectQueryData(_PDH_GPU["query"]) & 0xFFFFFFFF) == 0
 
 
+@_sous_verrou_pdh
 def _pdh_gpu_tableau(cle: str) -> list:
     """[(instance, valeur)] du compteur a joker ; [] si absent ou illisible (l'appelant ne publie alors pas ce canal)."""
     import ctypes
@@ -443,6 +626,69 @@ def lire_gpu_pct() -> float | None:
     return min(max(vals["g3d"], vals.get("gcp", 0.0)), 100.0)
 
 
+def _d3dkmt_perf_igpu() -> dict:
+    """Lit temperature (dixiemes de C) et puissance (dixiemes de %) via D3DKMTQueryAdapterInfo (type 62)."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        gdi32 = ctypes.WinDLL("gdi32.dll")
+
+        class _LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wt.DWORD), ("HighPart", wt.LONG)]
+
+        class _ADAPTERINFO(ctypes.Structure):
+            _fields_ = [("hAdapter", wt.UINT), ("AdapterLuid", _LUID), ("NumOfSources", wt.UINT), ("bPresentMoveRegionsPreferred", wt.BOOL)]
+
+        class _ENUMADAPTERS2(ctypes.Structure):
+            _fields_ = [("NumAdapters", wt.ULONG), ("pAdapters", ctypes.POINTER(_ADAPTERINFO))]
+
+        class _PERFDATA(ctypes.Structure):
+            _fields_ = [
+                ("PhysicalAdapterIndex", wt.UINT),
+                ("MemoryFrequency", ctypes.c_uint64),
+                ("MaxMemoryFrequency", ctypes.c_uint64),
+                ("MaxMemoryFrequencyOC", ctypes.c_uint64),
+                ("MemoryBandwidth", ctypes.c_uint64),
+                ("PCIEBandwidth", ctypes.c_uint64),
+                ("FanRPM", wt.ULONG),
+                ("Power", wt.ULONG),
+                ("Temperature", wt.ULONG),
+                ("PowerStateOverride", ctypes.c_ubyte),
+            ]
+
+        class _QUERYADAPTERINFO(ctypes.Structure):
+            _fields_ = [("hAdapter", wt.UINT), ("Type", wt.UINT), ("pPrivateDriverData", ctypes.c_void_p), ("PrivateDriverDataSize", wt.UINT)]
+
+        enum = _ENUMADAPTERS2(0, None)
+        if gdi32.D3DKMTEnumAdapters2(ctypes.byref(enum)) != 0 or enum.NumAdapters == 0:
+            return {}
+        buf = (_ADAPTERINFO * enum.NumAdapters)()
+        enum.pAdapters = buf
+        if gdi32.D3DKMTEnumAdapters2(ctypes.byref(enum)) != 0:
+            return {}
+        out: dict = {}
+        for i in range(enum.NumAdapters):
+            h = buf[i].hAdapter
+            if not h:
+                continue
+            perf = _PERFDATA()
+            # 24/11 : un champ c_void_p veut une ADRESSE ; byref levait TypeError, avale -> canaux toujours absents.
+            q = _QUERYADAPTERINFO(h, 62, ctypes.addressof(perf), ctypes.sizeof(perf))
+            if gdi32.D3DKMTQueryAdapterInfo(ctypes.byref(q)) == 0 and (perf.Temperature > 0 or perf.Power > 0):
+                if perf.Temperature > 0:
+                    out["gtmp"] = _f(round(perf.Temperature / 10.0, 1))
+                if perf.Power > 0:
+                    out["gpwr"] = _f(round(perf.Power / 10.0, 1))
+            gdi32.D3DKMTCloseAdapter(ctypes.byref(wt.UINT(h)))
+            if out:
+                break
+        return out
+    except Exception as e:  # noqa: BLE001 - canaux iGPU absents, et la panne est DITE une fois
+        _signaler_panne_lot_d("d3dkmt", "%s: %s" % (type(e).__name__, e))
+        return {}
+
+
 def grp_gpu(prev: dict) -> tuple[dict, str]:
     panne = _pdh_gpu_ouvrir()
     if panne:
@@ -452,8 +698,14 @@ def grp_gpu(prev: dict) -> tuple[dict, str]:
     if not _PDH_GPU["amorce"]:
         _PDH_GPU["amorce"] = True
         return {}, "premiere collecte (un pourcentage n'a pas de valeur sans reference)"
-    vals = agreger_gpu(_pdh_gpu_tableau("moteur"), _pdh_gpu_tableau("ded"), _pdh_gpu_tableau("sha"))
-    return vals, "pdh.dll joker GPU Engine et GPU Adapter Memory" if vals else "aucune instance GPU lue"
+    vals = agreger_gpu(
+        _pdh_gpu_tableau("moteur"),
+        _pdh_gpu_tableau("ded"),
+        _pdh_gpu_tableau("sha"),
+        _pdh_gpu_tableau("npu_mem"),
+    )
+    vals.update(_d3dkmt_perf_igpu())
+    return vals, "pdh.dll joker GPU Engine, GPU Adapter Memory, NPU + D3DKMT" if vals else "aucune instance GPU lue"
 
 
 def grp_endocrine(prev: dict) -> tuple[dict, str]:
@@ -583,7 +835,7 @@ def _derniere_ligne_json(p, fenetre_o: int = 8192):
             n = fh.tell()
             fh.seek(max(0, n - fenetre_o))
             morceaux = fh.read().splitlines()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001  # muet-ok : battement illisible = None, l'appelant laisse le canal absent
         return None
     for b in reversed(morceaux):
         b = b.strip()
@@ -1104,12 +1356,39 @@ _DERNIERE_PANNE: dict = {}
 
 
 # nom -> (fonction, palier). `serie` = journalise ; `sonde` = mesure a la demande.
+def grp_energie(prev: dict) -> tuple[dict, str]:
+    panne = _pdh_collecter()
+    if panne:
+        return {}, "energie ILLISIBLE (%s)" % panne
+    lignes = _pdh_tableau("epkg_arr")
+    brut = None
+    for nom, v in lignes:
+        if "RAPL_Package0_PKG" in nom:
+            brut = v
+            break
+    if brut is None:
+        return {}, "instance RAPL_Package0_PKG absente"
+    now = time.monotonic()
+    ancien = prev.get("_epkg")
+    prev["_epkg"] = (now, brut)
+    if not ancien:
+        return {}, "premiere collecte energie"
+    dt = now - ancien[0]
+    delta = brut - ancien[1]
+    if dt <= 0 or delta < 0:
+        return {}, "delta energie invalide"
+    # Unite supposee picowattheure : W = delta * 3600 / 1e12 / dt
+    w = delta * 3600.0 / 1e12 / dt
+    return {"epkg": _f(round(w, 2))}, "pdh.dll Energy Meter RAPL_Package0_PKG"
+
+
 GROUPES = {
     "memoire": (grp_memoire, "serie"),
     "cpu": (grp_cpu, "serie"),
     "io": (grp_io, "serie"),
     "disque": (grp_disque, "serie"),
     "gpu": (grp_gpu, "serie"),   # 1,3 ms mesurees (pre-vol job_b4188e7f3b58), comme le disque : requete PDH gardee ouverte
+    "energie": (grp_energie, "serie"),
     "endocrine": (grp_endocrine, "serie"),
     "services": (grp_services, "serie"),
     "appels": (grp_appels, "serie"),
@@ -1138,6 +1417,284 @@ GROUPES = {
     "organes": (grp_organes, "serie"),
     "organes_sante": (grp_organes_sante, "serie"),
 }
+
+
+_HEARTBEAT_EMBED = "embed_auto_trigger.heartbeat"
+
+
+def _pass_embedding_sautee(last_pass: dict) -> bool:
+    """Une passe est SAUTEE quand le drain s'abstient ou quand le sondage est ecarte.
+
+    Faits du PRODUCTEUR (tools/forge_embed_auto_trigger.py, mesure 24/11) : les
+    pauses ecrivent `last_pass.abstention` (RAM >= 85 %, campagne cloud active,
+    quota epuise) et une passe non executee faute de nouveau rowid ecrit
+    `last_pass.sondage = "saute:rowid_inchange"`. Ces deux formes sont la seule
+    definition mesurable du saut : on ne la devine pas d'un compteur absent.
+    """
+    if not isinstance(last_pass, dict):
+        return False
+    if last_pass.get("abstention"):
+        return True
+    for cle, val in last_pass.items():
+        nom = str(cle).lower()
+        if nom.startswith("saute") and val:
+            return True
+        if nom in ("sondage", "motif") and isinstance(val, str) and val.lower().startswith("saute"):
+            return True
+    return False
+
+
+def grp_embedding(prev):
+    """Canaux C.embedding : part des passes SAUTEES, mesuree sur le heartbeat REEL.
+
+    SOURCE (owner 24/11) : `sandbox/embed_auto_trigger.heartbeat`, une ligne JSON
+    ecrite par le drain (`passes`, `last_pass`, `session_embedded`, `ram_pct`).
+    Le fichier d'etat precedemment lu n'existe nulle part dans le corps : ce canal
+    sortait donc TOUJOURS absent, sans bruit.
+
+    `emrel` (reliquat de vecteurs a produire) n'a AUCUNE source sans interroger
+    `%NOKIDO_DATA%\embeddings.db`, ce que la regle anti-balayage interdit. Le canal reste
+    donc ABSENT, avec son motif ecrit -- jamais un 0 qui se lirait « plus rien a
+    faire ».
+    """
+    vals: dict = {}
+    hb = _ROOT / "sandbox" / _HEARTBEAT_EMBED
+    if not hb.exists():
+        return {}, "%s absent -- reliquat illisible sans balayage" % _HEARTBEAT_EMBED
+    data = _derniere_ligne_json(hb)
+    if not isinstance(data, dict):
+        return {}, "%s illisible -- reliquat illisible sans balayage" % _HEARTBEAT_EMBED
+    lp = data.get("last_pass")
+    sautee = _pass_embedding_sautee(lp if isinstance(lp, dict) else {})
+    passes = _f(data.get("passes"))
+    if passes is not None:
+        vu = prev.get("_emb")
+        base = vu if isinstance(vu, (tuple, list)) and len(vu) == 2 else None
+        sautees = (int(base[1]) if base else 0) + (1 if sautee else 0)
+        if base is not None:
+            d_passes = passes - int(base[0])
+            if d_passes < 0:      # compteur reinitialise : redemarrage du drain
+                d_passes = 0
+            d_sautees = sautees - int(base[1])
+            total = d_passes + d_sautees
+            if total > 0:
+                vals["emskp"] = _f(round(100.0 * d_sautees / total, 1))
+        prev["_emb"] = (passes, sautees)
+    return vals, "" if vals else "aucun delta de sondage (reliquat illisible sans balayage)"
+
+
+_FENETRE_JOB_S = 7200.0   # un job sans ecriture depuis 2 h n'est plus « actif »
+
+
+def _lire_jobs_recents(dossier):
+    """(actifs, en_attente) des `job_*.json` dont le mtime a moins de 2 h.
+
+    Le filtre mtime passe AVANT toute lecture : un dossier de milliers de fichiers
+    ne doit pas couter des milliers d'open(). Rend None si le dossier est
+    ILLISIBLE (canal absent) ; un dossier lu sans job recent rend (0, 0), qui est
+    une MESURE, pas une absence.
+    """
+    now = time.time()
+    actifs = en_attente = 0
+    try:
+        with os.scandir(dossier) as entrees:
+            for e in entrees:
+                nom = e.name
+                if not (nom.startswith("job_") and nom.endswith(".json")):
+                    continue
+                try:
+                    if now - e.stat().st_mtime >= _FENETRE_JOB_S:
+                        continue
+                except OSError:      # muet-ok : entree disparue entre le scan et le stat
+                    continue
+                try:
+                    with open(e.path, "r", encoding="utf-8", errors="ignore") as fh:
+                        job = json.load(fh)
+                except (OSError, ValueError):   # muet-ok : JSON tronque (job en cours d'ecriture), il ne compte pas
+                    continue
+                if not isinstance(job, dict):
+                    continue
+                statut = str(job.get("status") or "").strip().lower()
+                if statut == "running":
+                    actifs += 1
+                elif statut in ("queued", "pending"):
+                    en_attente += 1
+    except OSError:  # muet-ok : dossier absent/refuse = canal absent, dit par l'appelant
+        return None
+    return actifs, en_attente
+
+
+def _uri_sqlite_ro(p) -> str:
+    """URI sqlite en LECTURE SEULE, absolue et encodee (espaces, unicode du chemin).
+
+    `file:...?mode=ro` avec un chemin POSIX brut casse des que la racine contient un
+    espace ou un caractere non ASCII (des postes de dev en ont) : sqlite rend alors
+    « unable to open database file » et le canal tombe ABSENT pour une raison qui
+    n'a rien a voir avec la mesure. `Path.as_uri()` encode le chemin pour nous ; en
+    dernier recours (chemin relatif) on garde la forme POSIX, jamais un open en
+    ecriture.
+    """
+    try:
+        return p.as_uri() + "?mode=ro"
+    except ValueError:      # chemin non absolu : pas d'URI possible, forme brute
+        return "file:%s?mode=ro" % p.as_posix()
+
+
+def grp_jobs(prev):
+    """Canaux C.jobs : taches en attente (tasks.db) et jobs recents (sandbox/jobs).
+
+    SOURCES REELLES (owner 24/11, mesure des jobs job_1d235c20586b / job_af8baf0abdc8) :
+    - `sandbox/tasks.db`, table `tasks`, index `idx_tasks_status` -> `tqenq` ;
+    - `sandbox/jobs/job_*.json` de moins de 2 h -> `jbact` / `jbenq`.
+    Les deux bases precedemment interrogees n'existent nulle part dans le corps :
+    ces canaux sortaient donc toujours absents, sans bruit.
+    """
+    import sqlite3
+
+    vals: dict = {}
+    notes = []
+    db_taches = _ROOT / "sandbox" / "tasks.db"
+    if not db_taches.exists():
+        notes.append("tasks.db absent")
+    else:
+        try:
+            # LECTURE SEULE : le sampler ne doit jamais pouvoir ecrire dans la file.
+            conn = sqlite3.connect(_uri_sqlite_ro(db_taches), uri=True, timeout=0.5)
+            try:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM tasks WHERE status='pending'").fetchone()
+            finally:
+                conn.close()
+            if row and (v := _f(row[0])) is not None:
+                vals["tqenq"] = v
+        except Exception as e:  # noqa: BLE001  # muet-ok : base illisible = canal absent, motif en note
+            notes.append("tasks.db illisible:%s" % type(e).__name__)
+    d_jobs = _ROOT / "sandbox" / "jobs"
+    if not d_jobs.exists():
+        notes.append("dossier jobs absent")
+    else:
+        jobs = _lire_jobs_recents(d_jobs)
+        if jobs is None:
+            notes.append("dossier jobs illisible")
+        else:
+            vals["jbact"] = float(jobs[0])
+            vals["jbenq"] = float(jobs[1])
+    return vals, "" if vals else " ; ".join(notes)
+
+
+# Surcharge explicite du point d'accroche /slots (tests, deploiement) ; vide =
+# deduit de la meme configuration que forge_llamacpp (LLAMACPP_URL / LLAMACPP_PORT).
+_URL_SLOTS = ""
+_ENTETES_LLAMA = None
+
+
+def _url_slots() -> str:
+    """URL de /slots du llama-server, lue dans la config canonique du corps."""
+    if _URL_SLOTS:
+        return _URL_SLOTS
+    base = os.environ.get("LLAMACPP_URL") or (
+        "http://127.0.0.1:%s" % os.environ.get("LLAMACPP_PORT", "8091"))
+    return base.rstrip("/") + "/slots"
+
+
+def _entetes_llama() -> dict:
+    """Entete d'authentification du llama-server, lu UNE fois dans le coffre."""
+    global _ENTETES_LLAMA
+    if _ENTETES_LLAMA is None:
+        h: dict = {}
+        try:
+            from forge_secrets import get_secret
+
+            cle = get_secret("FORGE_LLAMA_KEY") or get_secret("LLAMACPP_API_KEY") or ""
+        except Exception:  # noqa: BLE001  # muet-ok : sans coffre, on tente sans cle
+            cle = ""
+        if cle:
+            h["Authorization"] = "Bearer " + str(cle)
+        _ENTETES_LLAMA = h
+    return _ENTETES_LLAMA
+
+
+def _urls_slots() -> list:
+    """URLs /slots a lire. 24/11 : une URL imposee (_URL_SLOTS, LLAMACPP_URL/PORT) fait foi ; sinon les DEUX
+    llama-server du corps (:8091 coder, :8099 embedder) -- le seul :8091 laissait le canal absent (coder eteint)."""
+    if _URL_SLOTS:
+        return [_URL_SLOTS]
+    # LLAMACPP_URL/PORT designe le CODER (env du hub : seul :8091 tente, journal 17:05:39) : il s'AJOUTE aux deux
+    # llama-server connus au lieu de les remplacer, sinon l'embedder :8099 (vivant) n'est jamais lu.
+    urls = [_url_slots()] + ["http://127.0.0.1:%d/slots" % p for p in (8091, 8099)]
+    return list(dict.fromkeys(urls))
+
+
+def _lire_slots():
+    """Slots cumules des llama-server qui repondent, ou None si AUCUN /slots n'est lisible.
+
+    Un None laisse `mdtrt` ABSENT ; une liste lue, meme sans slot en travail, rend
+    0 -- c'est une mesure a zero, pas une absence.
+    """
+    import urllib.request
+
+    cumul, lu, pannes = [], False, []
+    for url in _urls_slots():
+        try:
+            req = urllib.request.Request(url, headers=_entetes_llama())
+            with urllib.request.urlopen(req, timeout=0.5) as rep:
+                data = json.loads(rep.read().decode("utf-8", "replace"))
+        except Exception as e:  # noqa: BLE001 - ce port ne compte pas ; la cause est gardee pour etre DITE
+            pannes.append("%s %s" % (url.rsplit(":", 1)[-1], type(e).__name__))
+            continue
+        if isinstance(data, list):
+            cumul.extend(data)
+            lu = True
+    if not lu:
+        # 24/11 : le hub ne produisait pas mdtrt alors que /slots repond en 20 ms hors hub -- cause a lire au journal.
+        _signaler_panne_lot_d("slots", "aucun /slots lisible : " + " ; ".join(pannes))
+    return cumul if lu else None
+
+
+def grp_modeles(prev):
+    """Canaux C.modeles : modeles charges, en traitement, RSS total en Go.
+
+    `mdtrt` (en traitement) vient des /slots du llama-server : compte des slots
+    `is_processing`. Quand /slots est lisible le compte est rendu, 0 compris ; il
+    n'est ABSENT que si aucun /slots ne repond -- canal non mesurable, jamais un
+    zero qui masquerait un serveur eteint.
+    """
+    vals: dict = {}
+    notes = []
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+        notes.append("psutil absent")
+    if psutil is not None:
+        rss_total = 0.0
+        charges = 0
+        for proc in psutil.process_iter(["name", "memory_info"]):
+            try:
+                nom = (proc.info.get("name") or "").lower()
+                if "ollama" in nom or "llama" in nom:
+                    charges += 1
+                    mi = proc.info.get("memory_info")
+                    if mi:
+                        rss_total += mi.rss / (1024 ** 3)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):  # muet-ok : process disparu pendant l'iteration
+                continue
+        vals["mdchg"] = float(charges)
+        vals["mdrss"] = round(rss_total, 4)
+    slots = _lire_slots()
+    if slots is None:
+        notes.append("/slots illisible")
+    else:
+        vals["mdtrt"] = float(sum(1 for s in slots
+                                  if isinstance(s, dict) and s.get("is_processing")))
+    return vals, "" if vals else " ; ".join(notes)
+
+
+GROUPES.update({
+    "embedding": (grp_embedding, "serie"),
+    "jobs": (grp_jobs, "serie"),
+    "modeles": (grp_modeles, "serie"),
+})
 
 PALIER_SERIE = tuple(n for n, (_, t) in GROUPES.items() if t == "serie")
 
@@ -1179,6 +1736,281 @@ def lisible(row: dict) -> dict:
     """Traduit une ligne de serie (cles courtes) en noms complets -- pour un humain
     ou un banc qui prefere l'explicite au compact."""
     return {SCHEMA.get(k, k): v for k, v in row.items()}
+
+
+# ---------------------------------------------------------------------------
+# LOT C2 : Nokido interne -- services (superviseur), stockage (WAL + journaux),
+# observabilite (collecteur OTel). Palier `sonde` : mesures a 60 s, HORS tick du
+# sampler. Meme doctrine que le reste : illisible = canal ABSENT, jamais 0.
+# ---------------------------------------------------------------------------
+
+# bases.wal_max_mo : dossiers dont on STAT les *.db-wal (racine seule, aucune base ouverte). %NOKIDO_DATA%\ porte embeddings.db,
+# le plus gros WAL (24/11 : il echappait a la mesure du lot C2).
+_DOSSIERS_WAL = (_ROOT / "sandbox", _ROOT / "RAG", _ROOT / "logs", Path("%NOKIDO_DATA%\"))
+_ETAT_SUPERVISEUR = _ROOT / "sandbox" / "health.json"
+_URL_SUPERVISEUR = "http://127.0.0.1:8765/supervisor/status"
+_OTEL_HOTE, _OTEL_PORT = "127.0.0.1", 5080
+
+
+def _statut_superviseur():
+    """Registre des services tel que le SUPERVISEUR le publie : {nom: etat}.
+
+    Source PREFEREE = `sandbox/health.json`, ecrit atomiquement par le superviseur
+    (~20 s) : lecture locale, aucun reseau. Repli = GET /supervisor/status sur le
+    loopback, BORNE a 2 s. Rend (None, raison) si les DEUX voies sont muettes : un
+    superviseur illisible n'est ni "tout endormi" ni "rien actif"."""
+    try:
+        data = json.loads(_ETAT_SUPERVISEUR.read_text(encoding="utf-8", errors="ignore"))
+        svc = data.get("services") if isinstance(data, dict) else None
+        if isinstance(svc, dict) and svc:
+            return svc, "health.json"
+    except Exception:  # noqa: BLE001 - absent/illisible : on tente le HTTP  # muet-ok : repli, l'echec final est dit
+        pass
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(_URL_SUPERVISEUR, timeout=2.0) as rep:
+            data = json.loads(rep.read().decode("utf-8", "replace"))
+        svc = data.get("services") if isinstance(data, dict) else None
+        if isinstance(svc, dict) and svc:
+            return svc, "supervisor/status"
+    except Exception:  # noqa: BLE001  # muet-ok : la note « superviseur illisible » le dit a l'appelant
+        pass
+    return None, "superviseur illisible (health.json + HTTP 2 s muets)"
+
+
+def grp_services_superviseur(prev):
+    """C.services : actifs / endormis / redemarrages sur 1 h, lus dans le registre
+    que le superviseur PUBLIE deja (on joint un capteur, on ne le redouble pas)."""
+    svc, note = _statut_superviseur()
+    if svc is None:
+        return {}, note
+    actifs = endormis = redem = 0
+    for e in svc.values():
+        if not isinstance(e, dict):
+            continue
+        st = e.get("status")
+        if st == "running":
+            actifs += 1
+        elif st == "sleeping":
+            endormis += 1
+        # Redemarrage dans l'heure = process courant demarre il y a < 1 h ET deja
+        # relance au moins une fois. Le registre publie `uptime_s` + `restarts`
+        # cumule, PAS l'horodatage de chaque relance (garde en interne) : on
+        # approxime sur ce qui est publie, sans inventer un chiffre.
+        up, rc = _f(e.get("uptime_s")), _f(e.get("restarts"))
+        if up is not None and 0 <= up < 3600 and rc is not None and rc >= 1:
+            redem += 1
+    vals = {"svact": _f(actifs), "svslp": _f(endormis), "svrst": _f(redem)}
+    return vals, "%s (%d services)" % (note, len(svc))
+
+
+def _taille_journaux():
+    """Octets cumules des fichiers de PREMIER niveau de logs/ et sandbox/logs.
+
+    Un seul niveau : les deux dossiers sont plats (verifie), donc le cout ne depend
+    pas de leur histoire. Rend None si AUCUN des deux n'est lisible -- une taille
+    inconnue n'est pas zero octet."""
+    total = 0
+    lu = False
+    for d in (_ROOT / "logs", _ROOT / "sandbox" / "logs"):
+        try:
+            with os.scandir(d) as it:
+                lu = True
+                for ent in it:
+                    try:
+                        if ent.is_file(follow_symlinks=False):
+                            total += ent.stat(follow_symlinks=False).st_size
+                    except OSError:  # muet-ok : fichier tourne pendant la somme
+                        continue
+        except OSError:  # muet-ok : dossier illisible ; aucun lisible = None (taille inconnue, dite)
+            continue
+    return total if lu else None
+
+
+def grp_stockage(prev):
+    """C.stockage : plus gros WAL de base (Mo) et croissance des journaux (ko/s)."""
+    vals: dict = {}
+    # bases.wal_max_mo : os.stat SEUL sur les *.db-wal des dossiers de bases connus.
+    # On n'ouvre AUCUNE base (jamais de balayage de RAG/embeddings.db) : un stat de
+    # fichier ne lit pas son contenu.
+    wal_max = None
+    base_lu = False
+    for d in _DOSSIERS_WAL:
+        try:
+            with os.scandir(d) as it:
+                base_lu = True
+                for ent in it:
+                    if not ent.name.endswith(".db-wal"):
+                        continue
+                    try:
+                        if not ent.is_file(follow_symlinks=False):
+                            continue
+                        taille = ent.stat(follow_symlinks=False).st_size
+                    except OSError:  # muet-ok : WAL disparu au checkpoint
+                        continue
+                    if wal_max is None or taille > wal_max:
+                        wal_max = taille
+        except OSError:  # muet-ok : dossier absent (V: demonte) ; aucun lisible = canal absent
+            continue
+    if base_lu:
+        vals["bwal"] = _f(round((wal_max or 0) / 2 ** 20, 3))
+    # journaux.croissance_kb_s : delta de taille entre deux passes / intervalle.
+    # _debit rend None au premier passage (pas de reference) et sur une rotation
+    # (total qui recule) : jamais un debit negatif fantome.
+    total = _taille_journaux()
+    if total is not None:
+        debit_o = _debit(prev, "_journaux_octets", float(total))
+        if debit_o is not None:
+            vals["jcro"] = _f(round(debit_o / 1024.0, 3))
+    if not vals:
+        return {}, "stockage illisible (aucun dossier de base/journal lisible)"
+    return vals, "wal_max=%s Mo, journaux=%s o" % (vals.get("bwal"), total)
+
+
+def grp_otel(prev):
+    """C.observabilite : le collecteur OTel ecoute-t-il sur 127.0.0.1:5080 ?
+
+    1 = TCP accepte, 0 = refuse/timeout (collecteur absent) -- un refus est une
+    MESURE ("pas la"), pas une panne de lecture. Un echec de socket lui-meme laisse
+    le canal ABSENT (l'appelant le voit comme exception)."""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(1.0)
+    try:
+        s.connect((_OTEL_HOTE, _OTEL_PORT))
+        return {"otel": _f(1)}, "TCP %s:%d joignable" % (_OTEL_HOTE, _OTEL_PORT)
+    except OSError:
+        return {"otel": _f(0)}, "TCP %s:%d injoignable" % (_OTEL_HOTE, _OTEL_PORT)
+    finally:
+        try:
+            s.close()
+        except OSError:  # muet-ok : fermeture d'une socket de sonde
+            pass
+
+
+GROUPES.update({
+    "services_superviseur": (grp_services_superviseur, "sonde"),
+    "stockage": (grp_stockage, "sonde"),
+    "otel": (grp_otel, "sonde"),
+})
+
+SCHEMA.update({
+    "svact": "services.actifs_n",
+    "svslp": "services.endormis_n",
+    "svrst": "services.redemarrages_1h",
+    "bwal": "bases.wal_max_mo",
+    "jcro": "journaux.croissance_kb_s",
+    "otel": "otel.collecteur_joignable",
+})
+
+
+# --- LOT D – sonde (Windows WMI/COM en processus, jamais subprocess/PowerShell) ---
+_DERNIERE_PANNE_LOT_D: dict[str, str] = {}
+
+
+def _signaler_panne_lot_d(cle: str, msg: str) -> None:
+    """Journalise une panne Lot D une seule fois tant que le message ne change pas."""
+    if _DERNIERE_PANNE_LOT_D.get(cle) != msg:
+        _DERNIERE_PANNE_LOT_D[cle] = msg
+        import logging
+        logging.getLogger(__name__).warning("forge_vitals_channels[lot_d:%s] %s", cle, msg)
+
+
+def grp_windows_lot_d(prev):
+    """D.windows : services actifs, taches planifiees en cours, Defender temps reel, memoire VM."""
+    from contextlib import contextmanager
+
+    vals: dict = {}
+    notes: list[str] = []
+
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError as e:
+        _signaler_panne_lot_d("win32com", "win32com/pythoncom absent: %s" % e)
+        win32_ok = False
+    else:
+        win32_ok = True
+
+    @contextmanager
+    def _com_context():
+        pythoncom.CoInitialize()
+        try:
+            yield
+        finally:
+            pythoncom.CoUninitialize()
+
+    if win32_ok:
+        with _com_context():
+            # 1. services_actifs_n : Win32_Service State='Running'
+            try:
+                wmi = win32com.client.Dispatch("WbemScripting.SWbemLocator").ConnectServer(".", "root\\cimv2")
+                svcs = wmi.ExecQuery("SELECT Name FROM Win32_Service WHERE State='Running'")
+                vals["wsvc"] = _f(len(svcs))
+            except Exception as e:  # noqa: BLE001
+                _signaler_panne_lot_d("wsvc", str(e))
+                notes.append("wsvc err")
+
+            # 2. taches_planifiees_en_cours_n : COM Schedule.Service -> GetRunningTasks(1).Count
+            try:
+                sched = win32com.client.Dispatch("Schedule.Service")
+                sched.Connect()
+                vals["wtsk"] = _f(sched.GetRunningTasks(1).Count)
+            except Exception as e:  # noqa: BLE001
+                _signaler_panne_lot_d("wtsk", str(e))
+                notes.append("wtsk err")
+
+            # 3. defender_temps_reel : root/Microsoft/Windows/Defender MSFT_MpComputerStatus
+            try:
+                wmi_def = win32com.client.Dispatch("WbemScripting.SWbemLocator").ConnectServer(
+                    ".", "root\\Microsoft\\Windows\\Defender"
+                )
+                statuses = wmi_def.ExecQuery("SELECT RealTimeProtectionEnabled FROM MSFT_MpComputerStatus")
+                for st in statuses:
+                    vals["wdef"] = _f(1 if bool(st.RealTimeProtectionEnabled) else 0)
+                    break
+            except Exception as e:  # noqa: BLE001
+                _signaler_panne_lot_d("wdef", str(e))
+                notes.append("wdef err")
+
+    # 4. vm_memoire_mo : memoire privee des process vmmem / vmmemWSL / vmwp (psutil)
+    try:
+        import psutil
+        total_o = 0
+        # 24/11 : toute VM legere `vmmem*` (vmmemCmZygote 0,8 Go etait ignore) + le process de travail vmwp.
+        for proc in psutil.process_iter(["name", "memory_info"]):
+            try:
+                nom = (proc.info.get("name") or "").lower()
+                if nom.endswith(".exe"):
+                    nom = nom[:-4]
+                if nom.startswith("vmmem") or nom == "vmwp":
+                    mi = proc.info.get("memory_info")
+                    if mi is not None:
+                        total_o += getattr(mi, "private", None) or getattr(mi, "rss", 0) or 0
+            except (psutil.NoSuchProcess, psutil.AccessDenied):  # muet-ok : process disparu pendant l'iteration
+                continue
+        vals["wvmm"] = _f(round(total_o / (1024 * 1024), 2))
+    except Exception as e:  # noqa: BLE001
+        _signaler_panne_lot_d("wvmm", str(e))
+        notes.append("wvmm err")
+
+    if not vals:
+        return {}, "D.windows indisponible (%s)" % (", ".join(notes) or "win32com/psutil absent")
+    return vals, "D.windows (%s)" % (", ".join(notes) if notes else "ok")
+
+
+GROUPES.update({
+    "windows_lot_d": (grp_windows_lot_d, "sonde"),
+})
+
+SCHEMA.update({
+    "wsvc": "windows.services_actifs_n",
+    "wtsk": "windows.taches_planifiees_en_cours_n",
+    "wdef": "windows.defender_temps_reel",
+    "wvmm": "windows.vm_memoire_mo",
+})
 
 
 if __name__ == "__main__":

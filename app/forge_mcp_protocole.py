@@ -270,6 +270,15 @@ def habiller_tools_list(outils, annonce_2026: bool) -> dict:
     return {"resultType": "complete", "tools": tries, "ttlMs": TTL_TOOLS_LIST_MS, "cacheScope": "private"}
 
 
+def habiller_tools_call(texte, annonce_2026: bool) -> dict:
+    """Resultat tools/call. 2025 : inchange. 2026-07-28 : `resultType` OBLIGATOIRE.
+
+    27/11 (opencode.log) : « Invalid result for tools/call: missing required resultType — servers implementing
+    protocol revision 2026-07-28 MUST include it » ; OpenCode rejetait chaque appel d'outil du hub."""
+    contenu = {"content": [{"type": "text", "text": texte}]}
+    return {"resultType": "complete", **contenu} if annonce_2026 else contenu
+
+
 def resultat_discover(capabilities: dict, nom: str, version: str, instructions: str = "") -> dict:
     r = {
         "resultType": "complete",

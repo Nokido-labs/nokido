@@ -85,13 +85,25 @@
      On distingue desormais ce qui est MESURE de ce qui n'a pas de capteur, au lieu de
      faire bouger les 22 pareil (ce qui serait un faux vivant). */
   .organ.mesure       { animation: pulse 1.0s infinite ease-in-out; }
+  .organ.calme        { opacity: 0.8; }
   .organ.sans-capteur { opacity: 0.45; }
   .organ.eteint       { opacity: 0.2; filter: grayscale(1); }
   .health-ok          { color: var(--cyan); }
   .health-mesure      { color: var(--green); }
+  .health-calme       { color: var(--cyan); }
   .health-sans-capteur{ color: var(--text-dim); }
+  .organ-row .compte.inconnu { color: var(--text-dim); }
+  .organ-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
   /* Un flux DECLARE (topologie) ne doit pas se donner l'allure d'un flux mesure. */
   .flow-declare { stroke-dasharray: 2 6; }
+  /* Liens de l'ATLAS (graphe d'appels STATIQUE) : ni mesure ni debit -- violet, tirets longs, cliquables (preuve). */
+  .atlas-lien { stroke: #a78bfa; stroke-width: 2.5; stroke-dasharray: 8 4; opacity: 0.55; cursor: pointer; }
+  .atlas-lien:hover { opacity: 1; }
+  #atlas-panel { padding: 10px 16px; font-size: 12px; max-width: 100%; box-sizing: border-box; }
+  #atlas-panel h3 { font-size: 13px; margin: 8px 0 4px; }
+  #atlas-recensement .atlas-rec { cursor: pointer; padding: 2px 0; overflow-wrap: anywhere; }
+  #atlas-recensement .atlas-rec:hover { text-decoration: underline; }
+  #atlas-preuve { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; margin: 6px 0 0; }
   .bandeau-mesure {
     padding: 6px 10px; margin: 0 0 10px;
     border-left: 3px solid var(--yellow);
@@ -181,6 +193,8 @@
     </defs>
     <!-- Flux inter-organes (rendered avant organes pour z-order) -->
     <g id="organ-flows"></g>
+    <!-- Liens directs de l'atlas (statique) : sous les organes, cliquables -> preuve -->
+    <g id="atlas-liens"></g>
     <!-- Organes injectés via JS -->
     <g id="organs"></g>
     <g id="organ-labels"></g>
@@ -188,6 +202,14 @@
 
   <aside id="legend"></aside>
 </main>
+
+<!-- Greffe de l'atlas (07/12) : la couche RECENSEMENT est une liste, jamais projetee sur la silhouette. -->
+<section id="atlas-panel">
+  <div id="atlas-etat"></div>
+  <h3>Liens entre organes du recensement (jamais projetés sur les points)</h3>
+  <div id="atlas-recensement"></div>
+  <pre id="atlas-preuve">Cliquer un lien violet ou une ligne du recensement : sa preuve (fichier:ligne) s'affiche ici.</pre>
+</section>
 
 <script>
 const ENDPOINT = "/api/anatomy/state";
@@ -219,6 +241,23 @@ async function fetchState() {
 function traficDe(data, nom) {
   const t = data.trafic_par_organe || {};
   return t[nom] || 0;
+}
+
+// Etat du CAPTEUR de l'organe (forge_anatomy_state._capteurs_par_organe) :
+// mesure (emetteur actif dans la fenetre) / calme (emetteur present, 0 observe) /
+// sans_emetteur (aucun emetteur reel : INCONNU, jamais un 0 invente).
+function capteurDe(data, nom) {
+  const c = (data.capteurs_par_organe || {})[nom];
+  if (c && c.etat) return c;
+  return { etat: "sans_emetteur", mesure: "INCONNU", trafic: null, signaux: [] };
+}
+const CLASSE_ETAT = { mesure: "mesure", calme: "calme", sans_emetteur: "sans-capteur" };
+
+function detailSignaux(c) {
+  if (!c.signaux || !c.signaux.length) return "sans émetteur : INCONNU";
+  return c.signaux.map(s => `${s.source} : ${s.valeur} ${s.unite}`
+    + (s.age_s != null ? ` (il y a ${Math.round(s.age_s)} s)` : "")
+    + (s.actif ? "" : " — calme")).join("\n");
 }
 
 function renderFlows(data) {
@@ -268,6 +307,76 @@ function renderFlows(data) {
   }
 }
 
+// Greffe de l'atlas (07/12, choix owner « Directs + couche recensement ») : graphe d'appels STATIQUE
+// (forge_signal_atlas -> forge_anatomy_state._liens_atlas). Les liens DIRECTS relient deux points de la silhouette ;
+// la couche RECENSEMENT relie des organes du recensement et reste une liste. Clic -> preuve fichier:ligne.
+// Atlas ABSENT ou ILLISIBLE : on le DIT -- aucun trait n'est pas « aucun lien ».
+function resumeNiveaux(nv) {
+  return Object.entries(nv || {}).map(([k, v]) => `${k} ×${(v && v.n) || 0}`).join(", ");
+}
+
+function montrerPreuveAtlas(l, couche) {
+  const el = document.getElementById("atlas-preuve");
+  if (!el) return;
+  const lignes = [`${couche} : ${l.from} → ${l.to}`];
+  if (l.points_from || l.points_to) {
+    lignes.push(`points : ${(l.points_from || []).join(", ") || "—"} → ${(l.points_to || []).join(", ") || "—"}`);
+  }
+  if ((l.module_partage_par || []).length) {
+    lignes.push(`module partagé par ${l.module_partage_par.join(", ")} : une seule preuve pour ces traits`);
+  }
+  for (const [niv, v] of Object.entries(l.niveaux || {})) {
+    lignes.push(`${niv} ×${(v && v.n) || 0}${v && v.resolution ? " (" + v.resolution + ")" : ""}`
+      + ` — preuve : ${(v && v.ex) || "?"}`);
+  }
+  el.textContent = lignes.join("\n");
+}
+
+function renderAtlas(data) {
+  const g = document.getElementById("atlas-liens");
+  const etat = document.getElementById("atlas-etat");
+  const rec = document.getElementById("atlas-recensement");
+  if (!g || !etat || !rec) return;
+  const la = data.liens_atlas || { etat: "ABSENT", raison: "clé liens_atlas absente de l'état" };
+  g.innerHTML = "";
+  rec.innerHTML = "";
+  // textContent seul : aucune donnee de l'etat n'entre en HTML (esc() est locale a renderLegend).
+  if (la.etat !== "OK") {
+    etat.textContent = `Atlas ${la.etat || "ILLISIBLE"} — aucun lien d'atlas affiché, `
+      + `ce qui ne veut pas dire « aucun lien ». ${la.raison || la.source || ""}`;
+    return;
+  }
+  const directs = la.directs || [], recens = la.recensement || [];
+  etat.textContent = `Atlas (graphe d'appels statique) : ${directs.length} lien(s) direct(s) `
+    + `sur la silhouette (violet), ${recens.length} lien(s) entre organes du recensement. `
+    + `Source ${la.source || "?"}.`;
+  for (const l of directs) {
+    const a = data.organs[l.from], b = data.organs[l.to];
+    if (!a || !b) continue;
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", a.x);
+    line.setAttribute("y1", a.y);
+    line.setAttribute("x2", b.x);
+    line.setAttribute("y2", b.y);
+    line.setAttribute("class", "atlas-lien");
+    line.setAttribute("data-from", l.from);
+    line.setAttribute("data-to", l.to);
+    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    title.textContent = `${l.from} → ${l.to} (atlas statique) : ${resumeNiveaux(l.niveaux)}\nclic : preuve`;
+    line.appendChild(title);
+    line.addEventListener("click", () => montrerPreuveAtlas(l, "lien direct"));
+    g.appendChild(line);
+  }
+  for (const l of recens) {
+    const d = document.createElement("div");
+    d.className = "atlas-rec";
+    d.textContent = `${l.from} → ${l.to} · ${resumeNiveaux(l.niveaux)} · points `
+      + `${(l.points_from || []).join(", ") || "—"} → ${(l.points_to || []).join(", ") || "—"}`;
+    d.addEventListener("click", () => montrerPreuveAtlas(l, "recensement"));
+    rec.appendChild(d);
+  }
+}
+
 function renderOrgans(data) {
   const g = document.getElementById("organs");
   const lg = document.getElementById("organ-labels");
@@ -282,19 +391,18 @@ function renderOrgans(data) {
     c.setAttribute("fill", o.color);
     c.setAttribute("stroke", "rgba(255,255,255,0.3)");
     c.setAttribute("stroke-width", "1");
-    // Trois etats, jamais deux : trafic MESURE / pas de capteur / eteint.
-    const trafic = traficDe(data, name);
-    let etat = "sans-capteur";
+    // Etats lus du capteur : MESURE / CALME (0 observe) / SANS EMETTEUR (INCONNU) ;
+    // `eteint` garde sa regle d'origine (health hors ok/alive).
+    const cap = capteurDe(data, name);
+    let etat = CLASSE_ETAT[cap.etat] || "sans-capteur";
     if (o.health && o.health !== "ok" && o.health !== "alive") etat = "eteint";
-    else if (trafic > 0) etat = "mesure";
     c.setAttribute("class", `organ ${etat}`);
     c.setAttribute("data-name", name);
-    c.setAttribute("data-trafic", String(trafic));
+    c.setAttribute("data-trafic", cap.trafic == null ? "INCONNU" : String(cap.trafic));
     c.setAttribute("opacity", etat === "mesure" ? "0.95" : "0.7");
     const ct = document.createElementNS("http://www.w3.org/2000/svg", "title");
     ct.textContent = `${o.label}${o.port ? " · :" + o.port : ""}\n${o.bio || ""}\n`
-      + (trafic > 0 ? `${trafic} requêtes observées sur la fenêtre`
-                    : "aucun capteur de trafic sur cet organe");
+      + detailSignaux(cap);
     c.appendChild(ct);
     g.appendChild(c);
     // Label only for big organs
@@ -317,13 +425,14 @@ function renderLegend(data) {
   // contrat `data.metrics` deja corrige dans renderStats -- un champ absent ne leve pas
   // en JavaScript, il s'affiche.
   const el = document.getElementById("legend");
-  const mesures = [], sansCapteur = [], eteints = [];
+  const mesures = [], calmes = [], sansEmetteur = [], eteints = [];
   for (const [name, o] of Object.entries(data.organs)) {
-    const trafic = traficDe(data, name);
-    const ligne = { name, trafic, ...o };
+    const cap = capteurDe(data, name);
+    const ligne = { ...o, name, trafic: cap.trafic };
     if (o.health && o.health !== "ok" && o.health !== "alive") eteints.push(ligne);
-    else if (trafic > 0) mesures.push(ligne);
-    else sansCapteur.push(ligne);
+    else if (cap.etat === "mesure") mesures.push(ligne);
+    else if (cap.etat === "calme") calmes.push(ligne);
+    else sansEmetteur.push(ligne);
   }
   mesures.sort((a, b) => b.trafic - a.trafic);
 
@@ -334,13 +443,19 @@ function renderLegend(data) {
     if (!lignes.length) return "";
     let h = `<div class="grp-titre">${titre} · ${lignes.length}</div>`;
     for (const o of lignes) {
-      h += `<div class="organ-row">
+      // Sans emetteur : INCONNU, jamais un 0 (un 0 se lirait comme une observation).
+      const cap = capteurDe(data, o.name);
+      const compte = o.trafic == null
+        ? `<span class="compte inconnu">INCONNU</span>`
+        : `<span class="compte">${o.trafic}</span>`;
+      h += `<div class="organ-row" data-organ="${esc(o.name)}" data-etat="${esc(cap.etat)}"
+             title="${esc(detailSignaux(cap))}">
         <div>
           <div class="name">${esc(o.label || o.name)}</div>
-          <div class="meta">${esc(o.bio || "")}${o.port ? " · :" + o.port : ""}</div>
+          <div class="meta">${esc(o.bio || "")}${o.port ? " · :" + esc(o.port) : ""}</div>
         </div>
         <div style="display:flex;align-items:center;gap:7px">
-          ${o.trafic > 0 ? `<span class="compte">${o.trafic}</span>` : ""}
+          ${compte}
           <span class="pulse health-${etat}" title="${esc(o.health)}"></span>
         </div>
       </div>`;
@@ -348,8 +463,8 @@ function renderLegend(data) {
     return h;
   };
 
-  // Le bandeau dit ce que l'ecran NE SAIT PAS. Sans lui, 21 organes immobiles se
-  // lisent « en panne » alors qu'ils n'ont simplement aucun capteur de trafic.
+  // Le bandeau dit ce que l'ecran NE SAIT PAS : un organe sans emetteur n'est pas
+  // eteint, on ne sait rien de lui (INCONNU).
   const nFlux = (data.flows || []).length;
   let html = `<div class="bandeau-mesure">`;
   if (data.flows_live === true) {
@@ -359,12 +474,13 @@ function renderLegend(data) {
          + `pas un débit observé — ils sont tracés en pointillé fixe et ne défilent pas. `
          + esc(data.flows_reason || "");
   }
-  html += `<br>Seuls <strong>${mesures.length}</strong> organe(s) sur `
-       + `${Object.keys(data.organs).length} portent un compteur de trafic ; `
-       + `les autres ne sont pas éteints, ils sont <strong>sans capteur</strong>.</div>`;
+  html += `<br>Capteurs (pouls, compteurs, journal) sur ${Object.keys(data.organs).length} organes : `
+       + `<strong>${mesures.length}</strong> mesurés, <strong>${calmes.length}</strong> calmes (0 observé), `
+       + `<strong>${sansEmetteur.length}</strong> sans émetteur (INCONNU, pas éteints).</div>`;
 
-  html += bloc("Trafic mesuré", mesures, "mesure");
-  html += bloc("Sans capteur de trafic", sansCapteur, "sans-capteur");
+  html += bloc("Mesuré dans la fenêtre", mesures, "mesure");
+  html += bloc("Calme — émetteur présent, 0 observé", calmes, "calme");
+  html += bloc("Sans émetteur — INCONNU", sansEmetteur, "sans-capteur");
   html += bloc("Hors service", eteints, "dead");
   el.innerHTML = html;
 }
@@ -407,6 +523,12 @@ async function tick() {
   const data = await fetchState();
   if (data) {
     renderFlows(data);
+    // Une panne de la greffe ne doit jamais eteindre le reste de la page : elle se DIT dans son panneau.
+    try { renderAtlas(data); } catch (e) {
+      console.error("renderAtlas", e);
+      const el = document.getElementById("atlas-etat");
+      if (el) el.textContent = "Atlas ILLISIBLE côté page : " + e;
+    }
     renderOrgans(data);
     renderLegend(data);
     renderStats(data);
@@ -442,6 +564,7 @@ async function triggerKillSwitch() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ level: "PARANOID", lock: true, reason })
     });
+    if (r.status === 401) { demanderConnexionOpsec(); return; }
     const d = await r.json();
     if (!d.error) alert("🛑 KILL SWITCH ACTIVÉ — OPSEC PARANOID + verrou humain. Outbounds cloud coupés.");
     else alert("❌ FAIL: " + d.error);
@@ -451,8 +574,14 @@ async function triggerKillSwitch() {
   tick();
 }
 
+function demanderConnexionOpsec() {
+  if (confirm("Connexion requise pour modifier l'OPSEC. Aller à la page de connexion ?")) {
+    window.location.href = "/auth/login?next=" + encodeURIComponent(window.location.pathname);
+  }
+}
+
 async function releaseKillSwitch() {
-  if (!confirm("Lever le KILL SWITCH ? (network_kill=false, lock + level préservés)")) return;
+  if (!confirm("Lever le KILL SWITCH ? Le niveau OPSEC repasse à STANDARD et le verrou humain est retiré (outbounds cloud réautorisés).")) return;
   const reason = prompt("Raison de levée :", "manual release") || "manual release";
   try {
     const r = await fetch("/api/opsec/set", {
@@ -460,6 +589,7 @@ async function releaseKillSwitch() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ level: "STANDARD", lock: false, reason })
     });
+    if (r.status === 401) { demanderConnexionOpsec(); return; }
     const d = await r.json();
     if (!d.error) alert("✅ KILL SWITCH levé — OPSEC STANDARD, verrou retiré. Outbounds réautorisés.");
     else alert("❌ FAIL: " + (d.error || "unknown"));

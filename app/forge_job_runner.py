@@ -24,8 +24,14 @@ import os
 import re
 import sys
 import uuid
+import re
 from datetime import datetime
 from pathlib import Path
+
+try:
+    from nokido_agent.app.forge_oauth_route import emettre_jeton_sujet
+except ImportError:
+    from app.forge_oauth_route import emettre_jeton_sujet
 
 # Owner 2026-07-28 : PLUS AUCUNE ecriture dans C:/tmp. Les logs de jobs vivent
 # desormais SOUS LE REPO (sandbox/jobs), avec le cap de taille du wrapper en garde.
@@ -113,7 +119,7 @@ def _ram_instant() -> tuple[float, float]:
     return float(vm.percent), vm.available / 2 ** 30
 
 
-def admettre_lancement(script: str, online: bool = False, lane: str = "") -> dict:
+def admettre_lancement(script: str, online: bool = False, lane: str = "", rss_cap_mb: int | None = None) -> dict:
     """Admission d'un job detache -- la MEME pour toutes les voies (MCP `run_job`, POST /admin/run_job).
 
     Mesure 2026-10-16 (signale par claude.ai, verifie sur alpha c781664df) : la voie REST lancait
@@ -141,7 +147,32 @@ def admettre_lancement(script: str, online: bool = False, lane: str = "") -> dic
         _la = _la_module()
     except ImportError:
         return {"ok": True, "lane": lane}  # muet-ok: module du depot absent -> on ne bloque pas le hub
+    # 4. CI EN COURS (2026-12-09, owner « inadmissible, apprends de tes erreurs ») : le runner GitHub tourne
+    # sur ce poste ; un job ajoute pendant une CI la fait annuler au plafond (5 recidives, la derniere :
+    # run 48102930618). Refus pour TOUTES les voies, leger ou lourd. Interrupteur lu a chaque appel :
+    # LAFORGE_ADMISSION_CI_MODE = ferme (defaut, toute valeur inconnue) | observe (admet, journalise).
+    import os as _os
+    _ci_fn = getattr(_la, "ci_en_cours", None)
+    if _ci_fn is not None:
+        try:
+            _ci = _ci_fn()
+        except Exception as e:  # noqa: BLE001 -- detection illisible : dit, n'invente pas une CI
+            _ci = None
+            log.warning("[admission] detection de CI illisible (%s)", type(e).__name__)
+        if _ci:
+            if _os.environ.get("LAFORGE_ADMISSION_CI_MODE", "ferme").lower().strip() == "observe":
+                log.warning("[admission] CI en cours (%s) -- job ADMIS en mode observe : %s", _ci, lane)
+            else:
+                return {"ok": False, "admit": False, "lane": lane, "ci": _ci,
+                        "reason": "CI en cours sur ce poste (%s) : aucune charge ajoutee pendant une CI" % _ci,
+                        "react": ("attendre le verdict de la CI (gh run view / forge_job_watch_cli) puis relancer ; "
+                                  "pendant une CI : ecrire et lire seulement, jamais run_job ni Playwright ni pytest")}
+    # CI-RAM-ADMISSION-004 : un `rss_cap_mb` explicite EST un poids declare (le gardien du wrapper l'impose,
+    # cf. launch_job) ; sans en-tete, un job de 200 Mo etait juge a la seule pression et refuse.
     poids = poids_declare(script)
+    if rss_cap_mb:
+        cap = min(int(rss_cap_mb), poids["rss_max_mb"]) if poids else int(rss_cap_mb)
+        poids = {"classe": "declare", "rss_max_mb": cap}
     if poids:
         try:
             pct, dispo = _ram_instant()
@@ -225,9 +256,94 @@ def veiller_liberation(job_id: str, lane: str):
     return t
 
 
+def refus_script(sp: Path, root: Path, provenance: dict | None = None) -> str | None:
+    """Motif de refus du script `sp` (chemin RESOLU), ou None s'il peut etre lance.
+
+    Racines historiques : C:/tmp et la racine Nokido. 19/11 (decision owner, choix multiple « Etendre run_job a son
+    worktree ») : un agent peut aussi lancer un script de SON worktree -- `nokido_worktrees/taches/<agent>_<id>/...` ou le
+    worktree dedie `nokido_worktrees/<agent>/...`. Codex ne pouvait executer aucun test (shell interdit dans son worktree,
+    run_job ferme a ce chemin) : ERR_INTERNAL, 88 369 jetons pour rien (job_be901266).
+    Borne : CONTROL != OWNERSHIP. Le nom du dossier doit etre EXACTEMENT l'agent ou `<agent>_<suite>` ; un prefixe de nom
+    n'est pas une identite, et sans identite d'appelant aucun worktree n'est ouvert.
+    """
+    def _sous(p: Path, base: Path) -> bool:
+        return str(p) == str(base) or str(p).startswith(str(base) + os.sep)
+
+    racine = Path(root).resolve()
+    if _sous(sp, Path("C:/tmp").resolve()) or _sous(sp, racine):
+        return None
+    wt = (racine.parent / "nokido_worktrees").resolve()
+    if _sous(sp, wt):
+        agent = str((provenance or {}).get("LAFORGE_AGENT") or "").strip().lower()
+        if agent.startswith("agt_"):
+            agent = agent[4:]
+        parties = sp.relative_to(wt).parts
+        dossier = (parties[1] if parties[0] == "taches" and len(parties) > 2 else parties[0]).lower() if parties else ""
+        if agent and dossier and (dossier == agent or dossier.startswith(agent + "_")):
+            return None
+        return ("script d'un worktree qui n'est pas celui de l'appelant (appelant=%s, worktree=%s) : "
+                "un agent ne lance que le code de SON worktree" % (agent or "inconnu", dossier or "?"))
+    return "script must be under C:/tmp or Nokido root"
+
+
+_RE_REDIR = re.compile(r"^(?:\d*|&)>>?(.*)$")
+_OPTS_CHEMIN_GIT = ("-C", "--git-dir", "--work-tree")
+
+
+def _canon(p) -> str:
+    return os.path.normcase(str(Path(p).resolve()))
+
+
+def _est_absolu(s: str) -> bool:
+    return bool(re.match(r"^[A-Za-z]:[\\/]", s)) or s.startswith(("/", "\\")) or Path(s).is_absolute()
+
+
+def refus_arguments(sp: Path, script_args: str, provenance: dict | None) -> str | None:
+    """Lot 2b (point owner 20/11 : « le cwd ne suffit pas comme garde »). Pour un DELEGUE (provenance portant
+    LAFORGE_WORKTREE = racine de SON worktree) refuse : script hors worktree ; argument chemin absolu hors worktree ;
+    `git -C|--git-dir|--work-tree <hors>` ; redirection `>`/`>>`/`2>` vers l'exterieur. L'owner (sans LAFORGE_WORKTREE)
+    n'est pas affecte. Le motif nomme la regle et l'argument fautif.
+    LIMITE : un script Python lance ouvre n'importe quel chemin a l'execution ; la frontiere restante est le compte du
+    bac a sable (compte Windows de spawn_as_sandbox_detached), pas cette garde."""
+    wt_brut = str((provenance or {}).get("LAFORGE_WORKTREE") or "").strip()
+    if not wt_brut:
+        return None
+    try:
+        wt = _canon(wt_brut)
+
+        def dedans(c: str) -> bool:
+            n = _canon(c)
+            return n == wt or n.startswith(wt + os.sep)
+
+        if not dedans(sp):
+            return "run_job[script_hors_worktree] : %s hors du worktree %s, refus" % (sp, wt)
+        import shlex
+        toks = [t.strip("\"'") for t in shlex.split(script_args or "", posix=False)]
+        base = Path(wt_brut)
+        for i, t in enumerate(toks):
+            m = _RE_REDIR.match(t)
+            if m:
+                cible = m.group(1) or (toks[i + 1] if i + 1 < len(toks) else "")
+                cible = cible.strip("\"'")
+                if cible and not dedans(cible if _est_absolu(cible) else str(base / cible)):
+                    return "run_job[redirection_hors_worktree] : redirection vers %r hors du worktree, refus" % cible
+                continue
+            if t in _OPTS_CHEMIN_GIT and i + 1 < len(toks):
+                v = toks[i + 1]
+                if not dedans(v if _est_absolu(v) else str(base / v)):
+                    return "run_job[git_C_hors_worktree] : `%s %s` hors du worktree, refus" % (t, v)
+                continue
+            for v in (t.split("=", 1)[1:] or [t]) if t.startswith("-") else [t]:
+                if _est_absolu(v) and not dedans(v):
+                    return "run_job[chemin_absolu_hors_worktree] : argument %r hors du worktree, refus" % v
+    except Exception as e:  # noqa: BLE001 - illisible : refus (echec ferme)
+        return "run_job[arguments_illisibles] : %s, refus" % type(e).__name__
+    return None
+
+
 def launch_job(script: str, online: bool = False, lane: str = "",
                rss_cap_mb: int | None = None, script_args: str = "",
-               jeton_factory=None) -> dict:
+               jeton_factory=None, provenance: dict | None = None) -> dict:
     """Lance `script` (.py) détaché. Retourne {ok, job_id, pid} ou {ok:False,error}.
 
     `script` doit être un .py existant sous C:/tmp ou la racine Nokido.
@@ -243,9 +359,12 @@ def launch_job(script: str, online: bool = False, lane: str = "",
     except Exception:
         return {"ok": False, "error": "bad script path"}
     root = _root()
-    allowed = [Path("C:/tmp").resolve(), root.resolve()]
-    if not any(str(sp) == str(a) or str(sp).startswith(str(a) + os.sep) for a in allowed):
-        return {"ok": False, "error": "script must be under C:/tmp or Nokido root"}
+    _motif = refus_script(sp, root, provenance)
+    if _motif:
+        return {"ok": False, "error": _motif}
+    _motif = refus_arguments(sp, script_args, provenance)
+    if _motif:
+        return {"ok": False, "error": _motif}
     if not sp.is_file() or sp.suffix != ".py":
         return {"ok": False, "error": "script must be an existing .py file"}
 
@@ -432,6 +551,11 @@ def launch_job(script: str, online: bool = False, lane: str = "",
             import logging as _lg
             _lg.getLogger("Nokido.JobRunner").warning(
                 "jeton de job NON emis (%s) : le job tourne sans", type(_e).__name__)
+    if provenance:
+        _prov_filtre = {k: str(v) for k, v in provenance.items()
+                        if k in ("LAFORGE_AGENT", "LAFORGE_AGENT_CHANNEL") and v}
+        if _prov_filtre:
+            _env_extra = {**(_env_extra or {}), **_prov_filtre}
     try:
         sys.path.insert(0, str(root))
         from nokido_agent.app.forge_sandbox_exec import spawn_as_sandbox_detached
@@ -456,6 +580,9 @@ def launch_job(script: str, online: bool = False, lane: str = "",
         "log": str(log_f),
         "rc_file": str(rc_f),
         "started": datetime.now().isoformat(),
+        # 06/12 (critique externe P1, NR test_test_verified_recu_nr) : le code EXACT sous lequel le job a tourne ; un
+        # recu TEST_VERIFIED n'est valable que si test et code n'ont pas change depuis ce SHA. None = illisible.
+        "head_sha": _head_sha(root),
         "status": "running",
         # HAMILTON (19/10, carte AGY d50229242) : un job detache est admis heavy=True -> DIFFERABLE, decide cote hub ;
         # reconcile_jobs le lit (survivant sous saturation = A_SUSPENDRE, jamais de kill).
@@ -463,6 +590,18 @@ def launch_job(script: str, online: bool = False, lane: str = "",
     }
     rec_f.write_text(json.dumps(rec), encoding="utf-8")
     return {"ok": True, "job_id": job_id, "pid": res.get("pid")}
+
+
+def _head_sha(root) -> "str | None":
+    """HEAD du depot au lancement d'un job ; None si illisible (jamais un SHA invente)."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(root), "rev-parse", "HEAD"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):  # muet-ok : None rendu, le recu sera refuse (illisible)
+        return None
+    sha = (out.stdout or "").strip()
+    return sha if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
 # ══ CAPTEUR DE FIN (dette D, bb:dette_D_sans_capteur_2026-09-20) ══════════════════════

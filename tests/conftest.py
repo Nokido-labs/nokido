@@ -15,6 +15,29 @@ os.environ.setdefault("PYTHONNOUSERSITE", "1")
 # explicite de l'appelant prime. NR tests/nr/test_sampler_muet_sous_pytest_nr.py.
 os.environ.setdefault("LAFORGE_SAMPLER_AUTOSTART", "0")
 
+# Un process de test ne prechauffe JAMAIS le cache dense RAG (13/11). get_registry() (appele par 10 fichiers de test)
+# lancait le fil `rag-dense-prewarm` : sans sidecar vectoriel joignable, `_load_dense_cache` parcourait toute la table
+# rag_chunks de la VRAIE base RAG/embeddings.db (~45 Go) pour remplir une matrice de 4,7 Go -- fuite qui tuait la CI
+# au plafond RSS (6, 7 puis 9 Go), et balayage massif de la base, interdit. FORCE, pas setdefault : un environnement
+# parent qui le rallumerait ne doit pas atteindre les tests. NR tests/nr/test_suite_sans_prechauffage_rag_nr.py.
+os.environ["LAFORGE_RAG_PREWARM"] = "0"
+
+# Un process de test n'arme JAMAIS les metriques OTel (09/12). Le fichier d'armement est un etat MACHINE : present, il
+# armait les workers pytest et le runner auto-heberge ; publier_vitaux() lancait le fil [otel-surfaces], dont un capteur
+# natif levait une access violation -> worker xdist mort, suite FIGEE a 99 % (CI 48102930618, lot 4 local
+# job_6b09c91fdd72). FORCE, comme le prechauffage RAG. NR tests/nr/test_otel_desarme_sous_suite_nr.py.
+os.environ["LAFORGE_OTEL_METRIQUES"] = "0"
+
+# Sous pytest, jamais le VRAI repertoire de preuve (P0-A3) : NOKIDO_PROOF_DIR force (pas setdefault) vers un
+# repertoire temporaire de session hors depot. L'ancienne valeur est gardee pour que l'ecrivain la refuse.
+import tempfile as _tempfile
+_reel_proof = os.environ.pop("NOKIDO_PROOF_DIR", None)
+if _reel_proof and "NOKIDO_PROOF_DIR_SESSION" not in os.environ:
+    os.environ["NOKIDO_PROOF_DIR_LANCEUR"] = _reel_proof
+if "NOKIDO_PROOF_DIR_SESSION" not in os.environ:
+    os.environ["NOKIDO_PROOF_DIR_SESSION"] = _tempfile.mkdtemp(prefix="nokido_proof_pytest_")
+os.environ["NOKIDO_PROOF_DIR"] = os.environ["NOKIDO_PROOF_DIR_SESSION"]
+
 # Verifier qu'on tourne sous miniforge3 (Nokido canonical interpreter)
 if "miniforge3" not in sys.executable.lower() and not os.environ.get("LAFORGE_TEST_ALLOW_ANY_PY"):
     import warnings
@@ -348,6 +371,57 @@ def _isolate_endocrine_blood(_bac_des_organes, _numero_de_test, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_journaux_coffre(_bac_des_organes, _numero_de_test, monkeypatch):
+    """AUCUN test n'ecrit dans le JOURNAL D'AUDIT DU COFFRE de production (10/12, rejeu ca2ec3fcf).
+
+    Mesure : `test_pytest_coffre_factice_nr` voyait le vrai `_JOURNAL_OBSERVATIONS` grossir de 538 octets par passage
+    (26,2 Mo) -- chaque `get_secret` de test journalisait son observation dans l'audit reel, dont l'owner lit les
+    lectures « aurait_refuse ». Meme patron que le sang : isolation cote HARNAIS, `autouse`, sous tous les noms du
+    module. Le chemin reel est expose a qui doit prouver qu'il n'est PAS atteint (NOKIDO_TEST_JOURNAL_COFFRE_REEL)."""
+    import os as _os
+    import sys as _sys
+
+    try:
+        import nokido_agent.app.forge_secrets  # noqa: F401 -- importe ici : le 1er test qui l'importe est isole aussi
+    except Exception:  # noqa: BLE001 - module absent de ce contexte : rien a isoler
+        pass
+    for nom in ("nokido_agent.app.forge_secrets", "app.forge_secrets", "forge_secrets"):
+        mod = _sys.modules.get(nom)
+        if mod is None:
+            continue
+        for attr, prefixe in (("_JOURNAL_OBSERVATIONS", "coffre_obs"), ("_JOURNAL_RESERVES", "coffre_res")):
+            reel = getattr(mod, attr, None)
+            if reel is None:
+                continue
+            if attr == "_JOURNAL_OBSERVATIONS" and not str(reel).startswith(str(_bac_des_organes)):
+                _os.environ.setdefault("NOKIDO_TEST_JOURNAL_COFFRE_REEL", str(reel))
+            monkeypatch.setattr(mod, attr, _bac_des_organes / ("%s_%d.jsonl" % (prefixe, _numero_de_test)))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_critical_events(_bac_des_organes, _numero_de_test, monkeypatch):
+    """AUCUN test n'ecrit d'EVENEMENT CRITIQUE vivant (18/11).
+
+    Mesure du 18/11 : une passe de NR epistemiques a ecrit 10 `knowledge_gap` (ids 108480-108489, domaines « q »,
+    « Dette d : voir tests/nr/test_r_nr.py », « Banc cible ... ») dans sandbox/critical_events.db ; le corps les a
+    traites et l'owner a recu 10 alertes d'organe. `persist` relit le global DB_PATH a chaque connexion : on redirige
+    l'ORGANE cote harnais, sous ses deux noms d'import, autouse -- meme patron que le sang endocrinien.
+    """
+    import importlib
+
+    for nom in ("forge_critical_events", "nokido_agent.app.forge_critical_events"):
+        try:
+            mod = importlib.import_module(nom)
+        except Exception:  # noqa: BLE001 - module absent de ce contexte de test : rien a isoler
+            continue
+        monkeypatch.setattr(mod, "DB_PATH", _bac_des_organes / ("critical_events_%d.db" % _numero_de_test),
+                            raising=False)
+        # _init_db() memorise _INITIALIZED : sans remise a zero, le schema n'est jamais cree dans la base du bac
+        # (« no such table », persist perdu en silence -- mesure job_dddcf9724cc3).
+        monkeypatch.setattr(mod, "_INITIALIZED", False, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_reveils_et_registres(_bac_des_organes, _numero_de_test, monkeypatch):
     """AUCUN test ne REVEILLE un organe reel ni n'ecrit dans un registre VIVANT (19/10).
 
@@ -373,6 +447,27 @@ def _isolate_reveils_et_registres(_bac_des_organes, _numero_de_test, monkeypatch
         monkeypatch.setattr(da, "CRAWL4AI_FLAG", _bac_des_organes / ("crawl4ai_%d.wanted" % _numero_de_test),
                             raising=False)
         monkeypatch.setattr(da, "AUDIT", _bac_des_organes / ("docker_audit_%d.jsonl" % _numero_de_test),
+                            raising=False)
+    _bac_docker = _bac_des_organes / ("docker_%d" % _numero_de_test)
+    _tools_dir = str(ROOT / "tools")
+    if _tools_dir not in sys.path:
+        sys.path.append(_tools_dir)
+    for nom in ("nokido_agent.tools.forge_docker_keeper", "tools.forge_docker_keeper", "forge_docker_keeper"):
+        try:
+            dk = importlib.import_module(nom)
+        except Exception:  # noqa: BLE001 -- module absent de ce contexte : rien a isoler
+            continue
+        monkeypatch.setattr(dk, "WANT_FLAG", _bac_docker / "docker.wanted", raising=False)
+        monkeypatch.setattr(dk, "CRAWL4AI_FLAG", _bac_docker / "crawl4ai.wanted", raising=False)
+        monkeypatch.setattr(dk, "CRAWL4AI_EPINGLE", _bac_docker / "crawl4ai_image_epinglee.json", raising=False)
+        monkeypatch.setattr(dk, "_FICHIER_SUBSTRAT", _bac_docker / "docker.substrat_release.json",
+                            raising=False)
+    for nom in ("nokido_agent.app.forge_chain_executor", "app.forge_chain_executor", "forge_chain_executor"):
+        try:
+            ce = importlib.import_module(nom)
+        except Exception:  # noqa: BLE001 -- module absent de ce contexte : rien a isoler
+            continue
+        monkeypatch.setattr(ce, "_FICHIER_CLAIMS_DOCKER", _bac_docker / "docker.claims.json",
                             raising=False)
     for nom in ("nokido_agent.app.forge_signal_coupling", "forge_signal_coupling"):
         try:
@@ -439,6 +534,10 @@ def _identites_a_simuler() -> list:
 
 
 _COFFRE_FACTICE = {}
+# Liste ecrite ici (pas importee de forge_secrets : conftest s'arme AVANT la collecte, sans dependre du module teste) ;
+# la NR verifie qu'elle couvre forge_secrets.RESERVES_EN_TRANSITION.
+_RESERVES_EN_TRANSITION_SIMULES = ("FORGE_MCP_TOKEN", "LAFORGE_ADMIN_TOKEN", "LAFORGE_JWT_SECRET",
+                                   "LAFORGE_PRIV_BRIDGE_HMAC", "LAFORGE_SUPERVISOR_TOKEN", "MCP_DEV_SECRET")
 
 
 def _armer_coffre_factice() -> None:
@@ -454,9 +553,12 @@ def _armer_coffre_factice() -> None:
     if _COFFRE_FACTICE or os.environ.get("NOKIDO_COFFRE_TEST_DIR"):
         return
     d = Path(tempfile.mkdtemp(prefix="pytest_coffre_factice_"))
-    (d / "coffre_test.json").write_text(
-        json.dumps({"FORGE_TOKEN_%s" % a: "factice-" + secrets.token_urlsafe(24) for a in _identites_a_simuler()}),
-        encoding="utf-8")
+    factice = {"FORGE_TOKEN_%s" % a: "factice-" + secrets.token_urlsafe(24) for a in _identites_a_simuler()}
+    # 08/12 (remede « secrets reserves lisibles par le bac ») : les 6 noms reserves EN TRANSITION (maitre admin,
+    # superviseur, JWT, pont prive, MCP dev) partaient au VRAI coffre machine depuis chaque pytest. Simules aussi.
+    # NR test_pytest_jamais_le_vrai_coffre_identite_nr.
+    factice.update({n: "factice-" + secrets.token_urlsafe(32) for n in _RESERVES_EN_TRANSITION_SIMULES})
+    (d / "coffre_test.json").write_text(json.dumps(factice), encoding="utf-8")
     _COFFRE_FACTICE["dossier"] = d
     os.environ["NOKIDO_COFFRE_TEST_DIR"] = str(d)
     os.environ.setdefault("PYTEST_CURRENT_TEST", "collecte (coffre factice)")
@@ -600,3 +702,153 @@ def mcp_local_bridge():
     """Bridge MCP local (stdio) — pour tests d'intégration MCP."""
     from forge_desktop.core.mcp_connector import local_bridge
     return local_bridge()
+
+
+def _fermer_clients_litellm():
+    """Ferme explicitement les clients HTTP litellm avant la finalisation de l'interpreteur.
+
+    Pre-vol 4 : pytest fige 33 min a CPU 0 dans AsyncHTTPHandler.__del__
+    -> _dispose_wrapped_aiohttp_session, qui importe un module pendant la
+    finalisation de l'interpreteur et bloque sur _get_module_lock.
+    """
+    litellm_mod = sys.modules.get("litellm")
+    if litellm_mod is None:
+        return
+
+    import asyncio
+    import gc
+    import inspect
+    import logging
+
+    log = logging.getLogger(__name__)
+    handlers = []
+    seen_ids = set()
+
+    def _retenir(obj):
+        if obj is not None and id(obj) not in seen_ids:
+            seen_ids.add(id(obj))
+            handlers.append(obj)
+
+    try:
+        mod_dict = getattr(litellm_mod, "__dict__", {})
+        cache = mod_dict.get("in_memory_llm_clients_cache")
+        if cache is not None:
+            cache_dict = getattr(cache, "cache_dict", None)
+            if isinstance(cache_dict, dict):
+                for val in list(cache_dict.values()):
+                    _retenir(val)
+            flush_fn = getattr(cache, "flush_cache", None)
+            if callable(flush_fn):
+                flush_fn()
+            elif isinstance(cache_dict, dict):
+                cache_dict.clear()
+            closer = getattr(cache, "evicted_client_closer", None)
+            pending = getattr(closer, "_pending", None)
+            if isinstance(pending, dict):
+                for bucket in list(pending.values()):
+                    for item in list(bucket):
+                        _retenir(getattr(item, "client", None))
+                pending.clear()
+
+        for attr in (
+            "module_level_aclient",
+            "module_level_client",
+            "base_llm_aiohttp_handler",
+            "base_llm_http_handler",
+            "client_session",
+            "aclient_session",
+        ):
+            if attr in mod_dict:
+                _retenir(mod_dict.get(attr))
+                mod_dict[attr] = None
+
+        for obj in gc.get_objects():
+            if type(obj).__name__ in (
+                "AsyncHTTPHandler",
+                "HTTPHandler",
+                "BaseLLMAIOHTTPHandler",
+            ):
+                _retenir(obj)
+    except Exception as exc:
+        log.debug("Collecte des clients litellm interrompue: %s", exc)
+
+    coros = []
+    for handler in handlers:
+        try:
+            # Neutralise __del__ (pas d'import pendant Py_FinalizeEx).
+            if hasattr(handler, "_owns_client"):
+                handler._owns_client = False
+            inner = getattr(handler, "_client", None)
+            if inner is not None and inner is not handler:
+                transport = getattr(inner, "_transport", None)
+                if transport is not None and hasattr(transport, "_owns_session"):
+                    session = getattr(transport, "client", None)
+                    connector = getattr(session, "_connector", None)
+                    close_sync = getattr(connector, "_close", None)
+                    if callable(close_sync):
+                        try:
+                            close_sync()
+                        except Exception as exc:
+                            log.debug("Fermeture connecteur aiohttp ignoree: %s", exc)
+                    transport._owns_session = False
+                aclose_inner = getattr(inner, "aclose", None)
+                if callable(aclose_inner) and not getattr(inner, "is_closed", False):
+                    res = aclose_inner()
+                    if inspect.isawaitable(res):
+                        coros.append(res)
+                    continue
+                close_inner = getattr(inner, "close", None)
+                if callable(close_inner) and not inspect.iscoroutinefunction(close_inner):
+                    close_inner()
+                    continue
+
+            aclose_fn = getattr(handler, "aclose", None)
+            if callable(aclose_fn):
+                res = aclose_fn()
+                if inspect.isawaitable(res):
+                    coros.append(res)
+                continue
+
+            close_fn = getattr(handler, "close", None)
+            if callable(close_fn):
+                if inspect.iscoroutinefunction(close_fn):
+                    coros.append(close_fn())
+                else:
+                    res = close_fn()
+                    if inspect.isawaitable(res):
+                        coros.append(res)
+        except Exception as exc:
+            log.debug("Fermeture d'un client litellm ignoree: %s", exc)
+
+    if coros:
+        loop = None
+        try:
+            loop = asyncio.new_event_loop()
+            for coro in coros:
+                try:
+                    loop.run_until_complete(asyncio.wait_for(coro, timeout=5.0))
+                except Exception as exc:
+                    log.debug("Fermeture async d'un client litellm ignoree: %s", exc)
+        except Exception as exc:
+            log.debug("Boucle de fermeture litellm interrompue: %s", exc)
+        finally:
+            if loop is not None:
+                try:
+                    loop.close()
+                except Exception:
+                    pass
+
+    try:
+        gc.collect()
+    except Exception as exc:
+        log.debug("Collecte GC post-litellm ignoree: %s", exc)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Ferme les clients litellm encore ouverts avant la finalisation de l'interpreteur."""
+    try:
+        _fermer_clients_litellm()
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("pytest_sessionfinish litellm ignore: %s", exc)

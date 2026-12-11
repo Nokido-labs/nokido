@@ -19,13 +19,17 @@ this is the sovereign local-first version (pure stdlib + SQLite, no install).
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / "RAG" / "durable.db"
+_DEFAULT_WORKFLOW_DB = ROOT / "RAG" / "execution_traces.db"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS durable_steps (
@@ -33,6 +37,7 @@ CREATE TABLE IF NOT EXISTS durable_steps (
     step TEXT NOT NULL,
     status TEXT NOT NULL,
     result_json TEXT,
+    input_hash TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
     updated REAL NOT NULL,
     PRIMARY KEY (run_id, step)
@@ -50,6 +55,145 @@ class DurableError(RuntimeError):
     pass
 
 
+class WorkflowPaused(Exception):
+    """Levée quand un workflow attend un signal (ex: approbation humaine avant un effet
+    irréversible). Le run reste 'paused' ; fournir le signal au re-run le débloque."""
+
+    def __init__(self, run_id: str, reason: str):
+        super().__init__(f"workflow {run_id} paused: {reason}")
+        self.run_id, self.reason = run_id, reason
+
+
+class WorkflowDivergence(Exception):
+    """Levée au REPLAY quand une activity deja completee est rappelee avec d'AUTRES entrees.
+
+    Audit ChatGPT web du 15/10, verifie : `input_hash` etait ecrit mais jamais relu, donc une meme
+    `step_key` appelee avec des entrees differentes rendait l'ANCIENNE sortie en silence. Ni rejouer
+    la sortie perimee, ni re-executer l'effet de bord (il a deja eu lieu) : on s'arrete et on le dit."""
+
+    def __init__(self, run_id: str, step_key: str, attendu: str, recu: str):
+        super().__init__(f"workflow {run_id} : activity {step_key!r} rappelee avec d'autres entrees "
+                         f"(hash enregistre {attendu}, recu {recu}) -- ni replay ni re-execution")
+        self.run_id, self.step_key, self.attendu, self.recu = run_id, step_key, attendu, recu
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _hash(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+class WorkflowStore:
+    """Event log durable (sqlite). Une ligne par activity complétée = l'histoire rejouable."""
+
+    def __init__(self, db_path: Path | None = None):
+        if db_path is None:
+            env_db = os.environ.get("FORGE_DURABLE_WORKFLOW_DB")
+            resolved = Path(env_db) if env_db else _DEFAULT_WORKFLOW_DB
+        else:
+            resolved = Path(db_path)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(resolved))
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS workflow_runs(
+              run_id TEXT PRIMARY KEY, workflow TEXT, status TEXT,
+              created_at TEXT, updated_at TEXT, result_json TEXT);
+            CREATE TABLE IF NOT EXISTS workflow_steps(
+              run_id TEXT, step_key TEXT, activity TEXT, input_hash TEXT,
+              output_json TEXT, status TEXT, ts TEXT,
+              PRIMARY KEY(run_id, step_key));
+            """
+        )
+        self.conn.commit()
+
+    def get_step(self, run_id: str, step_key: str):
+        return self.conn.execute(
+            "SELECT output_json, status, input_hash FROM workflow_steps WHERE run_id=? AND step_key=?",
+            (run_id, step_key),
+        ).fetchone()
+
+    def put_step(self, run_id, step_key, activity, input_hash, output, status):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO workflow_steps"
+            "(run_id,step_key,activity,input_hash,output_json,status,ts) VALUES(?,?,?,?,?,?,?)",
+            (run_id, step_key, activity, input_hash, json.dumps(output, default=str), status, _now()),
+        )
+        self.conn.commit()
+
+    def upsert_run(self, run_id, workflow, status, result=None):
+        rj = json.dumps(result, default=str) if result is not None else None
+        if self.conn.execute("SELECT 1 FROM workflow_runs WHERE run_id=?", (run_id,)).fetchone():
+            self.conn.execute(
+                "UPDATE workflow_runs SET status=?, updated_at=?, result_json=? WHERE run_id=?",
+                (status, _now(), rj, run_id))
+        else:
+            self.conn.execute(
+                "INSERT INTO workflow_runs(run_id,workflow,status,created_at,updated_at,result_json)"
+                " VALUES(?,?,?,?,?,?)", (run_id, workflow, status, _now(), _now(), rj))
+        self.conn.commit()
+
+
+class WorkflowContext:
+    """Passé au workflow_fn. TOUT effet de bord doit passer par `.activity()` pour être
+    rejouable. `.replayed` / `.executed` = compteurs (preuve du replay)."""
+
+    def __init__(self, store: WorkflowStore, run_id: str, signals: dict | None = None):
+        self.store, self.run_id, self.signals = store, run_id, signals or {}
+        self.replayed = self.executed = 0
+        self.replayed_sans_hash = 0   # lignes anterieures au controle : rejouees, entrees NON verifiees
+
+    def activity(self, key: str, fn, *args, **kwargs):
+        h = _hash([args, sorted(kwargs.items())])
+        cached = self.store.get_step(self.run_id, key)
+        if cached and cached[1] == "completed":
+            enregistre = cached[2] if len(cached) > 2 else None
+            if enregistre and enregistre != h:
+                raise WorkflowDivergence(self.run_id, key, enregistre, h)
+            if not enregistre:
+                self.replayed_sans_hash += 1
+            self.replayed += 1
+            return json.loads(cached[0])          # REPLAY : effet de bord PAS ré-exécuté
+        out = fn(*args, **kwargs)                  # 1re exécution réelle
+        self.store.put_step(self.run_id, key, getattr(fn, "__name__", "fn"), h, out, "completed")
+        self.executed += 1
+        return out
+
+    def wait_signal(self, key: str, reason: str = "approbation requise"):
+        """Pause→signal : sert la règle 'confirmer l'irréversible'. Le workflow pause avant
+        un effet destructif ; il reprend quand le signal est fourni au re-run."""
+        if key in self.signals:
+            return self.activity(f"signal:{key}", lambda: self.signals[key])
+        raise WorkflowPaused(self.run_id, f"{reason} (signal '{key}')")
+
+
+def durable_run(run_id: str, workflow_fn, *, store: WorkflowStore | None = None,
+                db: Path | None = None, signals: dict | None = None) -> dict:
+    """Exécute (ou REPREND) un workflow. Idempotent par run_id grâce à l'event log."""
+    owned_store = store is None
+    active_store = store or WorkflowStore(db)
+    name = getattr(workflow_fn, "__name__", "wf")
+    ctx = WorkflowContext(active_store, run_id, signals=signals)
+    active_store.upsert_run(run_id, name, "running")
+    try:
+        try:
+            result = workflow_fn(ctx)
+        except WorkflowPaused:
+            active_store.upsert_run(run_id, name, "paused")
+            raise
+        except Exception:
+            active_store.upsert_run(run_id, name, "failed")
+            raise
+        active_store.upsert_run(run_id, name, "completed", result=result)
+        return {"run_id": run_id, "result": result, "replayed": ctx.replayed, "executed": ctx.executed}
+    finally:
+        if owned_store:
+            active_store.conn.close()
+
+
 class DurableWorkflow:
     """A resumable workflow keyed by run_id. Re-instantiating with the same
     run_id replays completed steps from the store and resumes the rest."""
@@ -62,6 +206,9 @@ class DurableWorkflow:
         con = self._conn()
         try:
             con.executescript(_SCHEMA)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(durable_steps)")}
+            if "input_hash" not in cols:
+                con.execute("ALTER TABLE durable_steps ADD COLUMN input_hash TEXT")
             con.execute(
                 "INSERT OR IGNORE INTO durable_runs (run_id,status,started,updated) VALUES (?,?,?,?)",
                 (run_id, "running", self._now(), self._now()))
@@ -77,45 +224,61 @@ class DurableWorkflow:
     def _get(self, step):
         con = self._conn()
         try:
-            return con.execute("SELECT status,result_json,attempts FROM durable_steps "
+            return con.execute("SELECT status,result_json,input_hash,attempts FROM durable_steps "
                                "WHERE run_id=? AND step=?", (self.run_id, step)).fetchone()
         finally:
             con.close()
 
-    def _put(self, step, status, result_json, attempts):
+    def _put(self, step, status, result_json, attempts, input_hash=None):
         con = self._conn()
         try:
             con.execute(
-                "INSERT INTO durable_steps (run_id,step,status,result_json,attempts,updated) "
-                "VALUES (?,?,?,?,?,?) ON CONFLICT(run_id,step) DO UPDATE SET "
+                "INSERT INTO durable_steps (run_id,step,status,result_json,input_hash,attempts,updated) "
+                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(run_id,step) DO UPDATE SET "
                 "status=excluded.status, result_json=excluded.result_json, "
-                "attempts=excluded.attempts, updated=excluded.updated",
-                (self.run_id, step, status, result_json, attempts, self._now()))
+                "input_hash=excluded.input_hash, attempts=excluded.attempts, updated=excluded.updated",
+                (self.run_id, step, status, result_json, input_hash, attempts, self._now()))
             con.execute("UPDATE durable_runs SET updated=? WHERE run_id=?", (self._now(), self.run_id))
             con.commit()
         finally:
             con.close()
 
-    def step(self, name, fn, *args, retries=3, backoff=0.5):
+    def _input_hash(self, *args, **kwargs) -> str:
+        """Compute a stable hash from the step's arguments (for divergence detection)."""
+        return _hash([args, sorted(kwargs.items())])
+
+    def step(self, name, fn, *args, retries=3, backoff=0.5, **kwargs):
         """Run (or REPLAY) one durable step. If already completed -> return the
-        stored result without re-running. Else run fn(*args) with retries; persist
-        the JSON-serialisable result on success."""
+        stored result without re-running UNLESS the input_hash differs (divergence).
+        Else run fn(*args, **kwargs) with retries; persist the JSON-serialisable result on success."""
+        current_hash = self._input_hash(*args, **kwargs)
         row = self._get(name)
         if row and row["status"] == "completed":
+            stored_hash = row["input_hash"]
+            if stored_hash and stored_hash != current_hash:
+                raise WorkflowDivergence(self.run_id, name, stored_hash, current_hash)
             return json.loads(row["result_json"]) if row["result_json"] else None
         attempts = row["attempts"] if row else 0
         last = None
         for i in range(retries):
             try:
-                res = fn(*args)
-                self._put(name, "completed", json.dumps(res), attempts + i + 1)
+                res = fn(*args, **kwargs)
+                self._put(name, "completed", json.dumps(res), attempts + i + 1, input_hash=current_hash)
                 return res
+            except WorkflowPaused:
+                raise
             except Exception as e:  # noqa: BLE001
                 last = e
-                self._put(name, "failed", None, attempts + i + 1)
+                self._put(name, "failed", None, attempts + i + 1, input_hash=current_hash)
                 if i < retries - 1:
                     time.sleep(backoff * (2 ** i))
         raise DurableError(f"step '{name}' failed after {retries} attempts: {last}")
+
+    def wait_signal(self, key: str, signals: dict | None = None, reason: str = "approbation requise"):
+        """Pause le workflow tant que le signal `key` n'est pas fourni."""
+        if signals and key in signals:
+            return self.step(f"signal:{key}", lambda v: v, signals[key])
+        raise WorkflowPaused(self.run_id, f"{reason} (signal '{key}')")
 
     def complete(self):
         con = self._conn()

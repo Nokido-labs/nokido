@@ -181,26 +181,27 @@ def get_recent_flow(n: int = 5) -> str:
 
 def serve(interval: int = 300, rounds: int = 0, use_llm: bool = False) -> None:
     """Boucle continue = flux qualia vivant (pour daemon/schtask). rounds=0 -> infini."""
-    import time
+    try:
+        from forge_heartbeat import Cadence
+    except ImportError:
+        from app.forge_heartbeat import Cadence
+
+    cad = Cadence("phenom_buffer", cycle_s=interval)
     i = 0
     while rounds == 0 or i < rounds:
+        if not cad.tour():
+            cad.dormir()
+            continue
         try:
             d = update(use_llm=use_llm)
             print(f"[phenom {i}] {d[:90]}")
-            # Pouls DANS le try : il n'atteste que d'une mise a jour REUSSIE
-            # (SUPERVISE sans port au recensement 2026-07-28).
-            try:
-                from nokido_agent.app.forge_heartbeat import beat_daemon
-
-                beat_daemon("phenom_buffer", interval_s=interval)
-            except Exception as _e_hb:  # noqa: BLE001
-                print("phenom pouls NON ecrit:", type(_e_hb).__name__)
+            cad.cycle_termine(ok=True, note=f"round={i}")
         except Exception as e:  # noqa: BLE001
             print("phenom err:", e)
+            cad.cycle_termine(ok=False, note=f"{type(e).__name__}: {e}")
         i += 1
         if rounds and i >= rounds:
             break
-        time.sleep(interval)
 
 
 def main(argv=None):

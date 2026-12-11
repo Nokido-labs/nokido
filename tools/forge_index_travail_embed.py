@@ -53,19 +53,13 @@ _LOT = ("SELECT id, text FROM rag_chunks INDEXED BY {idx} WHERE embedding IS NUL
 
 
 def ci_en_cours():
-    """Une CI tourne-t-elle (runner = poste owner) ? Rend sa description, ou None. Illisible = dit."""
-    try:
-        import psutil
-    except ImportError:
-        return None
-    for p in psutil.process_iter(["pid", "cmdline"]):
-        try:
-            cmd = " ".join(p.info.get("cmdline") or [])
-        except Exception:  # muet-ok : processus disparu ou d'un autre compte pendant l'iteration
-            continue
-        if "ci_local.py" in cmd or "forge_ci_reference.py" in cmd:
-            return "pid %s %s" % (p.info["pid"], "ci_local.py" if "ci_local.py" in cmd else "forge_ci_reference.py")
-    return None
+    """Une CI tourne-t-elle (runner = poste owner) ? Rend sa description, ou None. Illisible = dit.
+
+    09/12 : delegue a l'organe d'admission (forge_lane_admission.ci_en_cours), qui voit AUSSI le job du
+    runner GitHub (Runner.Worker) -- une seule definition de « CI en cours » pour tout le corps."""
+    from nokido_agent.app.forge_lane_admission import ci_en_cours as _ci
+
+    return _ci()
 
 
 def _present(conn) -> bool:

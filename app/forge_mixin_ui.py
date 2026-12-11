@@ -512,8 +512,9 @@ class UiMixin:
         try:
             from datetime import datetime as _dt
 
-            _bak_dir = _APP_DIR / "backups"
-            _bak_dir.mkdir(exist_ok=True)
+            # Hors de app/ (owner 01/12, NR test_auto_boot_hors_app_nr) : les copies bruitaient tout lecteur du code.
+            _bak_dir = _APP_DIR.parent / "sandbox" / "backups" / "auto_boot"
+            _bak_dir.mkdir(parents=True, exist_ok=True)
             _ts = _dt.now().strftime("%Y%m%d_%H%M%S")
             _dst = _bak_dir / f"auto_boot_{_ts}.py"
             if (_APP_DIR / "Nokido.py").exists():

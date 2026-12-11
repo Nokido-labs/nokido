@@ -33,9 +33,12 @@ __FORGE_HOMOLOGUE__ = {
 
 import sqlite3
 import os
+import re
 import time
 import logging
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 # Configuration des chemins
 def _envf(key: str, default: str) -> float:
@@ -69,6 +72,82 @@ FENETRE_CPU_S = float(_envf("LAFORGE_LANE_FENETRE_CPU_S", "0.6"))
 # Age MAXIMAL du CPU lu dans l'instantane du sampler de forge_resource_manager (tick
 # ~3 s). Au-dela, le sampler est fige ou absent : retour a la mesure directe.
 CPU_SAMPLER_MAX_AGE_S = float(_envf("LAFORGE_LANE_CPU_SAMPLER_MAX_AGE_S", "10"))
+
+
+_MARQUES_CI = ("ci_local.py", "forge_ci_reference.py")
+
+
+def ci_en_cours(exclure_ancetres: bool = True):
+    """Une CI tourne-t-elle sur CE poste ? Rend sa description (« pid N <marque> »), ou None.
+
+    Le runner GitHub est AUTO-HEBERGE sur le poste de l'owner : toute charge ajoutee pendant une CI la
+    ralentit, et pytest-timeout (methode thread sous Windows) TUE alors la suite entiere. Paye 5 fois
+    (29/09 x2, 02/10, 14/10, 08/12 : run 48102930618, pytest-pur fige 44 min a 99 % puis annule au
+    plafond, pendant que 12 run_job et 4 campagnes Playwright tournaient). La regle vivait en memoire
+    de l'agent (feedback_aucune_charge_pendant_une_ci) : elle vit desormais dans l'organe d'admission.
+
+    Marques : `Runner.Worker` (job du runner GitHub en cours), `ci_local.py`, `forge_ci_reference.py`.
+    `exclure_ancetres` : un processus lance PAR la CI (la suite pure elle-meme) n'est pas « une autre
+    charge » -- sans cette exclusion, la CI se refuserait ses propres jobs. psutil absent = None, dit.
+    """
+    try:
+        import psutil
+    except ImportError:
+        log.warning("[admission] psutil absent : presence d'une CI NON MESUREE")
+        return None
+    ancetres = set()
+    if exclure_ancetres:
+        try:
+            ancetres = {p.pid for p in psutil.Process().parents()}
+        except Exception as e:  # noqa: BLE001 -- ascendance illisible : on ne s'exclut de rien, c'est dit
+            log.debug("[admission] ascendance illisible (%s)", type(e).__name__)
+    for p in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            if p.info["pid"] in ancetres:
+                continue
+            nom = str(p.info.get("name") or "")
+            if nom.lower().startswith("runner.worker"):
+                return "pid %s Runner.Worker (job CI GitHub)" % p.info["pid"]
+            cmd = " ".join(p.info.get("cmdline") or [])
+        except Exception:  # noqa: BLE001  # muet-ok : processus disparu ou d'un autre compte pendant l'iteration
+            continue
+        for marque in _MARQUES_CI:
+            if marque in cmd:
+                return "pid %s %s%s" % (p.info["pid"], marque, _filiation_ci(p))
+    return None
+
+
+_NOMS_LANCEURS = ("runner.worker", "runner.listener", "pwsh", "powershell", "cmd.exe", "windowsterminal",
+                  "explorer", "services.exe", "svchost", "nssm", "claude", "code.exe", "bash", "conhost")
+
+
+def _filiation_ci(p) -> str:
+    """Suffixe lisible : age, et ORPHELIN probable quand la lignee remonte a un parent MORT sans lanceur vivant.
+
+    08/12 (verrou d'admission, 1er refus reel) : `ci_local.py` pid 21056 + node + chrome Playwright vivaient sans
+    Runner.Worker ni CI GitHub en cours -- reste du job ui-acceptance annule, charge pendant pytest-pur. Le refus
+    restait juste (la charge est reelle), mais « CI en cours » envoyait attendre un verdict qui ne viendrait jamais.
+    INCERTAIN n'est pas NON : ascendance illisible = rien d'affirme, seulement l'age s'il se lit."""
+    import time as _t
+
+    morceaux = []
+    try:
+        morceaux.append("age %d min" % ((_t.time() - p.create_time()) / 60))
+    except Exception as e:  # noqa: BLE001 -- age illisible : on ne l'invente pas
+        log.debug("[admission] age CI illisible (%s)", type(e).__name__)
+    try:
+        lignee = p.parents()
+        noms = [str(q.name() or "").lower() for q in lignee]
+        haut = lignee[-1] if lignee else p
+        if not any(n.startswith(_NOMS_LANCEURS) for n in noms):
+            ppid = haut.ppid()
+            import psutil as _ps
+
+            if ppid and not _ps.pid_exists(ppid):
+                morceaux.append("ORPHELIN probable : lignee sans lanceur, parent %s mort -- a arreter (owner)" % ppid)
+    except Exception as e:  # noqa: BLE001 -- ascendance illisible : INCERTAIN, rien d'affirme
+        log.debug("[admission] filiation CI illisible (%s)", type(e).__name__)
+    return (" (" + " ; ".join(morceaux) + ")") if morceaux else ""
 
 
 def _journaliser_refus(motif: str, sante: dict, lane: str = "") -> None:
@@ -132,6 +211,24 @@ def _get_system_health() -> dict:
             _h = {"cpu_pct": float(_s["cpu_pct"]), "ram_pct": _vm.percent,
                   "ram_dispo_gb": _vm.available / 1e9, "source": "sampler",
                   "fenetre_s": "tick du sampler", "cpu_age_s": round(_age, 1)}
+            # 25/11 (owner « CPU a 93 % = pas du tout ! », NR test_admission_cpu_contre_mesure_nr) : un tick HAUT ne
+            # decide plus seul -- refus a 93 % alors que psutil mesurait 15-24 %. Contre-mesure directe (0,5 s, payee
+            # seulement au-dessus du seuil) ; le MINIMUM des deux observateurs fait foi : la saturation doit etre vue
+            # par les deux (RULES_SONDE_UNIQUE). Contre-mesure illisible : le tick reste, comme avant.
+            if _h["cpu_pct"] >= 85.0:
+                try:
+                    _direct = float(_ps.cpu_percent(interval=0.5))
+                    _h.update(cpu_sampler_pct=_h["cpu_pct"], cpu_direct_pct=_direct,
+                              cpu_pct=min(_h["cpu_pct"], _direct), source="sampler+contre_mesure")
+                except Exception:  # noqa: BLE001 - muet-ok : sans 2e observateur, le tick du sampler reste la mesure
+                    pass
+                # 02/12 (NR test_admission_cpu_fenetre_nr) : tick et contre-mesure de 0,5 s lisaient le MEME pic de
+                # lancement (97,6 % ; owner : 20 %). Le plancher de la fenetre du sampler (15 s) entre dans le minimum :
+                # la saturation doit avoir TENU la fenetre. Couverture trop courte : la fenetre ne decide pas.
+                _pl, _cv = _s.get("cpu_pct_plancher_fenetre"), _s.get("cpu_fenetre_couverture_s")
+                if _pl is not None and _cv is not None and float(_cv) >= 8.0:
+                    _h.update(cpu_plancher_fenetre_pct=float(_pl), cpu_pct=min(_h["cpu_pct"], float(_pl)),
+                              source=_h["source"] + "+fenetre", fenetre_s="fenetre 15 s (couverture %.0f s)" % float(_cv))
             # 3/11 : debit disque (ior + iow, Mo/s). Le snapshot NE le porte PAS (preuve 22:47, io_mo_s null) :
             # emetteur reel = dernier_debit_disque, publie a l'ecriture de l'historique des vitaux. Perime : cle absente.
             try:
@@ -140,6 +237,19 @@ def _get_system_health() -> dict:
                 if _io is not None:
                     _h["io_mo_s"] = float(_io)
             except Exception:  # noqa: BLE001 - muet-ok : debit illisible -> decision_disque le dit ILLISIBLE
+                pass
+            # 24/11 : pagination et latence disque du meme emetteur, pour le diagnostic. Le
+            # VERDICT se prend sur la fenetre soutenue (decision_pagination_latence), pas ici.
+            try:
+                from nokido_agent.app.forge_resource_manager import (
+                    dernier_pagination_disque as _pag, derniere_latence_disque as _lat)
+                _p = _pag(90.0)
+                if _p is not None:
+                    _h["pages_disque_s"] = float(_p)
+                _l = _lat(90.0)
+                if _l is not None:
+                    _h["latence_disque_ms"] = float(_l)
+            except Exception:  # noqa: BLE001 - muet-ok : canaux illisibles -> la fenetre le dira
                 pass
             return _h
     except Exception:  # noqa: BLE001  # muet-ok : repli sur la mesure directe juste dessous
@@ -311,12 +421,18 @@ def _try_reserve(needed_gb: float = RESERVE_GB) -> dict:
     Docker/WSL tenait ~5,5 Go.
     """
     try:
-        from nokido_agent.app.forge_resource_manager import request_resources
+        from nokido_agent.app.forge_resource_manager import besoin_admission, request_resources
     except ImportError:
         try:
-            from app.forge_resource_manager import request_resources  # type: ignore
+            from app.forge_resource_manager import besoin_admission, request_resources  # type: ignore
         except ImportError:
             return {}
+    # 30/11 (NR test_liberer_ram_seuil_pct_nr) : demander ce qu'il faut pour que l'admission ACCEPTE (reserve ET seuil %),
+    # pas la seule reserve -- a 86 % et 4,7 Go libres la reserve de 4 Go rendait noop pendant que le garde refusait.
+    try:
+        needed_gb = besoin_admission(needed_gb)
+    except Exception:  # noqa: BLE001 - besoin illisible : on garde la demande d'origine, et on le dit
+        logging.getLogger(__name__).warning("_try_reserve : besoin d'admission illisible", exc_info=True)
     avant = _ram_dispo_go()
     try:
         out = dict(request_resources(needed_ram_gb=needed_gb, allow_evict=True) or {})
@@ -580,6 +696,96 @@ def _observer_disque(d: dict, mode: str) -> None:
         logging.getLogger(__name__).debug("[admission-disque] observation non ecrite (%s)", type(e).__name__)
 
 
+# 24/11 (consigne regulation_disque_pagination_20261124.md) : la pagination memoire->disque
+# (mem.pages_disque_s) et la latence disque (disque.latence_max_ms) pesaient jusqu'a
+# 74 000 pages/s et 3 308 ms (mesure job_f2de6a677c5b) SANS AUCUN consommateur. Elles entrent
+# dans l'admission des jobs lourds sur un REGIME SOUTENU (mediane d'une fenetre glissante),
+# pas sur un pic : les seuils sont une FRACTION des pics MESURES, pas une valeur inventee.
+# OBSERVE d'abord (journalise le refus qu'il aurait fait), BLOQUANT sur
+# LAFORGE_ADMISSION_PAGINATION=bloquant -- meme regime que le debit disque du 3/11.
+# 24/11 CALIBRE (ordre owner ; NR test_admission_pagination_calibrage_nr ; mesure job_7863c261b036, OpenObserve
+# 245 pts) : pagination p99 des medianes glissantes 41 645/s, 18 500 refusait 17,7 % du regime NORMAL -> 42 000.
+# Latence : p99 des medianes 27,5 ms, 0 % > 330 -> 330 GARDE (aucune detresse mesuree pour le resserrer).
+MAX_PAGINATION_SOUTENUE_S = _envf("LAFORGE_ADMISSION_PAGINATION_MAX_S", "42000")   # p99 medianes 41 645/s
+MAX_LATENCE_SOUTENUE_MS = _envf("LAFORGE_ADMISSION_LATENCE_MAX_MS", "330")         # 3 308 ms / 10 (arrondi), garde
+FENETRE_PAGINATION_S = _envf("LAFORGE_ADMISSION_PAGINATION_FENETRE_S", "60")
+PAGINATION_ECHANTILLONS_MIN = int(_envf("LAFORGE_ADMISSION_PAGINATION_ECHANTILLONS_MIN", "3"))
+MODE_PAGINATION = os.environ.get("LAFORGE_ADMISSION_PAGINATION", "observer").strip().lower()
+_FICHIER_OBSERVATION_PAGINATION = str(Path(__file__).resolve().parent.parent / "sandbox" / "workspace"
+                                      / "admission_pagination_observation.jsonl")
+
+
+def _mediane(valeurs: list) -> float | None:
+    """Mediane d'une liste de nombres ; None si vide (une mediane n'est pas un max)."""
+    xs = sorted(float(v) for v in valeurs)
+    if not xs:
+        return None
+    milieu = len(xs) // 2
+    return xs[milieu] if len(xs) % 2 else (xs[milieu - 1] + xs[milieu]) / 2.0
+
+
+def _fenetre_pagination_latence(fenetre_s: float | None = None) -> dict:
+    """Fenetre des canaux disque lue chez l'emetteur REEL (forge_resource_manager).
+
+    Point d'indirection unique : un test injecte ici, et un import casse rend une fenetre
+    ILLISIBLE au lieu de faire tomber l'admission.
+    """
+    fenetre = FENETRE_PAGINATION_S if fenetre_s is None else float(fenetre_s)
+    try:
+        from nokido_agent.app.forge_resource_manager import fenetre_pagination_latence as _fen
+    except ImportError:
+        try:
+            from app.forge_resource_manager import fenetre_pagination_latence as _fen  # type: ignore
+        except ImportError:
+            return {"n": 0, "mpgs": [], "dlm": [], "fenetre_s": fenetre}
+    try:
+        return dict(_fen(fenetre) or {})
+    except Exception:  # noqa: BLE001 -- une fenetre illisible ne doit jamais casser l'admission
+        return {"n": 0, "mpgs": [], "dlm": [], "fenetre_s": fenetre}
+
+
+def decision_pagination_latence(fenetre: dict) -> dict:
+    """Decision PURE : {ok, n, mpgs_med, dlm_med, motif}. None = fenetre trop courte (jamais un refus).
+
+    SOUTENU = MEDIANE de la fenetre. Un pic isole (74 000 pages/s, 3 308 ms mesures) ne
+    declenche donc PAS ; un regime qui tient sur >= PAGINATION_ECHANTILLONS_MIN echantillons, si.
+    """
+    f = fenetre or {}
+    n = int(f.get("n") or 0)
+    mpgs = _mediane(f.get("mpgs") or [])
+    dlm = _mediane(f.get("dlm") or [])
+    if n < PAGINATION_ECHANTILLONS_MIN or mpgs is None or dlm is None:
+        return {"ok": None, "n": n, "mpgs_med": mpgs, "dlm_med": dlm,
+                "motif": ("fenetre disque ILLISIBLE (%d echantillon(s) < %d)"
+                          % (n, PAGINATION_ECHANTILLONS_MIN))}
+    sur_pagination = mpgs > MAX_PAGINATION_SOUTENUE_S
+    sur_latence = dlm > MAX_LATENCE_SOUTENUE_MS
+    motif = ("pagination soutenue %.0f pages/s %s %.0f ; latence soutenue %.0f ms %s %.0f "
+             "(mediane de %d ech.)"
+             % (mpgs, ">" if sur_pagination else "<=", MAX_PAGINATION_SOUTENUE_S,
+                dlm, ">" if sur_latence else "<=", MAX_LATENCE_SOUTENUE_MS, n))
+    return {"ok": not (sur_pagination or sur_latence), "n": n,
+            "mpgs_med": round(mpgs, 1), "dlm_med": round(dlm, 1), "motif": motif}
+
+
+def _observer_pagination(d: dict, mode: str) -> None:
+    """Journalise la decision pagination/latence (une ligne par admission lourde). Ne leve JAMAIS."""
+    try:
+        f = Path(_FICHIER_OBSERVATION_PAGINATION)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if f.exists() and f.stat().st_size > 5 * 2 ** 20:
+            f.replace(f.with_suffix(".jsonl.1"))
+        with f.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": mode,
+                                 "decision_pagination": d.get("ok"), "n": d.get("n"),
+                                 "mpgs_med": d.get("mpgs_med"), "dlm_med": d.get("dlm_med"),
+                                 "seuil_pages_s": MAX_PAGINATION_SOUTENUE_S,
+                                 "seuil_latence_ms": MAX_LATENCE_SOUTENUE_MS,
+                                 "fenetre_s": FENETRE_PAGINATION_S}) + "\n")
+    except Exception as e:  # noqa: BLE001 -- un observateur ne casse jamais le verdict qu'il observe
+        logging.getLogger(__name__).debug("[admission-pagination] observation non ecrite (%s)", type(e).__name__)
+
+
 def _check_ressources_brut(heavy: bool = True) -> dict:
     """Verdict d'embolie SEUL, sans toucher aux baux de lane. {ok, reason, ...}
 
@@ -638,7 +844,16 @@ def _check_ressources_brut(heavy: bool = True) -> dict:
         motif = "RISQUE EMBOLIE DISQUE (%s, source %s)" % (d["motif"], health.get("source"))
         _journaliser_refus(motif, health)
         return {"ok": False, "reason": motif, "alt": ALT_CLOUD, "source": health.get("source")}
-    return {"ok": True, "ram_pct": health.get("ram_pct"), "cpu_pct": health.get("cpu_pct"), "disque_observe": d}
+    # 24/11 : pagination + latence SOUTENUES (fenetre, pas un pic). L'observation precede le
+    # blocage ; par defaut (observer) elle journalise le refus qu'elle aurait fait et n'en fait rien.
+    dp = decision_pagination_latence(_fenetre_pagination_latence())
+    _observer_pagination(dp, MODE_PAGINATION)
+    if dp["ok"] is False and MODE_PAGINATION == "bloquant":
+        motif = "RISQUE EMBOLIE PAGINATION/LATENCE DISQUE (%s, source %s)" % (dp["motif"], health.get("source"))
+        _journaliser_refus(motif, health)
+        return {"ok": False, "reason": motif, "alt": ALT_CLOUD, "source": health.get("source")}
+    return {"ok": True, "ram_pct": health.get("ram_pct"), "cpu_pct": health.get("cpu_pct"),
+            "disque_observe": d, "pagination_observee": dp}
 
 
 def admit(lane: str, holder: str, *, heavy: bool = True, ttl: float = DEFAULT_TTL) -> dict:
@@ -655,6 +870,428 @@ def admit(lane: str, holder: str, *, heavy: bool = True, ttl: float = DEFAULT_TT
     
     busy = current(lane)
     return {"admit": False, "busy_by": (busy or {}).get("holder"), "alt": ALT_CLOUD, "reason": "lane occupée"}
+
+
+# ── ADMISSION DES DELEGATIONS PAR LOURDEUR (N13, owner 23/11) ─────────────────
+# 25/11 (choix owner « passer a 4 lourdes », haut de la fourchette 3-4 du 23/11 ; NR test_lourdeur_par_nature_nr).
+MAX_LOURDES_EN_VOL = max(1, int(_envf("LAFORGE_MAX_HEAVY_IN_FLIGHT", "4")))
+SEUIL_SCORE_LOURDE = 3
+
+_RE_TAILLE_DECL = re.compile(r"(?<![A-Za-z])taille\s*[:=]?\s*([SML])\b", re.IGNORECASE)
+_RE_SIG_PLAYWRIGHT = re.compile(
+    r"\b(?:playwright|chromium|puppeteer|selenium|headless\s+browser|navigateur\s+headless)\b",
+    re.IGNORECASE,
+)
+_RE_SIG_RAG = re.compile(
+    r"\b(?:qdrant|embeddings\.db|rag_fts|rag_chunks|chromadb|index_embeddings|reindex(?:ation)?|rag)\b",
+    re.IGNORECASE,
+)
+_RE_SIG_PYTEST = re.compile(
+    r"\b(?:pytest|forge_nr_worktree|ci_local|sous[- ]processus|subprocess)\b",
+    re.IGNORECASE,
+)
+_RE_SIG_FICHIER = re.compile(
+    r"(?:[\w./\\-]+/)?[\w.-]+\.(?:py|ts|tsx|js|jsx|json|md|toml|yaml|yml|sql|html|css|ps1|sh)\b",
+    re.IGNORECASE,
+)
+_RE_LOG_METRIC = re.compile(
+    r"\[metrics\]\s+agent=([A-Za-z0-9_:-]+).*?duree_s=([0-9]+(?:\.[0-9]+)?|None)\s+rss_mo=([0-9]+(?:\.[0-9]+)?|None)"
+)
+
+
+def _plafond_lourdes_en_vol(plafond: int | None = None) -> int:
+    """Plafond dynamique de taches lourdes en vol (defaut 3, reglable par env ou MAX_LOURDES_EN_VOL)."""
+    if plafond is not None:
+        return max(1, int(plafond))
+    raw = os.environ.get("LAFORGE_MAX_HEAVY_IN_FLIGHT")
+    if raw is not None:
+        try:
+            return max(1, int(raw))
+        except (TypeError, ValueError):
+            log.warning(
+                "LAFORGE_MAX_HEAVY_IN_FLIGHT=%r invalide — surcharge de plafond ignoree, repli sur MAX_LOURDES_EN_VOL=%s",
+                raw,
+                MAX_LOURDES_EN_VOL,
+                exc_info=True,
+            )
+    return max(1, int(MAX_LOURDES_EN_VOL))
+
+
+def _historique_agent(
+    agent: str | None,
+    conn: sqlite3.Connection | None = None,
+    logs_dir: Path | str | None = None,
+) -> dict | None:
+    """Lit les durees (s) et RSS (Mo) MESURES des taches passees de l'agent dans tasks.db et/ou journaux."""
+    if not agent:
+        return None
+    agent_u = str(agent).strip().upper()
+    if not agent_u:
+        return None
+    durees: list[float] = []
+    rss_vals: list[float] = []
+
+    if conn is not None:
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if {"agent", "status"} <= cols and ("duree_s" in cols or "rss_mo" in cols):
+                sel = ["duree_s" if "duree_s" in cols else "NULL", "rss_mo" if "rss_mo" in cols else "NULL"]
+                rows = conn.execute(
+                    f"SELECT {', '.join(sel)} FROM tasks "
+                    "WHERE upper(agent)=? AND status IN ('completed', 'done', 'failed') "
+                    "ORDER BY rowid DESC LIMIT 20",
+                    (agent_u,),
+                ).fetchall()
+                for d_val, r_val in rows:
+                    if isinstance(d_val, (int, float)) and not isinstance(d_val, bool) and d_val >= 0:
+                        durees.append(float(d_val))
+                    if isinstance(r_val, (int, float)) and not isinstance(r_val, bool) and r_val > 0:
+                        rss_vals.append(float(r_val))
+        except sqlite3.Error:
+            log.warning(
+                "lecture historique tasks.db (duree_s/rss_mo) echouee pour agent=%s — estimation lourdeur sans metriques SQLite",
+                agent_u,
+                exc_info=True,
+            )
+
+    if logs_dir is not None:
+        try:
+            ld = Path(logs_dir)
+            slug = "".join(c if c.isalnum() else "_" for c in agent_u.lower())
+            for cand in (ld / f"task_executor_{slug}.log", ld / "task_executor.log"):
+                if not cand.is_file():
+                    continue
+                try:
+                    size = cand.stat().st_size
+                    with open(cand, "r", encoding="utf-8", errors="replace") as fh:
+                        if size > 65536:
+                            fh.seek(size - 65536)
+                        txt = fh.read()
+                except OSError:
+                    log.warning(
+                        "lecture du journal %s impossible pour agent=%s — metriques [metrics] ignorees pour ce fichier",
+                        cand,
+                        agent_u,
+                        exc_info=True,
+                    )
+                    continue
+                for m in _RE_LOG_METRIC.finditer(txt):
+                    if m.group(1).upper() != agent_u:
+                        continue
+                    if m.group(2) != "None":
+                        durees.append(float(m.group(2)))
+                    if m.group(3) != "None":
+                        rss_vals.append(float(m.group(3)))
+        except Exception:  # noqa: BLE001
+            log.warning(
+                "lecture historique journaux %r echouee pour agent=%s — metriques journaux perdues pour l'estimation de lourdeur",
+                logs_dir,
+                agent_u,
+                exc_info=True,
+            )
+
+    if not durees and not rss_vals:
+        return None
+    return {
+        "n_durees": len(durees),
+        "duree_moy_s": round(sum(durees) / len(durees), 1) if durees else None,
+        "n_rss": len(rss_vals),
+        "rss_moy_mo": round(sum(rss_vals) / len(rss_vals), 1) if rss_vals else None,
+    }
+
+
+_RE_NATURE_LECTURE_SEULE = re.compile(r"lecture\s+seule|rapport\s+seul|0\s+code|aucun\s+code\s+modifi", re.I)
+
+
+def estimer_lourdeur(
+    description: str = "",
+    agent: str | None = None,
+    *,
+    taille: str | None = None,
+    conn: sqlite3.Connection | None = None,
+    logs_dir: Path | str | None = None,
+) -> dict:
+    """Estime deterministement la lourdeur d'une tache et explique chaque raison.
+
+    Signaux : taille declaree (S/M/L), mots-cles (Playwright/Chromium, RAG/Qdrant, pytest/sous-processus),
+    nombre de fichiers cites, et historique MESURE de l'agent (duree et RSS dans tasks.db / journaux).
+    Rend {lourdeur, est_lourde, score, seuil_lourde, taille, signaux, nb_fichiers, historique_agent, raisons}.
+    """
+    desc = str(description or "")
+    score = 0
+    raisons: list[str] = []
+    signaux: list[str] = []
+
+    taille_norm = str(taille).strip().upper() if taille and str(taille).strip().upper() in ("S", "M", "L") else None
+    if not taille_norm:
+        m_t = _RE_TAILLE_DECL.search(desc)
+        if m_t:
+            taille_norm = m_t.group(1).upper()
+
+    if taille_norm == "L":
+        score += 3
+        raisons.append("taille declaree L (+3)")
+    elif taille_norm == "M":
+        score += 1
+        raisons.append("taille declaree M (+1)")
+    elif taille_norm == "S":
+        raisons.append("taille declaree S (+0)")
+
+    if _RE_SIG_PLAYWRIGHT.search(desc):
+        score += 2
+        signaux.append("playwright_chromium")
+        raisons.append("consigne: Playwright/Chromium (+2)")
+    if _RE_SIG_RAG.search(desc):
+        score += 2
+        signaux.append("rag_qdrant")
+        raisons.append("consigne: RAG/Qdrant (+2)")
+    if _RE_SIG_PYTEST.search(desc):
+        score += 2
+        signaux.append("pytest_subprocess")
+        raisons.append("consigne: pytest/sous-processus (+2)")
+
+    fichiers = {m.group(0).lower().replace("\\", "/") for m in _RE_SIG_FICHIER.finditer(desc)}
+    nb_fichiers = len(fichiers)
+    if nb_fichiers >= 5:
+        score += 2
+        signaux.append(f"fichiers:{nb_fichiers}")
+        raisons.append(f"consigne: {nb_fichiers} fichiers cites (>= 5, +2)")
+    elif nb_fichiers >= 3:
+        score += 1
+        signaux.append(f"fichiers:{nb_fichiers}")
+        raisons.append(f"consigne: {nb_fichiers} fichiers cites (3-4, +1)")
+
+    hist = _historique_agent(agent, conn=conn, logs_dir=logs_dir)
+    if hist:
+        ag_label = str(agent).upper()
+        duree_moy = hist.get("duree_moy_s")
+        rss_moy = hist.get("rss_moy_mo")
+        if duree_moy is not None:
+            if duree_moy >= 600.0:
+                score += 2
+                raisons.append(f"historique {ag_label}: duree moyenne {duree_moy:.0f}s (>= 600s, +2)")
+            elif duree_moy >= 180.0:
+                score += 1
+                raisons.append(f"historique {ag_label}: duree moyenne {duree_moy:.0f}s (>= 180s, +1)")
+        if rss_moy is not None:
+            if rss_moy >= 1024.0:
+                score += 2
+                raisons.append(f"historique {ag_label}: RSS moyen {rss_moy:.0f} Mo (>= 1024 Mo, +2)")
+            elif rss_moy >= 512.0:
+                score += 1
+                raisons.append(f"historique {ag_label}: RSS moyen {rss_moy:.0f} Mo (>= 512 Mo, +1)")
+
+    est_lourde = score >= SEUIL_SCORE_LOURDE
+    # 25/11 (choix owner « classer par nature », NR test_lourdeur_par_nature_nr) : une tache en LECTURE SEULE (rapport,
+    # mesure sans code) ne compte jamais parmi les lourdes, quel que soit l'historique de l'executeur -- sinon un rapport
+    # occupait une des places « lourdes » et bloquait la file (« 3/3 ») CPU a 20 %.
+    if est_lourde and _RE_NATURE_LECTURE_SEULE.search(desc):
+        est_lourde = False
+        score = min(score, SEUIL_SCORE_LOURDE - 1)
+        raisons.append("nature: lecture seule / rapport (plafonnee a moderee)")
+    if est_lourde:
+        lourdeur = "lourde"
+    elif score >= 1:
+        lourdeur = "moderee"
+    else:
+        lourdeur = "legere"
+    if not raisons:
+        raisons = ["aucun signal de lourdeur (+0)"]
+
+    return {
+        "lourdeur": lourdeur,
+        "est_lourde": est_lourde,
+        "score": score,
+        "seuil_lourde": SEUIL_SCORE_LOURDE,
+        "taille": taille_norm,
+        "signaux": signaux,
+        "nb_fichiers": nb_fichiers,
+        "historique_agent": hist,
+        "raisons": raisons,
+    }
+
+
+def compter_taches_lourdes_en_vol(
+    conn: sqlite3.Connection,
+    exclude_task_id: str | None = None,
+) -> int:
+    """Compte les taches lourdes actuellement en vol (running, claimed, assigned) dans tasks.db."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    if not cols or "status" not in cols:
+        return 0
+    sel = [c for c in ("id", "description", "agent", "lourdeur", "taille") if c in cols]
+    if not sel:
+        return 0
+    rows = conn.execute(
+        f"SELECT {', '.join(sel)} FROM tasks WHERE status IN ('running', 'claimed', 'assigned')"
+    ).fetchall()
+    total = 0
+    for r in rows:
+        d = {col: r[i] for i, col in enumerate(sel)}
+        if exclude_task_id is not None and d.get("id") == exclude_task_id:
+            continue
+        # 25/11 nuit (NR test_lourdeur_en_vol_recalculee_nr) : la colonne lourdeur est une photo de l'affectation ;
+        # elle se perimait des qu'une regle changeait (lecture seule jamais lourde, aaa98dc70) et gardait la place
+        # « lourde » d'un rapport. On reestime comme au claim ; la valeur stockee ne sert qu'en repli fail-closed.
+        lourdeur_val = d.get("lourdeur")
+        try:
+            est = estimer_lourdeur(d.get("description") or "", d.get("agent"), taille=d.get("taille"), conn=conn)
+            if est["est_lourde"]:
+                total += 1
+        except Exception:  # noqa: BLE001 — repli fail-closed trace
+            log.warning("reestimation lourdeur en vol echouee pour %s — repli sur la valeur stockee %r",
+                        d.get("id"), lourdeur_val, exc_info=True)
+            if lourdeur_val in ("legere", "moderee"):
+                continue
+            total += 1
+    return total
+
+
+# ── PROFILS D'ADMISSION (T1c, 25/11) ──────────────────────────────────────────
+PROFIL_REMOTE_WAIT = "remote-wait"  # attente reseau : RAM faible, ni plafond lourd ni budget CPU
+CLASSE_CONTROL = "control"          # reservee (arret, annulation, supervision) : jamais refusee
+REMOTE_WAIT_RESERVE_GB = _envf("LAFORGE_REMOTE_WAIT_RESERVE_GB", "1")
+REMOTE_WAIT_MAX_RAM_PCT = _envf("LAFORGE_REMOTE_WAIT_MAX_RAM_PCT", "95")
+RETRY_AFTER_MAX_S = 300
+
+
+def _retry_after_s(depassement: float = 1.0) -> int:
+    """Delai avant nouvel essai : une periode de base, plus une par unite de depassement (bornee)."""
+    d = depassement if _math.isfinite(depassement) and depassement > 0 else 1.0
+    return int(min(RETRY_AFTER_MAX_S, _math.ceil(RAM_RETRY_APRES_S * (1.0 + d))))
+
+
+def _admettre_remote_wait(health: dict | None) -> dict:
+    """Une attente reseau n'exige qu'une petite reserve de RAM, mais MESUREE (fail-closed)."""
+    motif, delai, h = None, _retry_after_s(), {}
+    try:
+        h = health if health is not None else _get_system_health()
+        ram_pct = float(h.get("ram_pct") or 0)
+        dispo = h.get("ram_dispo_gb")
+        dispo = float(dispo) if dispo is not None else None
+        if h.get("degraded") or not (0 < ram_pct <= 100) or (dispo is not None and not _math.isfinite(dispo)):
+            motif = "attente de capacité : mesure RAM non prouvée (remote-wait)"
+        elif ram_pct > REMOTE_WAIT_MAX_RAM_PCT or (dispo is not None and dispo < REMOTE_WAIT_RESERVE_GB):
+            motif = (f"attente de capacité : RAM {ram_pct}% > {REMOTE_WAIT_MAX_RAM_PCT}% "
+                     f"ou dispo {dispo} Go < {REMOTE_WAIT_RESERVE_GB} Go (remote-wait)")
+            manque_go = REMOTE_WAIT_RESERVE_GB - dispo if dispo is not None else 0.0
+            delai = _retry_after_s(max(manque_go, (ram_pct - REMOTE_WAIT_MAX_RAM_PCT) / 5.0))
+    except Exception as exc:  # noqa: BLE001 - fail-closed
+        motif = f"attente de capacité : mesure système indisponible (fail-closed: {type(exc).__name__})"
+    res = {"admit": motif is None, "lourde": False, "motif": motif, "profil": PROFIL_REMOTE_WAIT}
+    if motif:
+        res["retry_after_s"] = delai
+        _journaliser_refus(motif, h if isinstance(h, dict) else {}, lane="task_remote_wait")
+    return res
+
+
+def admettre_tache_lourde(
+    est_lourde: bool,
+    en_vol_lourdes: int = 0,
+    plafond: int | None = None,
+    health: dict | None = None,
+    *,
+    profil: str | None = None,
+    classe: str | None = None,
+) -> dict:
+    """Admission au claim : une tache legere passe ; une tache lourde exige plafond ET budget CPU/RAM (fail-closed).
+
+    classe="control" passe toujours ; profil="remote-wait" suit son propre budget. Un profil inconnu reste
+    traite comme du local lourd. Tout refus porte `retry_after_s`."""
+    if str(classe or "").strip().lower() == CLASSE_CONTROL:
+        return {"admit": True, "lourde": False, "motif": None, "classe": CLASSE_CONTROL}
+    if str(profil or "").strip().lower() == PROFIL_REMOTE_WAIT:
+        return _admettre_remote_wait(health)
+    if not est_lourde:
+        try:
+            lim = _plafond_lourdes_en_vol(plafond)
+        except Exception:  # noqa: BLE001
+            lim = 3
+        return {
+            "admit": True,
+            "lourde": False,
+            "motif": None,
+            "en_vol_lourdes": int(en_vol_lourdes or 0),
+            "plafond_lourdes": lim,
+        }
+
+    h: dict = {}
+    lim = 3
+    en_vol = 0
+    motif = None
+    delai = _retry_after_s()  # mesure absente ou invalide : deux periodes de base
+    try:
+        lim = _plafond_lourdes_en_vol(plafond)
+        en_vol = int(en_vol_lourdes)
+        if en_vol >= lim:
+            motif = f"attente de capacité : {en_vol}/{lim} tâches lourdes en vol"
+            return {
+                "admit": False,
+                "lourde": True,
+                "motif": motif,
+                "en_vol_lourdes": en_vol,
+                "plafond_lourdes": lim,
+                "retry_after_s": _retry_after_s(en_vol - lim + 1),
+            }
+
+        h = health if health is not None else _get_system_health()
+        if not isinstance(h, dict):
+            raise ValueError("health_invalide")
+        cpu_seuil = float(MAX_CPU_PCT if MAX_CPU_PCT != 90.0 else _envf("LAFORGE_CPU_THRESHOLD", str(MAX_CPU_PCT)))
+        ram_seuil = float(MAX_RAM_PCT if MAX_RAM_PCT != 85.0 else _envf("LAFORGE_RAM_THRESHOLD", str(MAX_RAM_PCT)))
+        reserve_gb = float(RESERVE_GB)
+        if not (_math.isfinite(cpu_seuil) and _math.isfinite(ram_seuil) and _math.isfinite(reserve_gb)):
+            raise ValueError("seuil_invalide")
+
+        if h.get("degraded"):
+            motif = "attente de capacité : mesure système indisponible (fail-closed)"
+        else:
+            ram_pct_raw = h.get("ram_pct")
+            cpu_pct_raw = h.get("cpu_pct")
+            ram_pct = float(ram_pct_raw) if ram_pct_raw is not None else 0.0
+            if not _math.isfinite(ram_pct) or not (ram_pct > 0):
+                motif = "attente de capacité : mesure RAM non prouvée"
+            elif cpu_pct_raw is None or not _math.isfinite(float(cpu_pct_raw)):
+                motif = "attente de capacité : mesure CPU non prouvée"
+            else:
+                cpu_pct = float(cpu_pct_raw)
+                ram_dispo_raw = h.get("ram_dispo_gb")
+                ram_dispo = float(ram_dispo_raw) if ram_dispo_raw is not None else None
+                if ram_dispo is not None and not _math.isfinite(ram_dispo):
+                    motif = "attente de capacité : mesure RAM disponible non prouvée"
+                elif ram_pct > ram_seuil or (ram_dispo is not None and ram_dispo < reserve_gb):
+                    motif = (
+                        f"attente de capacité : RAM {ram_pct}% > {ram_seuil}% "
+                        f"ou dispo {ram_dispo} Go < {reserve_gb} Go"
+                    )
+                    manque_go = reserve_gb - ram_dispo if ram_dispo is not None else 0.0
+                    delai = _retry_after_s(max(manque_go, (ram_pct - ram_seuil) / 5.0))
+                elif cpu_pct > cpu_seuil:
+                    motif = f"attente de capacité : CPU {cpu_pct}% > {cpu_seuil}%"
+                    delai = _retry_after_s((cpu_pct - cpu_seuil) / 5.0)
+    except Exception as exc:  # noqa: BLE001 - fail-closed : toute exception de mesure ou seuil refuse la tache lourde
+        motif = f"attente de capacité : mesure système indisponible (fail-closed: {type(exc).__name__})"
+
+    if motif:
+        _journaliser_refus(motif, h if isinstance(h, dict) else {}, lane="task_lourde")
+        return {
+            "admit": False,
+            "lourde": True,
+            "motif": motif,
+            "en_vol_lourdes": en_vol,
+            "plafond_lourdes": lim,
+            "health": h if isinstance(h, dict) else {},
+            "retry_after_s": delai,
+        }
+    return {
+        "admit": True,
+        "lourde": True,
+        "motif": None,
+        "en_vol_lourdes": en_vol,
+        "plafond_lourdes": lim,
+        "health": h,
+    }
+
 
 if __name__ == "__main__":
     h = _get_system_health()

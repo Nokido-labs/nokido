@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _bloc_ordres_bureau():
     src = (ROOT / "app" / "forge_mcp_registry.py").read_text(encoding="utf-8")
-    debut = src.index("from nokido_agent.app import forge_ordres_bureau as _ob")
+    # 28/11 : une 2e importation de `_ob` (branche deposer_integrer_critique, l.~5197) precede desormais celle de
+    # handle_hub ; le PREMIER index lisait ce mauvais bloc (2 rouges alors que le code transmet bien la preuve,
+    # l.~8802-8816). Ancre : l'importation qui precede l'appel `_ob.redemarrer_stack(`.
+    debut = src.rindex("from nokido_agent.app import forge_ordres_bureau as _ob", 0, src.index("_ob.redemarrer_stack("))
     return src[debut:src.index("return _json.dumps(r, ensure_ascii=False)", debut)]
 
 

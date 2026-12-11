@@ -31,6 +31,29 @@ __import__("os").environ["LAFORGE_SURFACES_INDISPO_FICHIER"] = __import__("os").
     __import__("tempfile").gettempdir(), "nokido_nr_surfaces_indispo_%d.json" % __import__("os").getpid())
 
 
+@pytest.fixture(autouse=True)
+def _registre_indispo_vierge(monkeypatch):
+    """10/12 (rejeu ca2ec3fcf) : le registre factice ci-dessus est UN fichier par processus, donc partage par tout un
+    bloc de suite pure ; un test qui marque MISTRAL/CODEX indisponibles decidait du receveur des tests suivants
+    (8 NR de reaffectation rouges dans le bloc, verts seuls -- job_2bc36cff3ce0). Chaque test repart d'un registre
+    VIDE : fichier partage supprime, memoire de processus `_SURFACES_INDISPONIBLES` remise a zero sous tous les noms
+    du module. Un test qui pose son propre registre (monkeypatch de `_FICHIER_INDISPO`) n'est pas touche."""
+    import os as _os
+    import sys as _sys
+    from pathlib import Path as _P
+
+    partage = _os.environ.get("LAFORGE_SURFACES_INDISPO_FICHIER")
+    if partage:
+        try:
+            _P(partage).unlink()
+        except OSError:  # muet-ok : absent = deja vierge
+            pass
+    for nom in ("forge_task_executor", "tools.forge_task_executor", "nokido_agent.tools.forge_task_executor"):
+        mod = _sys.modules.get(nom)
+        if mod is not None and isinstance(getattr(mod, "_SURFACES_INDISPONIBLES", None), dict):
+            monkeypatch.setattr(mod, "_SURFACES_INDISPONIBLES", {})
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "mesure: chronometrage (saute hors `-m mesure`), pas une regression")
@@ -61,10 +84,25 @@ _FICHIERS_LENTS_MESURES = frozenset((
 
 
 def pytest_collection_modifyitems(config, items):  # pylint: disable=unused-argument
+    try:
+        _ici = os.path.dirname(os.path.abspath(__file__))
+        if _ici not in sys.path:
+            sys.path.insert(0, _ici)
+        from _budget_timeout import timeout_requis
+    except Exception:  # noqa: BLE001 - sans le lecteur de budget, la liste mesuree seule s'applique
+        timeout_requis = None
     for item in items:
         nom = os.path.basename(str(item.fspath))
         if nom in _FICHIERS_LENTS_MESURES and item.get_closest_marker("timeout") is None:
             item.add_marker(pytest.mark.timeout(_TIMEOUT_LENTS_S))
+        # Budget interne declare (timeout=N d'un sous-processus) > global : il fait loi, sinon un seul
+        # depassement tue TOUTE la session (pre-vol job_78cd46c44b2d, NR test_budget_interne_couvert_nr).
+        if timeout_requis is not None and getattr(item, "function", None) is not None:
+            requis = timeout_requis(item.function)
+            m = item.get_closest_marker("timeout")
+            actuel = m.args[0] if (m is not None and m.args and isinstance(m.args[0], (int, float))) else None
+            if requis and (actuel is None or actuel < requis):
+                item.add_marker(pytest.mark.timeout(requis))
 
 
 def pytest_sessionstart(session):
@@ -79,23 +117,55 @@ def pytest_sessionstart(session):
 
 
 def _tuer_faux_orphelins(dossier) -> int:
-    """Tue les descendants du process courant qui executent `<dossier>/faux.py` ; rend leur nombre.
+    """Tue les descendants du process courant qui executent `<dossier>/faux.py` ; rend le nombre de faux AGENTS.
 
     10/11, job_b486a06b80ae : 24 NR (ACP surtout) laissaient leur faux agent stdio vivant apres le
-    teardown ; sous un worker xdist longue vie ils s'accumulaient (21 orphelins tues a la main)."""
+    teardown ; sous un worker xdist longue vie ils s'accumulaient (21 orphelins tues a la main).
+    Windows, venv : python.exe est un lanceur qui relance l'interpreteur de base avec la meme ligne de
+    commande. Les DEUX sont tues, un seul est compte (celui dont le parent n'est pas lui-meme un faux)."""
     import psutil
 
     cible = os.path.normcase(str(os.path.join(str(dossier), "faux.py")))
-    tues = []
+    faux = []
     for c in psutil.Process().children(recursive=True):
         try:
             if any(os.path.normcase(a) == cible for a in c.cmdline()):
-                c.kill()
-                tues.append(c)
+                faux.append((c, c.ppid()))  # parente lue AVANT tout kill
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-    psutil.wait_procs(tues, timeout=3)
-    return len(tues)
+    for c, _ in faux:
+        try:
+            c.kill()
+        except psutil.NoSuchProcess:  # muet-ok : deja emporte par la mort de son lanceur
+            pass
+    psutil.wait_procs([c for c, _ in faux], timeout=3)
+    pids = {c.pid for c, _ in faux}
+    return sum(1 for _, parent in faux if parent not in pids)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _threads_fuyants_par_module(request):
+    """Par module : nomme les threads nes et encore vivants au teardown (pile comprise).
+    NON bloquant (choix owner 14/11, famille B du pre-vol job_78ff0afe59db) ; journal
+    sandbox/threads_fuyants.jsonl, ou NOKIDO_THREADS_FUYANTS ; muet sur toute erreur."""
+    try:
+        _ici = os.path.dirname(os.path.abspath(__file__))
+        if _ici not in sys.path:
+            sys.path.insert(0, _ici)
+        from _garde_threads import fuyants, instantane, journaliser
+        avant = instantane()
+    except Exception:  # noqa: BLE001 - le garde ne doit jamais empecher un module de tourner
+        yield
+        return
+    yield
+    try:
+        liste = fuyants(avant)
+        if liste:
+            racine = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            chemin = os.environ.get("NOKIDO_THREADS_FUYANTS") or os.path.join(racine, "sandbox", "threads_fuyants.jsonl")
+            journaliser(str(getattr(request.node, "nodeid", "") or request.node.name), liste, chemin)
+    except Exception:  # noqa: BLE001 - mesure, jamais verdict
+        pass
 
 
 @pytest.fixture(autouse=True)
@@ -195,6 +265,13 @@ def _pas_de_verdict_reel_depuis_un_test(monkeypatch, tmp_path_factory):
     dans le vrai registre de recompense, dont des VIDE qui punissaient des repondeurs. Portee globale VOULUE : aucun
     test ne doit ecrire ce registre ; les NR du verdict le rallument avec leurs doublures (`setenv("1")`)."""
     monkeypatch.setenv("NOKIDO_VERDICT_AUTO", "0")
+    # Estimation count_tokens (08/12) : coupee -- aucun test n'appelle l'API Anthropic ; son NR la rallume avec un faux.
+    monkeypatch.setenv("LAFORGE_CLAUDE_COUNT_TOKENS", "0")
+    # Budget Claude (08/12) : la delegation le LIT avant envoi et l'ecrit apres ; aucun test ne touche le vrai fichier.
+    _budget = tmp_path_factory.mktemp("budget_claude") / "claude_headless_budget.json"
+    for _nom in ("forge_task_executor", "tools.forge_task_executor", "nokido_agent.tools.forge_task_executor"):
+        if _nom in sys.modules:
+            monkeypatch.setattr(sys.modules[_nom], "_CLAUDE_BUDGET", _budget, raising=False)
     # Conseiller souverain (24/10) : coupe par defaut dans les NR (aucun reseau) ; ses NR le rallument avec un double.
     monkeypatch.setenv("LAFORGE_CONSEILLER", "0")
     # Repli web Ollama Cloud (26/10) : coupe par defaut -- aucun test n'envoie de requete au cloud ; son NR le rallume.

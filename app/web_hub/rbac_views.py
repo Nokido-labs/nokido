@@ -45,10 +45,52 @@ def _subject(request: Request) -> str:
 # ── JSON API ────────────────────────────────────────────────────────────────
 
 
+_REGISTRE = Path(__file__).resolve().parents[2] / "config" / "agent_identities.json"
+
+
+def _registre() -> dict[str, dict]:
+    """Cles du registre d'identites (source: config/agent_identities.json, `agents`)."""
+    import json
+
+    try:
+        return json.loads(_REGISTRE.read_text(encoding="utf-8")).get("agents", {}) or {}
+    except Exception:
+        logger.exception("registre agent_identities illisible")
+        return {}
+
+
+def _fusion(mappings: list[dict], registre: dict[str, dict]) -> list[dict]:
+    """Base `forge_entities` + registre. Une cle du registre absente de la base est
+    AJOUTEE (`en_base: False`), jamais ecrite en base ni masquee."""
+    par_id = {m["entity_id"].upper(): m for m in mappings}
+    out = []
+    for m in mappings:
+        reg = registre.get(m["entity_id"]) or next(
+            (v for k, v in registre.items() if k.upper() == m["entity_id"].upper()), {}
+        )
+        out.append({**m, "en_base": True, "surface": reg.get("surface"),
+                    "channel": reg.get("channel"), "actor": reg.get("actor")})
+    for cle, reg in registre.items():
+        if cle.upper() in par_id:
+            continue
+        out.append({
+            "entity_id": cle,
+            "entity_type": reg.get("kind") or "agent",
+            "ring_level": reg.get("ring"),
+            "is_active": True,
+            "os_account": {"zone": None, "os_user": None, "os_group": None},
+            "en_base": False,
+            "surface": reg.get("surface"),
+            "channel": reg.get("channel"),
+            "actor": reg.get("actor"),
+        })
+    return out
+
+
 @router.get("/api/rbac/entities")
 async def api_list_entities():
     try:
-        return {"entities": _mod().list_mappings()}
+        return {"entities": _fusion(_mod().list_mappings(), _registre())}
     except Exception as e:
         logger.exception("rbac list failed")
         return JSONResponse({"error": str(e)[:200]}, status_code=500)
@@ -170,7 +212,7 @@ input[type=text]{background:var(--bg-1,#0d1117);color:var(--text,#c9d1d9);
   border:1px solid var(--border,#30363d);padding:4px 6px;border-radius:4px;
   font-size:12px;width:160px}
 </style></head><body>
-<a href="/">← Dashboard</a>
+<a href="/hub">← Hub</a>
 <h1>🔐 RBAC mapping — agent → ring → zone → compte OS</h1>
 <p class="subt">Chaque entité Nokido (agent CLI, humain, worker) est mappée
 sur un compte Windows local. Le ring détermine la zone par défaut ; un
@@ -179,7 +221,7 @@ override est possible pour test/debug.</p>
 <table id="t">
   <thead><tr>
     <th>entity_id</th><th>type</th><th>ring</th><th>zone</th>
-    <th>os_user</th><th>os_group</th><th>raison</th><th></th>
+    <th>os_user</th><th>os_group</th><th>surface</th><th>canal</th><th>raison</th><th></th>
   </tr></thead>
   <tbody></tbody>
 </table>
@@ -236,15 +278,21 @@ async function load(){
     const sel = ZONES.map(z=>
       `<option value="${z}"${z===acc.zone?' selected':''}>${z}</option>`).join('');
     const tr = document.createElement('tr');
+    /* en_base=false : identite du registre sans ligne forge_entities -> lecture seule,
+       « — » + raison, jamais une zone inventee. */
+    const edit = e.en_base !== false;
     tr.innerHTML = `
       <td><code>${e.entity_id}</code></td>
       <td>${e.entity_type}</td>
       <td><span class="ring ${ringClass(e.ring_level)}">R${e.ring_level}</span></td>
-      <td><select data-id="${e.entity_id}">${sel}</select></td>
+      <td>${edit ? `<select data-id="${e.entity_id}">${sel}</select>`
+                 : '<span title="registre seul : pas de ligne forge_entities">— (registre seul)</span>'}</td>
       <td><span class="os-user">${acc.os_user||'-'}</span></td>
       <td><span class="os-group">${acc.os_group||'-'}</span></td>
-      <td><input type="text" placeholder="raison" data-reason="${e.entity_id}"></td>
-      <td><button data-save="${e.entity_id}">Save</button></td>`;
+      <td>${e.surface||'—'}</td>
+      <td>${e.channel||'—'}</td>
+      <td>${edit ? `<input type="text" placeholder="raison" data-reason="${e.entity_id}">` : ''}</td>
+      <td>${edit ? `<button data-save="${e.entity_id}">Save</button>` : ''}</td>`;
     tb.appendChild(tr);
   }
   document.querySelectorAll('[data-save]').forEach(btn=>{

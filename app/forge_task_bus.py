@@ -38,7 +38,9 @@ Accès MCP depuis les agents externes :
 import json
 import logging
 import sqlite3
+import sys
 import uuid
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -59,6 +61,51 @@ VALID_VERDICTS = {"approved", "rejected", "amended"}
 # NON REVUS (statut « review »), et ne sont donc pas archives comme « valides ».
 ACTEUR_FORGE = "NOKIDO"
 VALID_TYPES = {"generic", "code", "devops", "research", "review", "audit", "data"}
+
+# F1/F2(b) : `sandbox/tasks.db` est seule autorite de cloture des taches d'execution.
+_TASKS_DB_PATH: Optional[Path] = None
+EXECUTION_TYPES = frozenset({"code", "devops", "execution", "exec", "deploy", "ops", "shell"})
+_TERMINAL_DONE = frozenset({"done", "completed"})
+
+def chemin_tasks_db(surcharge, racine: Path) -> Path:
+    """Chemin de tasks.db : surcharge du module appelant, sinon TASKS_DB de l'executeur charge
+    (s'il differe du defaut), sinon <racine>/sandbox/tasks.db. UNE definition, partagee avec
+    forge_cowork (cliquet clones 08/12)."""
+    default = (racine / "sandbox" / "tasks.db").resolve()
+    return Path(surcharge) if surcharge is not None else next((Path(v) for n in ("nokido_agent.tools.forge_task_executor", "tools.forge_task_executor", "forge_task_executor") if (v := getattr(sys.modules.get(n), "TASKS_DB", None)) is not None and Path(v).resolve() != default), default)
+
+
+def _tasks_db_path() -> Path:
+    return chemin_tasks_db(_TASKS_DB_PATH, _ROOT_DIR)
+
+def _execution_confirmee_dans_tasks_db(meta_raw) -> bool:
+    try:
+        meta = meta_raw if isinstance(meta_raw, dict) else json.loads(meta_raw or "{}")
+        exec_id = meta.get("execution_task_id") if isinstance(meta, dict) else None
+    except (TypeError, ValueError):
+        return False
+    db = _tasks_db_path()
+    if not isinstance(exec_id, str) or not exec_id.strip() or not db.exists():
+        return False
+    try:
+        with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as con:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(tasks)")}
+            sel = "status, cause_echec" if "cause_echec" in cols else "status, NULL"
+            row = con.execute(f"SELECT {sel} FROM tasks WHERE id=?", (exec_id.strip(),)).fetchone() if "status" in cols else None
+            return bool(row and row[0] in _TERMINAL_DONE and not str(row[1] or "").strip())
+    except Exception as e:  # noqa: BLE001 — fail-closed
+        logger.warning("[TaskBus] verification tasks.db impossible pour %s (%s)", exec_id, e)
+        return False
+
+def _cloture_execution_autorisee(task_id: str, target_status: str, *, caller: str) -> bool:
+    if str(target_status or "").strip().lower() not in _TERMINAL_DONE:
+        return True
+    with closing(_conn()) as con:
+        row = con.execute("SELECT task_type, meta FROM agent_tasks WHERE id=?", (task_id,)).fetchone()
+    if not row or str(row[0] or "").strip().lower() not in EXECUTION_TYPES or _execution_confirmee_dans_tasks_db(row[1]):
+        return True
+    logger.warning("[TaskBus] %s REFUSE sur %s (task_type=%r -> %r) : tasks.db seule autorite", caller, task_id, row[0], target_status)
+    return False
 
 
 # =============================================================================
@@ -110,7 +157,8 @@ def ensure_schema() -> None:
         rag_context  TEXT DEFAULT '',
         meta         TEXT DEFAULT '{}',
         sequence_id  TEXT,
-        session_id   TEXT DEFAULT ''
+        session_id   TEXT DEFAULT '',
+        idempotency_key TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status   ON agent_tasks(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_executor ON agent_tasks(executor);
@@ -122,9 +170,19 @@ def ensure_schema() -> None:
     # migration anterieure, d'ou un defaut invisible. Le schema les porte, et une base
     # existante qui ne les aurait pas les recoit ici.
     _cols = {r[1] for r in con.execute("PRAGMA table_info(agent_tasks)")}
-    for _nom, _decl in (("sequence_id", "TEXT"), ("session_id", "TEXT DEFAULT ''")):
+    for _nom, _decl in (
+        ("sequence_id", "TEXT"),
+        ("session_id", "TEXT DEFAULT ''"),
+        ("idempotency_key", "TEXT"),
+    ):
         if _nom not in _cols:
             con.execute("ALTER TABLE agent_tasks ADD COLUMN %s %s" % (_nom, _decl))
+    # SQLite interdit `ALTER TABLE ... ADD COLUMN ... UNIQUE` ; un index unique partiel
+    # garantit l'unicite quand idempotency_key est non nulle (tables neuves ET migrees).
+    con.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_tasks_idempotency_key "
+        "ON agent_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL"
+    )
     con.commit()
     con.close()
 
@@ -143,6 +201,7 @@ def create_task(
     priority: int = 5,
     plan: List[Dict] = None,
     meta: Dict = None,
+    idempotency_key: Optional[str] = None,
 ) -> Dict:
     """
     La Forge crée une tâche et la place dans la file.
@@ -156,11 +215,26 @@ def create_task(
         priority (int, optional): La priorité de la tâche. Defaults to 5.
         plan (List[Dict], optional): Le plan de la tâche. Defaults to None.
         meta (Dict, optional): Les métadonnées de la tâche. Defaults to None.
+        idempotency_key (str, optional): Clé d'idempotence (UNIQUE quand non nulle).
+            Si une tâche existe déjà pour cette clé, elle est renvoyée sans doublon.
 
     Returns:
-        Dict: Le dictionnaire de la tâche créée.
+        Dict: Le dictionnaire de la tâche créée (ou existante si même clé d'idempotence).
     """
     ensure_schema()
+    norm_key = str(idempotency_key) if (idempotency_key is not None and str(idempotency_key) != "") else None
+    if norm_key is not None:
+        con = _conn()
+        try:
+            existing = con.execute(
+                "SELECT * FROM agent_tasks WHERE idempotency_key=? AND idempotency_key IS NOT NULL",
+                (norm_key,),
+            ).fetchone()
+            if existing is not None:
+                logger.info(f"[TaskBus] idempotency hit {existing['id']} for key={norm_key}")
+                return _row_to_dict(existing)
+        finally:
+            con.close()
     tid = str(uuid.uuid4())[:8]
     now = datetime.utcnow().isoformat()
     task = {
@@ -182,20 +256,34 @@ def create_task(
         "meta": json.dumps(meta or {}),
         "sequence_id": None,
         "session_id": (meta or {}).get("session_id", ""),
+        "idempotency_key": norm_key,
     }
     con = _conn()
-    con.execute(
-        "INSERT INTO agent_tasks "
-        "(id,created_at,updated_at,orchestrator,executor,title,description,"
-        "task_type,priority,plan,status,results,forge_verdict,forge_notes,"
-        "rag_context,meta,sequence_id,session_id) VALUES "
-        "(:id,:created_at,:updated_at,:orchestrator,:executor,:title,:description,"
-        ":task_type,:priority,:plan,:status,:results,:forge_verdict,:forge_notes,"
-        ":rag_context,:meta,:sequence_id,:session_id)",
-        task,
-    )
-    con.commit()
-    con.close()
+    try:
+        try:
+            con.execute(
+                "INSERT INTO agent_tasks "
+                "(id,created_at,updated_at,orchestrator,executor,title,description,"
+                "task_type,priority,plan,status,results,forge_verdict,forge_notes,"
+                "rag_context,meta,sequence_id,session_id,idempotency_key) VALUES "
+                "(:id,:created_at,:updated_at,:orchestrator,:executor,:title,:description,"
+                ":task_type,:priority,:plan,:status,:results,:forge_verdict,:forge_notes,"
+                ":rag_context,:meta,:sequence_id,:session_id,:idempotency_key)",
+                task,
+            )
+            con.commit()
+        except sqlite3.IntegrityError:
+            if norm_key is not None:
+                existing = con.execute(
+                    "SELECT * FROM agent_tasks WHERE idempotency_key=? AND idempotency_key IS NOT NULL",
+                    (norm_key,),
+                ).fetchone()
+                if existing is not None:
+                    logger.info(f"[TaskBus] idempotency race hit {existing['id']} for key={norm_key}")
+                    return _row_to_dict(existing)
+            raise
+    finally:
+        con.close()
     logger.info(f"[TaskBus] created {tid} → executor={executor} type={task_type}")
     return _row_to_dict(task)
 
@@ -297,6 +385,8 @@ def set_status(task_id: str, status: str) -> bool:
     """
     if status not in VALID_STATUSES:
         return False
+    if not _cloture_execution_autorisee(task_id, status, caller="set_status"):
+        return False
     con = _conn()
     cur = con.execute(
         "UPDATE agent_tasks SET status=?, updated_at=? WHERE id=?", (status, datetime.utcnow().isoformat(), task_id)
@@ -322,6 +412,8 @@ def submit_result(
     Returns:
         bool: True si l'opération a réussi, False sinon.
     """
+    if not _cloture_execution_autorisee(task_id, status, caller="submit_result"):
+        return False
     con = _conn()
     cur = con.execute(
         "UPDATE agent_tasks SET results=?, status=?, updated_at=? WHERE id=?",
@@ -427,6 +519,8 @@ def forge_review(
         logger.warning("[TaskBus] revue REFUSÉE — %s", motif)
         return False
     final_status = "done" if verdict in ("approved", "amended") else "failed"
+    if not _cloture_execution_autorisee(task_id, final_status, caller="forge_review"):
+        return False
     con = _conn()
     updates = {
         "verdict": verdict,

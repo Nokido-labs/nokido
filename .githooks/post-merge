@@ -1,0 +1,64 @@
+#!/usr/bin/env python
+# Nokido — post-merge : pose une note refs/notes/laforge-agent sur les commits de merge.
+# Non bloquant : toute erreur est journalisee sur stderr et le hook sort 0.
+import os
+import subprocess
+import sys
+
+# --- sans fenetre (voir post-commit) ---
+if os.name == "nt":
+    class _PopenSansFenetre(subprocess.Popen):
+        def __init__(self, *a, **k):
+            k.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            for _nom, _flux in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+                if k.get(_nom) is None and _flux is not None:
+                    k[_nom] = _flux
+            super().__init__(*a, **k)
+
+    subprocess.Popen = _PopenSansFenetre
+# --- fin sans fenetre ---
+
+try:
+    root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, encoding="utf-8",
+    ).stdout.strip()
+    if not root:
+        sys.exit(0)
+
+    p2 = subprocess.run(
+        ["git", "rev-parse", "--verify", "-q", "HEAD^2"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+    )
+    if p2.returncode != 0 or not p2.stdout.strip():
+        # Pas de second parent (ex. fast-forward) : ne rien faire.
+        sys.exit(0)
+
+    sha2_full = p2.stdout.strip()
+    sha2_short = sha2_full[:12]
+
+    n2 = subprocess.run(
+        ["git", "notes", "--ref", "laforge-agent", "show", sha2_full],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+    )
+    note2 = n2.stdout.strip() if n2.returncode == 0 and n2.stdout.strip() else "ILLISIBLE"
+
+    sys.path.insert(0, os.path.join(root, "tools"))
+    from forge_git_gate import _CHANNEL, _agent
+
+    _ag = (_agent() or "UNKNOWN").strip()
+    _ch = (os.environ.get("LAFORGE_AGENT_CHANNEL", "").strip()
+           or _CHANNEL.get(_ag.upper(), "UNKNOWN") or "UNKNOWN").strip()
+
+    # L'integrateur INTEGRE le merge, il n'est pas l'auteur du 2e parent.
+    msg = "%s|%s MERGE de %s (integre, non auteur) : %s" % (_ag, _ch, sha2_short, note2)
+    res = subprocess.run(
+        ["git", "notes", "--ref", "laforge-agent", "add", "-m", msg, "HEAD"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+    )
+    if res.returncode != 0:
+        sys.stderr.write("[post-merge] note NON ajoutee (%s)\n" % (res.stderr or res.stdout).strip())
+except Exception as _e:  # noqa: BLE001 - hook non bloquant
+    sys.stderr.write("[post-merge] erreur non bloquante (%s: %s)\n" % (type(_e).__name__, _e))
+
+sys.exit(0)

@@ -226,6 +226,32 @@ def mesurer_capacite(embed=None, base=None, ecrire=True) -> dict:
     return _ecrire_capacite(rec) if ecrire else rec
 
 
+def evaluer_runs_beir(
+    qrels: dict[str, dict[str, float | int]],
+    runs: dict[str, dict[str, dict[str, float]]],
+    *,
+    qrels_meta: dict[str, str] | None = None,
+    seed: int = 42,
+    n_bootstrap: int = 1000,
+    alpha: float = 0.05,
+) -> dict:
+    """Évalue des runs BEIR/held-out hors ligne (nDCG@10, MRR, Recall@5/10 + bootstrap)."""
+    import sys as _sys
+
+    if str(ROOT) not in _sys.path:
+        _sys.path.insert(0, str(ROOT))
+    from app.forge_retrieval_router import evaluer_ir_hors_ligne
+
+    return evaluer_ir_hors_ligne(
+        qrels,
+        runs,
+        qrels_meta=qrels_meta,
+        seed=seed,
+        n_bootstrap=n_bootstrap,
+        alpha=alpha,
+    )
+
+
 def _ecrire_capacite(rec: dict) -> dict:
     CAPACITES.mkdir(parents=True, exist_ok=True)
     (CAPACITES / "retrieval_dense.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")

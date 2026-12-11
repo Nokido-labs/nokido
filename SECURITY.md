@@ -137,6 +137,18 @@ In practice: treat any client that has native tools enabled as holding your
 full user rights. The hub is a policy enforcement point for traffic that
 passes through it. It is not a sandbox around the client.
 
+### Web Hub public surface (:7400)
+
+Without a session or token, the Web Hub serves a closed list of paths only:
+`/health`, `/auth/login`, `/auth/logout`, `/static`, `/api/events/publish`,
+`/api/opsec/status`, `/api/anatomy`, `/anatomy` and `/api/loops`.
+Every other route (including `/api/events/history`, `/api/opsec/set`,
+`/api/opsec/lock` and `/api/host-capabilities`) requires an active session or an
+`Authorization: Bearer` token. State-changing requests sent by a browser
+(carrying `Origin` or `Sec-Fetch-Site`) must also come from the Web Hub's own origin (switch
+`LAFORGE_WEBHUB_ORIGINE`: `enforce` by default, `observe`, `off`); clients that send neither
+header (scripts, curl) are admitted on their session or token alone.
+
 ## Known limitations
 
 - Nokido is **alpha software**. APIs, schemas, and security primitives can

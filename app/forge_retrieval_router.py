@@ -348,6 +348,162 @@ def comparer_canaux(observations=None, seuil: int = _SEUIL_OBSERVATIONS) -> dict
     return base
 
 
+def _valider_qrels_et_runs(
+    qrels: dict[str, dict[str, float | int]],
+    runs: dict[str, dict[str, dict[str, float]]],
+    qrels_meta: dict[str, str] | None = None,
+) -> list[str]:
+    """Valide qrels, runs et métadonnées de traçabilité ; échoue explicitement sur id vide/incohérent."""
+    if not qrels:
+        raise ValueError("qrels vides")
+    if qrels_meta is not None:
+        requis = ("fichier", "sha", "auteur", "date")
+        manquants = [k for k in requis if not str(qrels_meta.get(k, "")).strip()]
+        if manquants:
+            raise ValueError(f"qrels_meta incomplet, champs manquants : {', '.join(manquants)}")
+
+    qids = sorted(qrels.keys())
+    for qid in qids:
+        if not isinstance(qid, str) or not qid.strip():
+            raise ValueError("query_id vide ou invalide dans qrels")
+        rels = qrels[qid]
+        if not rels:
+            raise ValueError(f"qrels vides pour la requete {qid!r}")
+        for doc_id, rel in rels.items():
+            if not isinstance(doc_id, str) or not doc_id.strip():
+                raise ValueError(f"identifiant de chunk vide dans qrels pour {qid!r}")
+            if rel < 0:
+                raise ValueError(f"pertinence negative dans qrels pour {qid!r}/{doc_id!r}")
+
+    if not runs:
+        raise ValueError("aucun run fourni")
+    for run_name, run_queries in runs.items():
+        if not isinstance(run_name, str) or not run_name.strip():
+            raise ValueError("nom de run vide")
+        if set(run_queries.keys()) != set(qids):
+            raise ValueError(f"requetes incoherentes entre qrels et run {run_name!r}")
+        for qid, doc_scores in run_queries.items():
+            for doc_id in doc_scores:
+                if not isinstance(doc_id, str) or not doc_id.strip():
+                    raise ValueError(f"identifiant de chunk vide dans run {run_name!r}/{qid!r}")
+    return qids
+
+
+def _metriques_requete(
+    rels: dict[str, float | int],
+    doc_scores: dict[str, float],
+) -> dict[str, float]:
+    """Calcule nDCG@10, MRR, Recall@5 et Recall@10 pour une requête."""
+    import math
+
+    ordonnes = [d for d, _ in sorted(doc_scores.items(), key=lambda kv: (-kv[1], kv[0]))]
+    pertinents = {d for d, r in rels.items() if r > 0}
+    if not pertinents:
+        return {"ndcg@10": 0.0, "mrr": 0.0, "recall@5": 0.0, "recall@10": 0.0}
+
+    mrr = 0.0
+    for rang, d in enumerate(ordonnes, start=1):
+        if d in pertinents:
+            mrr = 1.0 / rang
+            break
+
+    r5 = len(set(ordonnes[:5]) & pertinents) / len(pertinents)
+    r10 = len(set(ordonnes[:10]) & pertinents) / len(pertinents)
+
+    dcg10 = sum(
+        rels[d] / math.log2(i + 2)
+        for i, d in enumerate(ordonnes[:10])
+        if rels.get(d, 0) > 0
+    )
+    ideaux = sorted((r for r in rels.values() if r > 0), reverse=True)[:10]
+    idcg10 = sum(r / math.log2(i + 2) for i, r in enumerate(ideaux))
+    ndcg10 = dcg10 / idcg10 if idcg10 > 0 else 0.0
+    return {"ndcg@10": ndcg10, "mrr": mrr, "recall@5": r5, "recall@10": r10}
+
+
+def _bootstrap_ci_diff(
+    diffs: list[float],
+    seed: int,
+    n_bootstrap: int,
+    alpha: float,
+) -> tuple[float, float]:
+    """Intervalle de confiance bootstrap déterministe à graine fixe sur différences appariées."""
+    import random
+
+    n = len(diffs)
+    if n == 0:
+        return (0.0, 0.0)
+    rng = random.Random(seed)
+    moyennes = []
+    for _ in range(n_bootstrap):
+        ech = rng.choices(diffs, k=n)
+        moyennes.append(sum(ech) / n)
+    moyennes.sort()
+    lo_idx = max(0, min(n_bootstrap - 1, int((alpha / 2.0) * n_bootstrap)))
+    hi_idx = max(0, min(n_bootstrap - 1, int((1.0 - alpha / 2.0) * n_bootstrap)))
+    return (round(moyennes[lo_idx], 6), round(moyennes[hi_idx], 6))
+
+
+def evaluer_ir_hors_ligne(
+    qrels: dict[str, dict[str, float | int]],
+    runs: dict[str, dict[str, dict[str, float]]],
+    *,
+    qrels_meta: dict[str, str] | None = None,
+    seed: int = 42,
+    n_bootstrap: int = 1000,
+    alpha: float = 0.05,
+) -> dict:
+    """Évaluation IR hors ligne (nDCG@10, MRR, Recall@5/10) + comparaison appariée bootstrap.
+
+    Implémentation minimale pure Python (sans dépendance lourde type ranx/numba/pandas),
+    100 % déterministe, sans appel réseau ni GPU.
+    """
+    qids = _valider_qrels_et_runs(qrels, runs, qrels_meta=qrels_meta)
+    n_q = len(qids)
+    metriques_cles = ("ndcg@10", "mrr", "recall@5", "recall@10")
+
+    par_run: dict[str, dict[str, dict[str, float]]] = {}
+    resumes: dict[str, dict[str, float]] = {}
+    for run_name, run_queries in runs.items():
+        par_req = {qid: _metriques_requete(qrels[qid], run_queries[qid]) for qid in qids}
+        par_run[run_name] = par_req
+        resumes[run_name] = {
+            m: round(sum(par_req[qid][m] for qid in qids) / n_q, 6)
+            for m in metriques_cles
+        }
+
+    comparaisons: dict[str, dict] = {}
+    noms = list(runs.keys())
+    if len(noms) >= 2:
+        ref, cand = noms[0], noms[1]
+        comp: dict[str, dict] = {}
+        for m in metriques_cles:
+            diffs = [par_run[cand][qid][m] - par_run[ref][qid][m] for qid in qids]
+            ci_lo, ci_hi = _bootstrap_ci_diff(diffs, seed=seed, n_bootstrap=n_bootstrap, alpha=alpha)
+            comp[m] = {
+                "delta_moyen": round(sum(diffs) / n_q, 6),
+                "ic_bootstrap": [ci_lo, ci_hi],
+                "graine": seed,
+                "n_bootstrap": n_bootstrap,
+            }
+        comparaisons[f"{cand}_vs_{ref}"] = comp
+
+    faible_puissance = n_q < 50
+    return {
+        "moteur": "minimal_pure_python",
+        "n_requetes": n_q,
+        "qrels_meta": qrels_meta,
+        "metriques": resumes,
+        "comparaisons_appariees": comparaisons,
+        "puissance_statistique": "faible" if faible_puissance else "nominale",
+        "avertissement": (
+            f"echantillon de {n_q} requetes (< 50) : faible puissance statistique, ne pas conclure a une significativite"
+            if faible_puissance
+            else ""
+        ),
+    }
+
+
 def main() -> int:
     exemples = ["forge_tier_guard", "AUTH_FAILED OpenVPN",
                 "comment eviter les regressions", "app/forge_rag_engine.py"]

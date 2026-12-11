@@ -51,6 +51,8 @@ def _brancher(monkeypatch, docs):
     faux.get_rag = lambda: _FauxRag(docs)
     monkeypatch.setitem(sys.modules, "forge_app_context", faux)
     monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_app_context", faux)
+    # Hermetique : les fiches de veille H: reelles (docs/veilles) ne doivent pas entrer.
+    monkeypatch.setattr(proxy, "_fiches_h_servies", lambda *a, **k: [])
 
 
 def _appel(query="watchdog heartbeat"):

@@ -92,7 +92,8 @@ def env_isole(tmpdir: Path, port: int) -> dict:
     sqlite3.connect(stub).close()
     env = os.environ.copy()
     env.update({"LAFORGE_HUB_PORT": str(port), "LAFORGE_HUB_HOST": "127.0.0.1", "PYTHONUNBUFFERED": "1",
-                "LAFORGE_DB": str(stub), "NOKIDO_DATA_DIR": str(tmpdir / "donnees")})
+                "LAFORGE_DB": str(stub), "NOKIDO_DATA_DIR": str(tmpdir / "donnees"),
+                "LAFORGE_RAG_PREWARM": "0", "LAFORGE_SAMPLER_AUTOSTART": "0"})
     return env
 
 

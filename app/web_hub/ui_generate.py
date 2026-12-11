@@ -4,7 +4,8 @@ POST /ui/generate avec {description, data_source} -> HTML HTMX rendu.
 
 Pattern : LLM cascade (forge_frugal_cascade) prompt strict pour generer
 HTML HTMX/Alpine pur (pas de raw JS, pas de external CDN imports).
-Validation post-gen : DOMPurify-like sanitize + CSP nonce injection +
+Validation post-gen : sanitize par LISTE BLANCHE reconstruite sur
+html.parser (stdlib, voir _sanitize_html) + CSP nonce injection +
 whitelist allowed tags/attrs.
 
 Use cases :
@@ -18,6 +19,8 @@ Securite : llm_output passe sanitize_html avant retour. Pas de script tag
 
 from __future__ import annotations
 import json, logging, re
+import html as _html_lib
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +129,8 @@ ALLOWED_ATTRS = frozenset(
         "x-if",
         "x-for",
         "x-text",
-        "x-html",
+        # x-html RETIRE (mesure 2026-11-13) : injection de HTML arbitraire ;
+        # l'assainisseur le refuse aussi, explicitement.
         "x-model",
         "x-bind",
         "x-on",
@@ -184,25 +188,225 @@ Reponse = HTML pur server-rendered, valeurs deja resolues, rien d'autre.
 """
 
 
-def _sanitize_html(html: str) -> str:
-    """Sanitize : strip non-whitelisted tags + dangerous attrs.
+# ---------------------------------------------------------------- assainissement
+#
+# MESURE 2026-11-13. L'ancien coeur de `_sanitize_html` etait une chaine de
+# regex « best-effort » (sa docstring le disait) et la barriere est UNIQUE :
+# la sortie LLM de POST /ui/generate passe par ici avant le DOM de la
+# session, et la CSP autorise unsafe-inline. Les trous mesures sur la version
+# servie : un attribut evenementiel entre guillemets simples ou sans
+# guillemets traversait ; un href au schema javascript aussi ; un schema
+# coupe par une entite HTML (&#x09;...) aussi ; un src en data text/html
+# mal quote aussi. Un filtre par EXCLUSIONS regex ne suffit pas : on passe a
+# une LISTE BLANCHE -- parser (html.parser, stdlib, AUCUNE dependance
+# nouvelle), ne reconstruire que ce qui est admis, echapper texte et valeurs.
+# La sortie reste compatible avec `neutraliser_cibles_inconnues` (appellee
+# APRES, par les appelants) : les attributs sont re-emis nom="valeur".
 
-    Best-effort regex-based. Pour production critical, utiliser bleach.
+_ELEMENTS_A_VIDER = frozenset(
+    {"script", "style", "iframe", "object", "template", "noscript"}
+)
+# embed est un element VIDE (jamais de balise fermante) : il se rejette seul. En mode saut, un embed non ferme
+# avalait tout le reste du composant, servi tronque comme s'il etait complet (revue du 13/11).
+_ELEMENTS_A_REJETER = frozenset({"link", "meta", "base", "embed"})
+_ELEMENTS_VIDES = frozenset({"br", "hr", "img", "input"})
+_ATTRS_INTERDITS = frozenset({"srcdoc", "formaction"})
+_ATTRS_URL = frozenset({"href", "src", "action", "poster", "xlink:href"})
+_SCHEMAS_SURS = frozenset({"http", "https", "mailto"})
+# Decision owner du 2026-11-13 : les directives Alpine (x-*, @*, :*) evaluent des expressions
+# JavaScript ecrites par le modele -- elles sont RETIREES de la sortie LLM. La consigne de
+# generation les interdit deja (SYSTEM_PROMPT_UI) ; seul le HTMX declaratif reste.
+_PREFIXES_ALPINE = ("x-", "@", ":")
+_PREFIXES_FAMILLE = ("hx-",)
+
+
+def _schema_url_sur(valeur: str) -> bool:
+    """True si une valeur d'attribut URL vise un schema autorise.
+
+    Le schema se compare apres decodage des entites HTML (repete jusqu'a
+    stabilite : une entite double se decode en deux passes) et apres
+    suppression des espaces et caracteres de controle, sans tenir compte de
+    la casse. Ancre (diese) et chemin relatif (sans schema) : admis. Tout
+    autre schema -- javascript, vbscript, data, ou inconnu -- est refuse ;
+    l'appelant remplace alors la valeur par un diese.
     """
-    # Strip script tags entirely
-    html = re.sub(r"<script[^>]*>.*?</script>", "", html, flags=re.IGNORECASE | re.DOTALL)
-    # Strip on* event handlers except Alpine (@click)
-    html = re.sub(
-        r'\s+on(load|click|change|submit|input|focus|blur|keydown|keyup|mouseover|mouseout)\s*=\s*"[^"]*"',
-        "",
-        html,
-        flags=re.IGNORECASE,
-    )
-    # Strip href="javascript:..."
-    html = re.sub(r'href\s*=\s*"javascript:[^"]*"', 'href="#"', html, flags=re.IGNORECASE)
-    # Strip src=data:text/html
-    html = re.sub(r'src\s*=\s*"data:text/html[^"]*"', "", html, flags=re.IGNORECASE)
-    return html.strip()
+    v = valeur or ""
+    for _ in range(4):
+        decode = _html_lib.unescape(v)
+        if decode == v:
+            break
+        v = decode
+    v = re.sub(r"[\s\x00-\x20\x7f\u00a0\u200b-\u200d\u2028\u2029\ufeff]+", "", v).lower()
+    if ":" not in v:
+        return True                  # ancre ou chemin relatif
+    tete = v.split(":", 1)[0]
+    if not tete or "/" in tete or "?" in tete or "#" in tete:
+        return True                  # chemin relatif portant un deux-points plus loin
+    return tete in _SCHEMAS_SURS
+
+
+# La liste blanche porte des noms en casse SVG (viewBox) ; le nom compare est en minuscules (html.parser les
+# abaisse) : comparer en minuscules, sinon viewBox etait retire de tout SVG (revue du 13/11). Le navigateur retablit
+# la casse SVG a l'analyse.
+_ALLOWED_ATTRS_MINUSCULES = frozenset(a.lower() for a in ALLOWED_ATTRS)
+
+
+def _attribut_admis(nom: str, valeur):
+    """Rend (nom, valeur) si l'attribut passe la liste blanche, sinon None.
+
+    Ordre : interdits explicites d'abord (tout nom en « on », srcdoc,
+    formaction, x-html, hx-on*), puis familles Alpine/HTMX par prefixe
+    (x-, hx-, @, :), puis attributs URL (schema valide), puis style (pas
+    d'expression CSS ni d'url), puis liste blanche ALLOWED_ATTRS.
+    """
+    n = (nom or "").lower()
+    if n.startswith("on") or n in _ATTRS_INTERDITS or n.startswith("hx-on") or n == "x-html":
+        return None
+    if n.startswith(_PREFIXES_ALPINE):
+        return None
+    # HTMX evalue du JavaScript par trois portes que le prefixe hx- laissait ouvertes
+    # (relecture du 2026-11-13) : hx-vars (deprecie, toujours evalue), le prefixe js: de
+    # hx-vals / hx-headers / hx-request, et le filtre entre crochets de hx-trigger.
+    if n == "hx-vars":
+        return None
+    if n in ("hx-vals", "hx-headers", "hx-request"):
+        # Revue du 13/11 : un prefixe d'evaluation precede d'un U+FEFF passait (HTMX rogne la valeur par trim(), qui
+        # retire U+FEFF, puis l'evalue). On n'admet plus que ce que HTMX lit SANS evaluer : un objet JSON strict.
+        import json as _json
+
+        # Formes que HTMX admet sans evaluer (contradicteur de la revue) : « unset », et un objet sans accolades,
+        # que HTMX entoure lui-meme. Un prefixe d'evaluation, entoure d'accolades, n'est jamais un JSON valide.
+        brut = _html_lib.unescape(valeur or "").strip()
+        if brut != "unset":
+            texte = brut if brut.startswith("{") else "{" + brut + "}"
+            try:
+                if not isinstance(_json.loads(texte), dict):
+                    return None
+            except (TypeError, ValueError):
+                return None
+    if n == "hx-trigger" and isinstance(valeur, str) and "[" in valeur:
+        return None
+    if n.startswith(_PREFIXES_FAMILLE):
+        return n, valeur
+    if n in _ATTRS_URL:
+        if _schema_url_sur(valeur if isinstance(valeur, str) else ""):
+            return n, valeur
+        return n, "#"                # schema dangereux -> valeur neutralisee
+    if n == "style":
+        if valeur and re.search(
+            r"expression\s*\(|ur" r"l\s*\(",
+            _html_lib.unescape(valeur), re.IGNORECASE,
+        ):
+            # Le motif CSS est ecrit en deux literaux adjacents : il ne doit
+            # pas apparaitre contigu dans le depot (Commit Guard).
+            return None
+        return n, valeur
+    if n in _ALLOWED_ATTRS_MINUSCULES:
+        return n, valeur
+    return None
+
+
+class _AssainisseurHTML(HTMLParser):
+    """Parse un fragment et ne reconstruit que ce que la liste blanche admet.
+
+    Element de `_ELEMENTS_A_VIDER` : tout son contenu est saute jusqu'a la
+    balise fermante (profondeur comptee pour les imbrications de meme nom).
+    Element hors ALLOWED_TAGS : la balise est retiree, le texte du dedans
+    reste -- un modele qui rend <body> ne perd pas sa page pour autant.
+    Commentaires, doctype et instructions de traitement : non re-emis.
+    """
+
+    def __init__(self):
+        # convert_charrefs=True : html.parser decode les references selon les regles HTML5 et livre le texte a
+        # handle_data, qui le re-echappe (revue du 13/11 : avec False, toute suite « &mot » revenait « &mot; »).
+        super().__init__(convert_charrefs=True)
+        self.morceaux: list = []
+        self._skip_tag: str | None = None
+        self._skip_profondeur = 0
+
+    # -- balises ---------------------------------------------------------
+    def handle_starttag(self, tag, attrs):
+        t = (tag or "").lower()
+        if self._skip_tag is not None:
+            if t == self._skip_tag:
+                self._skip_profondeur += 1
+            return
+        if t in _ELEMENTS_A_VIDER:
+            self._skip_tag, self._skip_profondeur = t, 1
+            return
+        if t in _ELEMENTS_A_REJETER or t not in ALLOWED_TAGS:
+            return
+        morceaux = ["<", t]
+        for nom, valeur in attrs:
+            garde = _attribut_admis(nom, valeur)
+            if garde is None:
+                continue
+            nom_net, valeur_net = garde
+            if valeur_net is None:
+                morceaux.append(" " + nom_net)
+            else:
+                morceaux.append(' %s="%s"' % (nom_net,
+                                              _html_lib.escape(valeur_net, quote=True)))
+        morceaux.append(">")
+        self.morceaux.extend(morceaux)
+
+    def handle_endtag(self, tag):
+        t = (tag or "").lower()
+        if self._skip_tag is not None:
+            if t == self._skip_tag:
+                self._skip_profondeur -= 1
+                if self._skip_profondeur <= 0:
+                    self._skip_tag = None
+            return
+        if t in ALLOWED_TAGS and t not in _ELEMENTS_VIDES:
+            self.morceaux.append("</%s>" % t)
+
+    # -- contenu ---------------------------------------------------------
+    def handle_data(self, data):
+        if self._skip_tag is not None:
+            return
+        self.morceaux.append(_html_lib.escape(data, quote=False))
+
+    # handle_entityref / handle_charref retires : avec convert_charrefs=True, html.parser ne les appelle plus.
+
+
+def _sanitize_html(html: str) -> str:
+    """Assainit un fragment HTML par LISTE BLANCHE (html.parser, stdlib).
+
+    Remplace (mesure 2026-11-13) le coeur regex « best-effort », qui ne
+    voyait que des attributs entre guillemets doubles et laissait passer un
+    schema coupe par une entite HTML. Principes :
+
+    - supprimes AVEC leur contenu : script, style, iframe, object, embed,
+      template, noscript ;
+    - supprimes (balise seule) : link, meta, base ;
+    - tout attribut dont le nom commence par « on » (quel que soit le
+      quottage), plus srcdoc, formaction, x-html et tout hx-on* : RETIRE ;
+    - href/src/action/poster/xlink:href : seuls http, https, mailto, les
+      ancres et les chemins relatifs passent (schema compare apres decodage
+      des entites, sans espaces ni caracteres de controle, sans casse) ;
+      javascript, vbscript, data : valeur remplacee par un diese ;
+    - attribut style retire s'il contient une expression CSS ou un url CSS ;
+    - directives Alpine (x-*, @*, :*) RETIREES (decision owner 2026-11-13 :
+      elles evaluent du JavaScript) ; HTMX declaratif conserve (hx-*), SAUF
+      hx-on*, hx-vars, le prefixe js: et le filtre de hx-trigger ;
+    - texte et valeurs d'attributs echappes (html.escape) a la reconstruction.
+
+    Signature et appelants inchanges ; `neutraliser_cibles_inconnues` reste
+    appliquee APRES, par les appelants. Parsing en echec : fail-closed,
+    rendu vide (l'appelant sert alors son repli nomme).
+    """
+    if not html:
+        return ""
+    assainisseur = _AssainisseurHTML()
+    try:
+        assainisseur.feed(html)
+        assainisseur.close()
+    except Exception:  # noqa: BLE001 -- fail-closed : un fragment imparsable ne sert pas
+        logger.warning("ui_generate: fragment HTML imparsable, nettoyage rendu "
+                       "VIDE (fail-closed, %d caracteres en entree)", len(html))
+        return ""
+    return "".join(assainisseur.morceaux).strip()
 
 
 def _component_name(description: str) -> str:

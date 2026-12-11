@@ -47,6 +47,15 @@ def _decor(monkeypatch, tmp_path, moteur):
     monkeypatch.setattr(L, "DEMARRAGE_OLLAMA", lnk)
     monkeypatch.setattr(L, "JOURNAL_GARDIEN_OLLAMA", tmp_path / "j.jsonl")
     monkeypatch.setattr(L, "_verifier_version_ollama", lambda: None)   # pas de reseau en NR
+    # 09/12 (CI 48198759142, worker gw2 tue par pytest_timeout 30 s) : depuis le 05/12 le gardien guette l'appli de
+    # bureau 60 s REELLES apres l'installation, et listait les VRAIS processus (un `ollama app.exe` de la machine
+    # pouvait etre tue par le test). Ici : liste vide, attente instantanee ; la fonction elle-meme a son NR
+    # (test_gardien_ollama_appli_gouvernee_nr.py).
+    _arreter_vrai = L._arreter_appli_bureau_ollama
+    attentes = []
+    monkeypatch.setattr(L, "_arreter_appli_bureau_ollama",
+                        lambda attente_s=0, pas_s=2, **k: _arreter_vrai(attente_s, pas_s, lister=lambda: [],
+                                                                         dormir=attentes.append))
     gestes = []
 
     def faux_run(cmd, **k):

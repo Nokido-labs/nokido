@@ -211,6 +211,53 @@ def _text_fingerprint(text: str) -> str:
     return hashlib.md5(normalized.encode()).hexdigest()
 
 
+def alias_contenu_actif() -> bool:
+    """Interrupteur lu A CHAQUE APPEL : LAFORGE_RAG_ALIAS_CONTENU=0 rend le comportement d'avant le 19/11."""
+    return os.environ.get("LAFORGE_RAG_ALIAS_CONTENU", "1").strip().lower() not in ("0", "false", "non", "off")
+
+
+def assurer_tables_contenu(conn) -> None:
+    """Identite par CONTENU (owner 19/11) : un texte = une entree `rag_chunks`, ses autres sources = des alias.
+
+    `rag_contenu` nomme le fragment PORTEUR d'une empreinte ; `rag_alias_source` garde chaque source qui a presente
+    ce meme texte. `canonical_id` n'est pas reutilise : il porte l'identite d'un DOCUMENT a travers ses versions.
+    Deux petites tables, aucune modification de `rag_chunks` ; elles se remplissent au fil des ingestions."""
+    conn.execute("CREATE TABLE IF NOT EXISTS rag_contenu("
+                 "empreinte TEXT PRIMARY KEY, porteur_id TEXT NOT NULL, premier_vu TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS rag_alias_source("
+                 "empreinte TEXT NOT NULL, source TEXT NOT NULL, domain TEXT, chunk_id TEXT, vu_le TEXT, "
+                 "PRIMARY KEY(empreinte, source))")
+
+
+def aliaser_ou_garder(conn, lignes: list) -> tuple:
+    """(lignes a inserer, alias poses). `lignes` = [(id, source, texte, domain, ...)], le reste du tuple est conserve.
+
+    Empreinte = `_text_fingerprint` (la meme que la dedup de `store_chunks`). Empreinte inconnue : la ligne devient
+    le PORTEUR et reste a inserer. Empreinte connue : la ligne n'est PAS inseree (ni `rag_chunks`, ni lexical, ni
+    vecteur), sa source est posee en alias -- sauf si c'est le porteur lui-meme qui repasse (re-ingestion).
+    Lectures par cle primaire seulement. Ebauche de l'executeur Codex (tache c59438fb), completee."""
+    import datetime  # noqa: PLC0415
+
+    garder, alias = [], 0
+    vu = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for row in lignes:
+        chunk_id, source, contenu, domain = row[0], row[1], row[2], row[3]
+        empreinte = _text_fingerprint(contenu or "")
+        present = conn.execute("SELECT porteur_id FROM rag_contenu WHERE empreinte=?", (empreinte,)).fetchone()
+        if present is None:
+            conn.execute("INSERT INTO rag_contenu(empreinte,porteur_id,premier_vu) VALUES(?,?,?)",
+                         (empreinte, chunk_id, vu))
+            garder.append(row)
+        elif present[0] == chunk_id:
+            garder.append(row)   # le porteur repasse : a l'appelant de dire s'il existe deja
+        else:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO rag_alias_source(empreinte,source,domain,chunk_id,vu_le) VALUES(?,?,?,?,?)",
+                (empreinte, source, domain, chunk_id, vu))
+            alias += 1 if cur.rowcount else 0
+    return garder, alias
+
+
 def build_role_hint(source_type: str, domain: str, role: str, qualifier: str = "") -> str:
     """
     Construit un role_hint structure 4 niveaux.
@@ -407,6 +454,8 @@ def store_chunks(chunks: list[RefinedChunk], db_path: Path = DB_PATH, batch_size
             c.meta["fingerprint"] = _text_fingerprint(c.text)
 
     known = set()
+    porteurs: dict = {}      # empreinte -> id du fragment qui porte deja ce texte
+    alias_a_poser: list = []  # (empreinte, porteur_id, source, domain, chunk_id)
     fps = [c.meta["fingerprint"] for c in chunks]
     conn = _open_db(db_path)
     try:
@@ -414,11 +463,14 @@ def store_chunks(chunks: list[RefinedChunk], db_path: Path = DB_PATH, batch_size
             part = fps[start:start + 500]
             placeholders = ",".join("?" * len(part))
             rows = conn.execute(
-                "SELECT json_extract(meta,'$.fingerprint') FROM rag_chunks "
+                "SELECT json_extract(meta,'$.fingerprint'), id FROM rag_chunks "
                 "WHERE json_extract(meta,'$.fingerprint') IN (" + placeholders + ")",
                 part,
             ).fetchall()
             known.update(row[0] for row in rows if row[0])
+            for row in rows:
+                if row[0]:
+                    porteurs.setdefault(row[0], row[1])
     finally:
         conn.close()
 
@@ -462,8 +514,12 @@ def store_chunks(chunks: list[RefinedChunk], db_path: Path = DB_PATH, batch_size
         fp = c.meta["fingerprint"]
         if fp in known:
             c.meta["already_present"] = True
+            # 19/11 : la copie etait JETEE, sa source perdue. Elle devient un alias du fragment porteur.
+            if porteurs.get(fp) and porteurs[fp] != c.id:
+                alias_a_poser.append((fp, porteurs[fp], c.source, c.domain, c.id))
             continue
         known.add(fp)  # dedup intra-lot : deux chunks identiques d'un meme document
+        porteurs.setdefault(fp, c.id)
         if c.domain in COSINE_DEDUP_DOMAINS and c.embedding:
             conn = _open_db(db_path)
             try:
@@ -502,6 +558,22 @@ def store_chunks(chunks: list[RefinedChunk], db_path: Path = DB_PATH, batch_size
     if batch:
         _commit_batch(batch)
         inserted += len(batch)
+
+    if alias_a_poser and alias_contenu_actif():
+        try:
+            conn = _open_db(db_path)
+            try:
+                assurer_tables_contenu(conn)
+                conn.executemany("INSERT OR IGNORE INTO rag_contenu(empreinte,porteur_id,premier_vu) VALUES(?,?,?)",
+                                 [(a[0], a[1], now) for a in alias_a_poser])
+                conn.executemany(
+                    "INSERT OR IGNORE INTO rag_alias_source(empreinte,source,domain,chunk_id,vu_le) VALUES(?,?,?,?,?)",
+                    [(a[0], a[2], a[3], a[4], now) for a in alias_a_poser])
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - un alias manque ne doit jamais casser une ingestion, mais il se DIT
+            logger.warning("[ingest] %d alias de source non poses (%s: %s)", len(alias_a_poser), type(exc).__name__, exc)
 
     logger.info(f"[ingest] {inserted}/{len(chunks)} chunks stockes")
     return inserted

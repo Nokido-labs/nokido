@@ -53,15 +53,17 @@ def test_les_routes_de_saisie_ne_sont_pas_publiques():
         )
 
 
-def test_le_tableau_de_bord_public_ne_porte_pas_la_saisie():
-    """`/llm-dashboard` EST public (allowlist) : il informe, il n'ecrit pas.
+def test_le_tableau_de_bord_est_prive_et_ne_porte_pas_la_saisie():
+    """`/llm-dashboard` n'est PLUS public : decision owner du 2026-11-13 (audit externe v0.21.0),
+    la surface publique de :7400 est une liste FERMEE qui ne le contient pas. Il reste un
+    tableau d'information, et la saisie de cle reste dans un autre module.
 
-    Sonde de la sonde : si cette page cessait d'etre publique, le test suivant
-    perdrait son sens et il vaut mieux le voir que de le croire.
+    Sonde de la sonde : si cette page redevenait publique, c'est la liste fermee qui aurait
+    ete rouverte, et il vaut mieux le voir que de le croire.
     """
-    assert is_public_path("/llm-dashboard"), (
-        "/llm-dashboard n'est plus dans l'allowlist : verifier si la separation "
-        "information / saisie tient encore"
+    assert not is_public_path("/llm-dashboard"), (
+        "/llm-dashboard est redevenu public : la liste fermee de la surface publique "
+        "(decision owner 2026-11-13) a ete rouverte"
     )
     routes = {r.path for r in PV.router.routes}
     assert "/llm-dashboard" not in routes, (

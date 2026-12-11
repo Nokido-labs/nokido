@@ -62,15 +62,19 @@ def test_aucun_workflow_ne_se_declenche_sur_push_main():
         "-- retirer main du trigger (cible = alpha)" % fautifs)
 
 
-def test_aucun_lien_CLA_vers_blob_main():
+def test_aucun_lien_CLA_vers_blob_alpha_du_depot_public():
+    """10/12 : le lien du CLA vise le depot PUBLIC Nokido-labs/nokido, dont la seule branche de publication est `main`
+    (mesure gh api 10/12 : branches main, stats ; docs/CLA.md present sur main ; aucune branche alpha). L'ancienne
+    forme de ce NR (« blob/main absent -> repointer vers alpha ») datait d'avant la publication du CLA sur main et
+    contredisait test_cla_publique_nr : un lien blob/alpha y rend 404."""
     fautifs = []
     for wf in _workflows():
         txt = wf.read_text(encoding="utf-8")
-        if "blob/main/docs/CLA.md" in txt:
+        if "Nokido-labs/nokido/blob/alpha/docs/CLA.md" in txt:
             fautifs.append(wf.name)
     assert not fautifs, (
-        "lien CLA vers blob/main/docs/CLA.md (fichier absent de main -> 404) dans : %s "
-        "-- repointer vers blob/alpha/docs/CLA.md" % fautifs)
+        "lien CLA vers blob/alpha du depot public (branche absente -> 404) dans : %s "
+        "-- repointer vers blob/main/docs/CLA.md" % fautifs)
 
 
 def test_ci_selfhosted_declenche_bien_sur_alpha():

@@ -25,6 +25,7 @@ from nokido_agent.app import forge_network_logger as nl  # noqa: E402
 
 
 class _Fournisseur:
+    name = "fournisseur_test"   # 09/12 : contrat lu sans garde par ask() (25c7ad284)
     model = "modele-test"
     display_name = "test"
     api_key_env = "CLE_TEST"

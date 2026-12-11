@@ -25,8 +25,13 @@ def _module(monkeypatch):
     spec.loader.exec_module(m)
     monkeypatch.setattr(m, "_effet_observe", lambda workdir, avant: EFFET)
     monkeypatch.setattr(m, "_contenu_livre", lambda workdir, avant, autorises=None: None)
-    monkeypatch.setattr(m, "_artefact_declare_absent", lambda reponse, workdir: None)
-    monkeypatch.setattr(m, "_artefact_non_produit", lambda reponse, workdir, avant: None)
+    # 23/11 (CI lot 1a) : la signature reellement APPELEE est (reponse, workdir, avant, contexte_servi,
+    # chemins_contrat) -- la doublure a 2 parametres rendait `TypeError: ... takes 2 positional arguments
+    # but 5 were given`. Meme correctif que b21eb95d5 / 4d117aec8 : doublure a la signature reelle, le test
+    # n'affirme rien d'autre.
+    monkeypatch.setattr(m, "_artefact_declare_absent",
+                        lambda reponse, workdir, avant=None, contexte_servi=None, chemins_contrat=None: None)
+    monkeypatch.setattr(m, "_artefact_non_produit", lambda reponse, workdir, avant, chemins_contrat=None: None)
     return m
 
 

@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille SQLite / WAL / optimisation DB (2026-09-23)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Contrat : PATTERNS → NOKIDO_EXISTING → EVIDENCE → GAPS → MINIMAL_EXPERIMENT → NR → DECISION.
 Sources RAG : `watch:sqlite:*` (21 pages, 314 chunks, dont `sqlite.org/wal.html`, `pragma.html`,
 `lockingv3.html`, `howtocorrupt.html`, changelog 3.51.3). Mesures : expériences A/C du 23/09 et

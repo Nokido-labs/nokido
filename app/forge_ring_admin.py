@@ -86,9 +86,15 @@ def inscrire_client_oauth(identite: str, ring, note: str) -> dict:
     agents = data.setdefault("agents", {})
     ancien = agents.get(ident, {}).get("ring") if isinstance(agents.get(ident), dict) else None
     entree = dict(agents.get(ident) or {}) if isinstance(agents.get(ident), dict) else {}
-    entree.update({"ring": ring, "kind": "oauth_client", "actor": ident, "surface": "interactive", "mailbox": ident,
-                   "channel": "HTTP_DIRECT", "transport": "http", "machine": "local",
-                   "_note": str(note or "")[:400]})
+    # 20/11 : la trace du consentement vit dans `_consentement` ; une `_note` deja posee (decision owner d'un client
+    # pre-inscrit : motif, NR, voie de retrait) n'est jamais ecrasee -- le consentement Mammouth Code l'avait effacee.
+    # 21/11 (NR test_consentement_garde_la_surface_nr) : le consentement met a jour ring + trace ; les champs
+    # DESCRIPTIFS deja poses (surface headless d'un slot, choix owner) ne sont jamais ecrases -- defaut seulement.
+    entree.update({"ring": ring, "kind": "oauth_client", "actor": ident, "_consentement": str(note or "")[:400]})
+    for _k, _v in (("surface", "interactive"), ("mailbox", ident), ("channel", "HTTP_DIRECT"), ("transport", "http"),
+                   ("machine", "local")):
+        entree.setdefault(_k, _v)
+    entree.setdefault("_note", str(note or "")[:400])
     agents[ident] = entree
     tmp = _STORE.with_name("%s.%d.tmp" % (_STORE.name, os.getpid()))
     try:

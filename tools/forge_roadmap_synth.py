@@ -134,11 +134,12 @@ def _collect_rag(limit: int = 40) -> list:
     try:
         match = ('roadmap OR "P0" OR "P1" OR "P2" OR autonomie OR swarm '
                  'OR cognition OR souverain OR handoff')
-        rows = con.execute(
-            "SELECT source, substr(text,1,1200) FROM rag_fts "
+        from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+        rows = executer_fts_classe(
+            con, "SELECT source, substr(text,1,1200) FROM rag_fts "
             "WHERE rag_fts MATCH ? ORDER BY bm25(rag_fts) LIMIT ?",
             (match, limit),
-        ).fetchall()
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"[warn] rag_fts: {exc}")
         rows = []

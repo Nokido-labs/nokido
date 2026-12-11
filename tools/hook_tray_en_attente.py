@@ -34,7 +34,12 @@ def rappel(commandes: list, maintenant: float | None = None) -> str:
               "demander_ordre ordre=commande-faite cible=<id> texte=<extrait>" % len(commandes)]
     for c in commandes:
         age = max(0, int((t - float(c.get("depose_a") or t)) // 60))
-        lignes.append("  - %s (%d min) : %s" % (c.get("id"), age, str(c.get("raison") or "")[:90]))
+        # 06/12 (NR test_tray_rappel_montre_la_commande_nr) : la COMMANDE d'abord -- un depot sans raison s'affichait
+        # vide et l'agent ne reconnaissait pas ses propres commandes quand l'owner en collait la sortie
+        raison = str(c.get("raison") or "").strip()
+        # 08/12 : la commande seule sur sa ligne ; l'id (pour commande-faite) suit, jamais devant
+        lignes.append("    %s" % str(c.get("texte") or "")[:90])
+        lignes.append("      (id %s, %d min%s)" % (c.get("id"), age, (" -- " + raison[:60]) if raison else ""))
     return "\n".join(lignes)
 
 

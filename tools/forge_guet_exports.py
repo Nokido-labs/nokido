@@ -47,6 +47,21 @@ def membre_conversations(z: zipfile.ZipFile) -> tuple[str, str | None]:
     return "INCONNU", None
 
 
+def membres_chatgpt(z: zipfile.ZipFile) -> list[str]:
+    """Membres ChatGPT a indexer : l'agregat `conversations.json` seul s'il existe, sinon TOUS les `.json`
+    dont la tete porte `"mapping"` (un JSON par conversation), tries par nom."""
+    jsons = sorted(n for n in z.namelist() if n.lower().endswith(".json"))
+    for n in jsons:
+        if n.rsplit("/", 1)[-1] == "conversations.json":
+            return [n]
+    out = []
+    for n in jsons:
+        with z.open(n) as fh:
+            if '"mapping"' in fh.read(1 << 16).decode("utf-8", "replace"):
+                out.append(n)
+    return out
+
+
 def structure_takeout(z: zipfile.ZipFile) -> dict:
     """FORME d'un export Google Takeout, jamais son contenu (18/10) : nombre de membres, extensions, dossiers des
     3 premiers niveaux, membres Gemini/Bard et leur taille. Le guet tourne sous le compte owner -- le hub n'a pas
@@ -95,9 +110,22 @@ def traiter(zip_path: Path, racine_sortie: Path, etat: dict, indexer, inserer) -
                 return v
             dest = racine_sortie / t / ("%s_%s" % (time.strftime("%Y-%m-%d"), emp[:8]))
             dest.mkdir(parents=True, exist_ok=True)
-            z.extract(membre, dest)
+            membres = membres_chatgpt(z) if t == "chatgpt" else [membre]
+            for m in membres:
+                z.extract(m, dest)
         v["dossier"] = str(dest)
-        v["compte"] = indexer(dest / membre, inserer)
+        compte: dict = {}
+        for m in membres:
+            for k, n in indexer(dest / m, inserer).items():
+                compte[k] = compte.get(k, 0) + n
+        v["compte"] = compte
+        if t == "chatgpt":
+            v["membres"] = len(membres)
+            if not compte.get("chatgpt"):
+                v.update(verdict="ECHEC", raison="mapping vu dans la tete mais aucune conversation lue au "
+                                                 "premier niveau : forme a relever")
+                etat[emp] = v
+                return v
         v["verdict"] = "INDEXE"
     except Exception as e:  # noqa: BLE001 -- un zip tronque (telechargement en cours) se rejoue au passage suivant
         v.update(verdict="ECHEC", raison="%s: %s" % (type(e).__name__, str(e)[:200]))

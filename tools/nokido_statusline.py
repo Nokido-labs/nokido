@@ -313,7 +313,9 @@ def _causes_recentes(db, ids, now, fenetre_s: int = 7200) -> str:
             if borne and quand <= borne:
                 continue
             if (now - quand).total_seconds() <= fenetre_s:
-                compte[str(cause)] += 1
+                # 26/11 : « DEPENDANCE_ECHOUEE:<id> » compte sous son CODE ; l'id de chaque tache en faisait une
+                # cause distincte, et la barre se tronquait sur des ids (NR test_statusline_causes_regroupees_nr).
+                compte[str(cause).split(":", 1)[0]] += 1
         except Exception:  # noqa: BLE001 - muet-ok : date illisible -> ligne ignoree, pas comptee
             continue
     if not compte:

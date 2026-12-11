@@ -33,6 +33,9 @@ def test_importer_le_module_laisse_stdout_et_stderr_intacts(monkeypatch):
     monkeypatch.setattr(sys, "stderr", erreur)
     spec = importlib.util.spec_from_file_location("_nr_stdout_goap_hub_bridge", CHEMIN)
     module = importlib.util.module_from_spec(spec)
+    # 27/11 : @dataclass lit sys.modules[cls.__module__] pour une annotation en chaine ("Goal | None") ;
+    # un module charge hors sys.modules levait AttributeError: 'NoneType' object has no attribute '__dict__'.
+    monkeypatch.setitem(sys.modules, spec.name, module)
     try:
         spec.loader.exec_module(module)
     except ModuleNotFoundError as exc:  # dependance tierce absente : l'import ne se mesure pas

@@ -132,6 +132,28 @@ def test_run_bloque_toujours_sur_piege_anterieur(monkeypatch, tmp_path):
     assert "piege_testant" in stderr
 
 
+def test_domaine_neuf_refuse_tant_que_non_consulte(monkeypatch, tmp_path):
+    """Owner 23/11 : un refus de domaine neuf ne se leve plus par simple relance."""
+    action = {
+        "session_id": "sess_test",
+        "tool_name": "mcp__nokido-oauth__run",
+        "tool_input": {"action": "shell", "code": "dir vitisai_probe"},
+    }
+    rc1, _, err1 = _simuler_hook(action, monkeypatch, tmp_path)
+    assert rc1 == 2 and "npu" in err1
+    rc2, _, _ = _simuler_hook(action, monkeypatch, tmp_path)
+    assert rc2 == 2, "relance sans consultation : refus maintenu"
+
+    consult = {
+        "session_id": "sess_test",
+        "tool_name": "mcp__nokido-oauth__query",
+        "tool_input": {"sql": "SELECT source FROM rag_fts WHERE rag_fts MATCH 'npu' LIMIT 8"},
+    }
+    assert _simuler_hook(consult, monkeypatch, tmp_path)[0] == 0
+    rc3, _, _ = _simuler_hook(action, monkeypatch, tmp_path)
+    assert rc3 == 0, "domaine consulte : l'action passe"
+
+
 def test_creation_module_exige_consultation_fraiche(monkeypatch, tmp_path):
     """Prouve que la creation d'un module forge_* sans consultation fraiche bloque."""
     event = {

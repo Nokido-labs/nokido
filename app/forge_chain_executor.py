@@ -208,8 +208,9 @@ def _docker_daemon_up() -> bool:
     try:
         d = json.loads(_FICHIER_HEARTBEAT_DOCKER.read_text(encoding="utf-8"))
         age = time.time() - float(d.get("ts") or 0.0)
-        if 0.0 <= age <= _POULS_DOCKER_MAX_AGE_S:
-            return bool((d.get("stats") or {}).get("daemon_up"))
+        stats = d.get("stats") or {}
+        if 0.0 <= age <= _POULS_DOCKER_MAX_AGE_S and stats.get("sonde") != "ILLISIBLE":  # illisible -> repli CLI
+            return bool(stats.get("daemon_up"))
     except Exception:  # noqa: BLE001 - pouls absent/illisible : repli CLI, dit en debug
         logging.getLogger(__name__).debug("pouls Docker illisible, repli CLI", exc_info=True)
     try:
@@ -303,6 +304,25 @@ def _attendre_crawl4ai_reel() -> tuple:
                              budget_s=float(os.environ.get("LAFORGE_CRAWL4AI_ATTENTE_S", "180")))
 
 
+# Collecteurs qui sont aussi leur propre moteur (appel direct, pas de meta-moteur entre eux et la source).
+_COLLECTEURS_DIRECTS = ("openalex", "arxiv_direct", "github_api", "theme_url", "tavily")
+
+
+def _ventiler_provenance(resultats) -> dict:
+    """{collecteurs, moteurs} d'une recherche de veille. NR test_provenance_collecteur_vs_moteur_nr (5e critique
+    ChatGPT) : SearXNG est un COLLECTEUR ; `engine` porte le MOTEUR amont qu'il a interroge (duckduckgo, docker hub...).
+    Un resultat sans `collecteur` dont le moteur n'est pas un collecteur direct vient de SearXNG ; sans `engine` du
+    tout, collecteur et moteur sont INCONNU (jamais « searxng » par defaut)."""
+    col: dict = {}
+    mot: dict = {}
+    for r in resultats or []:
+        moteur = str(r.get("engine") or "") or "INCONNU"
+        c = r.get("collecteur") or (moteur if moteur in _COLLECTEURS_DIRECTS or moteur == "INCONNU" else "searxng")
+        col[c] = col.get(c, 0) + 1
+        mot[moteur] = mot.get(moteur, 0) + 1
+    return {"collecteurs": col, "moteurs": mot}
+
+
 class ChainExecutor:
     def __init__(self, db_path: Path = DB):
         self.db_path = db_path
@@ -328,6 +348,12 @@ class ChainExecutor:
         CREATE TABLE IF NOT EXISTS agent_chain_context (
             chain_id TEXT PRIMARY KEY, global_vars TEXT, updated_at TEXT DEFAULT (datetime('now', 'utc'))
         );
+        CREATE TABLE IF NOT EXISTS docker_releases (
+            chain_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'pending',
+            requested_at TEXT,
+            released_at TEXT
+        );
         """)
         # Identite du processus qui a pris le noeud (15/10) : sans elle, la reprise ne voit que l'AGE et relance en
         # double un noeud lent mais vivant (forge_durable.recover_chain_nodes). ADD COLUMN = metadonnee, O(1).
@@ -337,6 +363,82 @@ class ChainExecutor:
                 conn.execute("ALTER TABLE agent_chain_nodes ADD COLUMN %s %s" % (col, typ))
         conn.commit()
         conn.close()
+
+    def _assurer_table_relaches_docker(self, conn) -> None:
+        """Cree `docker_releases` avant tout DML afin d'eviter un commit implicite SQLite en milieu de transaction."""
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS docker_releases ("
+            "chain_id TEXT PRIMARY KEY, "
+            "status TEXT NOT NULL DEFAULT 'pending', "
+            "requested_at TEXT, "
+            "released_at TEXT)"
+        )
+
+    def _enregistrer_relache_docker(self, conn, chain_id: str) -> None:
+        """Persiste l'intention de relache Docker dans la transaction courante (avant conn.commit())."""
+        conn.execute(
+            "INSERT OR IGNORE INTO docker_releases (chain_id, status, requested_at) VALUES (?, 'pending', ?)",
+            (chain_id, datetime.now(tz=timezone.utc).isoformat()),
+        )
+
+    def _marquer_relache_docker_effectuee(self, chain_id: str) -> None:
+        """Marque `docker_releases` comme `released` une fois `_relacher_docker` execute avec succes."""
+        conn = self._get_conn()
+        try:
+            self._assurer_table_relaches_docker(conn)
+            conn.execute(
+                "INSERT INTO docker_releases (chain_id, status, requested_at, released_at) "
+                "VALUES (?, 'released', ?, ?) "
+                "ON CONFLICT(chain_id) DO UPDATE SET status='released', released_at=excluded.released_at",
+                (
+                    chain_id,
+                    datetime.now(tz=timezone.utc).isoformat(),
+                    datetime.now(tz=timezone.utc).isoformat(),
+                ),
+            )
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("forge.chain_executor").warning(
+                "persistance relache Docker de %s KO : %s", chain_id, exc
+            )
+        finally:
+            conn.close()
+
+    def _executer_relache_docker(self, chain_id: str) -> bool:
+        """Execute `_relacher_docker` de facon idempotente et met a jour `docker_releases` si OK."""
+        self._relaches = getattr(self, "_relaches", set())
+        if chain_id in self._relaches:
+            return True
+        try:
+            from nokido_agent.app import forge_watch_agent as _W  # noqa: PLC0415
+
+            res = _W._relacher_docker(chain_id)
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("forge.chain_executor").warning(
+                "relache Docker de %s KO : %s", chain_id, exc
+            )
+            return False
+        if res is None:
+            return False
+        self._relaches.add(chain_id)
+        self._marquer_relache_docker_effectuee(chain_id)
+        return True
+
+    def _rejouer_relaches_docker_en_attente(self) -> list[str]:
+        """Rejoue les relaches Docker persistees en `pending` apres un arret brutal avant `_relacher_docker`."""
+        conn = self._get_conn()
+        try:
+            rows = conn.execute("SELECT chain_id FROM docker_releases WHERE status='pending'").fetchall()
+            en_attente = [str(r[0]) for r in rows]
+        except Exception:  # noqa: BLE001 - table absente sur bases externes/minimales
+            return []
+        finally:
+            conn.close()
+        relaches: list[str] = []
+        for cid in en_attente:
+            if self._executer_relache_docker(cid):
+                relaches.append(cid)
+        return relaches
 
     def get_context(self, chain_id: str):
         conn = self._get_conn()
@@ -424,6 +526,10 @@ class ChainExecutor:
             recover_chain_nodes(self._get_conn)
         except Exception:  # noqa: BLE001
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_chain_executor.py', 140, exc_info=True)
+        try:
+            self._rejouer_relaches_docker_en_attente()
+        except Exception:  # noqa: BLE001
+            logging.getLogger("forge.chain_executor").debug("rejeu relaches Docker en echec", exc_info=True)
         conn = self._get_conn()
         nodes = conn.execute(
             "SELECT * FROM agent_chain_nodes WHERE status IN ('pending','retry_pending') ORDER BY chain_id, step_index"
@@ -536,46 +642,63 @@ class ChainExecutor:
         motif = ("budget de chaine epuise : %.0f s > %.0f s -- %d etape(s) sur %d "
                  "n'ont pas ete jouees (les etapes terminees ou en cours sont "
                  "intactes)" % (age_s, _BUDGET_CHAINE_S, len(a_solder), len(chain_nodes)))
-        conn = self._get_conn()
-        for n in a_solder:
-            conn.execute(
-                "UPDATE agent_chain_nodes SET status='stalled', error=? WHERE id=?",
-                (motif, n["id"]))
-        conn.commit()
-        # Une chaine soldee doit AUSSI clore son JOB. Sans cela le verdict metier
-        # reste celui de la derniere etape ecrite : une veille morte en route se
-        # lit « en cours » pour toujours, et un restart la ferait passer pour un
-        # succes sans qu'aucune preuve nouvelle ne soit produite.
         chain_id = chain_nodes[0]["chain_id"]
+        conn = self._get_conn()
+        enregistre = False
         try:
-            from nokido_agent.app.forge_watch_agent import verdict_chaine  # noqa: PLC0415
-            etapes = [(r[0], r[1]) for r in conn.execute(
-                "SELECT step_name, status FROM agent_chain_nodes WHERE chain_id=?",
-                (chain_id,)).fetchall()]
-            row = conn.execute("SELECT n_stored FROM watch_jobs WHERE id=?",
-                               (chain_id,)).fetchone()
-            n_sto = int(row[0]) if row and row[0] is not None else 0
-            conn.execute(
-                "UPDATE watch_jobs SET step='done', status=?, error=?, updated_at=? "
-                "WHERE id=?",
-                (verdict_chaine(etapes, n_sto), motif,
-                 datetime.now(tz=timezone.utc).isoformat(), chain_id))
+            self._assurer_table_relaches_docker(conn)
+            for n in a_solder:
+                conn.execute(
+                    "UPDATE agent_chain_nodes SET status='stalled', error=? WHERE id=?",
+                    (motif, n["id"]))
+            self._enregistrer_relache_docker(conn, chain_id)
             conn.commit()
-        except Exception as exc:  # noqa: BLE001
-            print("[EXE] cloture du job %s impossible (%s) : le node est solde, "
-                  "le verdict metier ne l'est PAS" % (chain_id, type(exc).__name__))
-        conn.close()
-        # FIN = SIGNAL, y compris pour une chaine SOLDEE (2/11) : sans cette relache, sa reclamation Docker survivait
-        # (wj_25a0cecaab / wj_2fa65eaa4e, soldees le 29/10, retenaient encore le moteur 4 jours plus tard).
-        # NR : tests/nr/test_chaine_soldee_relache_docker_nr.py
+            enregistre = True
+            # Une chaine soldee doit AUSSI clore son JOB. Sans cela le verdict metier
+            # reste celui de la derniere etape ecrite : une veille morte en route se
+            # lit « en cours » pour toujours, et un restart la ferait passer pour un
+            # succes sans qu'aucune preuve nouvelle ne soit produite.
+            try:
+                from nokido_agent.app.forge_watch_agent import verdict_chaine  # noqa: PLC0415
+                etapes = [(r[0], r[1]) for r in conn.execute(
+                    "SELECT step_name, status FROM agent_chain_nodes WHERE chain_id=?",
+                    (chain_id,)).fetchall()]
+                row = conn.execute("SELECT n_stored FROM watch_jobs WHERE id=?",
+                                   (chain_id,)).fetchone()
+                n_sto = int(row[0]) if row and row[0] is not None else 0
+                n_ing = None
+                try:
+                    _r_ing = conn.execute("SELECT n_ingested FROM watch_jobs WHERE id=?", (chain_id,)).fetchone()
+                    if _r_ing and _r_ing[0] is not None:
+                        n_ing = int(_r_ing[0])
+                except Exception:  # noqa: BLE001 - fixture sans colonne n_ingested
+                    n_ing = None
+                conn.execute(
+                    "UPDATE watch_jobs SET step='done', status=?, error=?, updated_at=? "
+                    "WHERE id=?",
+                    (verdict_chaine(etapes, n_sto, n_ingested=n_ing), motif,
+                     datetime.now(tz=timezone.utc).isoformat(), chain_id))
+                conn.commit()
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    print("[EXE] cloture du job %s impossible (%s) : le node est solde, "
+                          "le verdict metier ne l'est PAS" % (chain_id, type(exc).__name__))
+                except Exception:  # noqa: BLE001  # muet-ok : le print de diagnostic lui-meme a echoue, aucun canal
+                    pass
+        finally:
+            try:
+                conn.close()
+            finally:
+                # FIN = SIGNAL, y compris pour une chaine SOLDEE (2/11) : sans cette relache, sa reclamation Docker survivait
+                # (wj_25a0cecaab / wj_2fa65eaa4e, soldees le 29/10, retenaient encore le moteur 4 jours plus tard).
+                # NR : tests/nr/test_chaine_soldee_relache_docker_nr.py
+                if enregistre:
+                    self._executer_relache_docker(chain_id)
         try:
-            from nokido_agent.app import forge_watch_agent as _W  # noqa: PLC0415
-
-            _W._relacher_docker(chain_id)
-        except Exception as exc:  # noqa: BLE001
-            print("[EXE] relache Docker de la chaine soldee %s impossible (%s)" % (chain_id, type(exc).__name__))
-        print("[EXE] chaine %s STALLED apres %.0f s : %d node(s) non joues sur %d"
-              % (chain_nodes[0].get("chain_id"), age_s, len(a_solder), len(chain_nodes)))
+            print("[EXE] chaine %s STALLED apres %.0f s : %d node(s) non joues sur %d"
+                  % (chain_nodes[0].get("chain_id"), age_s, len(a_solder), len(chain_nodes)))
+        except Exception:  # noqa: BLE001  # muet-ok : le print de diagnostic lui-meme a echoue, aucun canal
+            pass
 
     async def run_node(self, node: Dict[str, Any]):
         node_id, chain_id, role = node["id"], node["chain_id"], node["agent_role"]
@@ -610,6 +733,8 @@ class ChainExecutor:
                 elif len(result) < 3 and role in ("RefineAgent", "SearchAgent"):
                     final_status = "partial_success"
             elif isinstance(result, int) and result == 0 and role in ("IngestAgent", "StoreAgent"):
+                final_status = "degraded"
+            elif isinstance(result, dict) and role == "DigestAgent" and not result.get("ok"):
                 final_status = "degraded"
             print(f"[EXE] Marking {node_id} as {final_status}")
             conn = self._get_conn()
@@ -681,27 +806,26 @@ class ChainExecutor:
         """ZERO RESULTAT = VIDE ASSUME : les etapes en aval de search (refine, crawl, ingest, store) ne sont
         JAMAIS jouees -- `skipped`, motif nomme. Aucun chunk sans URL reellement recuperee."""
         conn = self._get_conn()
+        enregistre = False
         try:
+            self._assurer_table_relaches_docker(conn)
             conn.execute(
                 "UPDATE agent_chain_nodes SET status='skipped', error=? "
                 "WHERE chain_id=? AND status IN ('pending','retry_pending','queued')",
                 ("non jouee : " + motif, chain_id))
+            self._enregistrer_relache_docker(conn, chain_id)
             conn.commit()
+            enregistre = True
             self._motifs_arret = getattr(self, "_motifs_arret", {})
             self._motifs_arret[chain_id] = motif
         finally:
-            conn.close()
-        # Owner 3/11 : une chaine ARRETEE (annulation, zero resultat) ne porte plus d'intention vers Docker -> elle
-        # relache SA reclamation tout de suite, sans attendre la fin d'une etape encore en cours (idempotent).
-        self._relaches = getattr(self, "_relaches", set())
-        if chain_id not in self._relaches:
-            self._relaches.add(chain_id)   # une seule relache par chaine : le verdict terminal ne la rejoue pas
             try:
-                from nokido_agent.app import forge_watch_agent as _W
-
-                _W._relacher_docker(chain_id)
-            except Exception as e:  # noqa: BLE001
-                logging.getLogger("forge.chain_executor").warning("relache Docker de %s KO : %s", chain_id, e)
+                conn.close()
+            finally:
+                # Owner 3/11 : une chaine ARRETEE (annulation, zero resultat) ne porte plus d'intention vers Docker -> elle
+                # relache SA reclamation tout de suite, sans attendre la fin d'une etape encore en cours (idempotent).
+                if enregistre:
+                    self._executer_relache_docker(chain_id)
 
     def _clore_job_si_chaine_terminee(self, chain_id: str) -> Optional[str]:
         """Recalcule le verdict METIER du job quand sa chaine n'a plus d'etape en attente ni en cours.
@@ -715,6 +839,7 @@ class ChainExecutor:
         le noeud. Rend le verdict ecrit, ou None."""
         _ATTENTE = {"pending", "retry_pending", "running", "queued"}
         conn = self._get_conn()
+        verdict_ecrit: Optional[str] = None
         try:
             etapes = [(r[0], r[1]) for r in conn.execute(
                 "SELECT step_name, status FROM agent_chain_nodes WHERE chain_id=?", (chain_id,)).fetchall()]
@@ -723,14 +848,47 @@ class ChainExecutor:
             row = conn.execute("SELECT n_stored, status FROM watch_jobs WHERE id=?", (chain_id,)).fetchone()
             if row is None:
                 return None
-            from nokido_agent.app.forge_watch_agent import verdict_chaine  # noqa: PLC0415
+            from nokido_agent.app.forge_watch_agent import (  # noqa: PLC0415
+                fiche_pipeline_b_valide,
+                verdict_chaine,
+            )
             # `completed_dedup` (la base possedait deja tout) n'est connu que de l'etape qui l'a ecrit : le garder,
             # sinon le recalcul le degraderait en `completed_empty`.
             motif = getattr(self, "_motifs_arret", {}).get(chain_id)
             # P1 (10/11) : seule une DEGRADATION de la recherche (pas un vide assume) va au verdict ; avant elle
             # n'etait ecrite que dans `error`, a cote d'un `completed` -- faux vert.
             degrade = getattr(self, "_degradations", {}).get(chain_id)
-            verdict = verdict_chaine(etapes, int(row[0] or 0), dedup=(row[1] == "completed_dedup"), degrade=degrade)
+            has_digest = any(s == "digest" for s, _ in etapes)
+            n_ing = None
+            try:
+                _r_ing = conn.execute("SELECT n_ingested FROM watch_jobs WHERE id=?", (chain_id,)).fetchone()
+                if _r_ing and _r_ing[0] is not None:
+                    n_ing = int(_r_ing[0])
+            except Exception:  # noqa: BLE001 - fixture sans colonne n_ingested
+                n_ing = None
+            if has_digest:
+                fiche_ok, _, _ = fiche_pipeline_b_valide(
+                    chain_id, docs_dir=getattr(self, "docs_veilles_dir", None)
+                )
+                verdict = verdict_chaine(
+                    etapes,
+                    int(row[0] or 0),
+                    dedup=(row[1] == "completed_dedup"),
+                    degrade=degrade,
+                    n_ingested=(n_ing if n_ing is not None else 0),
+                    fiche_valide=fiche_ok,
+                )
+            else:
+                verdict = verdict_chaine(
+                    etapes,
+                    int(row[0] or 0),
+                    dedup=(row[1] == "completed_dedup"),
+                    degrade=degrade,
+                    n_ingested=n_ing,
+                )
+            relache_requise = verdict not in ("en_cours", "indetermine")
+            if relache_requise:
+                self._assurer_table_relaches_docker(conn)
             if verdict.startswith("completed") and verdict != "completed_partial":
                 conn.execute("UPDATE watch_jobs SET step='done', status=?, error=NULL, updated_at=? WHERE id=?",
                              (verdict, datetime.now(tz=timezone.utc).isoformat(), chain_id))
@@ -739,20 +897,29 @@ class ChainExecutor:
                              (verdict, datetime.now(tz=timezone.utc).isoformat(), chain_id))
             if motif:
                 conn.execute("UPDATE watch_jobs SET error=? WHERE id=?", (motif, chain_id))
+            if relache_requise:
+                self._enregistrer_relache_docker(conn, chain_id)
             conn.commit()
-            print("[EXE] chaine %s terminee -- verdict du job : %s" % (chain_id, verdict))
-            if verdict not in ("en_cours", "indetermine") and chain_id not in getattr(self, "_relaches", set()):
-                # FIN = SIGNAL : verdict TERMINAL -> la chaine relache SA reclamation Docker (sauf deja relachee a
-                # l'ARRET, 3/11 : une seule relache par chaine).
-                from nokido_agent.app.forge_watch_agent import _relacher_docker  # noqa: PLC0415
-                _relacher_docker(chain_id)
-            return verdict
+            verdict_ecrit = verdict
+            try:
+                print("[EXE] chaine %s terminee -- verdict du job : %s" % (chain_id, verdict_ecrit))
+            except Exception:  # noqa: BLE001  # muet-ok : stdout indisponible ne doit jamais sauter la relache Docker
+                pass
+            return verdict_ecrit
         except Exception as exc:  # noqa: BLE001
-            print("[EXE] cloture du job %s impossible (%s) : le noeud est ecrit, le verdict "
-                  "metier ne l'est PAS" % (chain_id, type(exc).__name__))
+            try:
+                print("[EXE] cloture du job %s impossible (%s) : le noeud est ecrit, le verdict "
+                      "metier ne l'est PAS" % (chain_id, type(exc).__name__))
+            except Exception:  # noqa: BLE001  # muet-ok : le print de diagnostic lui-meme a echoue, aucun canal
+                pass
             return None
         finally:
-            conn.close()
+            try:
+                conn.close()
+            finally:
+                if verdict_ecrit is not None and verdict_ecrit not in ("en_cours", "indetermine"):
+                    # FIN = SIGNAL : verdict TERMINAL (dont completed_partial) -> la chaine relache SA reclamation Docker.
+                    self._executer_relache_docker(chain_id)
 
     async def dispatch_agent(self, node, context):
         role = node["agent_role"]
@@ -770,6 +937,8 @@ class ChainExecutor:
             return await self._call_ingest(node, context)
         if role == "StoreAgent":
             return await self._call_store(node, context)
+        if role == "DigestAgent":
+            return await self._call_digest(node, context)
         raise ValueError(f"Unknown role: {role}")
 
     async def _call_llm_step(self, node, step_type, context):
@@ -1268,15 +1437,45 @@ class ChainExecutor:
                             "url": url,
                             "content": r.get("content", ""),
                             "keyword": kw,
-                            "engine": r.get("engine", "searxng"),
+                            # 06/12 : le moteur AMONT reste dans `engine`, le collecteur est dit a part
+                            "engine": r.get("engine") or "INCONNU",
+                            "collecteur": "searxng",
                         }
                     )
+        # REPLI TAVILY (owner 01/12, « repli si SearXNG pauvre ») : moins de 3 resultats WEB (hors academique, GitHub,
+        # cibles du theme) -> UN appel a l'etage Tavily gouverne de l'organe de recherche unique (tavily_garde :
+        # coupure globale, sujet prive, budget mensuel, pare-feu). 3 veilles du 01/12 finies vides sans ce repli.
+        # Interrupteur global LAFORGE_VEILLE_TAVILY lu a chaque appel. NR tests/nr/test_veille_repli_tavily_nr.py.
+        n_web = sum(1 for r in all_res if r.get("engine") not in ("openalex", "arxiv_direct", "github_api", "theme_url"))
+        if n_web < 3 and __import__("os").environ.get("LAFORGE_VEILLE_TAVILY", "1") != "0":
+            requete = _re.sub(r"https?://\S+", " ", _theme).strip() or (kws[0] if kws else "")
+            try:
+                from nokido_agent.app import forge_web_fallback as _fwf
+
+                res_t, errs_t, _al = await asyncio.to_thread(_fwf.tavily_garde, requete, 6)
+                ajoutes = 0
+                for r in res_t:
+                    url = r.get("url", "")
+                    if not url or _cle_url(url) in seen_urls:
+                        continue
+                    seen_urls.add(_cle_url(url))
+                    all_res.append({"title": r.get("title", ""), "url": url, "content": r.get("content", ""),
+                                    "keyword": "repli-tavily", "engine": "tavily"})
+                    ajoutes += 1
+                print(f"[SEARCH] repli Tavily (web={n_web} < 3) : +{ajoutes} erreurs={errs_t}")
+            except Exception as e:  # noqa: BLE001 - repli indisponible : DIT, la recherche garde ce qu'elle a
+                print(f"[SEARCH] repli Tavily indisponible : {type(e).__name__}: {e}")
         # Observabilité : breakdown sources (academic > 0 = preuve que SearXNG a échoué).
-        eng: dict = {}
-        for r in all_res:
-            tag = ("academic" if r.get("engine") in ("openalex", "arxiv_direct")
-                   else r.get("engine") if r.get("engine") in ("github_api", "theme_url") else "searxng")
-            eng[tag] = eng.get(tag, 0) + 1
+        # 06/12 (NR test_provenance_collecteur_vs_moteur_nr) : collecteur ≠ moteur amont, Tavily compte Tavily,
+        # et la ventilation est PERSISTEE (elle n'etait qu'affichee).
+        eng = _ventiler_provenance(all_res)
+        if chain_id:
+            try:
+                self.update_context(chain_id, {"provenance_recherche": eng})
+            except Exception as e:  # noqa: BLE001 - la recherche garde ses resultats, la provenance non ecrite se DIT
+                print(f"[SEARCH] provenance non persistee : {type(e).__name__}: {e}")
+        else:
+            print("[SEARCH] provenance non persistee : chain_id absent (appel hors chaine)")
         # Priorite DOMAINE (2026-08-28 v2) : les docs officielles priment sur
         # l'academique pour les sujets-outils -- le refine prend les premiers,
         # on lui donne donc les docs EN TETE (le hint de query seul ne suffisait pas).
@@ -1413,7 +1612,22 @@ class ChainExecutor:
 
         conn = _get_conn()
         theme = context.get("theme")
-        n = _step_ingest(conn, node["chain_id"], theme, context.get("crawled_results", context.get("refined", [])))
+        # 06/12 (NR test_veille_filtre_critere_lacune_nr) : le critere de lacune du contexte filtre l'ingestion
+        n = _step_ingest(conn, node["chain_id"], theme, context.get("crawled_results", context.get("refined", [])),
+                         critere=context.get("critere_lacune"))
+        # 06/12 (NR test_ingest_ecarts_par_motif_nr) : les motifs d'ecart voyagent avec la chaine et se DISENT
+        try:
+            from nokido_agent.app.forge_watch_agent import _ECARTS_INGEST
+
+            context["ingest_ecarts"] = _ECARTS_INGEST.pop(node["chain_id"], {})
+            # NR test_ingest_ecarts_persistes_nr : le dict du noeud est EN MEMOIRE ; seul update_context persiste
+            # (canari v3 job_18923c91a998 relisait None alors que 2 PMC avaient ete ecartes)
+            self.update_context(node["chain_id"], {"ingest_ecarts": context["ingest_ecarts"]})
+            if context["ingest_ecarts"]:
+                print(f"[INGEST] {node['chain_id']} : {n} ingere(s), ecarts par motif {context['ingest_ecarts']}",
+                      flush=True)
+        except ImportError:  # muet-ok : module de veille absent, rien a relire
+            pass
         # Audit post-ingest : drop chunks low quality (cosine theme + trust source)
         try:
             audit = _audit_chunks_quality(conn, theme, threshold=0.55)
@@ -1439,6 +1653,24 @@ class ChainExecutor:
         )
         conn.close()
         return n
+
+    async def _call_digest(self, node, context):
+        from nokido_agent.app.forge_watch_agent import _llm_digest_souverain, _step_digest
+
+        llm_fn = getattr(self, "digest_llm_fn", None)
+        if llm_fn is None and not os.environ.get("PYTEST_CURRENT_TEST"):
+            llm_fn = _llm_digest_souverain
+        conn = self._get_conn()
+        try:
+            return _step_digest(
+                conn,
+                node["chain_id"],
+                context.get("theme") or "",
+                docs_dir=getattr(self, "docs_veilles_dir", None),
+                llm_fn=llm_fn,
+            )
+        finally:
+            conn.close()
 
     async def start_loop(self):
         print("Loop started.")

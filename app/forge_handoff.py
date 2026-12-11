@@ -47,6 +47,8 @@ Cross-ref :
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import inspect
 import json
 import logging
@@ -176,6 +178,85 @@ class SwarmResult:
     messages: list[dict[str, Any]]
     n_rounds: int
     transfers: list[tuple[str, str]]  # [(from_name, to_name), ...]
+    # True : la garde a refuse la sortie et aucune sortie acceptee n'a suivi -> a escalader par l'appelant.
+    escalade: bool = False
+    # Motif d'arret (condition declenchee, "garde: ...", "max_rounds" apres un refus) ; None sinon.
+    arret: Optional[str] = None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Garde de sortie bornee + conditions d'arret composables (`|`, `&`)
+# ─────────────────────────────────────────────────────────────────────────────
+
+MAX_REESSAIS_GARDE = 2  # plafond dur des reessais locaux avant escalade
+
+
+class ConditionArret:
+    """`verifier(etat)` rend le motif d'arret ou None. etat : tours, texte (derniere reponse), caracteres (cumul)."""
+
+    def verifier(self, etat: dict) -> Optional[str]:
+        raise NotImplementedError
+
+    def __or__(self, autre: "ConditionArret") -> "ConditionArret":
+        return _Ou(self, autre)
+
+    def __and__(self, autre: "ConditionArret") -> "ConditionArret":
+        return _Et(self, autre)
+
+
+@dataclass
+class _Ou(ConditionArret):
+    gauche: ConditionArret
+    droite: ConditionArret
+
+    def verifier(self, etat: dict) -> Optional[str]:
+        return self.gauche.verifier(etat) or self.droite.verifier(etat)
+
+
+@dataclass
+class _Et(ConditionArret):
+    gauche: ConditionArret
+    droite: ConditionArret
+
+    def verifier(self, etat: dict) -> Optional[str]:
+        g, d = self.gauche.verifier(etat), self.droite.verifier(etat)
+        return f"{g}&{d}" if g and d else None
+
+
+@dataclass
+class MaxTours(ConditionArret):
+    n: int
+
+    def verifier(self, etat: dict) -> Optional[str]:
+        return f"max_tours:{self.n}" if etat["tours"] >= self.n else None
+
+
+@dataclass
+class TexteMentionne(ConditionArret):
+    texte: str
+
+    def verifier(self, etat: dict) -> Optional[str]:
+        return f"texte:{self.texte}" if self.texte in etat["texte"] else None
+
+
+@dataclass
+class Budget(ConditionArret):
+    """Budget en caracteres produits par les modeles (mesurable sur tous les transports, sans compteur de tokens)."""
+
+    max_caracteres: int
+
+    def verifier(self, etat: dict) -> Optional[str]:
+        return f"budget:{self.max_caracteres}" if etat["caracteres"] >= self.max_caracteres else None
+
+
+def _appliquer_garde(garde: Callable, sortie: str) -> tuple[bool, str]:
+    """Ferme sur echec : une garde qui leve vaut refus."""
+    try:
+        ok, feedback = garde(sortie)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[SWARM] garde en erreur : %s", type(exc).__name__)
+        return False, f"garde en erreur : {type(exc).__name__}"
+    return bool(ok), str(feedback or "")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -682,6 +763,321 @@ def _parse_text_handoff(content: str, available_agents: dict[str, Agent]) -> Opt
     return Transfer(next_agent=target, context_update=f"Routed by triage to {target.name}")
 
 
+# Compaction par sous-but GOAP clos (patron HiAgent, resume FIGE a la cloture, sans LLM).
+# Drapeau lu a chaque appel, eteint par defaut. Un message porte "subgoal" (nom) et "subgoal_closed" (bool).
+_TRACES_SOUS_BUT: dict[str, list[dict[str, Any]]] = {}
+_TRACES_SOUS_BUT_LOCK = threading.Lock()
+
+
+def _compact_subgoal_actif() -> bool:
+    return os.environ.get("LAFORGE_COMPACT_SUBGOAL_CLOSED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _compact_subgoal_traces_max() -> int:
+    raw = os.environ.get("LAFORGE_COMPACT_SUBGOAL_TRACES_MAX", "")
+    try:
+        v = int(str(raw).strip()) if str(raw).strip() else 256
+    except (ValueError, TypeError):
+        v = 256
+    if v < 1:
+        v = 256
+    return v
+
+
+def _evict_traces_sous_but_locked() -> None:
+    cap = _compact_subgoal_traces_max()
+    while len(_TRACES_SOUS_BUT) > cap:
+        oldest = next(iter(_TRACES_SOUS_BUT))
+        del _TRACES_SOUS_BUT[oldest]
+
+
+def relire_trace_sous_but(subgoal_id: str) -> Optional[list[dict[str, Any]]]:
+    trace = None
+    with _TRACES_SOUS_BUT_LOCK:
+        _evict_traces_sous_but_locked()
+        trace = _TRACES_SOUS_BUT.get(subgoal_id)
+        if trace is not None:
+            _TRACES_SOUS_BUT[subgoal_id] = _TRACES_SOUS_BUT.pop(subgoal_id)
+    return copy.deepcopy(trace) if trace is not None else None
+
+
+def compacter_par_sous_but(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remplace chaque sous-but CLOS par un resume fige + id ; le sous-but ouvert reste intact."""
+    if not _compact_subgoal_actif():
+        return messages
+    ouverts = {
+        str(m["subgoal"]) for m in messages
+        if isinstance(m, dict) and m.get("subgoal") and m.get("subgoal_closed") is not True
+    }
+    groupes: dict[str, list[dict[str, Any]]] = {}
+    for m in messages:
+        if isinstance(m, dict) and m.get("subgoal") and m.get("subgoal_closed") is True \
+                and str(m["subgoal"]) not in ouverts:
+            groupes.setdefault(str(m["subgoal"]), []).append(m)
+    if not groupes:
+        return messages
+    resumes: dict[str, dict[str, Any]] = {}
+    for nom, trace in groupes.items():
+        sid = hashlib.sha256(json.dumps(trace, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
+        with _TRACES_SOUS_BUT_LOCK:
+            if sid not in _TRACES_SOUS_BUT:
+                _TRACES_SOUS_BUT[sid] = copy.deepcopy(trace)
+            else:
+                _TRACES_SOUS_BUT[sid] = _TRACES_SOUS_BUT.pop(sid)
+            _evict_traces_sous_but_locked()
+        apercu = " | ".join(str(t.get("content", ""))[:60].replace("\n", " ") for t in trace)
+        resumes[nom] = {
+            "role": "system",
+            "content": f"[sous-but clos '{nom}' id={sid} : {len(trace)} msg] {apercu[:240]}",
+            "subgoal": nom,
+            "subgoal_id": sid,
+        }
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        nom = str(m.get("subgoal")) if isinstance(m, dict) else ""
+        if nom in resumes and isinstance(m, dict) and m.get("subgoal_closed") is True:
+            if resumes[nom] is not None:
+                out.append(resumes[nom])
+                resumes[nom] = None  # type: ignore[assignment]
+            continue
+        out.append(m)
+    return out
+
+
+def plan_to_messages(plan, trajectory=None, closed_subgoals=None, content_template=None):
+    """Emetteur : convertit un PlanTree GOAP reel en liste de messages (role/content)
+    portant 'subgoal' (nom) et 'subgoal_closed' (bool).
+
+    - closed_subgoals : ensemble de noms de sous-buts clos (optionnel).
+    - trajectory : si fourni, un sous-but est clos si tous ses steps sont 'completed'
+      (et non marques ouverts ; regroupement par `step.subgoal` si present pour le parallele).
+    Les messages derivent du plan GOAP reel (aucune fabrication a la main).
+    """
+    if isinstance(closed_subgoals, str):
+        closed = {closed_subgoals}
+    elif closed_subgoals is None:
+        closed = set()
+    else:
+        closed = set(closed_subgoals)
+
+    subgoals = getattr(plan, "subgoals", None)
+    if subgoals is None and isinstance(plan, dict):
+        subgoals = plan.get("subgoals", [])
+    subgoals = subgoals or []
+
+    if trajectory is not None:
+        if isinstance(trajectory, dict):
+            traj_steps = list(trajectory.get("steps", []))
+        else:
+            traj_steps = list(getattr(trajectory, "steps", None) or [])
+
+        def _step_attr(s: Any, key: str, default: Any = None) -> Any:
+            return s.get(key, default) if isinstance(s, dict) else getattr(s, key, default)
+
+        has_subgoal_tags = any(_step_attr(s, "subgoal") for s in traj_steps)
+        if has_subgoal_tags:
+            steps_by_sg: dict[str, list[Any]] = {}
+            for s in traj_steps:
+                sgn = _step_attr(s, "subgoal")
+                if sgn:
+                    steps_by_sg.setdefault(str(sgn), []).append(s)
+            for nom, sg_steps in steps_by_sg.items():
+                if sg_steps and all(
+                    _step_attr(s, "status") == "completed" and _step_attr(s, "subgoal_closed", True) is not False
+                    for s in sg_steps
+                ):
+                    closed.add(nom)
+        else:
+            idx = 0
+            for sg in subgoals:
+                actions = getattr(sg, "actions", None)
+                if actions is None and isinstance(sg, dict):
+                    actions = sg.get("actions", [])
+                n = len(actions or [])
+                steps = traj_steps[idx:idx + n]
+                idx += n
+                if steps and all(_step_attr(s, "status") == "completed" for s in steps):
+                    name = getattr(sg, "name", None)
+                    if name is None and isinstance(sg, dict):
+                        name = sg.get("name", "")
+                    closed.add(str(name or ""))
+
+    out = []
+    tpl = content_template or "{subgoal}: {method}"
+    for sg in subgoals:
+        nom = getattr(sg, "name", None)
+        if nom is None and isinstance(sg, dict):
+            nom = sg.get("name", "")
+        nom = str(nom or "")
+        is_closed = nom in closed
+        actions = getattr(sg, "actions", None)
+        if actions is None and isinstance(sg, dict):
+            actions = sg.get("actions", [])
+        for action in (actions or []):
+            method = action.get("method") if isinstance(action, dict) else str(action)
+            content = tpl.format(subgoal=nom, method=method, action=action)
+            out.append({
+                "role": "assistant",
+                "content": content,
+                "subgoal": nom,
+                "subgoal_closed": bool(is_closed),
+            })
+    return out
+
+
+def compacter_trajectoire_par_sous_but(traj: Any) -> Any:
+    """Consomme une Trajectory GOAP et compacte les sous-buts CLOS via `compacter_par_sous_but`.
+
+    Drapeau `LAFORGE_COMPACT_SUBGOAL_CLOSED` eteint : no-op strict (retourne `traj` intact).
+    Drapeau allume : chaque sous-but clos (`subgoal_closed=True` et `status == 'completed'`
+    sur toutes ses etapes) est remplace dans `traj.steps` par une etape resume figee
+    portant `subgoal_id` (trace brute relisible via `relire_trace_sous_but(subgoal_id)`).
+    """
+    if not _compact_subgoal_actif() or traj is None:
+        return traj
+    steps = getattr(traj, "steps", None)
+    if not steps:
+        return traj
+
+    msgs: list[dict[str, Any]] = []
+    step_by_msg_id: dict[int, Any] = {}
+    steps_by_subgoal: dict[str, list[Any]] = {}
+
+    for st in steps:
+        sg_name = str(getattr(st, "subgoal", "") or "")
+        status = getattr(st, "status", None)
+        is_closed = bool(
+            sg_name
+            and getattr(st, "subgoal_closed", False) is True
+            and status == "completed"
+        )
+        intent = getattr(st, "intent", {}) or {}
+        method = intent.get("method", "?") if isinstance(intent, dict) else str(intent)
+        res = getattr(st, "result", None)
+        if isinstance(res, str):
+            res_txt = res
+        else:
+            try:
+                res_txt = json.dumps(res, ensure_ascii=False, default=str)
+            except Exception:
+                res_txt = str(res)
+        msg = {
+            "role": "assistant",
+            "content": f"{method}: {res_txt}",
+            "subgoal": sg_name,
+            "subgoal_closed": is_closed,
+            "status": status,
+            "intent": copy.deepcopy(intent) if isinstance(intent, dict) else intent,
+            "result": copy.deepcopy(res) if isinstance(res, (dict, list)) else res,
+        }
+        msgs.append(msg)
+        step_by_msg_id[id(msg)] = st
+        if sg_name:
+            steps_by_subgoal.setdefault(sg_name, []).append(st)
+
+    compacted = compacter_par_sous_but(msgs)
+    if compacted is msgs:
+        return traj
+
+    step_cls = type(steps[0])
+    new_steps: list[Any] = []
+    for item in compacted:
+        sid = item.get("subgoal_id") if isinstance(item, dict) else None
+        if sid:
+            nom = str(item.get("subgoal", ""))
+            orig_group = steps_by_subgoal.get(nom, [])
+            started = min((getattr(s, "started_at", time.time()) for s in orig_group), default=time.time())
+            ended_vals = [getattr(s, "ended_at", None) for s in orig_group if getattr(s, "ended_at", None) is not None]
+            ended = max(ended_vals) if ended_vals else time.time()
+            summary_step = step_cls(
+                intent={
+                    "jsonrpc": "2.0",
+                    "method": "subgoal_summary",
+                    "params": {"subgoal": nom, "subgoal_id": sid},
+                },
+                result={
+                    "subgoal": nom,
+                    "subgoal_id": sid,
+                    "summary": item["content"],
+                },
+                agent="goap",
+                started_at=started,
+                ended_at=ended,
+                status="completed",
+            )
+            setattr(summary_step, "subgoal", nom)
+            setattr(summary_step, "subgoal_closed", True)
+            setattr(summary_step, "subgoal_id", sid)
+            new_steps.append(summary_step)
+        elif id(item) in step_by_msg_id:
+            new_steps.append(step_by_msg_id[id(item)])
+
+    traj.steps = new_steps
+    return traj
+
+
+
+
+
+# ── Compaction sure (T1c) : rien n'est retire du contexte sans copie persistante. ────────────────
+_PREFIXE_REFUS = "Sortie refusee : "
+_EXTRAIT_REFUS_CHARS = 500
+
+
+def _dossier_precompaction() -> str:
+    return os.environ.get("LAFORGE_HANDOFF_SAVE_DIR") or os.path.join(
+        _RACINE_AMORCE, "sandbox", "workspace", "handoff_precompaction")
+
+
+def sauver_avant_compaction(messages: list[dict[str, Any]], motif: str) -> str:
+    """Ecrit l'historique complet (ecriture atomique) et rend sa reference. Leve si la copie echoue."""
+    corps = json.dumps(messages, ensure_ascii=False, default=str)
+    ref = hashlib.sha256(corps.encode("utf-8")).hexdigest()[:16]
+    dossier = _dossier_precompaction()
+    os.makedirs(dossier, exist_ok=True)
+    chemin = os.path.join(dossier, f"{ref}.handoff.json")
+    tmp = f"{chemin}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"motif": motif, "ts": time.time(), "messages": json.loads(corps)}, fh, ensure_ascii=False)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, chemin)
+    return ref
+
+
+def relire_avant_compaction(ref: str) -> Optional[list[dict[str, Any]]]:
+    """Historique sauvegarde sous `ref`, ou None (reference invalide, absente ou illisible)."""
+    if not re.fullmatch(r"[0-9a-f]{16}", str(ref)):
+        return None
+    try:
+        with open(os.path.join(_dossier_precompaction(), f"{ref}.handoff.json"), encoding="utf-8") as fh:
+            return json.load(fh)["messages"]
+    except (OSError, ValueError, KeyError) as exc:
+        logger.warning(f"[relire_avant_compaction] {ref} illisible: {type(exc).__name__}")
+        return None
+
+
+def reset_contexte_retry(messages: list[dict[str, Any]], feedback: str) -> list[dict[str, Any]]:
+    """Frontiere de retry : retire la reponse rejetee (dernier message) et l'ancien feedback.
+
+    Requete, contexte de passation et resultats d'outils restent. Sans copie persistante possible,
+    rien n'est retire : le feedback s'ajoute a la suite.
+    """
+    rejet = str(messages[-1].get("content", ""))
+    consigne = f"{_PREFIXE_REFUS}{feedback}\nCorrige ta reponse."
+    try:
+        ref = sauver_avant_compaction(messages, "retry")
+    except Exception as exc:
+        logger.warning(f"[reset_contexte_retry] sauvegarde impossible, contexte conserve: {exc}")
+        return messages + [{"role": "user", "content": consigne}]
+    base = [
+        m for i, m in enumerate(messages[:-1])
+        if not (i and m.get("role") == "user" and str(m.get("content", "")).startswith(_PREFIXE_REFUS))
+    ]
+    extrait = rejet[:_EXTRAIT_REFUS_CHARS]
+    return base + [{"role": "user", "content": f"{consigne}\n[extrait rejete, handoff_ref={ref}] {extrait}"}]
+
+
 def _compacter_pour_transfert(messages: list[dict[str, Any]], cible: Any) -> list[dict[str, Any]]:
     """Compacter l'historique lors d'un transfert inter-agent si depassement du seuil.
 
@@ -691,7 +1087,14 @@ def _compacter_pour_transfert(messages: list[dict[str, Any]], cible: Any) -> lis
     Utilise _fallback_truncate par defaut, ou compress_for_handoff si LAFORGE_HANDOFF_COMPACT_LLM=1.
     Toute exception conserve l'historique intact avec log.warning (pas de perte silencieuse).
     """
+    originaux = messages
     try:
+        messages = compacter_par_sous_but(messages)  # no-op drapeau eteint
+        if messages is not originaux:
+            # hook avant compaction : s'il leve, l'except rend les originaux
+            ref = sauver_avant_compaction(originaux, "sous_but")
+            messages = [dict(m, handoff_ref=ref) if isinstance(m, dict) and m.get("subgoal_id") else m
+                        for m in messages]
         try:
             seuil = int(os.environ.get("LAFORGE_HANDOFF_COMPACT_CHARS", "24000"))
         except (ValueError, TypeError):
@@ -734,10 +1137,13 @@ def _compacter_pour_transfert(messages: list[dict[str, Any]], cible: Any) -> lis
         # l'original plutot que de payer un resume plus long que ce qu'il resume.
         if sum(len(str(m.get("content", ""))) for m in result if isinstance(m, dict)) >= total_chars:
             return messages
+        ref = sauver_avant_compaction(originaux, f"transfert:{target_agent}")
+        resume = result[-len(last_turns) - 1]
+        resume["content"] = f"{resume['content']}\n[historique complet : handoff_ref={ref} ]"
         return result
     except Exception as exc:
         logger.warning(f"[_compacter_pour_transfert] echec compression handoff, conservation intacte: {exc}")
-        return messages
+        return originaux
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -801,6 +1207,9 @@ def run_swarm(
     backpressure_mode: str = "sleep",
     backpressure_sleep_s: float = 2.0,
     cloud_fallback_agent: Agent | None = None,
+    garde: Optional[Callable[[str], tuple[bool, str]]] = None,
+    max_reessais: int = MAX_REESSAIS_GARDE,
+    arret: Optional[ConditionArret] = None,
 ) -> SwarmResult:
     """Run the handoff loop. Returns SwarmResult with full transcript.
 
@@ -817,6 +1226,12 @@ def run_swarm(
             "raise"    — raise ResourceExhausted (legacy)
         backpressure_sleep_s: seconds to wait per throttled round (mode=sleep).
         cloud_fallback_agent: target Agent when mode="fallback" and throttled.
+        garde: garde(sortie) -> (ok, feedback), applied to the final answer. On
+            refusal the feedback is re-injected to the same agent ; after the
+            retries, the result comes back with escalade=True (no raise).
+        max_reessais: retries after a refusal, capped at MAX_REESSAIS_GARDE.
+        arret: composable stop condition, checked before each new round. It
+            wins over pending guard retries. An accepted final answer returns first.
     """
     if available_agents is None:
         available_agents = {starting_agent.name: starting_agent}
@@ -850,7 +1265,24 @@ def run_swarm(
     cloud_fallback_done = False
     _swarm_emit("swarm_start", {"task": user_query[:200], "starting_agent": starting_agent.name, "agents": list(available_agents.keys()), "max_rounds": max_rounds})
 
+    reessais_max = max(0, min(max_reessais, MAX_REESSAIS_GARDE))
+    reessais = 0
+    refus_en_cours = False
+    etat = {"tours": 0, "texte": "", "caracteres": 0}
+
+    def _arret_declenche() -> Optional[SwarmResult]:
+        motif = arret.verifier(etat) if arret is not None and etat["tours"] else None
+        if motif is None:
+            return None
+        _swarm_emit("final", {"agent": current.name, "rounds": etat["tours"], "arret": motif})
+        return SwarmResult(final_agent=current.name, messages=messages, n_rounds=etat["tours"],
+                           transfers=transfers, escalade=refus_en_cours, arret=motif)
+
     for round_idx in range(max_rounds):
+        stoppe = _arret_declenche()
+        if stoppe is not None:
+            return stoppe
+
         if _throttled():
             backpressure_events += 1
             if backpressure_mode == "raise":
@@ -890,8 +1322,10 @@ def run_swarm(
             messages.append({"role": "assistant", "content": motif})
             _swarm_emit("final", {"agent": current.name, "rounds": round_idx + 1, "error": motif[:200]})
             return SwarmResult(final_agent=current.name, messages=messages,
-                               n_rounds=round_idx + 1, transfers=transfers)
+                               n_rounds=round_idx + 1, transfers=transfers, escalade=refus_en_cours,
+                               arret=motif[:200] if refus_en_cours else None)
         messages.append(_message_assistant(content, tool_calls))  # cloud OpenAI : ids apparies
+        etat.update(tours=round_idx + 1, texte=content, caracteres=etat["caracteres"] + len(content))
         _swarm_emit("agent_reply", {"agent": current.name, "provider": getattr(current, "provider", ""), "chars": len(content), "tool_calls": len(tool_calls), "text": content[:600]})
 
         # 1. Tool-call handoff (function-calling models)
@@ -932,6 +1366,21 @@ def run_swarm(
 
         # 3. Final answer (no tools, no transfer, plain text reply)
         if not tool_calls and content:
+            if garde is not None:
+                ok, feedback = _appliquer_garde(garde, content)
+                refus_en_cours = not ok
+                if not ok:
+                    stoppe = _arret_declenche()  # l'arret prime sur les reessais
+                    if stoppe is not None:
+                        return stoppe
+                    if reessais >= reessais_max:
+                        motif = f"garde: {feedback}"[:200]
+                        _swarm_emit("final", {"agent": current.name, "rounds": round_idx + 1, "arret": motif})
+                        return SwarmResult(final_agent=current.name, messages=messages, n_rounds=round_idx + 1,
+                                           transfers=transfers, escalade=True, arret=motif)
+                    reessais += 1
+                    messages = reset_contexte_retry(messages, feedback)
+                    continue
             _swarm_emit("final", {"agent": current.name, "rounds": round_idx + 1, "transfers": len(transfers)})
             return SwarmResult(
                 final_agent=current.name,
@@ -941,11 +1390,16 @@ def run_swarm(
             )
 
     # Hit max_rounds without convergence
+    stoppe = _arret_declenche()
+    if stoppe is not None:
+        return stoppe
     return SwarmResult(
         final_agent=current.name,
         messages=messages,
         n_rounds=max_rounds,
         transfers=transfers,
+        escalade=refus_en_cours,
+        arret="max_rounds" if refus_en_cours else None,
     )
 
 

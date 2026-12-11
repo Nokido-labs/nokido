@@ -97,6 +97,7 @@ def test_observateur_hors_agentique_ne_crie_pas_a_l_agent_inerte(caplog):
 
 
 class _Prov:
+    name = "prov_test"   # 09/12 : contrat lu sans garde par ask() (25c7ad284)
     model = "m"
     display_name = "P"
     api_key_env = "X"

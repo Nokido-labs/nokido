@@ -44,13 +44,61 @@ def test_429_repete_rend_une_erreur_et_jamais_None(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", _429)
     monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+    # Garantie : le 429 simule touche aussi la sonde crawl4ai locale ; aucun reveil Docker ne doit en sortir.
+    import forge_docker_agent as fda
+    reveils = []
+    monkeypatch.setattr(fda, "demander_crawl4ai", lambda *a, **k: reveils.append(("crawl4ai", a, k)))
+    monkeypatch.setattr(fda, "ensure_daemon", lambda *a, **k: reveils.append(("daemon", a, k)))
 
-    out = fct.crawl_url("http://exemple.test/p")
+    # 09/12 (CI 48259154760, gw1 tue a 30 s) : sans `reveiller_docker=False`, le NR posait une VRAIE demande de
+    # reveil Docker (crawl4ai) sur la machine, et son audit depassait le timeout.
+    out = fct.crawl_url("http://exemple.test/p", reveiller_docker=False)
     assert isinstance(out, str), "crawl_url doit TOUJOURS rendre une chaine"
     assert out.startswith("ERR:") and "429" in out
 
-    det = fct.crawl_url_detail("http://exemple.test/p")
+    det = fct.crawl_url_detail("http://exemple.test/p", reveiller_docker=False)
     assert det["backend"] == "urllib" and det["qualite"] == "erreur"
+    assert reveils == [], "un NR pur ne reveille jamais Docker : %r" % (reveils,)
+
+
+def test_la_garantie_anti_reveil_mord(monkeypatch):
+    """Temoin de la garantie du test 429 : avec `reveiller_docker` par defaut, la demande de reveil passe bien par
+    les symboles patches -- sinon `reveils == []` serait vrai par construction et ne prouverait rien."""
+    import forge_crawl_tool as fct
+    import forge_docker_agent as fda
+
+    def _429(*_a, **_kw):
+        raise urllib.error.HTTPError("http://exemple.test/p", 429, "Too Many Requests",
+                                     email.message.Message(), None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _429)
+    monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+    reveils = []
+    monkeypatch.setattr(fda, "demander_crawl4ai", lambda *a, **k: reveils.append("crawl4ai"))
+    monkeypatch.setattr(fda, "ensure_daemon", lambda *a, **k: reveils.append("daemon"))
+    fct.crawl_url("http://exemple.test/p")
+    assert reveils, "le reveil par defaut n'est pas capte : la garantie du test 429 ne mordrait pas"
+
+
+def test_audit_du_reveil_ne_lit_ni_source_ni_chemins(monkeypatch):
+    """09/12 : `_callers` (journal d'un reveil Docker sur le chemin du crawl) passait par `inspect.stack()`, qui lit
+    le source de chaque cadre et resout le chemin de chaque module : > 30 s sous charge, worker CI tue. La chaine
+    d'appel se lit sur les cadres bruts."""
+    import inspect
+
+    import forge_lifecycle_audit as fla
+
+    def _interdit(*_a, **_k):
+        raise AssertionError("inspect.stack interdit dans _callers")
+
+    monkeypatch.setattr(inspect, "stack", _interdit)
+
+    def _appelant():
+        return fla._callers()
+
+    chaine = _appelant()
+    assert chaine and all(c.count(":") >= 2 for c in chaine), chaine
+    assert any("test_crawl_profondeur_nr.py:test_audit_du_reveil" in c for c in chaine), chaine
 
 
 def _faux_watch_agent(monkeypatch):

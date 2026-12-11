@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille V7 « Orchestration & conscience opérationnelle » (2026-09-26)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Contrat (plan owner du 23/09) : PATTERN → DÉJÀ DANS NOKIDO → GAP → EXPÉRIENCE MINIMALE → NR → DÉCISION.
 Aucune modification automatique : cette fiche PROPOSE, l'owner décide.
 

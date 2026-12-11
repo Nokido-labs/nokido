@@ -17,6 +17,18 @@ import forge_ingest_llms_txt as I  # noqa: E402
 
 def _lancer(monkeypatch, joignable, *drapeaux):
     appels = []
+    # 05/12 soir : depuis le 16/11 le refus RECLAME crawl4ai (crawl4ai.wanted, keeper reel) puis attend 180 s -> ce NR
+    # depassait le delai pytest (120 s, session entiere tuee sans resume, job_cdb664481e4c) et reveillait Docker pendant
+    # un test. Budget nul + reclamation neutralisee : seul le refus est teste ici (le reveil : test_llms_txt_reveille_crawl4ai_nr).
+    monkeypatch.setenv("LAFORGE_CRAWL4AI_REVEIL_S", "0")
+    reclamations = []
+    for _mod in ("nokido_agent.app.forge_docker_agent", "forge_docker_agent"):
+        try:
+            _da = __import__(_mod, fromlist=["demander_crawl4ai"])
+        except ImportError:
+            continue
+        monkeypatch.setattr(_da, "demander_crawl4ai", lambda **k: reclamations.append(k))
+    monkeypatch.setattr(I.time, "sleep", lambda s: None)
     monkeypatch.setattr(I, "_crawl4ai_joignable", lambda: joignable)
     monkeypatch.setattr(I, "ingerer", lambda *a, **k: appels.append(a) or {"pages_total": 1})
     monkeypatch.setattr(sys, "argv", ["forge_ingest_llms_txt.py", "--urls", "https://exemple.invalid/p", *drapeaux])

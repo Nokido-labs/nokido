@@ -38,7 +38,10 @@ def test_jeton_absent_la_tache_est_reaffectee_pas_close(sans_jeton, monkeypatch)
                         sans_jeton["reaffecter"].append((motif, ordre)) or "OPENCODE_GLM")
     X._delegate_to_opencode({"id": "t1", "agent": "OPENCODE_DEFAUT2", "description": "x"}, "jeton")
     assert len(sans_jeton["reaffecter"]) == 1 and "FORGE_TOKEN_OPENCODE_DEFAUT2" in sans_jeton["reaffecter"][0][0]
-    assert "ANTIGRAVITY" not in (sans_jeton["reaffecter"][0][1] or ())
+    ordre = sans_jeton["reaffecter"][0][1] or ()
+    assert ordre == X._palier_par_defaut("M", ecrit=True)
+    assert "CLAUDE_HEADLESS" not in ordre
+    assert ordre[-1] == "CLAUDE_HEADLESS_OAUTH"
     assert sans_jeton["clore"] == []
 
 

@@ -95,7 +95,7 @@ def test_demander_bail_presente_le_nom_explicite_et_non_l_environnement(monkeypa
 
     noms = []
     monkeypatch.setenv("LAFORGE_AGENT_NAME", "AUTRE_ORGANE")
-    monkeypatch.setattr(hc, "entetes_organe", lambda nom: noms.append(nom) or {"Content-Type": "application/json"})
+    monkeypatch.setattr(hc, "entetes_organe", lambda nom, *_a, **_k: noms.append(nom) or {"Content-Type": "application/json"})
 
     def _injoignable(*_a, **_k):
         raise OSError("hub coupe pour le test")

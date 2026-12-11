@@ -22,6 +22,16 @@ V = importlib.import_module("forge_veille_clone_ingest")
 from nokido_agent.app import forge_resource_manager as FRM
 
 
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _ingestion_v_non_suspendue(monkeypatch, tmp_path):
+    # 27/11 : le marqueur reel sandbox/veille_ingestion_v.suspendue (pose sur ce poste) faisait rendre 7 a main()
+    # avant la garde disque ; le NR ne depend plus de l'environnement.
+    monkeypatch.setattr(V, "INTERRUPTEUR_INGESTION_V", tmp_path / "absent.suspendue")
+
+
 def _monter(monkeypatch, tmp_path, libre_go):
     cible = {"nom_dump": "x", "ordinal": 1}
     monkeypatch.setattr(V, "charger_cibles", lambda *a, **k: {"x": cible})

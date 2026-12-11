@@ -41,8 +41,10 @@ def test_la_table_couvre_chaque_surface_et_chaque_taille():
 
 
 def test_aucun_effort_haut_par_defaut():
+    # Owner 30/10 : effort BAS par defaut, HAUT si taille L. 16/11 (ab98b3c5f, choix owner) : agy L =
+    # gemini-4-hydrogen-high. Ce test, reste a « aucun effort haut, L compris », etait rouge depuis (18/11).
     for s in SURFACES:
-        for t in ("S", "M", "L"):
+        for t in ("S", "M"):
             assert P.resoudre(s, t, census=ABSENT)["effort"] not in HAUTS
 
 
@@ -93,8 +95,9 @@ def test_escalade_dans_les_limites_du_drapeau_agy_low_high():
     assert P.resoudre("agy", "M", escalade="juge", census=ABSENT)["effort"] == "high"
     # 31/10 : `medium` n'est plus refuse -- aide agy RELUE le 30/10 (--effort low|medium|high|xhigh|max) et L pose
     # gemini-3.8-flash-medium (48f4d6274) dont EFFORTS_SUPPORTES admet medium (22909ef1f) ; jamais un effort HAUT.
+    # 16/11 (ab98b3c5f, choix owner) : L bascule sur gemini-4-hydrogen-high -- effort HAUT reserve a L (owner 30/10).
     r = P.resoudre("agy", "L", census=ABSENT)
-    assert r["effort"] == "medium" and r["effort"] not in HAUTS
+    assert r["effort"] == "high"
 
 
 def test_drapeau_absent_est_unknown_journalise_pas_invente(caplog):

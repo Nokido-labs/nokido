@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 03 — Aperçu architecture
-status: draft
+status: deprecated
 resource: repo://docs/wiki/03-Architecture.fr.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 6f6e73f85e671a55
 ---
 
 # 03 — Aperçu architecture

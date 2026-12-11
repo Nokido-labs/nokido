@@ -417,6 +417,40 @@ if ($failed -eq 0) { Write-Host "  Nokido arrete proprement." -ForegroundColor G
 else { Write-Host "  Certains services resistent. Verifier logs NSSM." -ForegroundColor Yellow }
 if ($GarderHub) { Write-Host "  Hub + superviseur GARDES : le hub rebondit au start (nokido_start.ps1 -RelanceHub)." -ForegroundColor Cyan }
 
+# --- Migration rag_fts -> contenu externe (owner 2026-11-17, docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) ---
+# Un seul tir, sur drapeau arme. AVANT le VACUUM ci-dessous : c'est lui qui rend les ~10 Go liberes. Secours de
+# l'index autonome sur E: (jamais ecrase), puis schema cible + rebuild (~48 min mesurees). Hub garde = differe.
+$MigFlag = Join-Path $PSScriptRoot "..\sandbox\maintenance\rag_fts_migration.wanted"
+if ((Test-Path $MigFlag) -and -not $GarderHub) {
+    Write-Host ""
+    Write-Host "  --- Migration rag_fts (secours E:, rebuild ~48 min) ---" -ForegroundColor DarkGray
+    $secours = "E:\nokido_archives\rag_fts_secours_$(Get-Date -Format yyyyMMdd_HHmmss).db"
+    & "$env:USERPROFILE\miniforge3\python.exe" "$PSScriptRoot\forge_rag_fts_migration.py" --basculer "%NOKIDO_DATA%\embeddings.db" $secours
+    # 07/12 : nom HORODATE. Un nom fixe echouait des le 2e tir (rag_fts_migration.fait present depuis le 18/11) :
+    # erreur rouge apres un rebuild reussi, drapeau JAMAIS consomme -> ~48 min de rebuild a CHAQUE STOP.
+    # NR tests/nr/test_nokido_stop_drapeau_fts_consomme_nr.py
+    if ($LASTEXITCODE -eq 0) { Rename-Item $MigFlag "rag_fts_migration.fait-$(Get-Date -Format yyyyMMdd_HHmmss)"; Write-Ok "Migration/reparation rag_fts faite (secours : $secours)" }
+    else { Write-Warn "Migration rag_fts NON faite (rc=$LASTEXITCODE) : drapeau garde, base inchangee si refus" }
+} elseif (Test-Path $MigFlag) { Write-Step "Migration rag_fts differee : hub garde (Restart). STOP seul, puis START apres la fin." }
+
+# --- Maintenance a l'arret de %NOKIDO_DATA%\embeddings.db (owner 2026-11-17) ---
+# Un seul tir, sur drapeau arme (tools/forge_maintenance_arret.py --armer [--basculer]). AVANT le signal de fin :
+# un Restart ne doit pas rouvrir V: pendant une bascule. Hub garde = il tient V: -> jamais de maintenance.
+$MaintFlag = Join-Path $PSScriptRoot "..\sandbox\maintenance\vacuum_v.wanted"
+if ((Test-Path $MaintFlag) -and -not $GarderHub) {
+    Write-Host ""
+    Write-Host "  --- Maintenance %NOKIDO_DATA%\embeddings.db (VACUUM INTO E:, peut durer) ---" -ForegroundColor DarkGray
+    $maintArgs = @("$PSScriptRoot\forge_maintenance_arret.py", "--executer")
+    try { if ((Get-Content $MaintFlag -Raw | ConvertFrom-Json).basculer) { $maintArgs += "--basculer" } } catch { Write-Warn "drapeau illisible : sans bascule" }
+    & "$env:USERPROFILE\miniforge3\python.exe" @maintArgs
+    if ($LASTEXITCODE -eq 0) { Write-Ok "Maintenance faite (rapport : sandbox\maintenance\vacuum_*.json)" }
+    else { Write-Warn "Maintenance NON faite (rc=$LASTEXITCODE) : drapeau garde, rapport dans sandbox\maintenance" }
+} elseif (Test-Path $MaintFlag) {
+    # 17/11 : le Restart du panneau passe -GarderHub (nokido_launcher._action_restart) ET lance le start apres 240 s
+    # sans signal : il ne peut JAMAIS porter cette maintenance. Seule voie : STOP seul, puis START une fois fini.
+    Write-Step "Maintenance V: differee : hub garde (Restart). Pour l'executer : STOP seul, puis START apres la fin."
+}
+
 # Signal de fin REELLE : ecrit APRES le dernier kill, avant toute attente
 # humaine. C'est ce que les Restart attendent pour lancer le Start.
 try {

@@ -52,3 +52,28 @@ def test_atteint_ancien_ne_prouve_rien(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(C, "JOURNAL_ORDRES", _journal(tmp_path, 100.0))
     rc = C.surveiller_hub_restart(10, 1, _horloge=lambda: t[0], _dormir=lambda s: t.__setitem__(0, t[0] + s))
     assert rc != 0
+
+
+# 20/11 : ordre-ffe482879887 valide au tray en quelques secondes, hub neuf pid 21744 ne 14:19:43, AVANT le
+# demarrage du moniteur. L'ecouteur etait LISIBLE mais ne avant t0 : la voie du journal n'etait ouverte qu'a
+# l'ecouteur ILLISIBLE -> moniteur muet jusqu'a la borne. Contrats :
+#   4. ecouteur lisible ne AVANT la veille + `atteint` recent au journal portant le MEME pid -> HUB RELANCE ;
+#   5. ecouteur lisible d'un AUTRE pid que celui du journal -> les observateurs se contredisent, pas de RELANCE.
+def test_hub_ne_avant_la_veille_meme_pid_au_journal(monkeypatch, tmp_path, capsys):
+    t = [1000.0]
+    monkeypatch.setattr(C, "_ecouteur_hub", lambda port=8766: (22648, 995.0))
+    monkeypatch.setattr(C, "_hub_sain", lambda port=8766: True)
+    monkeypatch.setattr(C, "JOURNAL_ORDRES", _journal(tmp_path, 995.0))
+    rc = C.surveiller_hub_restart(10, 1, _horloge=lambda: t[0], _dormir=lambda s: t.__setitem__(0, t[0] + s))
+    assert rc == 0
+    assert "HUB RELANCE pid=22648" in capsys.readouterr().out
+
+
+def test_ecouteur_dun_autre_pid_que_le_journal_ne_prouve_rien(monkeypatch, tmp_path, capsys):
+    t = [1000.0]
+    monkeypatch.setattr(C, "_ecouteur_hub", lambda port=8766: (11111, 500.0))
+    monkeypatch.setattr(C, "_hub_sain", lambda port=8766: True)
+    monkeypatch.setattr(C, "JOURNAL_ORDRES", _journal(tmp_path, 995.0))
+    rc = C.surveiller_hub_restart(10, 1, _horloge=lambda: t[0], _dormir=lambda s: t.__setitem__(0, t[0] + s))
+    assert rc != 0
+    assert "HUB RELANCE" not in capsys.readouterr().out

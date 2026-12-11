@@ -80,26 +80,19 @@ class GraphLRUCache:
 def personalized_pagerank(
     graph: dict, seed_nodes: list[str], alpha: float = 0.85, max_iter: int = 50
 ) -> dict[str, float]:
-    all_nodes = set(graph)
-    scores: dict[str, float] = dict.fromkeys(all_nodes, 0.0)
-    seed_weight = 1.0 / max(len(seed_nodes), 1)
-    for s in seed_nodes:
-        if s in scores:
-            scores[s] = seed_weight
+    # 19/11 (NR test_graph_ppr_moteurs_delegues_nr) : l'ancien corps laissait fuir la masse des noeuds pendants a
+    # chaque iteration. Delegue au moteur canonique ; `alpha` garde son sens ici = part qui SUIT les aretes.
+    # Aucune graine dans le graphe -> {} (le moteur, lui, dit UNKNOWN).
+    import sys as _sys
+    from pathlib import Path as _Path
 
-    for _ in tqdm(range(max_iter), desc="PPR iterations", unit="iter", leave=False):
-        new_scores: dict[str, float] = defaultdict(float)
-        for node, node_score in scores.items():
-            neighbors = graph.get(node, {})
-            total_w = sum(neighbors.values()) or 1.0
-            for neighbor, weight in neighbors.items():
-                new_scores[neighbor] += alpha * node_score * (weight / total_w)
-        # teleport to seed
-        for s in seed_nodes:
-            new_scores[s] += (1.0 - alpha) * seed_weight
-        scores = dict(new_scores)
+    _racine = _Path(__file__).resolve().parents[1]
+    for _p in (str(_racine), str(_racine.parent)):
+        if _p not in _sys.path:
+            _sys.path.insert(0, _p)
+    from nokido_agent.app.forge_graph_ppr import ppr_multi  # noqa: PLC0415
 
-    return scores
+    return ppr_multi(graph, list(seed_nodes), propagation_probability=alpha, max_iter=max_iter)["scores"]
 
 
 def top_k_by_ppr(graph: dict, seed_nodes: list[str], k: int = 10) -> list[tuple[str, float]]:

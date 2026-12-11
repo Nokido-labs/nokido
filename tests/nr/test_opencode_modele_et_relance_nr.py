@@ -78,7 +78,8 @@ def _preparer(tmp_path, monkeypatch, reponses):
     monkeypatch.setattr(T, "_jeton_opencode_instance", lambda inst: "jeton_coffre_%s" % inst)
     vus = {}
     monkeypatch.setattr(T, "_clore_delegation",
-                        lambda task_id, token, ok, detail, intent=None: vus.setdefault("clos", (ok, detail, intent)))
+                        lambda task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None:
+                        vus.setdefault("clos", (ok, detail, intent)))
     task = {"id": "job_relance_01", "agent": "OPENCODE_GLM",
             "description": "Instruction de test assez longue pour etre extraite par l'executeur, critere d'arret mesure."}
     T._delegate_to_opencode(task, "jeton_executeur")

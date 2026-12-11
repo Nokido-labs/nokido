@@ -25,6 +25,29 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
 CIBLE = _ROOT / "tools" / "deploy_modal_bge_m3.py"
+# Bascule owner 17/11 : TEI sur L4, app separee, endpoint protege par cle d'API.
+CIBLE_TEI = _ROOT / "tools" / "deploy_modal_bge_m3_tei.py"
+NOM_URL_TEI = "LAFORGE_MODAL_TEI_URL"
+NOM_CLE_TEI = "LAFORGE_MODAL_TEI_KEY"
+
+
+def _cle_tei() -> str:
+    """Cle d'API TEI lue au coffre ; creee (token_urlsafe 32) et rangee si absente. Jamais imprimee."""
+    import secrets as _secrets
+
+    from nokido_agent.app.forge_secrets import get_secret, set_secret
+
+    try:
+        cle = get_secret(NOM_CLE_TEI) or ""
+    except Exception:  # noqa: BLE001 - nom absent du coffre
+        cle = ""
+    if not cle:
+        cle = _secrets.token_urlsafe(32)
+        set_secret(NOM_CLE_TEI, cle)
+        if (get_secret(NOM_CLE_TEI) or "") != cle:
+            raise RuntimeError("cle TEI : relecture du coffre DIVERGENTE")
+        print("  cle TEI creee et rangee au coffre (%s, non imprimee)" % NOM_CLE_TEI)
+    return cle
 BIN = r"%USERPROFILE%\miniforge3\Scripts\modal.exe"
 RE_URL = re.compile(r"https://[A-Za-z0-9\-\._]+\.modal\.run[^\s\"']*")
 
@@ -100,7 +123,32 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Deploiement Modal de l'embedder")
     ap.add_argument("--deployer", action="store_true",
                     help="lance reellement `modal deploy` (sinon verification seule)")
+    ap.add_argument("--tei", action="store_true",
+                    help="cible l'app TEI L4 (deploy_modal_bge_m3_tei.py) au lieu de l'app A10G")
+    ap.add_argument("--cle-seule", action="store_true",
+                    help="cree/verifie la cle TEI au coffre puis sort. Le compte des jobs ne peut "
+                         "pas ecrire le coffre (mesure 17/11) : lancer CE mode par trusted_script, "
+                         "puis le deploiement en job (qui ne fait que lire la cle)")
+    ap.add_argument("--poser-url-tei", default="",
+                    help="pose l'URL .modal.run rendue par le deploiement TEI au coffre (par trusted_script)")
     args = ap.parse_args()
+    if args.poser_url_tei:
+        from nokido_agent.app.forge_secrets import get_secret, set_secret
+
+        u = args.poser_url_tei.strip()
+        if not re.fullmatch(r"https://[A-Za-z0-9\-]+--bge-m3-tei\.modal\.run", u):
+            print("URL refusee (attendu https://<workspace>--bge-m3-tei.modal.run) : %s" % u)
+            return 5
+        set_secret(NOM_URL_TEI, u)
+        print("%s pose, relecture %s" % (NOM_URL_TEI, "CONFORME" if (get_secret(NOM_URL_TEI) or "") == u
+                                          else "DIVERGENTE (!)"))
+        return 0
+    if args.cle_seule:
+        _cle_tei()
+        print("cle TEI : presente au coffre (%s)" % NOM_CLE_TEI)
+        return 0
+    cible = CIBLE_TEI if args.tei else CIBLE
+    nom_url = NOM_URL_TEI if args.tei else "LAFORGE_MODAL_EMBED_URL"
     if not args.deployer and _intention_deployer():
         args.deployer = True
 
@@ -145,15 +193,19 @@ def main() -> int:
 
     if not args.deployer:
         print("\n[verification seule] relancer avec --deployer pour publier "
-              "l'endpoint (cible : %s)" % CIBLE.name)
+              "l'endpoint (cible : %s)" % cible.name)
         return 0
 
-    if not CIBLE.is_file():
-        print("cible absente :", CIBLE)
+    if not cible.is_file():
+        print("cible absente :", cible)
         return 3
 
+    if args.tei:
+        # Le module TEI refuse de se charger sans cette variable : pas d'endpoint ouvert.
+        env["NOKIDO_TEI_API_KEY"] = _cle_tei()
+
     print("\n=== DEPLOIEMENT (build image + BGE-M3, peut durer plusieurs minutes) ===")
-    rc, out = _lancer(["deploy", str(CIBLE)], env, timeout=1800)
+    rc, out = _lancer(["deploy", str(cible)], env, timeout=1800)
     print("  rc=%d" % rc)
     for l in out.splitlines()[-40:]:
         print("    " + l[:170])
@@ -170,16 +222,16 @@ def main() -> int:
 
         deja = ""
         try:
-            deja = get_secret("LAFORGE_MODAL_EMBED_URL") or ""
+            deja = get_secret(nom_url) or ""
         except Exception:  # noqa: BLE001 - nom absent du coffre
             deja = ""
         if deja and deja != url:
             print("  coffre : une AUTRE url est deja posee -- non ecrasee "
                   "(verifier laquelle est vivante)")
         else:
-            set_secret("LAFORGE_MODAL_EMBED_URL", url)
-            print("  coffre : LAFORGE_MODAL_EMBED_URL pose, relecture %s"
-                  % ("CONFORME" if (get_secret("LAFORGE_MODAL_EMBED_URL") or "") == url
+            set_secret(nom_url, url)
+            print("  coffre : %s pose, relecture %s"
+                  % (nom_url, "CONFORME" if (get_secret(nom_url) or "") == url
                      else "DIVERGENTE (!)"))
     except Exception as e:  # noqa: BLE001
         print("  coffre indisponible (%s) : noter l'URL manuellement" % type(e).__name__)

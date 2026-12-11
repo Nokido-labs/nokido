@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -124,7 +125,8 @@ def trouver_lake() -> tuple:
 
 
 def verifier(projet: Path = ROOT / "formel", lancer=None, lake=None) -> dict:
-    """Verdict PROUVE / REFUSE / INCONNU, avec ses preuves. `lancer(cmd, cwd)` -> (rc, sortie) est injectable."""
+    """Verdict PROUVE / REFUSE / INCONNU, avec ses preuves (build dans une copie temporaire sans `.lake/build`).
+    `lancer(cmd, cwd)` -> (rc, sortie) est injectable."""
     projet = Path(projet)
     if not projet.is_dir():
         return {"etat": "INCONNU", "raison": "projet Lean absent : %s" % projet}
@@ -142,7 +144,13 @@ def verifier(projet: Path = ROOT / "formel", lancer=None, lake=None) -> dict:
             p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=1800, env=_env_pour(cmd[0]))
             return p.returncode, (p.stdout or "") + (p.stderr or "")
-    rc, sortie = lancer([lake or "lake", "build"], projet)
+    with tempfile.TemporaryDirectory(prefix="lean_verify_", ignore_cleanup_errors=True) as tmp:
+        copie = Path(tmp) / "projet"
+        shutil.copytree(projet, copie, ignore=shutil.ignore_patterns(".lake"))
+        paquets = projet / ".lake" / "packages"
+        if paquets.is_dir():
+            shutil.copytree(paquets, copie / ".lake" / "packages")
+        rc, sortie = lancer([lake or "lake", "build"], copie)
     if rc != 0:
         return {"etat": "REFUSE", "raison": "lake build rc %s" % rc, "sortie": sortie[-1500:]}
     if _RE_SORRY_SIGNALE.search(sortie):

@@ -1,0 +1,506 @@
+--- a/app/forge_mcp_registry.py
++++ b/app/forge_mcp_registry.py
+@@ -799,6 +799,39 @@
+     if delegue.is_dir() and delegue not in homes:
+         homes.append(delegue)
+     return [h / ".gemini" / "antigravity-cli" / "settings.json" for h in homes]
++
++
++def _duree_bail_s() -> float:
++    """Duree du bail = celle de forge_task_executor (_LEASE_DURATION_S, TASK_LEASE_DURATION_S) : un seul contrat.
++
++    Repli sur l'environnement SEULEMENT si le module executor est ABSENT. Une dependance cassee DANS l'executor
++    (ModuleNotFoundError d'un autre nom, ImportError) ou un attribut disparu remonte : la masquer donnerait au registre
++    une duree de bail differente de celle du reconciliateur."""
++    try:
++        import nokido_agent.tools.forge_task_executor as _fte_bail   # forme `import a.b.c` : absent = MNFE nomme
++    except ModuleNotFoundError as e:
++        if e.name not in ("nokido_agent", "nokido_agent.tools", "nokido_agent.tools.forge_task_executor"):
++            raise
++        logger.warning("[task] module executor absent (%s) : repli TASK_LEASE_DURATION_S", e.name)
++        import os as _os_bail
++        return float(_os_bail.environ.get("TASK_LEASE_DURATION_S", "900"))
++    return float(_fte_bail._LEASE_DURATION_S)
++
++
++def _normaliser_besoin_ref(v):
++    """Lien OPTIONNEL mission -> besoin : {producteur, identite, revision}. Absent = tache ordinaire (None, None) ;
++    forme invalide = refus nomme, avant toute ecriture. La reference POINTE vers le producteur, elle ne copie rien."""
++    if v is None or v == "":
++        return None, None
++    if not isinstance(v, dict):
++        return None, "BESOIN_REF_INVALIDE: objet {producteur, identite, revision} attendu"
++    ref = {}
++    for cle in ("producteur", "identite", "revision"):
++        val = v.get(cle)
++        if val is None or str(val).strip() == "" or len(str(val)) > 200:
++            return None, f"BESOIN_REF_INVALIDE: {cle} absent, vide ou > 200 caracteres"
++        ref[cle] = str(val).strip()
++    return ref, None
+ 
+ 
+ class ToolRegistry:
+@@ -3030,13 +3063,16 @@
+             },
+             {
+                 "name": "task",
+-                "description": ("Cycle tache, quand un travail doit etre confie, pris ou rendu : action=assign|claim|result|status. Travaux DISTINCTS = taches distinctes "
++                "description": ("Cycle tache, quand un travail doit etre confie, pris ou rendu : action=assign|claim|result|renouveler|status. "
++                                "Contrat de mission : claim (sous le principal authentifie, jamais pour une autre identite) rend "
++                                "detenteur, fencing, bail_jusqu_a et besoin_ref ; result et renouveler EXIGENT ce fencing pour une "
++                                "mission ainsi revendiquee ; renouveler prolonge le bail (checkpoint optionnel). Travaux DISTINCTS = taches distinctes "
+                                 "(cloisonnees). assign depend_de=[ids] : la tache attend que ses entrees soient done, "
+                                 "puis nait avec leurs livrables fusionnes (un travail 3 nourri par 1 et 2)."),
+                 "inputSchema": {
+                     "type": "object",
+                     "properties": {
+-                        "action": {"type": "string", "enum": ["assign", "claim", "result", "status"]},
++                        "action": {"type": "string", "enum": ["assign", "claim", "result", "renouveler", "status"]},
+                         "task_id": {"type": "string"},
+                         "job_id": {"type": "string"},
+                         "description": {"type": "string"},
+@@ -3044,6 +3080,21 @@
+                         "intent": {"type": "string"},
+                         "priority": {"type": "integer"},
+                         "result": {"type": "string"},
++                        "fencing": {"type": "integer",
++                                    "description": ("result, renouveler : generation de garde rendue par claim (fencing). "
++                                                    "Absent ou perime = refus nomme, aucun effet.")},
++                        "checkpoint": {"type": "string", "description": "renouveler, optionnel : point d'avancement (<= 4000 car.)"},
++                        "besoin_ref": {"type": "object",
++                                       "description": ("assign, optionnel : besoin qui motive la mission. POINTE vers son "
++                                                       "producteur (qui reste la verite), ne copie pas son etat."),
++                                       "properties": {"producteur": {"type": "string"}, "identite": {"type": "string"},
++                                                      "revision": {"type": ["string", "integer"]}},
++                                       "required": ["producteur", "identite", "revision"]},
++                        "instance": {"type": "string", "description": "claim, optionnel : DECLARATION du preneur (non verifiee)"},
++                        "session": {"type": "string", "description": "claim, optionnel : DECLARATION du preneur (non verifiee)"},
++                        "tentative": {"type": ["string", "integer"], "description": "claim, optionnel : DECLARATION"},
++                        "pid": {"type": ["string", "integer"], "description": "claim, optionnel : DECLARATION (non observee)"},
++                        "hote": {"type": "string", "description": "claim, optionnel : DECLARATION (non observee)"},
+                         "allow_critical": {"type": "boolean", "description": "Derogation CRITICAL_FILE pour cette tache (ring <= 1 seul)."},
+                         "depend_de": {"type": "array", "items": {"type": "string"},
+                                       "description": "assign : ids des taches dont celle-ci consomme les livrables"},
+@@ -7749,9 +7800,23 @@
+             _c_dep.close()
+         if _err_dep:
+             return _j.dumps({"ok": False, "error": _err_dep}, ensure_ascii=False)
++        _besoin_ref, _err_besoin = _normaliser_besoin_ref(args.get("besoin_ref"))
++        if _err_besoin:
++            return _j.dumps({"ok": False, "error": _err_besoin}, ensure_ascii=False)
+ 
+         # 1. Persist task
++        # 03/12 (3e revue owner) : l'INSERT OR REPLACE ci-dessous ecraserait une mission EN VOL (detenteur, bail et
++        # garde effaces). La verification et l'ecriture sont dans UNE transaction BEGIN IMMEDIATE (verrou d'ecriture
++        # pris AVANT de lire) : aucun claim, du registre ou de l'executor, ne peut s'intercaler entre les deux. Le
++        # verrou court jusqu'au commit ci-dessous. Refus nomme, rien d'ecrit.
+         conn = self._task_db()
++        conn.execute("BEGIN IMMEDIATE")
++        _st_vol = conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()
++        if _st_vol and _st_vol[0] in ("claimed", "running", "assigned"):
++            conn.rollback()
++            conn.close()
++            return _j.dumps({"ok": False, "error": "TASK_ID_EN_VOL", "task_id": tid, "status": _st_vol[0]},
++                            ensure_ascii=False)
+         conn.execute(
+             # `from_ring` : l'AUTORITE du delegant, a cote de son NOM. Ecrite
+             # ici parce qu'un champ sans producteur ne se distingue pas d'un
+@@ -7774,6 +7839,10 @@
+             except _sq.OperationalError:
+                 pass  # muet-ok : colonne deja presente
+             conn.execute("UPDATE tasks SET depend_de=? WHERE id=?", (_j.dumps(_entrees), tid))
++        if _besoin_ref:
++            if "besoin_ref" not in {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}:
++                conn.execute("ALTER TABLE tasks ADD COLUMN besoin_ref TEXT")
++            conn.execute("UPDATE tasks SET besoin_ref=? WHERE id=?", (_j.dumps(_besoin_ref, ensure_ascii=False), tid))
+         try:
+             from app.forge_lane_admission import estimer_lourdeur as _estimer_lourdeur
+         except ImportError:
+@@ -7857,6 +7926,7 @@
+                 **({"avertissement": _avert_agent} if _avert_agent else {}),
+                 **({"avertissement_contrat": _avert_contrat} if _avert_contrat else {}),
+                 **({"essai_rsi": _essai_rsi} if _essai_rsi else {}), **({"essai_rsi_refus": _essai_rsi_refus} if _essai_rsi_refus else {}),
++                **({"besoin_ref": _besoin_ref} if _besoin_ref else {}),
+             },
+             ensure_ascii=False,
+         )
+@@ -7879,9 +7949,23 @@
+                 estimer_lourdeur as _estimer_lourdeur,
+             )
+ 
+-        ag_filter = (args.get("agent") or agent or "").upper().replace("AGT_", "")
++        # 03/12 (revue owner, contrat de mission) : le filtre est le PRINCIPAL authentifie (`agent`, resolu par le
++        # hub), jamais un champ du client. `args.agent` ne revendique plus au nom d'une autre identite ; seul le
++        # ring 0 le peut. Avant : `args.get("agent") or agent` laissait tout appelant prendre la mission d'un autre.
++        _principal = (agent or "").upper().replace("AGT_", "")
++        _demande = (args.get("agent") or "").upper().replace("AGT_", "")
++        if ring != 0 and (not _principal or (_demande and _demande != _principal)):
++            logger.warning("[task] claim REFUSE : principal=%r demande=%r", _principal, _demande)
++            return _j.dumps({"ok": False, "error": "AGENT_NON_AUTHENTIFIE" if _principal else "PRINCIPAL_ABSENT",
++                             "principal": _principal, "demande": _demande}, ensure_ascii=False)
++        ag_filter = _demande or _principal
+         conn = self._task_db()
+-        for _col_l in ("lourdeur TEXT", "motif_attente TEXT"):
++        # garde/lease_until/progress_at : contrat de bail de forge_task_executor (ensure_lease_schema ; garde =
++        # fencing, +1 par claim ; attempt reste le plafond de reprises ; reclaim_expired reprend les baux echus).
++        # detenteur = principal authentifie ; detenteur_declare = instance/session/tentative/pid/hote DECLARES ;
++        # besoin_ref = lien vers le besoin qui a motive la mission (pose par assign).
++        for _col_l in ("lourdeur TEXT", "motif_attente TEXT", "lease_until TEXT", "progress_at TEXT",
++                       "garde INTEGER DEFAULT 0", "detenteur TEXT", "detenteur_declare TEXT", "besoin_ref TEXT"):
+             try:
+                 conn.execute(f"ALTER TABLE tasks ADD COLUMN {_col_l}")
+             except _sq.OperationalError:
+@@ -7973,11 +8057,48 @@
+         # qui serait MASTER.
+         from_rg = self._ring_delegant(from_rg)
+         now = _dt.now().isoformat()
+-        conn.execute(
+-            "UPDATE tasks SET status='claimed', updated_at=?, lourdeur=?, motif_attente=NULL WHERE id=?",
+-            (now, chosen_est["lourdeur"], tid),
+-        )
++        # 03/12 (revue owner) : revendication ATOMIQUE. La candidate est choisie hors transaction ; sous
++        # BEGIN IMMEDIATE on RE-VERIFIE l'admission (lourdes en vol recomptees) et l'etat (pending, meme agent), puis
++        # UNE ecriture pose detenteur, bail, progression et garde+1. Validation seulement si une ligne exactement.
++        # Bail et progression au format de l'executor : reclaim_expired les compare en chaines.
++        import time as _t_bail
++        _maint = _t_bail.strftime("%Y-%m-%dT%H:%M:%S")
++        _bail = _t_bail.strftime("%Y-%m-%dT%H:%M:%S", _t_bail.localtime(_t_bail.time() + _duree_bail_s()))
++        _declare = {k: str(args.get(k))[:120] for k in ("instance", "session", "tentative", "pid", "hote")
++                    if args.get(k) is not None}
++        _detenteur = _principal or None   # ring 0 sans principal : pas de detenteur, comportement historique
+         conn.commit()
++        conn.execute("BEGIN IMMEDIATE")
++        try:
++            if chosen_est.get("est_lourde"):
++                try:
++                    _adm2 = _admettre_lourde(est_lourde=True, en_vol_lourdes=_compter_lourdes(conn))
++                except Exception as _e_adm2:  # noqa: BLE001 - fail-closed, comme la premiere admission
++                    _adm2 = {"admit": False, "motif": f"attente de capacité : revalidation impossible "
++                                                      f"(fail-closed: {type(_e_adm2).__name__})"}
++                if not isinstance(_adm2, dict) or not _adm2.get("admit"):
++                    conn.rollback()
++                    conn.close()
++                    return _j.dumps({"ok": False, "reason": "attente_capacite", "agent": ag_filter,
++                                     "motif_attente": _adm2.get("motif") if isinstance(_adm2, dict) else None},
++                                    ensure_ascii=False)
++            _cur = conn.execute(
++                "UPDATE tasks SET status='claimed', updated_at=?, lourdeur=?, motif_attente=NULL, detenteur=?,"
++                " detenteur_declare=?, lease_until=?, progress_at=?, garde=COALESCE(garde,0)+1"
++                " WHERE id=? AND status='pending' AND upper(agent)=upper(?)",
++                (now, chosen_est["lourdeur"], _detenteur,
++                 _j.dumps(_declare, ensure_ascii=False) if _declare else None, _bail, _maint, tid, ag),
++            )
++            if _cur.rowcount != 1:
++                conn.rollback()
++                conn.close()
++                return _j.dumps({"ok": False, "reason": "claim_concurrent", "task_id": tid}, ensure_ascii=False)
++            _garde, _besoin = conn.execute("SELECT garde, besoin_ref FROM tasks WHERE id=?", (tid,)).fetchone()
++            conn.commit()
++        except Exception:
++            conn.rollback()
++            conn.close()
++            raise
+         conn.close()
+ 
+         if job_id:
+@@ -7998,6 +8119,10 @@
+                 # CONTRAINT pas : l'enfant agit toujours avec son propre ring.
+                 # Transporter n'est pas attenuer, et le nom du champ le dit.
+                 "from_ring": from_rg,
++                "detenteur": _detenteur,
++                "fencing": _garde,          # a rendre avec task_result et task renouveler (champ `fencing`)
++                "bail_jusqu_a": _bail,
++                "besoin_ref": _j.loads(_besoin) if _besoin else None,
+                 "attenuation": ("NON_APPLIQUEE — l'autorite du delegant est "
+                                 "transportee, pas imposee ; le preneur agit "
+                                 "avec son propre ring"),
+@@ -8005,6 +8130,77 @@
+             ensure_ascii=False,
+         )
+ 
++    @staticmethod
++    def _verifier_restitution(task_db, tid: str, agent: str, args: dict) -> dict:
++        """Controle detenteur / bail / garde, SANS ecriture : nomme le refus avant tout effet de bord.
++
++        Rend {} (mission historique sans detenteur : comportement inchange), {"garde": n} (controle passe ;
++        l'acceptation reste l'ecriture conditionnelle finale) ou {"refus": CODE}."""
++        from datetime import datetime as _dt
++        conn = task_db()
++        try:
++            cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
++            if "detenteur" not in cols:
++                return {}
++            row = conn.execute("SELECT status, detenteur, lease_until, garde, reaffectations FROM tasks WHERE id=?",
++                               (tid,)).fetchone()
++        finally:
++            conn.close()
++        if row is None:
++            return {}   # TASK_ID_INCONNU est refuse plus bas, sans effet
++        status, detenteur, bail, garde, reaff = row
++        if not detenteur:
++            # Historique : une mission `claimed` deja reaffectee n'a pas de proprietaire prouvable.
++            if status == "claimed" and str(reaff or "").strip() not in ("", "0", "[]", "{}"):
++                return {"refus": "PROPRIETAIRE_NON_PROUVE"}
++            return {}
++        qui = (agent or "").upper().replace("AGT_", "")
++        if status != "claimed":
++            return {"refus": "MISSION_NON_EN_COURS"}
++        if qui != str(detenteur).upper():
++            return {"refus": "RESTITUTEUR_NON_DETENTEUR"}
++        if not bail or _dt.fromisoformat(str(bail)) <= _dt.now():
++            return {"refus": "BAIL_EXPIRE"}
++        fencing = args.get("fencing")
++        if fencing is None:
++            return {"refus": "FENCING_ABSENT"}
++        if str(fencing) != str(garde):
++            return {"refus": "FENCING_PERIME"}
++        return {"garde": garde}
++
++    async def handle_task_renew(self, args: dict, agent: str, ring: int) -> str:
++        """Renouvellement du bail par son DETENTEUR, sous la garde courante. Memes colonnes et meme duree que
++        forge_task_executor.touch_progress (progress_at, lease_until, checkpoint) : reclaim_expired voit la mission
++        vivante. Ecriture conditionnelle unique ; refus nomme sinon."""
++        import json as _j
++        import time as _t_bail
++        tid = args.get("task_id", "")
++        if not isinstance(tid, str) or not tid.strip():
++            return _j.dumps({"ok": False, "error": "TASK_ID_REQUIS"}, ensure_ascii=False)
++        ctrl = ToolRegistry._verifier_restitution(self._task_db, tid, agent, args)
++        if ctrl.get("refus") or "garde" not in ctrl:
++            return _j.dumps({"ok": False, "error": ctrl.get("refus") or "MISSION_HORS_PROTOCOLE", "task_id": tid},
++                            ensure_ascii=False)
++        qui = (agent or "").upper().replace("AGT_", "")
++        maint = _t_bail.strftime("%Y-%m-%dT%H:%M:%S")
++        jusqu = _t_bail.strftime("%Y-%m-%dT%H:%M:%S", _t_bail.localtime(_t_bail.time() + _duree_bail_s()))
++        cp = args.get("checkpoint")
++        conn = self._task_db()
++        try:
++            cur = conn.execute(
++                "UPDATE tasks SET progress_at=?, lease_until=?" + (", checkpoint=?" if cp else "") +
++                " WHERE id=? AND status='claimed' AND upper(detenteur)=? AND garde=? AND lease_until>?",
++                (maint, jusqu, *([str(cp)[:4000]] if cp else []), tid, qui, ctrl["garde"], maint))
++            if cur.rowcount != 1:
++                conn.rollback()
++                return _j.dumps({"ok": False, "error": "RENOUVELLEMENT_CONCURRENT", "task_id": tid},
++                                ensure_ascii=False)
++            conn.commit()
++        finally:
++            conn.close()
++        return _j.dumps({"ok": True, "task_id": tid, "fencing": ctrl["garde"], "bail_jusqu_a": jusqu},
++                        ensure_ascii=False)
++
+     async def handle_task_result(self, args: dict, agent: str, ring: int) -> str:
+         import json as _j, sqlite3 as _sq, hashlib as _hl
+         from datetime import datetime as _dt
+@@ -8019,6 +8215,18 @@
+             return _j.dumps({"ok": False, "error": "TASK_ID_REQUIS",
+                              "detail": "task result: task_id vide ou absent, rien enregistre"},
+                             ensure_ascii=False)
++
++        # 03/12 (revue owner, contrat de mission) : CONTROLE DU DETENTEUR AVANT TOUT EFFET. Le controle ne fait que
++        # NOMMER un refus ; l'ACCEPTATION est l'ecriture conditionnelle finale, et les effets annexes (quality gate,
++        # scorecard, dep_manager dry_run=False, notification, RAG) ne partent qu'APRES elle.
++        # Appel par la classe : des NR appellent handle_task_result avec un faux registre (_Reg) sans cette methode ;
++        # sans `_task_db` (faux registre de test), rien a controler : la suite echoue comme avant, au meme endroit.
++        _tdb = getattr(self, "_task_db", None)
++        _ctrl = ToolRegistry._verifier_restitution(_tdb, tid, agent, args) if _tdb is not None else {}
++        if _ctrl.get("refus"):
++            logger.warning("[task] restitution REFUSEE %s task=%s par=%s", _ctrl["refus"], str(tid)[:24], agent)
++            return _j.dumps({"ok": False, "error": _ctrl["refus"], "task_id": tid}, ensure_ascii=False)
++        _garde_attendue = _ctrl.get("garde")
+ 
+         # Sprint 3 M2M : validation du result (warn par defaut ; error = refus).
+         try:
+@@ -8050,67 +8258,6 @@
+             return _j.dumps({"ok": False, "error": "TASK_ID_INCONNU",
+                              "detail": f"task result: task_id {tid!r} inconnu, rien enregistre"},
+                             ensure_ascii=False)
+-
+-        # Quality gate on Python code blocks in result (non-blocking, warn only)
+-        _qg_errs: list = []
+-        try:
+-            from nokido_agent.app.forge_quality_gate import gate_check_result as _gqr
+-
+-            _qg_errs = _gqr(tid, result_text) or []
+-            if _qg_errs:
+-                import logging as _lg
+-
+-                _lg.getLogger("Nokido.Registry").warning("[quality_gate] task=%s errors=%s", tid, _qg_errs[:3])
+-        except Exception as e:
+-            logger.debug("[quality_gate] verification qualite du resultat impossible (%s) | consequence: erreurs potentielles de qualite non detectees", type(e).__name__, exc_info=True)
+-            pass
+-
+-        # Scorecard : enrobe le quality_gate dans le contrat unifie
+-        # (forge_scorecard.Scorecard). Persiste dans tasks.scorecard_json via
+-        # ALTER TABLE soft. Le LLM-judge n'est PAS lance ici (couteux) - le
+-        # grade reflete UNIQUEMENT la passe deterministe ; l'agent suivant
+-        # ou un job batch peut le re-evaluer plus tard avec contexte complet.
+-        try:
+-            from nokido_agent.app.forge_scorecard import scorecard_de_resultat, store_for_task
+-
+-            # 2026-09-24 (veille lot_B_33) : le scorecard etait FABRIQUE ici en dur,
+-            # toujours COMPLETED, et OPTIMAL 1.0 des que le gate ne rendait rien — or le
+-            # gate n'inspecte que les blocs de code : une tache ECHOUEE (ERR_INTERNAL,
+-            # refus de verrou) sortait OPTIMAL. Le verdict vient desormais du module
+-            # juge (patch pose par l'owner, separation des pouvoirs) : le registre
+-            # n'invente plus de note.
+-            _sc = scorecard_de_resultat(result_text, _qg_errs)
+-            # store_for_task gere ALTER TABLE + UPDATE scorecard_json
+-            # Path explicite : tasks.db sous sandbox/, pas RAG/embeddings.db.
+-            store_for_task(_sc, tid, db_path=str(self.root / "sandbox" / "tasks.db"))
+-        except Exception as _e:
+-            import logging as _lg
+-
+-            _lg.getLogger("Nokido.Registry").debug("[scorecard] task=%s skipped: %s", tid, _e)
+-
+-        # Dep manager: extract Python blocks, check + install missing imports
+-        try:
+-            import re as _re, tempfile as _tf, os as _os
+-            from nokido_agent.app.forge_dep_manager import manage as _dep_manage
+-
+-            _py_blocks = _re.findall(r"```python\n(.*?)```", result_text, _re.DOTALL)
+-            if _py_blocks:
+-                with _tf.NamedTemporaryFile(mode="w", suffix=".py", delete=False, encoding="utf-8") as _tmp:
+-                    _tmp.write("\n".join(_py_blocks))
+-                    _tmp_path = _tmp.name
+-                try:
+-                    _dep_result = _dep_manage(_tmp_path, dry_run=False)
+-                    if _dep_result.get("installed"):
+-                        import logging as _lg
+-
+-                        _lg.getLogger("Nokido.Registry").info(
+-                            "[dep_manager] task=%s installed=%s", tid, _dep_result["installed"]
+-                        )
+-                finally:
+-                    _os.unlink(_tmp_path)
+-        except Exception as e:
+-            logger.debug("[dep_manager] verification des dependances impossible (%s) | consequence: paquets python manquants potentiellement non installes", type(e).__name__, exc_info=True)
+-            pass
+ 
+         conn = self._task_db()
+         row = conn.execute(
+@@ -8249,12 +8396,93 @@
+ 
+         _cols_res = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+         _extra_res = ", motif_attente=NULL" if "motif_attente" in _cols_res else ""
+-        conn.execute(f"UPDATE tasks SET status=?,result=?,updated_at=?{_extra_res} WHERE id=?",
+-                     (_statut, _keep, now, tid))
++        if _garde_attendue is not None:
++            # Acceptation durable AVANT tout effet annexe : une restitution devenue invalide (reprise par
++            # reclaim_expired, autre detenteur, garde changee, bail echu) n'ecrit rien et ne declenche rien.
++            import time as _t_acc
++            _cur_fin = conn.execute(
++                f"UPDATE tasks SET status=?,result=?,updated_at=?,lease_until=NULL{_extra_res} WHERE id=?"
++                " AND status='claimed' AND upper(detenteur)=? AND garde=? AND lease_until>?",
++                (_statut, _keep, now, tid, (agent or "").upper().replace("AGT_", ""), _garde_attendue,
++                 _t_acc.strftime("%Y-%m-%dT%H:%M:%S")))
++            if _cur_fin.rowcount != 1:
++                conn.rollback()
++                conn.close()
++                _tardif = ToolRegistry._verifier_restitution(self._task_db, tid, agent, args).get("refus")
++                logger.warning("[task] %s restitution devenue invalide (%s) : rien ecrit, aucun effet",
++                               str(tid)[:24], _tardif)
++                return _j.dumps({"ok": False, "error": _tardif or "RESTITUTION_CONCURRENTE", "task_id": tid},
++                                ensure_ascii=False)
++        else:
++            conn.execute(f"UPDATE tasks SET status=?,result=?,updated_at=?{_extra_res} WHERE id=?",
++                         (_statut, _keep, now, tid))
+         conn.commit()
+         conn.close()
+ 
+         job_id = row[0] if row else tid
++
++        # 03/12 (revue owner) : effets annexes APRES l'acceptation durable ci-dessus, jamais avant.
++        # Quality gate on Python code blocks in result (non-blocking, warn only)
++        _qg_errs: list = []
++        try:
++            from nokido_agent.app.forge_quality_gate import gate_check_result as _gqr
++
++            _qg_errs = _gqr(tid, result_text) or []
++            if _qg_errs:
++                import logging as _lg
++
++                _lg.getLogger("Nokido.Registry").warning("[quality_gate] task=%s errors=%s", tid, _qg_errs[:3])
++        except Exception as e:
++            logger.debug("[quality_gate] verification qualite du resultat impossible (%s) | consequence: erreurs potentielles de qualite non detectees", type(e).__name__, exc_info=True)
++            pass
++
++        # Scorecard : enrobe le quality_gate dans le contrat unifie
++        # (forge_scorecard.Scorecard). Persiste dans tasks.scorecard_json via
++        # ALTER TABLE soft. Le LLM-judge n'est PAS lance ici (couteux) - le
++        # grade reflete UNIQUEMENT la passe deterministe ; l'agent suivant
++        # ou un job batch peut le re-evaluer plus tard avec contexte complet.
++        try:
++            from nokido_agent.app.forge_scorecard import scorecard_de_resultat, store_for_task
++
++            # 2026-09-24 (veille lot_B_33) : le scorecard etait FABRIQUE ici en dur,
++            # toujours COMPLETED, et OPTIMAL 1.0 des que le gate ne rendait rien — or le
++            # gate n'inspecte que les blocs de code : une tache ECHOUEE (ERR_INTERNAL,
++            # refus de verrou) sortait OPTIMAL. Le verdict vient desormais du module
++            # juge (patch pose par l'owner, separation des pouvoirs) : le registre
++            # n'invente plus de note.
++            _sc = scorecard_de_resultat(result_text, _qg_errs)
++            # store_for_task gere ALTER TABLE + UPDATE scorecard_json
++            # Path explicite : tasks.db sous sandbox/, pas RAG/embeddings.db.
++            store_for_task(_sc, tid, db_path=str(self.root / "sandbox" / "tasks.db"))
++        except Exception as _e:
++            import logging as _lg
++
++            _lg.getLogger("Nokido.Registry").debug("[scorecard] task=%s skipped: %s", tid, _e)
++
++        # Dep manager: extract Python blocks, check + install missing imports
++        try:
++            import re as _re, tempfile as _tf, os as _os
++            from nokido_agent.app.forge_dep_manager import manage as _dep_manage
++
++            _py_blocks = _re.findall(r"```python\n(.*?)```", result_text, _re.DOTALL)
++            if _py_blocks:
++                with _tf.NamedTemporaryFile(mode="w", suffix=".py", delete=False, encoding="utf-8") as _tmp:
++                    _tmp.write("\n".join(_py_blocks))
++                    _tmp_path = _tmp.name
++                try:
++                    _dep_result = _dep_manage(_tmp_path, dry_run=False)
++                    if _dep_result.get("installed"):
++                        import logging as _lg
++
++                        _lg.getLogger("Nokido.Registry").info(
++                            "[dep_manager] task=%s installed=%s", tid, _dep_result["installed"]
++                        )
++                finally:
++                    _os.unlink(_tmp_path)
++        except Exception as e:
++            logger.debug("[dep_manager] verification des dependances impossible (%s) | consequence: paquets python manquants potentiellement non installes", type(e).__name__, exc_info=True)
++            pass
++
+         from_ag = row[1] if row else ""
+         desc = row[2] if row else ""
+ 
+@@ -9263,6 +9491,8 @@
+             return await self.handle_task_claim(args, agent, ring)
+         if action == "result":
+             return await self.handle_task_result(args, agent, ring)
++        if action == "renouveler":
++            return await self.handle_task_renew(args, agent, ring)
+         if action == "status":
+             return await self.handle_task_status(args, agent, ring)
+         return f"task: action inconnue {action}"
+--- a/tests/test_delegation_porte_l_autorite.py
++++ b/tests/test_delegation_porte_l_autorite.py
+@@ -114,7 +114,7 @@
+     import json
+     _poser_tache(registre_isole, "t_avec_autorite", from_ring=3)
+     rep = json.loads(await registre_isole.handle_task_claim(
+-        {"agent": "WORKER"}, "NR_TEST", 1))
++        {}, "WORKER", 1))
+     assert rep.get("ok") is True, rep
+     assert rep.get("from_ring") == 3, (
+         "le claim ne restitue pas l'autorite du delegant : %r" % rep)
+@@ -133,7 +133,7 @@
+     import json
+     _poser_tache(registre_isole, "t_ancienne", from_ring=None)
+     rep = json.loads(await registre_isole.handle_task_claim(
+-        {"agent": "WORKER"}, "NR_TEST", 1))
++        {}, "WORKER", 1))
+     assert rep.get("ok") is True, rep
+     assert rep.get("from_ring") == UNTRUSTED, (
+         "une tache sans autorite enregistree est rendue avec %r : elle doit "

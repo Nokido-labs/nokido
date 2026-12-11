@@ -76,7 +76,7 @@ _HTML = """<!doctype html>
 </style>
 </head><body>
 <header>
-  <a href="/">&larr; Hub</a>
+  <a href="/hub">&larr; Hub</a>
   <h1>Modules</h1>
   <div class="spacer"></div>
   <span class="info" id="refreshInfo">--</span>

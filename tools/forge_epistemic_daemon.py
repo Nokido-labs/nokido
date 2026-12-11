@@ -119,7 +119,8 @@ def _propose_gap(query: str, cov: dict, motif: str = "gap_certain") -> dict:
     except Exception:  # noqa: BLE001 - le ressenti ne doit pas tuer le daemon
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_epistemic_daemon.py', 119, exc_info=True)
     try:
-        lacune = ev.ouvrir_lacune(query, cov, motif=motif)
+        # feel_gap vient de ressentir : pas de second evenement ni de seconde emission (18/11, B1c).
+        lacune = ev.ouvrir_lacune(query, cov, motif=motif, ressentir=False)
     except Exception as e:  # noqa: BLE001 - registre illisible : on le DIT, on n'ecrase rien
         lacune = {"ok": False, "refus": "registre des lacunes illisible (%s)" % type(e).__name__}
         _journal("lacune NON ouverte : %s" % lacune["refus"])
@@ -534,11 +535,45 @@ def _marque_dernier_examen() -> Path:
     return ROOT / "sandbox" / "soif_dernier_examen"
 
 
+# NUIT PRODUCTIVE (decision owner 2026-12-03, job_2be58ee02d75) : la nuit personne ne pose de
+# question, besoin < SEUIL_EXAMEN, et l'echeance de 24 h tenait l'examen EN_ATTENTE jusqu'au
+# lendemain soir. En phase de sommeil circadien (NREM1/NREM3/REM, 22 h-6 h), l'echeance raccourcit.
+EXAMEN_MAX_AGE_NUIT_S = float(os.environ.get("LAFORGE_EPISTEMIC_EXAMEN_MAX_AGE_NUIT_S", 4 * 3600))
+_PHASES_NUIT = ("NREM1", "NREM3", "REM")
+
+
+def _phase_nuit(now=None):
+    """True/False selon la phase circadienne ; None si ILLISIBLE (pas de fenetre nuit alors)."""
+    try:
+        try:
+            from nokido_agent.app.forge_circadian import current_phase
+        except ImportError:
+            from forge_circadian import current_phase  # lance depuis tools/ : app/ au sys.path
+        return str(getattr(current_phase(now), "value", current_phase(now))) in _PHASES_NUIT
+    except Exception as e:  # noqa: BLE001 - phase illisible : DITE, et sans effet
+        _journal(f"phase circadienne ILLISIBLE ({type(e).__name__}) -- pas de fenetre nuit")
+        return None
+
+
+def _rang_externe_suivant(notes, deja_vu, interne):
+    """Premier (score, q, cov) de `notes` (triees, moins couverte d'abord) ni INTERNE ni refractaire.
+
+    Repli de la nuit productive : quand le rang 1 ne part pas en veille (manque interne ou
+    periode refractaire), le corps ne s'arrete plus la -- il prend le manque EXTERNE suivant."""
+    for item in notes:
+        q = item[1]
+        if interne(q) or deja_vu(q):
+            continue
+        return item
+    return None
+
+
 def _decision_examen(besoin: int):
     """Motif de l'examen exteroceptif, ou None : on attend. Trois declencheurs.
 
     Une date ILLISIBLE ne declenche rien (on ne reveille pas 4,6 Go sur une mesure
-    manquee) ; une marque ABSENTE declenche : aucun examen n'a jamais ete enregistre."""
+    manquee) ; une marque ABSENTE declenche : aucun examen n'a jamais ete enregistre.
+    La nuit (phase circadienne lisible), l'echeance est EXAMEN_MAX_AGE_NUIT_S."""
     now = time.time()
     try:
         if now - _demande_manuelle().stat().st_mtime < DEMANDE_TTL_S:
@@ -558,6 +593,8 @@ def _decision_examen(besoin: int):
         return None
     if age >= EXAMEN_MAX_AGE_S:
         return f"echeance : dernier examen il y a {age / 3600:.0f} h"
+    if age >= EXAMEN_MAX_AGE_NUIT_S and _phase_nuit() is True:
+        return f"echeance nuit : dernier examen il y a {age / 3600:.0f} h"
     return None
 
 
@@ -758,19 +795,202 @@ def _enquete_code_interne(cle, q, internes, deja_cycle, maintenant=None) -> dict
         return _refus("depot_refuse: %s" % ((res or {}).get("error") if isinstance(res, dict) else res))
     etat["cles"][cle] = {"task_id": res["task_id"], "ts": maintenant}
     etat["jours"][jour] = int(etat["jours"].get(jour, 0)) + 1
+    if not _ecrire_etat_enquetes(etat):
+        _journal("enquete de code deposee mais etat NON ecrit : doublon possible")
+    try:
+        ev.debuter_enquete(cle, "enquete_code")
+    except Exception as e:  # noqa: BLE001
+        _journal("debuter_enquete KO: %s: %s" % (type(e).__name__, e))
+    # Meme ligne sur les deux voies (premiere detection et lacune stagnante) : c'est celle qu'on observe.
+    _journal("lacune INTERNE %s -> enquete de code deposee (tache %s, OPENCODE_GLM)" % (cle, res["task_id"]))
+    return {"statut": "DEPOSEE", "task_id": res["task_id"]}
+
+
+# ── SUIVI DES ENQUETES DEPOSEES (08/12, docs/enquetes/73232a920f1b2d90.md §2.3 et §3) ─────────────
+# Le depot seul ne produit rien : 14 rapports restaient sur leurs branches et un echec n'etait jamais redepose. A chaque
+# cycle, la tache est relue ; OK_DONE -> le rapport entre dans alpha par `forge_merge_gate.reconcilier` ; echec -> UN
+# redepot a un autre executeur, puis ECHEC_DIT. Le verdict se lit sur l'INTENT : `completed` ne vaut pas succes.
+_TASKS_DB = ROOT / "sandbox" / "tasks.db"
+_STATUTS_FINIS = ("completed", "done", "failed", "cancelled")
+_STATUTS_CLOS_ENQUETE = ("INTEGREE", "ECHEC_DIT")
+_EXECUTEURS_ENQUETE = ("OPENCODE_GLM", "ANTIGRAVITY", "MISTRAL")
+_RE_INTENT_RENDU = re.compile(r'\\?"intent\\?"\s*:\s*\\?"([A-Z_]+)')
+_RE_PLAGE_LIVREE = re.compile(r"commits produits : [1-9]\d* \([0-9a-f]+\.\.([0-9a-f]{7,40})\)")
+
+
+def _lire_tache(task_id: str) -> dict | None:
+    """{status, agent, description, intent, sha} lu dans tasks.db ; None si la tache est absente."""
+    conn = sqlite3.connect(_TASKS_DB.as_uri() + "?mode=ro", uri=True, timeout=15)
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+        row = conn.execute(
+            "SELECT status, agent, description, result, %s, %s FROM tasks WHERE id=?"
+            % tuple(c if c in cols else "NULL" for c in ("executant_observe", "reaffectations")), (task_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    statut, agent, description, result, observe, reaffectations = row
+    # Executants reels (observe au demarrage, reaffectations) : « un autre executeur » doit les exclure aussi.
+    executants = []
+    try:
+        executants.append(json.loads(observe or "{}").get("surface"))
+        for r in json.loads(reaffectations or "[]"):
+            executants.append((r.get("vers") or r.get("agent") or r.get("to")) if isinstance(r, dict) else r)
+    except (ValueError, TypeError, AttributeError):  # muet-ok : trace illisible, l'agent demande reste exclu
+        pass
+    result = result or ""
+    try:
+        intent = json.loads(result).get("intent")
+    except (ValueError, AttributeError):  # muet-ok : detail brut de l'executeur, l'intent final est la DERNIERE mention
+        trouves = _RE_INTENT_RENDU.findall(result)
+        intent = trouves[-1] if trouves else None
+    # sha : fiche de livraison du cycle de vie GOAP, sinon la plage du constat de l'executeur.
+    sha = None
+    try:
+        fiche = _TASKS_DB.parent / "goap_cycle_vie" / (re.sub(r"[^A-Za-z0-9_.-]", "_", task_id) + ".json")
+        sha = json.loads(fiche.read_text(encoding="utf-8")).get("sha")
+    except (OSError, ValueError, AttributeError):  # muet-ok : pas de fiche, la plage du constat prend le relais
+        pass
+    if not sha:
+        plage = _RE_PLAGE_LIVREE.search(result)
+        sha = plage.group(1) if plage else None
+    return {"status": statut, "agent": agent, "description": description or "", "intent": intent, "sha": sha,
+            "executants": [str(x) for x in executants if x]}
+
+
+def _reconcilier(sha, fichiers, **kw) -> dict:
+    from nokido_agent.tools import forge_merge_gate
+
+    return forge_merge_gate.reconcilier(sha, fichiers, root=ROOT, **kw)
+
+
+def _rapport_dans_alpha(cle: str) -> str | None:
+    """sha du dernier commit d'alpha portant le rapport ; None s'il n'y est pas."""
+    from nokido_agent.tools import forge_merge_gate
+
+    chemin = "docs/enquetes/%s.md" % cle
+    if forge_merge_gate._git(["cat-file", "-e", "alpha:" + chemin], ROOT)[0] != 0:
+        return None
+    rc, out, _ = forge_merge_gate._git(["log", "-1", "--format=%H", "alpha", "--", chemin], ROOT)
+    return (out or "").strip() or None if rc == 0 else None
+
+
+def _executeur_joignable(agent: str) -> bool:
+    """Joignable = non suspendu au sens de l'executeur de taches (registre et coupe-circuit)."""
+    from nokido_agent.tools import forge_task_executor
+
+    return not forge_task_executor._executeur_suspendu(agent)
+
+
+def _ecrire_etat_enquetes(etat: dict) -> bool:
     try:
         _ENQUETE_CODE_ETAT.parent.mkdir(parents=True, exist_ok=True)
         tmp = _ENQUETE_CODE_ETAT.with_suffix(".tmp")
         tmp.write_text(json.dumps(etat, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, _ENQUETE_CODE_ETAT)
+        return True
     except OSError as e:
-        _journal("enquete de code deposee mais etat NON ecrit (%s) : doublon possible" % type(e).__name__)
+        _journal("etat des enquetes de code NON ecrit (%s)" % type(e).__name__)
+        return False
+
+
+def _suivre_enquetes_code(maintenant: float | None = None) -> dict:
+    """Un passage sur les enquetes deposees et non closes. Au plus UN redepot par passage, sous le budget du jour."""
+    out = {"integrees": 0, "redeposees": 0, "echecs": 0}
+    if not _enquete_code_active():
+        return out
+    t = time.time() if maintenant is None else maintenant
     try:
-        ev.debuter_enquete(cle, "enquete_code")
-    except Exception as e:  # noqa: BLE001
-        _journal("debuter_enquete KO: %s: %s" % (type(e).__name__, e))
-    _journal("enquete de code deposee : tache %s (OPENCODE_GLM) cle=%s" % (res["task_id"], cle))
-    return {"statut": "DEPOSEE", "task_id": res["task_id"]}
+        etat = json.loads(_ENQUETE_CODE_ETAT.read_text(encoding="utf-8"))
+        cles = list(etat["cles"].items())
+    except FileNotFoundError:  # muet-ok : aucune enquete deposee jusqu'ici
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        _journal("suivi des enquetes de code IMPOSSIBLE : etat illisible (%s)" % type(e).__name__)
+        return out
+    for cle, e in cles:
+        if e.get("statut") in _STATUTS_CLOS_ENQUETE:
+            continue
+        try:
+            _suivre_une_enquete(cle, e, etat, t, out)
+        except Exception as exc:  # noqa: BLE001 - une enquete illisible n'arrete pas les autres, et c'est DIT
+            _journal("suivi de l'enquete %s IMPOSSIBLE (%s: %s)" % (cle, type(exc).__name__, str(exc)[:120]))
+    return out
+
+
+def _suivre_une_enquete(cle: str, e: dict, etat: dict, t: float, out: dict) -> None:
+    tid = e.get("task_id")
+    tache = _lire_tache(tid)
+    if tache is None or tache["status"] not in _STATUTS_FINIS:
+        return  # en vol, ou inconnue : on ne conclut rien
+    cause = "statut=%s intent=%s" % (tache["status"], tache["intent"])
+    deja = _rapport_dans_alpha(cle)
+    if deja:
+        # Rapport livre par une autre voie (relance, reconciliation a la main) : ni gate ni redepot.
+        e.update(statut="INTEGREE", integre_sha=deja)
+        e.pop("dernier_refus", None)
+        _ecrire_etat_enquetes(etat)
+        out["integrees"] += 1
+        _journal("enquete de code %s : rapport deja dans alpha (%s) ; %s" % (cle, deja, cause))
+        return
+    if tache["status"] in ("completed", "done") and tache["intent"] == "OK_DONE" and tache["sha"]:
+        r = _reconcilier(tache["sha"], ["docs/enquetes/%s.md" % cle], apply=True, agent=tache["agent"],
+                         sujet="enquete de code %s" % cle, job_id=tid)
+        decision = str(r.get("decision") or "")
+        if decision.startswith(("INTEGRE", "DEJA DANS ALPHA")):
+            e.update(statut="INTEGREE", integre_sha=r.get("commit") or tache["sha"])
+            e.pop("dernier_refus", None)
+            _ecrire_etat_enquetes(etat)
+            out["integrees"] += 1
+            _journal("enquete de code %s : %s (%s) ; hors consigne ecartes : %s"
+                     % (cle, decision[:80], e["integre_sha"], (r.get("plan") or {}).get("hors_consigne") or []))
+            return
+        if not decision.startswith("RIEN A INTEGRER"):
+            # Refus du gate (HEAD hors alpha, conflit...) : l'enquete reste ouverte, le motif est dit une fois.
+            if e.get("dernier_refus") != decision:
+                e["dernier_refus"] = decision
+                _ecrire_etat_enquetes(etat)
+                _journal("enquete de code %s NON integree : %s" % (cle, decision[:200]))
+            return
+        cause = "rapport absent de la livraison"
+    elif tache["intent"] == "OK_DONE" and not tache["sha"]:
+        cause += " sans commit"
+
+    essayes = list(e.get("agents_essayes") or [])
+    for a in [tache["agent"]] + tache["executants"]:
+        if a not in essayes:
+            essayes.append(a)
+    suivant = None
+    if not e.get("redepot_fait"):
+        suivant = next((a for a in _EXECUTEURS_ENQUETE if a not in essayes and _executeur_joignable(a)), None)
+    if suivant is None:
+        e.update(statut="ECHEC_DIT", cause=cause, agents_essayes=essayes)
+        _ecrire_etat_enquetes(etat)
+        out["echecs"] += 1
+        _journal("enquete de code %s : ECHEC_DIT (%s ; executeurs essayes : %s)" % (cle, cause, ", ".join(essayes)))
+        return
+    jour = time.strftime("%Y-%m-%d", time.localtime(t))
+    jours = etat.setdefault("jours", {})
+    if out["redeposees"] >= MAX_ENQUETES_CYCLE or int(jours.get(jour, 0)) >= MAX_ENQUETES_JOUR:
+        return
+    if ev.corps_sous_tension()[0]:
+        return
+    # La marque est ecrite AVANT le depot : un etat non inscriptible ne doit pas produire des redepots en serie.
+    e.update(redepot_fait=True, cause=cause, agents_essayes=essayes)
+    if not _ecrire_etat_enquetes(etat):
+        return
+    res = _deposer_enquete(tache["description"], agent=suivant)
+    if not res.get("task_id"):
+        e.pop("redepot_fait")
+        _ecrire_etat_enquetes(etat)
+        _journal("enquete de code %s NON redeposee : %s" % (cle, res.get("error")))
+        return
+    e.update(task_id=res["task_id"], ts=t, agents_essayes=essayes + [suivant])
+    jours[jour] = int(jours.get(jour, 0)) + 1
+    _ecrire_etat_enquetes(etat)
+    out["redeposees"] += 1
+    _journal("enquete de code %s redeposee (%s) : tache %s (%s)" % (cle, cause, res["task_id"], suivant))
 
 
 def _deposer_enquete_code(description: str) -> dict:
@@ -894,6 +1114,17 @@ def effecteur_enquete(soin: list, maintenant: float | None = None, arme: bool | 
 # leve par `run` a la fin du cycle quoi qu'il arrive, expire seul sinon (borne du regulateur).
 SERVICE_SOIF = "NokidoEpistemicSoif"
 VETO_EXAMEN_S = 900.0
+# 02/12 (P0 soif, NR test_soif_examen_bat_et_coupe_nr) : aucun examen n'aboutissait depuis le 24/11. L'examen ne battait
+# pas pendant son travail -> le superviseur (relance a 600 s de pouls fige) tuait la soif en plein examen, a chaque
+# reveil ; et une question dont l'embedder ne repondait pas coutait ~5 min. Regle 1 : battre apres CHAQUE question
+# traitee (progression reelle ; une question qui bloque > 600 s laisse toujours le superviseur relever). Regle 2 : des
+# piliers muets en serie COUPENT l'examen, dit INTERROMPU, au lieu de s'enliser une heure.
+ABSTENTIONS_COUPE_EXAMEN = int(os.environ.get("LAFORGE_EPISTEMIC_ABSTENTIONS_COUPE", "3"))
+
+
+def _battre_progres() -> None:
+    """Remplace par `run()` (Cadence.battre) ; sans demon (once, tests), ne fait rien."""
+    return None
 
 
 def _reveiller_piliers_sous_veto(motif: str):
@@ -945,6 +1176,11 @@ def run_once(conn: sqlite3.Connection) -> dict:
         _effet = {"etat": "ERREUR", "evenements": ["effecteur KO %s: %s" % (type(_e).__name__, _e)]}
     for _ev in _effet.get("evenements") or ():
         _journal("effecteur : %s" % _ev)
+    _redepots = 0
+    try:
+        _redepots = _suivre_enquetes_code().get("redeposees", 0)
+    except Exception as _e:  # noqa: BLE001 - le suivi ne tue pas le cycle, et le dit
+        _journal("suivi des enquetes de code KO %s: %s" % (type(_e).__name__, _e))
 
     # PORTE DE L'EXAMEN (owner 2026-09-30) : l'interoception ci-dessus a tourne ; ce qui
     # suit reveille ~4,6 Go de piliers et n'a lieu que sur declencheur.
@@ -962,20 +1198,32 @@ def run_once(conn: sqlite3.Connection) -> dict:
         return dict(_sans_examen, examen=f"DIFFERE_PAR_REGULATION ({motif}) : {detail}")
     examen = f"FAIT ({motif})"
 
-    examinees = gaps = veilles = hors_variete = enquetes_code = 0
+    examinees = gaps = veilles = hors_variete = 0
+    enquetes_code = _redepots   # un redepot du suivi consomme le meme plafond de cycle
     # Abstentions PAR DEPENDANCE (2026-09-25) : un cycle qui n'examine rien parce qu'un
     # pilier est muet doit pouvoir le DIRE -- sinon il se confond avec un cycle sans
     # question, et l'organe passe pour mort (lecture fausse du 25/09 au matin).
     abstentions: dict = {}
+    muets_de_suite = 0
     for (qt,) in rows:
         h = hashlib.sha256(_norm(qt).encode()).hexdigest()[:16]
         if h in seen:
             continue
+        try:
+            _battre_progres()
+        except Exception:  # noqa: BLE001 - muet-ok : un pouls rate ne doit pas casser l'examen
+            pass
         cov = ev.coverage_dense(qt)
         if not cov.get("ok"):
             _dep = cov.get("dependance") or "inconnue"
             abstentions[_dep] = abstentions.get(_dep, 0) + 1
+            muets_de_suite += 1
+            if muets_de_suite >= ABSTENTIONS_COUPE_EXAMEN:
+                examen = (f"INTERROMPU ({motif}) : {muets_de_suite} question(s) de suite sans pilier "
+                          f"({abstentions}) -- reprise au prochain cycle")
+                break
             continue  # service muet -> on ne marque PAS vu (re-essai plus tard)
+        muets_de_suite = 0
         examinees += 1
         conn.execute(
             "INSERT OR REPLACE INTO epistemic_seen VALUES (?,?,?,?,?)",
@@ -995,7 +1243,7 @@ def run_once(conn: sqlite3.Connection) -> dict:
             _propose_gap(qt, cov)
             if AUTO_VEILLE and veilles < MAX_VEILLES_CYCLE:
                 try:
-                    spec = ev.veille_on_gap(qt, domain="reference", run_now=True, max_rounds=2)
+                    spec = _veille_par_organe(qt)
                     veilles += 1
                     print(f"[epistemic] VEILLE lancee sur gap: {qt[:60]} -> {str(spec)[:80]}", flush=True)
                 except Exception as e:  # noqa: BLE001
@@ -1080,10 +1328,8 @@ def run_once(conn: sqlite3.Connection) -> dict:
                     intention_gap["enquete_code"] = _enq.get("statut")
                 elif AUTO_VEILLE and veilles < MAX_VEILLES_CYCLE:
                     try:
-                        _spec = ev.veille_on_gap(q, domain="reference", run_now=True, max_rounds=2)
+                        _spec = _veille_par_organe(q, (_lac or {}).get("cle"), critere=_critere_soif(_lac))
                         veilles += 1
-                        if (_lac or {}).get("cle"):
-                            ev.debuter_enquete(_lac["cle"], "veille")
                         _journal(f"veille lancee sur gap INTENTION: {q[:100]}")
                         _journal(f"veille ISSUE : {_issue_veille(_spec)}")
                     except Exception as e:  # noqa: BLE001
@@ -1102,10 +1348,40 @@ def run_once(conn: sqlite3.Connection) -> dict:
                     "veille A BLANC (NON lancee) — objectif: %s | domaine=reference "
                     "max_rounds=2 | rang 1/%d score %.3f | deja_vu=%s"
                     % (q[:160], len(notes), score, _recent))
+            # REPLI RANG EXTERNE (nuit productive, owner 2026-12-03) : rang 1 interne ou refractaire
+            # = 0 veille jusqu'ici. Pas sur un instrument AVEUGLE (le rang n'y veut rien dire).
+            if (AUTO_VEILLE and veilles < MAX_VEILLES_CYCLE
+                    and cov.get("verdict") not in ev.AVEUGLES and (_internes or _recent)):
+                def _vu_recemment(q2):
+                    _h2 = hashlib.sha256(_norm(q2).encode()).hexdigest()[:16]
+                    _r2 = conn.execute("SELECT seen_at FROM epistemic_seen WHERE query_hash=?",
+                                       (_h2,)).fetchone()
+                    return bool(_r2 and (time.time() - float(_r2[0] or 0)) < _INTENTION_TTL_S)
+                _choix = _rang_externe_suivant(notes[1:], deja_vu=_vu_recemment, interne=_manque_interne)
+                if _choix is None:
+                    _journal("repli externe : aucun rang EXTERNE hors refractaire (%d rang(s)) -- 0 veille"
+                             % (len(notes) - 1))
+                else:
+                    score2, q2, cov2 = _choix
+                    _h2 = hashlib.sha256(_norm(q2).encode()).hexdigest()[:16]
+                    conn.execute("INSERT OR REPLACE INTO epistemic_seen VALUES (?,?,?,?,?)",
+                                 (_h2, q2[:200], "gap_intention_rang_externe", score2, time.time()))
+                    conn.commit()
+                    gaps += 1
+                    _lac2 = _propose_gap(q2, dict(cov2, verdict="gap_intention_rang"),
+                                         motif="rang_intention_externe")
+                    intention_gap["repli_externe"] = {"query": q2, "score": score2, "lacune": _lac2}
+                    try:
+                        _spec2 = _veille_par_organe(q2, (_lac2 or {}).get("cle"), critere=_critere_soif(_lac2))
+                        veilles += 1
+                        _journal(f"veille lancee sur rang EXTERNE (repli, score {score2}): {q2[:100]}")
+                        _journal(f"veille ISSUE : {_issue_veille(_spec2)}")
+                    except Exception as e:  # noqa: BLE001
+                        _journal(f"veille rang EXTERNE KO: {type(e).__name__}: {e}")
 
     # Lot B : les lacunes ACTIVES sont remesurees par le MEME instrument, une fois leur
     # periode refractaire passee. C'est la seule porte de fermeture.
-    _lacunes = _remesurer_lacunes()
+    _lacunes = _remesurer_lacunes(enquetes_deja=enquetes_code)   # un seul plafond par cycle pour les deux voies
     try:
         _physio = _mesurer_homologues()
     except Exception as e:  # noqa: BLE001 - une mesure physiologique en panne ne casse pas le cycle : DITE
@@ -1118,11 +1394,14 @@ def run_once(conn: sqlite3.Connection) -> dict:
             "abstentions": abstentions, "examen": examen}
     # Examen tenu (piliers prets) : l'echeance repart de maintenant et la demande
     # manuelle est CONSOMMEE -- laissee, elle redeclencherait 4,6 Go a chaque cycle.
+    # 02/12 : un examen INTERROMPU (piliers muets en serie) n'est PAS tenu -- ni marque, ni demande consommee : il est
+    # retente au cycle suivant (et `_reveiller_piliers` rend DIFFERE vite si les piliers dorment encore).
     try:
-        _m = _marque_dernier_examen()
-        _m.parent.mkdir(parents=True, exist_ok=True)
-        _m.write_text(str(time.time()), encoding="utf-8")
-        _demande_manuelle().unlink(missing_ok=True)
+        if not examen.startswith("INTERROMPU"):
+            _m = _marque_dernier_examen()
+            _m.parent.mkdir(parents=True, exist_ok=True)
+            _m.write_text(str(time.time()), encoding="utf-8")
+            _demande_manuelle().unlink(missing_ok=True)
     except OSError as e:
         _journal(f"examen FAIT mais marque non ecrite ({type(e).__name__}) -- "
                  f"l'echeance pourrait redeclencher trop tot")
@@ -1183,9 +1462,15 @@ def _traiter_lacune_stagnante(cle, lac, maintenant, enquetes_cycle, creer=None) 
         except (OSError, ValueError, AttributeError):
             deja = {}
         if cle in deja:
+            _journal("lacune INTERNE %s : DEJA_DEPOSEE (tache %s, %s)"
+                     % (cle, (deja[cle] or {}).get("task_id"), (deja[cle] or {}).get("statut") or "en suivi"))
             return {"voie": "enquete_code", "statut": "DEJA_DEPOSEE"}
         return dict(_enquete_code_interne(cle, q, internes, enquetes_cycle, maintenant), voie="enquete_code")
-    return dict(ev.lancer_pistes(cle, creer=creer or _creer_veille_soif, maintenant=maintenant), voie="pistes")
+    if creer is None:
+        _crit = _critere_soif(lac, cle)
+        creer = (lambda theme, urls=None: _creer_veille_soif(theme, urls=urls, critere=_crit)) if _crit \
+            else _creer_veille_soif
+    return dict(ev.lancer_pistes(cle, creer=creer, maintenant=maintenant), voie="pistes")
 
 
 _HOMOLOGUES_MAX_CYCLE = 10
@@ -1227,13 +1512,42 @@ def _mesurer_homologues(maintenant: float | None = None, chemin=None) -> dict:
     return r
 
 
-def _remesurer_lacunes(maintenant: float | None = None) -> dict:
+def router_soin_banc(cle: str, lac: dict, mesure: dict, *, proposer_soin=None) -> bool:
+    """Lot 1 (soif a couches) : si l'oracle d'un banc est douteux (`SOIN`), route vers le SOIN
+    et interdit a la soif d'emettre quoi que ce soit sur cette lacune tant que le soin est ouvert."""
+    if not isinstance(mesure, dict):
+        return False
+    if mesure.get("transition") != "SOIN" and mesure.get("route_soin") is not True:
+        return False
+    cible = str(mesure.get("cible") or (lac or {}).get("instrument") or cle)
+    motif = str(mesure.get("motif") or "oracle de banc douteux")
+    # 30/11 (frontiere SOIN/SOIF) : la gravite suit la classe -- seul ORACLE_DRIFT prend la voie algedonique,
+    # un emetteur absent ou perime (tuyauterie) passe par la voie lente du tableau noir.
+    classe = str(mesure.get("classe_soin") or "ORACLE_DRIFT")
+    gravite = mesure.get("gravite") if mesure.get("gravite") in ("low", "medium", "high", "critical") else "high"
+    fault = f"SOIN {classe} banc {cible} ({motif})"[:180]
+    sig = hashlib.sha256(f"soin_banc:{cible}:{cle}".encode("utf-8")).hexdigest()[:12]
+    # 30/11 (NR test_soin_banc_escalade_une_seule_fois) : `sev_emise` LU dans l'etat du soin, comme les autres
+    # douleurs. Avec None a chaque cycle, `_propose_care` voyait une douleur high NEUVE a chaque remesure et
+    # rejouait l'escalade algedonique (regression du correctif 2026-10-01, seul le plafond par fenetre freinait).
+    prec = _lire_etat_soin().get(sig) or {}
+    item = {"fault": fault, "cycles": int(prec.get("n", 0) or 0) + 1, "sig": sig, "severity": gravite,
+            "sev_emise": prec.get("sev_emise")}
+    try:
+        (proposer_soin or _propose_care)(item)
+    except Exception as e:  # noqa: BLE001 - ne tue pas le daemon, et c'est DIT
+        _journal("routage SOIN banc IMPOSSIBLE pour %s (%s)" % (cle, type(e).__name__))
+    _journal("SOIN oracle banc (%s) : soif bloquee -- %s" % (cle, motif[:140]))
+    return True
+
+
+def _remesurer_lacunes(maintenant: float | None = None, enquetes_deja: int = 0) -> dict:
     """Remesure les lacunes ACTIVES dont le dernier evenement a passe le delai refractaire.
 
     Ne FERME rien elle-meme : `ev.remesurer_lacune` porte la regle (meme instrument, couvert).
     Ne declare JAMAIS une lacune IRRESOLUE : elle releve seulement les propositions a l'owner."""
     t = time.time() if maintenant is None else float(maintenant)
-    out = {"remesurees": 0, "fermees": 0, "refus": 0, "aveugles": 0, "irresolution_proposee": []}
+    out = {"remesurees": 0, "fermees": 0, "refus": 0, "aveugles": 0, "soin_bancs": [], "irresolution_proposee": []}
     # 2/11 (owner) : la soif se NOURRIT des manques constates dans tout Nokido (bancs, dettes a NR rouge), par liste
     # blanche : rien n'entre sans instrument qui sache le fermer. Periodes propres a chaque source.
     try:
@@ -1259,13 +1573,20 @@ def _remesurer_lacunes(maintenant: float | None = None) -> dict:
 
     actives = sorted(((k, lac) for k, lac in lacunes.items() if lac.get("etat") in ev.ACTIVES),
                      key=lambda kv: _dernier(kv[1]))
+    soin_bancs: set[str] = set()
     for cle, lac in actives:
         if out["remesurees"] >= MAX_REMESURES_CYCLE:
             break
         if t - _dernier(lac) < REMESURE_DELAI_S:
             continue
         # instrument DE LA LACUNE (27/10) : coverage_dense pour tout ce qui n'est pas enregistre ailleurs
-        r = ev.remesurer_lacune(cle, ev.mesurer_selon_instrument(lac))
+        mesure = ev.mesurer_selon_instrument(lac)
+        if router_soin_banc(cle, lac, mesure):
+            soin_bancs.add(cle)
+            out["soin_bancs"].append(cle)
+            out["remesurees"] += 1
+            continue
+        r = ev.remesurer_lacune(cle, mesure)
         out["remesurees"] += 1
         if r.get("etat") == ev.FERMEE_PAR_REMESURE:
             out["fermees"] += 1
@@ -1285,15 +1606,17 @@ def _remesurer_lacunes(maintenant: float | None = None) -> dict:
     out["pistes"] = 0
     out["enquetes_code"] = 0
     for cle, _lac in actives:
+        if cle in soin_bancs:
+            continue
         try:
-            r = _traiter_lacune_stagnante(cle, _lac, t, out["enquetes_code"])
+            r = _traiter_lacune_stagnante(cle, _lac, t, enquetes_deja + out["enquetes_code"])
         except Exception as e:  # noqa: BLE001 - une lacune illisible n'arrete pas les autres, et c'est DIT
             _journal("pistes IMPOSSIBLES pour %s (%s)" % (cle, type(e).__name__))
             continue
         if r.get("voie") == "enquete_code":
             if r.get("statut") == "DEPOSEE":
                 out["enquetes_code"] += 1
-                _journal("lacune INTERNE %s -> enquete de code deposee (tache %s)" % (cle, r.get("task_id")))
+
             continue
         if r.get("lancees"):
             out["pistes"] += r["lancees"]
@@ -1323,13 +1646,30 @@ def _dettes_ouvertes() -> list:
             and str(f.get("key") or "") not in closes]
 
 
-def _creer_veille_soif(theme: str, urls=None) -> str:
+def _critere_soif(lac, cle=None):
+    """Critere de lacune transmis a la veille (06/12, NR test_soif_veille_porte_critere_lacune_nr) : les MEMES termes
+    que lit l'instrument aval (lac["critere"]["termes"]), pour que l'ingestion ecarte ce qui ne peut pas fermer la
+    lacune. Termes en chaine (« torpor AND metabolic ») : mots, operateurs retires. Aucun terme -> None."""
+    termes = ((lac or {}).get("critere") or {}).get("termes")
+    if isinstance(termes, str):
+        termes = [t for t in re.split(r"[^\w-]+", termes) if t and t.upper() not in ("AND", "OR", "NOT", "NEAR")]
+    termes = [str(t).strip() for t in (termes or []) if str(t).strip()]
+    if not termes:
+        return None
+    return {"termes": termes, "source": "lacune:%s" % (cle or (lac or {}).get("cle") or "?")}
+
+
+def _creer_veille_soif(theme: str, urls=None, critere=None, besoin_ref=None) -> str:
     """Workflow officiel des veilles (SearXNG + crawl4ai + ingestion), signe par la soif. `urls` (3/11, textes
-    integraux EuropePMC) -> chaine courte crawl -> ingest -> store du meme workflow."""
+    integraux EuropePMC) -> chaine courte crawl -> ingest -> store du meme workflow. `critere` (06/12) : critere de
+    la lacune, filtre l'ingestion (titre + resume). `besoin_ref` (06/12) : la lacune, durable dans la chaine."""
     from nokido_agent.app.forge_watch_agent import create_job
+    extra = {"critere": critere} if critere else {}
+    if besoin_ref:
+        extra["besoin_ref"] = besoin_ref
     if urls:
-        return create_job(theme=theme, idea_id="soif_pistes", agent="SOIF_EPISTEMIQUE", urls=list(urls))
-    return create_job(theme=theme, idea_id="soif_pistes", agent="SOIF_EPISTEMIQUE")
+        return create_job(theme=theme, idea_id="soif_pistes", agent="SOIF_EPISTEMIQUE", urls=list(urls), **extra)
+    return create_job(theme=theme, idea_id="soif_pistes", agent="SOIF_EPISTEMIQUE", **extra)
 
 
 def _journal(msg: str) -> None:
@@ -1340,6 +1680,11 @@ def _journal(msg: str) -> None:
     il etait mort. La sortie standard d'un service supervise ne suffit pas : elle
     n'est pas conservee. Un organe qui meurt doit pouvoir dire pourquoi.
     """
+    # 02/12 (NR test_soif_journal_isole_des_tests_nr) : sous pytest, aucune ecriture. Un NR qui simulait des pistes
+    # (« ['wj_x' x4] ») avait laisse la DERNIERE ligne du journal reel le 30/11 : lue comme un cycle vivant. Interrupteur
+    # lu a CHAQUE appel (pytest le pose par test), jamais une destination figee a l'import.
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
     ligne = "%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), msg)
     # DEUX destinations, dans cet ordre. Le depot appartient au compte du
     # service ; un autre compte s'y voit REFUSER l'ecriture (mesure 2026-07-27 :
@@ -1358,6 +1703,22 @@ def _journal(msg: str) -> None:
             continue  # journal indisponible ne doit JAMAIS tuer l'organe
 
 
+def _veille_par_organe(q: str, cle=None, critere=None) -> dict:
+    """06/12 (5e critique ChatGPT ; NR test_soif_veille_par_organe_nr) : une veille de la soif passe par le workflow
+    officiel (create_job : dedup, gate de digestion, chaine durable reprise par le worker), jamais par
+    veille_on_gap -> research_agent, qui cherchait HORS de l'organe (AUTO_VEILLE arme le 05/12 : 19 veilles sans job).
+    `besoin_ref` = cle de la lacune, ecrite dans l'issue (journal) et dans l'enquete de la lacune."""
+    # NR test_besoin_ref_durable_nr (item 4 ChatGPT) : la cle part DANS la chaine, le job revient a la lacune
+    ref = {"besoin_ref": "lacune:%s" % cle} if cle else {}
+    try:
+        jid = _creer_veille_soif(q, critere=critere, **ref) if critere else _creer_veille_soif(q, **ref)
+    except Exception as e:  # noqa: BLE001 - refus du gate ou panne : DIT par l'issue, la lacune reste ouverte
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "besoin_ref": cle}
+    if cle:
+        ev.debuter_enquete(cle, "veille", job_id=jid)
+    return {"ok": True, "job_id": jid, "besoin_ref": cle}
+
+
 def _issue_veille(spec) -> str:
     """Une ligne qui dit l'ISSUE d'une veille, pas son lancement : REUSSIE / SANS EFFET / ECHEC.
 
@@ -1367,6 +1728,8 @@ def _issue_veille(spec) -> str:
         return "ECHEC -- retour illisible (%s)" % type(spec).__name__
     if not spec.get("ok"):
         return "ECHEC -- %s" % str(spec.get("error") or "sans motif")[:160]
+    if spec.get("job_id"):  # 06/12 : chaine deposee dans l'organe ; son effet se mesure a la remesure de la lacune
+        return "DEPOSEE (REQUESTED, pas ACHIEVED) -- job %s, besoin %s" % (spec["job_id"], spec.get("besoin_ref"))
     r = spec.get("result") or {}
     faits = "trouvees %s, ingerees %s, synthese %s, fournisseur %s" % (
         r.get("found"), r.get("ingested"), "OK" if r.get("synthesis_ok") else "KO", r.get("llm_provider"))
@@ -1406,21 +1769,23 @@ def run(interval: int, once: bool) -> int:
     echecs = 0
     etat_blocage = None
     etat_examen = None
+    # POULS = TICK DU COEUR (owner 18/11, « un battement de coeur n'est jamais aussi lent »). Avant : le demon battait
+    # en dormant par tranches de 60 s et JAMAIS pendant un cycle -- pouls a 536 s apres un redemarrage, « lent » et
+    # « mort » indiscernables. Cadence (owner 03/09) : chaque tick bat sur la periode du coeur (15-45 s) ; le travail
+    # est du tous les `interval` ; l'entree en travail, la progression et l'echec sont publies a part.
+    from nokido_agent.app import forge_heartbeat as _hb
 
-    def _dormir(total: float) -> None:
-        # Dormir par tranches en BATTANT : le heartbeat dit VIVANT, pas productif.
-        # Mesure 2026-07-31 (laforge-master.log) : beat 1x/cycle + sleep(900) d'un
-        # bloc > seuil 600 s du tier normal -> SIGTERM superviseur a chaque tour
-        # (~630 s), organe flappant depuis le 29/07, jamais arrive a son 2e cycle.
-        fin = time.time() + total
-        while True:
-            reste = fin - time.time()
-            if reste <= 0:
-                return
-            time.sleep(min(60.0, reste))
-            _beat(f"dormant — prochain cycle dans {int(max(0, fin - time.time()))}s")
+    cad = _hb.Cadence("epistemic_daemon", cycle_s=max(60, interval))
+    global _battre_progres
+    # 02/12 : l'examen bat par question traitee (relance a 600 s sinon). Une Cadence sans `battre` (doublure de test,
+    # NR test_epistemic_pouls_sur_le_coeur_nr) garde le comportement d'avant : aucun pouls intermediaire.
+    _battre_progres = getattr(cad, "battre", None) or (lambda: None)
+    recul_jusqu_a = 0.0   # recul croissant apres echec : ne pas marteler une dependance endormie
 
     while True:
+        if time.time() < recul_jusqu_a or not cad.tour():
+            cad.dormir()
+            continue
         # GARDE DE BOUCLE : la moindre exception d'un cycle sortait de `while` et
         # TUAIT le processus — definitivement, et en silence. Or les dependances
         # de cet organe (embedder 8099, reranker 8100, Qdrant 6333) sont
@@ -1440,7 +1805,7 @@ def run(interval: int, once: bool) -> int:
 
             echecs += 1
             _journal(f"cycle KO #{echecs} {type(exc).__name__}: {exc}\n{_tb.format_exc()}")
-            _beat(f"cycle KO #{echecs} ({type(exc).__name__}) — organe vivant, reprise au prochain tour")
+            cad.cycle_termine(ok=False, note=f"cycle KO #{echecs} ({type(exc).__name__}) — organe vivant, reprise au prochain tour")
             try:  # la connexion peut etre la victime : on la renouvelle
                 conn.close()
             except Exception:  # noqa: BLE001
@@ -1448,8 +1813,9 @@ def run(interval: int, once: bool) -> int:
             conn = sqlite3.connect(db_path(), timeout=60)
             if once:
                 return 4
-            # Recul croissant plafonne : ne pas marteler une dependance endormie.
-            _dormir(min(max(60, interval) * min(echecs, 4), 3600))
+            # Recul croissant plafonne : le POULS continue de battre sur le coeur pendant le recul.
+            recul_jusqu_a = time.time() + min(max(60, interval) * min(echecs, 4), 3600)
+            cad.dormir()
             continue
         etat_blocage, _ligne_blocage = _transition_blocage(etat_blocage, r)
         if _ligne_blocage:
@@ -1461,10 +1827,11 @@ def run(interval: int, once: bool) -> int:
         if _ex and (_genre == "FAIT" or _genre != etat_examen):
             _journal(f"examen {_ex}")
         etat_examen = _genre or etat_examen
-        _beat(f"examinees {r['examinees']} (soif intero {r.get('soif_intero', 0)}), "
-          f"gaps {r['gaps']}, veilles {r['veilles']}, soin {r.get('soin', 0)}"
-          + (f", BLOQUE {etat_blocage}" if etat_blocage else "")
-          + (f", examen {_genre}" if _genre else ""))
+        cad.cycle_termine(ok=True, note=(
+            f"examinees {r['examinees']} (soif intero {r.get('soif_intero', 0)}), "
+            f"gaps {r['gaps']}, veilles {r['veilles']}, soin {r.get('soin', 0)}"
+            + (f", BLOQUE {etat_blocage}" if etat_blocage else "")
+            + (f", examen {_genre}" if _genre else "")))
         if r["examinees"] or r["gaps"]:
             print(f"[epistemic] cycle: {r}", flush=True)
             _journal(f"cycle: {r}")
@@ -1472,7 +1839,7 @@ def run(interval: int, once: bool) -> int:
             conn.close()
             print(f"[epistemic] once: {r}", flush=True)
             return 0
-        _dormir(max(60, interval))
+        cad.dormir()
 
 
 def main() -> int:

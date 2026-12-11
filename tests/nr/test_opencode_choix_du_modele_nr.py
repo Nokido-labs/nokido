@@ -86,7 +86,7 @@ def test_modele_absent_pas_de_set_model_et_c_est_dit(tmp_path, monkeypatch):
     monkeypatch.setattr(T, "_jeton_opencode_instance", lambda inst: "jeton_coffre_%s" % inst)
     vus = {}
     monkeypatch.setattr(T, "_clore_delegation",
-                        lambda task_id, token, ok, detail, intent=None: vus.setdefault("clos", (ok, detail)))
+                        lambda task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None: vus.setdefault("clos", (ok, detail)))
     T._delegate_to_opencode({"id": "job_modele_01", "agent": "OPENCODE_NEMOTRON",
                              "description": "Consigne de test assez longue pour etre extraite par l'executeur."}, "jx")
     client = SessionAvecModeles.dernier

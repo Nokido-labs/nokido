@@ -41,6 +41,18 @@ class _Registre:
         self.state_mgr = _Etat()
 
 
+@pytest.fixture(autouse=True)
+def _contrat_de_livrable(monkeypatch):
+    # Lot 2a (owner 20/11) : un executeur n'ecrit que les chemins de son contrat de livrable (refus par defaut, cf.
+    # test_lot2a_borne_ecriture_par_tache_nr). Ce NR porte sur le ROUTAGE : il donne un contrat couvrant ses chemins.
+    import importlib
+    import json as _json
+
+    mod = importlib.import_module("nokido_agent.tools.forge_worktree")
+    desc = "x\n[LIVRABLE_CONTRAT] " + _json.dumps({"livrable": {"type": "fichier", "chemins": ["notes/copie.txt", "a.txt"]}})
+    monkeypatch.setattr(mod, "contrat_de_tache", lambda *a, **k: desc)
+
+
 @pytest.fixture()
 def monde(tmp_path):
     depot = tmp_path / "depot"

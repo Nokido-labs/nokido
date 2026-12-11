@@ -117,15 +117,30 @@ def _triage(ev: dict) -> tuple:
     blob = f"{ev.get('kind', '')} {ev.get('severity', '')} {ev.get('payload', '')}".lower()
     if any(s in blob for s in _SECURITY):
         return "escalate", "sécurité — humain requis"
+    _kind = str(ev.get("kind") or "").lower()
+    if "port_reconcile_recidive" in _kind:
+        return "escalate", "récidive de doublons d'écoute : corriger le redémarrage du service nommé"
+    if "port_reconcile_echec" in _kind:
+        return "escalate", "doublon d'écoute non terminé : soin du corps en échec"
+    if _kind.endswith("port_reconcile"):
+        return "ack", "doublon d'écoute terminé par le corps : soin fait, tracé au registre"
     # Embolie d'absence seule -> soin avant la regle service.
     try:
-        from tools.forge_organ_pulse import ABSENCE_SIGNS
+        from tools.forge_organ_pulse import ABSENCE_SIGNS, DIGESTION_SIGNS
     except Exception:  # noqa: BLE001
-        ABSENCE_SIGNS = set()
+        ABSENCE_SIGNS, DIGESTION_SIGNS = set(), set()
     _emb = ev.get("payload", {}) if isinstance(ev.get("payload"), dict) else {}
     _embs = _emb.get("embolies") or []
     if ev.get("kind") == "organ_pulse:heartbeat" and _embs and set(_embs) <= set(ABSENCE_SIGNS):
         return "soin", "embolie d'absence — soin par le corps"
+    # 17/11 : le pouls n'escalade plus un arriere de vectorisation (alerte owner #718) ; il arrive ICI. Tri
+    # EXPLICITE : sans lui, le tri par mots du blob dependait des `warns` (« phantom_services » contient
+    # « service » -> escalade a l'owner) -- la meme alerte serait revenue par la coagulation.
+    if ev.get("kind") == "organ_pulse:heartbeat" and _embs and set(_embs) <= set(DIGESTION_SIGNS):
+        return "heal", "arriere de digestion — remediation bornee, jamais l'owner"
+    if (ev.get("kind") == "organ_pulse:heartbeat" and _embs
+            and set(_embs) <= set(ABSENCE_SIGNS) | set(DIGESTION_SIGNS)):
+        return "soin", "absence et digestion — soin par le corps"
     if any(s in blob for s in _SERVICE):
         return "escalate", "service dégradé — diagnostic avant toute relance"
     constat = _constat_integrite(ev)
@@ -169,6 +184,22 @@ def _log(msg: str) -> None:
 _CAUSE_MAX = 160
 
 
+def _causes_embolie(payload: dict) -> str:
+    """Points EN EMBOLIE du pouls, « nom: detail » (forme emise par organ_pulse._points_embolie :
+    points[nom] = {"status": "embolie", "detail": "..."}). Repli chaine « embolie | ... » tolere. Vide si rien."""
+    pts = payload.get("points")
+    if not isinstance(pts, dict):
+        return ""
+    morceaux = []
+    for nom, v in pts.items():
+        if isinstance(v, dict):
+            if v.get("status") == "embolie":
+                morceaux.append(f"{nom}: {str(v.get('detail') or '').strip()}".rstrip(": "))
+        elif str(v).startswith("embolie"):
+            morceaux.append(f"{nom}: {str(v)}")
+    return " ; ".join(morceaux)
+
+
 def _cause_escalade(ev: dict) -> str:
     """Le `detail` du payload (forge_homeostasis_orchestrator.py:816), borne ; sinon le dire, sans deviner (6/11)."""
     payload = ev.get("payload")
@@ -181,6 +212,9 @@ def _cause_escalade(ev: dict) -> str:
     if isinstance(payload, dict):
         # 6/11 : self_care porte `fault`, les crashs `service` : l'alerte disait ILLISIBLE alors que la cause etait la.
         detail = str(payload.get("detail") or payload.get("fault") or "").strip()
+        if not detail:
+            # Pouls d'organe (organ_pulse:heartbeat) : la cause est dans points[...] en embolie.
+            detail = _causes_embolie(payload)
         if not detail and payload.get("service"):
             detail = str(payload["service"])
             if payload.get("crash_count"):

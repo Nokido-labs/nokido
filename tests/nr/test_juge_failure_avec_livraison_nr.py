@@ -125,10 +125,19 @@ def test_rien_du_tout_reste_un_failure(monkeypatch, tmp_path):
     assert r["status_code"] == "FAILURE", r
 
 
-def test_le_travail_d_une_session_agy_echouee_est_preserve(monkeypatch, tmp_path):
-    """(b) job_af6dbf75 / job_818ec8d8 : session AGY en echec, 2 fichiers ecrits, jamais committes, disparus au
-    recalage. L'executeur doit les.committer ou les COPIER -- jamais les perdre derriere un FAILURE."""
+def _session_agy_echouee(monkeypatch, tmp_path, preserver=True) -> list:
+    """Delegue a un faux agy qui echoue en laissant 2 fichiers ; rend les copies de x.py sauvegardees."""
     m = _module(monkeypatch, EFFET_SALE)
+    # 09/12 (CI-HERM-ETAT-001) : le consentement du slot se lisait dans le sandbox VIVANT -> « slot non autorise »
+    # sur tout arbre sans magasin. Profil factice sous tmp_path (jamais un jeton).
+    magasin = tmp_path / "profils" / "agy_1" / ".gemini" / "antigravity-cli" / "mcp_oauth_tokens.json"
+    magasin.parent.mkdir(parents=True)
+    magasin.write_text('{"factice": {"etat": "consenti"}}', encoding="utf-8")
+    monkeypatch.setattr(m, "_PROFILS_HEADLESS", tmp_path / "profils")
+    monkeypatch.setenv("LAFORGE_AGY_SLOT", "1")
+    if not preserver:
+        monkeypatch.setattr(m, "_preserver_livraison", lambda *a, **k: None)
+        monkeypatch.setattr(m, "_sauvegarder_travail", lambda *a, **k: None)
     wt = tmp_path / "wt"
     (wt / "app").mkdir(parents=True)
     (wt / "app" / "x.py").write_text("x = 1\n", encoding="utf-8")
@@ -156,8 +165,19 @@ def test_le_travail_d_une_session_agy_echouee_est_preserve(monkeypatch, tmp_path
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Res())
 
     m._delegate_to_agy({"id": "job_agy_nr", "description": "ecris app/x.py et app/y.py"}, "tok")
-    copies = list((tmp_path / "sauvegardes").rglob("x.py"))
+    return list((tmp_path / "sauvegardes").rglob("x.py"))
+
+
+def test_le_travail_d_une_session_agy_echouee_est_preserve(monkeypatch, tmp_path):
+    """(b) job_af6dbf75 / job_818ec8d8 : session AGY en echec, 2 fichiers ecrits, jamais committes, disparus au
+    recalage. L'executeur doit les.committer ou les COPIER -- jamais les perdre derriere un FAILURE."""
+    copies = _session_agy_echouee(monkeypatch, tmp_path)
     assert copies, "le travail de la session AGY en echec n'a pas ete preserve"
+
+
+def test_le_nr_de_preservation_agy_sait_mordre(monkeypatch, tmp_path):
+    """Preuve negative : sans les organes de preservation, aucune copie -- le NR ci-dessus echouerait."""
+    assert _session_agy_echouee(monkeypatch, tmp_path, preserver=False) == []
 
 
 def test_une_synchronisation_de_worktree_ne_peut_pas_effacer_un_travail_non_sauvegarde(monkeypatch, tmp_path):

@@ -548,6 +548,18 @@ class SessionContext(_CanonicalSessionContext):
     avec osmorégulation complète (digestion avant éviction, zéro perte).
     """
 
+    # 08/12 : le canonique expose `filename` en propriete SANS setter ; l'affecter levait
+    # AttributeError dans on_mount de app/Nokido.py et /tui mourait au montage
+    # (NR tests/nr/test_session_context_shim_filename_nr.py). Le shim garde son chemin legacy.
+    @property
+    def filename(self) -> Path:
+        legacy = getattr(self, "_filename_legacy", None)
+        return legacy if legacy is not None else self._state_path()
+
+    @filename.setter
+    def filename(self, valeur) -> None:
+        self._filename_legacy = Path(valeur)
+
     def __init__(self, session_name: str, max_tokens: int = 3000):
         super().__init__(name=session_name, max_tokens=max_tokens)
         self.filename = _DATA_DIR / f"session_{session_name}.json"

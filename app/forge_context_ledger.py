@@ -154,22 +154,32 @@ class ContextLedger:
         return reel
 
     def purger_pointeurs_morts(self, dry: bool = False) -> dict:
-        """Retire les pointeurs ccr:// et run_sortie:// dont la cible n'existe plus.
+        """Retire les pointeurs ccr://, run_sortie:// et chemins locaux dont la cible n'existe plus.
 
         Borne la table (gate firehose 8/11) : une ligne par URI, et un pointeur sans cible ne se
         sert ni ne se rejoue. agent_messages:// et git:// ne sont jamais touchés ici."""
         with sqlite3.connect(str(self.db_path), timeout=10.0) as conn:
             uris = [r[0] for r in conn.execute(
-                "SELECT uri FROM context_ledger WHERE uri LIKE 'ccr://%' OR uri LIKE 'run_sortie://%'")]
+                "SELECT uri FROM context_ledger "
+                "WHERE uri LIKE 'ccr://%' OR uri LIKE 'run_sortie://%' OR uri NOT LIKE '%://%'"
+            )]
             morts = []
             for u in uris:
-                try:
-                    p = (self._chemin_ccr(u[len("ccr://"):]) if u.startswith("ccr://")
-                         else self._chemin_run_sortie(u[len("run_sortie://"):]))
-                    if not p.is_file():
+                if u.startswith("ccr://") or u.startswith("run_sortie://"):
+                    try:
+                        p = (self._chemin_ccr(u[len("ccr://"):]) if u.startswith("ccr://")
+                             else self._chemin_run_sortie(u[len("run_sortie://"):]))
+                        if not p.is_file():
+                            morts.append(u)
+                    except ValueError:
                         morts.append(u)
-                except ValueError:
-                    morts.append(u)
+                else:
+                    try:
+                        p = Path(u)
+                        if not p.is_absolute() or not p.is_file():
+                            morts.append(u)
+                    except OSError:
+                        morts.append(u)
             if dry or not morts:
                 return {"morts": len(morts), "purges": 0, "dry_run": dry}
             conn.executemany("DELETE FROM context_ledger WHERE uri = ?", [(u,) for u in morts])
@@ -282,22 +292,65 @@ class ContextLedger:
         else:
             raise ValueError(f"Schéma d'URI non supporté : {uri}")
 
+    def _canoniser_uri_fichier(self, uri: str) -> str:
+        """Ramene un fichier copie dans un worktree vers sa source canonique sous `self.racine` si identique."""
+        if "://" in uri or not self.racines_autorisees:
+            return uri
+        p = self._confiner_fichier(uri)
+        racine_real = Path(os.path.realpath(str(self.racine)))
+        autorisees_real = [Path(os.path.realpath(str(r))) for r in self.racines_autorisees]
+        racine_autorisee = False
+        for r_real in autorisees_real:
+            try:
+                racine_real.relative_to(r_real)
+                racine_autorisee = True
+                break
+            except ValueError:  # muet-ok : relative_to leve quand la racine n'est pas sous r_real (cas nominal)
+                continue
+        if not racine_autorisee:
+            return uri
+        for r_real in autorisees_real:
+            if r_real == racine_real:
+                continue
+            try:
+                rel = p.relative_to(r_real)
+            except ValueError:  # muet-ok : le chemin n'est pas sous cette racine autorisee (cas nominal)
+                continue
+            canon = racine_real / rel
+            if canon.is_file():
+                try:
+                    if (
+                        canon.stat().st_size == p.stat().st_size
+                        and hashlib.sha256(canon.read_bytes()).digest()
+                        == hashlib.sha256(p.read_bytes()).digest()
+                    ):
+                        return canon.as_posix()
+                except OSError as e:  # ILLISIBLE != different : on le dit, puis l'URI d'origine est gardee
+                    logger.debug("canonisation : %s ou %s illisible (%s)", canon, p, e)
+                    continue
+        return uri
+
     def indexer(
         self,
         uri: str,
         essence: str = "",
         meta: Optional[dict[str, Any]] = None,
+        reactiver: bool = False,
     ) -> dict[str, Any]:
         """Indexe un pointeur d'URI sans copier son texte complet.
 
         Retourne un dictionnaire contenant au moins 'uri' et 'sha256'.
+        `reactiver=True` : une entree deja INVALIDEE (active=0) redevient servable. Sans lui, un ancien `invalider`
+        rendait l'URI muette pour toujours : indexee, jamais servie, jamais refusee (23/11, CONTEXTE_NON_SERVI).
         """
+        uri = self._canoniser_uri_fichier(uri)
         sha = self._sha256_du_stocke(uri)
         taille = self._taille_du_stocke(uri)
         essence_courte = (essence or "")[:150]
         meta_json = json.dumps(meta, ensure_ascii=False) if meta is not None else None
         now_iso = datetime.now(timezone.utc).isoformat()
 
+        _reactive = ", active = 1, superseded_by = NULL" if reactiver else ""
         with sqlite3.connect(str(self.db_path), timeout=10.0) as conn:
             conn.execute("""
                 INSERT INTO context_ledger (
@@ -308,7 +361,7 @@ class ContextLedger:
                     sha256 = excluded.sha256,
                     taille = excluded.taille,
                     essence = excluded.essence,
-                    meta = excluded.meta
+                    meta = excluded.meta""" + _reactive + """
             """, (uri, sha, taille, essence_courte, meta_json, now_iso))
 
             conn.execute("DELETE FROM context_fts WHERE uri = ?", (uri,))
@@ -736,6 +789,46 @@ def observer(
     except Exception as exc:
         logger.debug("ContextLedger observer failed: %s", exc)
         return None
+
+
+# ── Lot R3 (28/11, apports REA) : contrat EVIDENCE porte par le Ledger existant, aucun registre neuf ───────────────
+# observation != evaluation != interpretation != decision ; l'autorite est ORDONNEE (index 0 = la plus haute).
+# NR tests/nr/test_ledger_contrat_evidence_nr.py ; conception docs/R_NOYAU_RSI_CONCEPTION.md.
+EVIDENCE_NATURES = ("observation", "evaluation", "interpretation", "decision")
+EVIDENCE_CONFIANCES = ("OBSERVED", "DERIVED", "INFERRED")
+EVIDENCE_AUTORITES = ("juge_officiel", "mesure_reproduite", "observation_agent", "hypothese_llm")
+
+
+def contrat_evidence(nature: str, confiance: str, autorite: str, limitations=None, parents=None) -> dict:
+    """Construit un contrat Evidence VALIDE ou leve ValueError (fail-closed, jamais une valeur devinee)."""
+    if nature not in EVIDENCE_NATURES:
+        raise ValueError(f"nature inconnue : {nature!r}")
+    if confiance not in EVIDENCE_CONFIANCES:
+        raise ValueError(f"confiance inconnue : {confiance!r}")
+    if autorite not in EVIDENCE_AUTORITES:
+        raise ValueError(f"autorite inconnue : {autorite!r}")
+    if autorite == "hypothese_llm" and confiance == "OBSERVED":
+        raise ValueError("une hypothese LLM n'est jamais OBSERVED")
+    parents = [str(p) for p in (parents or []) if str(p).strip()]
+    if nature != "observation" and not parents:
+        raise ValueError(f"{nature} sans parent : une conclusion cite ce qu'elle conclut")
+    return {"nature": nature, "confiance": confiance, "autorite": autorite,
+            "limitations": [str(x) for x in (limitations or [])], "parents": parents}
+
+
+def trancher_evidences(evidences):
+    """La PLUS HAUTE autorite tranche (premiere rencontree a egalite) ; jamais une moyenne ; liste vide = None."""
+    ev = [e for e in (evidences or []) if isinstance(e, dict) and e.get("autorite") in EVIDENCE_AUTORITES]
+    return min(ev, key=lambda e: EVIDENCE_AUTORITES.index(e["autorite"])) if ev else None
+
+
+def observer_evidence(uri: str, essence: str, nature: str, confiance: str, autorite: str, limitations=None,
+                      parents=None, **kw):
+    """Indexe un pointeur AVEC son contrat Evidence (meta.evidence) ; contrat invalide = ValueError AVANT ecriture."""
+    contrat = contrat_evidence(nature, confiance, autorite, limitations=limitations, parents=parents)
+    meta = dict(kw.pop("meta", None) or {})
+    meta["evidence"] = contrat
+    return observer(uri, essence, meta=meta, **kw)
 
 
 def observer_relecture(uri: str, agent: str, racine: Optional[Union[str, Path]] = None) -> None:

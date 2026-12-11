@@ -48,13 +48,29 @@ def main():
 
     from nokido_agent.tools import forge_debate_job as D
 
+    effort = str(p.get("effort") or D.EFFORT_DEFAUT)
+    # effort demande sans nombre de tours : l'effort fixe les tours
+    if p.get("effort") in D.EFFORTS and not p.get("rounds"):
+        rounds = D.EFFORTS[effort]["tours"]
+
     # `participants=None` -> panel construit depuis `provider_scores` (mesure) et roles
     # derives de l'OBJECTIF COURANT. `DEFAULT_PARTICIPANTS` portait le cadrage d'un
     # debat de juin : passe tel quel, il produisait une sortie hors sujet meme avec des
     # providers sains (mesure 2026-09-05). Un panel explicite reste possible via params.
-    parts = p.get("participants") or None
+    # Section K (23/11) : panel explicite choisi a l'UI = [{nom, provider, role}] -> tuples
+    # (nom, provider, role) attendus par run_debate ; juge = provider de la synthese ;
+    # arret = critere d'arret (forge_debate_job.ARRETS).
+    parts = []
+    for x in p.get("participants") or []:
+        if isinstance(x, dict) and x.get("provider"):
+            parts.append((str(x.get("nom") or x["provider"]), str(x["provider"]), str(x.get("role") or "")))
+        elif isinstance(x, (list, tuple)) and len(x) == 3:
+            parts.append(tuple(str(v) for v in x))
+    juge = str(p.get("juge") or "router")
+    arret = str(p.get("arret") or "tours_fixes")
     res = asyncio.run(
-        D.run_debate(objective, constraint, parts, rounds, latent=latent))
+        D.run_debate(objective, constraint, parts or None, rounds, latent=latent, juge=juge, arret=arret,
+                     effort=effort))
     Path(a.out).write_text(json.dumps(res, ensure_ascii=False, default=str), encoding="utf-8")
     # Capsule cognitive a cote du resultat (2026-09-28) : ce que recoit une boite noire.
     try:

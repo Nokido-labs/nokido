@@ -36,6 +36,7 @@ __FORGE_COLOR__ = "GREEN"
 __FORGE_TAGS__ = "#FORGE:[score:88|agent:claude-opus-4.7|temp:0.00|risk:0.30|color:GREEN|attempt:1]"
 
 import asyncio
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -71,6 +72,18 @@ SERVICE_GATEWAY = "NokidoDockerMcpGateway"
 PORT_GATEWAY_DEFAUT = 8811
 NOM_JETON_GATEWAY = "MCP_GATEWAY_AUTH_TOKEN"
 DELAI_PORT_GATEWAY_S = 90.0
+DELAI_APPLICATIF_GATEWAY_DEFAUT_S = 30.0
+INTERVALLE_SONDE_GATEWAY_S = 0.5
+
+
+def _delai_applicatif_gateway_s(timeout: Optional[float] = None) -> float:
+    """Retourne le delai d'attente applicatif (>= 30 s) depuis DOCKER_GATEWAY_TIMEOUT."""
+    if timeout is None:
+        raw = os.environ.get("DOCKER_GATEWAY_TIMEOUT", "").strip()
+        val = float(raw) if raw else DELAI_APPLICATIF_GATEWAY_DEFAUT_S
+    else:
+        val = float(timeout)
+    return max(DELAI_APPLICATIF_GATEWAY_DEFAUT_S, val)
 
 
 def _mode_service() -> bool:
@@ -150,6 +163,39 @@ def _post_http(url: str, corps: dict, jeton: str, session: Optional[str] = None,
         return _lire_reponse(r.read().decode("utf-8", errors="replace"), r.headers.get("Content-Type", "")), sid
 
 
+def _filtrer_sortie_gateway(name: str, args: dict) -> None:
+    """Leve DockerSupervisorError si les arguments d'un tools/call portent un sujet d'exposition (config/sujets_prives.txt,
+    forge_git_egress.sujets_exposition) ou si SemanticFirewall.pre_flight les refuse. Fail-closed : verrou ou pare-feu
+    illisible = refus (constitution : le cloud recoit peu, et filtre)."""
+    texte = json.dumps(args, ensure_ascii=False, default=str)
+    try:
+        try:
+            from nokido_agent.app.forge_git_egress import sujets_exposition
+        except ImportError:
+            from forge_git_egress import sujets_exposition
+        sp = sujets_exposition()
+        if not isinstance(sp, dict) or sp.get("erreurs"):
+            raise ValueError("liste sujets d'exposition invalide")
+        mots = sp.get("mots") or []
+    except Exception as e:  # noqa: BLE001 - fail-closed, dit
+        raise DockerSupervisorError("REFUS_SORTIE %s : verrou sujets prives illisible (%s)" % (name, type(e).__name__))
+    import re as _re
+    for mot in mots:
+        if _re.search(mot, texte, _re.I):
+            raise DockerSupervisorError("REFUS_SUJET_PRIVE %s : les arguments touchent un sujet prive, rien n'est envoye"
+                                        % name)
+    try:
+        try:
+            from nokido_agent.app.forge_semantic_firewall import SemanticFirewall
+        except ImportError:
+            from forge_semantic_firewall import SemanticFirewall
+        pf = SemanticFirewall().pre_flight(texte, provider="docker_mcp_gateway")
+    except Exception as e:  # noqa: BLE001 - fail-closed, dit
+        raise DockerSupervisorError("REFUS_SORTIE %s : pare-feu indisponible (%s)" % (name, type(e).__name__))
+    if not getattr(pf, "ok", False):
+        raise DockerSupervisorError("REFUS_PARE_FEU %s : %s" % (name, getattr(pf, "reason", "") or "pre_flight refuse"))
+
+
 def _gateway_cmd() -> List[str]:
     """Commande du gateway, profil inclus (LAFORGE_DOCKER_MCP_PROFILE ; vide = pas de profil)."""
     profil = os.environ.get("LAFORGE_DOCKER_MCP_PROFILE", DOCKER_MCP_PROFIL_DEFAUT).strip()
@@ -197,13 +243,26 @@ def _demander_docker() -> None:
     _keeper().claim_docker(PROPRIETAIRE_DOCKER)
 
 
-def _relacher_docker() -> None:
+def _relacher_docker(owner: str = PROPRIETAIRE_DOCKER) -> None:
     if _sous_test_sans_keeper_simule():
         return
     try:
-        _keeper().release_claim(PROPRIETAIRE_DOCKER)
+        _keeper().release_claim(owner)
     except Exception as e:  # noqa: BLE001 - non delivree : le TTL de docker.wanted reste le filet
         logger.warning("relache de Docker non delivree (%s)", type(e).__name__)
+
+
+@contextmanager
+def docker_reclame(owner: str = PROPRIETAIRE_DOCKER):
+    """Forme unique de reclamation Docker a portee bornee : relache en sortie normale ET sur exception."""
+    if owner == PROPRIETAIRE_DOCKER:
+        _demander_docker()
+    elif not _sous_test_sans_keeper_simule():
+        _keeper().claim_docker(owner)
+    try:
+        yield
+    finally:
+        _relacher_docker(owner)
 
 
 class DockerSupervisorError(RuntimeError):
@@ -265,29 +324,34 @@ class DockerSupervisor:
         Garantit que `docker info` repond. Sinon lance Docker Desktop et
         attend jusqu a DAEMON_BOOT_TIMEOUT.
         Raise DockerSupervisorError si timeout.
+
+        21/11 (anti-embolie, NR test_docker_proxy_hors_boucle_nr) : `_docker_info_ok` lance `docker info` par
+        subprocess.run SYNCHRONE ; appele ici dans la boucle du hub, il la bloquait (pic 3 089 ms, loop_lag.log).
+        Il tourne desormais dans un thread.
         """
-        if self._daemon_up and self._docker_info_ok():
+        if self._daemon_up and await asyncio.to_thread(self._docker_info_ok):
             return
 
-        if self._docker_info_ok():
+        if await asyncio.to_thread(self._docker_info_ok):
             self._daemon_up = True
             return
 
         # Reveil dynamique : pose docker.wanted, le keeper lance Docker.
         try:
-            _demander_docker()
+            with docker_reclame():
+                # Poll
+                deadline = time.monotonic() + DAEMON_BOOT_TIMEOUT
+                while time.monotonic() < deadline:
+                    if await asyncio.to_thread(self._docker_info_ok):
+                        self._daemon_up = True
+                        logger.info("Docker daemon ready")
+                        return
+                    await asyncio.sleep(DAEMON_POLL_INTERVAL)
+        except DockerSupervisorError:
+            raise
         except Exception as e:
             raise DockerSupervisorError(
                 f"BLOQUE_PAR_DEPENDANCE : demande docker.wanted impossible ({e})")
-
-        # Poll
-        deadline = time.monotonic() + DAEMON_BOOT_TIMEOUT
-        while time.monotonic() < deadline:
-            if self._docker_info_ok():
-                self._daemon_up = True
-                logger.info("Docker daemon ready")
-                return
-            await asyncio.sleep(DAEMON_POLL_INTERVAL)
         raise DockerSupervisorError(
             f"BLOQUE_PAR_DEPENDANCE : docker non réveillé par le keeper "
             f"(apres {DAEMON_BOOT_TIMEOUT}s)")
@@ -318,8 +382,13 @@ class DockerSupervisor:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
         try:
+            try:  # 16/11 choix owner « profil propre partout » : meme magasin que le broker (source unique)
+                from nokido_agent.app.forge_docker_agent import _build_mcp_env
+            except ImportError:
+                from forge_docker_agent import _build_mcp_env
             self._proc = subprocess.Popen(
                 _gateway_cmd(),
+                env=_build_mcp_env(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -501,10 +570,11 @@ class DockerSupervisor:
         """
         # docker.wanted expire (TTL 900 s) et ensure_daemon ne le repose pas quand le demon est leve :
         # chaque appel le renouvelle, sinon le keeper eteint Docker sous un gateway en service.
-        try:
-            _demander_docker()
-        except Exception as e:
-            logger.debug("docker.wanted non renouvele: %s", e)
+        # 16/11 (choix owner : semgrep distant garde, AUCUN code prive ne doit lui parvenir ; NR
+        # test_docker_supervisor_egress_et_profil_nr) : ce qui SORT vers les serveurs du Gateway (6 distants dans le
+        # profil laforge) passe le verrou sujets prives puis pre_flight, fail-closed. Rien ne part avant ce filtre.
+        _filtrer_sortie_gateway(name, args or {})
+        _demander_docker()
         self._armer_relache()
         result = await self._jsonrpc(
             "tools/call",
@@ -543,7 +613,8 @@ class DockerSupervisor:
             return
         await self.ensure_daemon()
         try:
-            _demarrer_service_gateway()
+            # 21/11 (anti-embolie) : demarrage du service = appel systeme synchrone, hors de la boucle du hub
+            await asyncio.to_thread(_demarrer_service_gateway)
         except Exception as e:  # noqa: BLE001
             raise DockerSupervisorError(
                 f"BLOQUE_PAR_DEPENDANCE : reveil de {SERVICE_GATEWAY} non delivre ({type(e).__name__}: {e})") from e
@@ -558,18 +629,39 @@ class DockerSupervisor:
         if not jeton:
             raise DockerSupervisorError(
                 f"BLOQUE_PAR_DEPENDANCE : jeton {NOM_JETON_GATEWAY} absent du coffre (le gardien le cree au lancement)")
-        rep, sid = await asyncio.to_thread(
-            _post_http, _url_gateway(),
-            {"jsonrpc": "2.0", "id": 0, "method": "initialize",
-             "params": {"protocolVersion": "2025-03-26", "capabilities": {},
-                        "clientInfo": {"name": "laforge-hub", "version": "1.0"}}},
-            jeton, None, 15.0)
-        if rep is None or "error" in rep:
-            raise DockerSupervisorError(f"gateway HTTP : initialize refuse ({rep})")
+        rep, sid = await self._attendre_gateway_ready(jeton)
         self._jeton_http, self._session_http = jeton, sid or "sans-session"
         await asyncio.to_thread(_post_http, _url_gateway(),
                                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
                                 jeton, self._session_http, 10.0)
+
+    async def _attendre_gateway_ready(
+        self, jeton: str, timeout: Optional[float] = None
+    ) -> tuple[dict, Optional[str]]:
+        """Attend la disponibilite applicative du gateway (initialize) jusqu'a la borne (>= 30 s)."""
+        delai = _delai_applicatif_gateway_s(timeout)
+        fin = time.monotonic() + delai
+        last_err = "aucune reponse"
+        while True:
+            try:
+                rep, sid = await asyncio.to_thread(
+                    _post_http, _url_gateway(),
+                    {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                     "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                                "clientInfo": {"name": "laforge-hub", "version": "1.0"}}},
+                    jeton, None, 15.0)
+                if rep is not None and "error" not in rep:
+                    return rep, sid
+                last_err = f"initialize refuse ({rep})"
+            except Exception as e:  # noqa: BLE001
+                last_err = f"{type(e).__name__}: {e}"
+            if time.monotonic() >= fin:
+                raise DockerSupervisorError(
+                    f"BLOQUE_PAR_DEPENDANCE : {SERVICE_GATEWAY} TRANSPORT != APPLICATIF – "
+                    f"délai d’attente dépassé ({delai:.0f} s, {last_err}) ; "
+                    f"journal : docker_mcp_gateway.log"
+                )
+            await asyncio.sleep(INTERVALLE_SONDE_GATEWAY_S)
 
     async def _jsonrpc_http(self, method: str, params: dict, timeout: float = 15.0) -> dict:
         await self._assurer_service_http()

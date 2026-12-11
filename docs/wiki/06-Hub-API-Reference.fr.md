@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 06 — Référence API hub
-status: draft
+status: stable
 resource: repo://docs/wiki/06-Hub-API-Reference.fr.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: cadb13d170903b2a
 ---
 
 # 06 — Référence API hub
@@ -68,7 +68,7 @@ Chaque appel suit :
 | Tool | Description |
 |---|---|
 | `hub` (action: get_mode/set_mode/poll/notify/whoami/quota_*) | État & utilitaires hub. |
-| `task` (action: assign/claim/result/status) | Cycle de vie tâche. `status` sans `task_id` = vue des délégations actives (commit 25a07462d, voir [25-Whats-New](25-Whats-New.fr.md)). |
+| `task` (action: assign/claim/result/status) | Cycle de vie tâche. `status` sans `task_id` = vue des délégations actives (commit 25a07462d, voir [25-Whats-New](25-Whats-New.fr.md)). Réaffectation : `assign` avec `remplace=<task_id>` et `motif` obligatoire ; la tâche remplacée passe `superseded`, les deux sont liées, journal chaîné ; une tâche remplacée ne livre rien (exécuteur et merge gate la refusent). |
 | `event` (action: publish/history) | EventBus. |
 | `bundle` | Batch plusieurs tool calls primitifs en un round-trip. |
 | `plan` | Planificateur GOAP — décompose goal en étapes JSON-RPC. |

@@ -1,4 +1,6 @@
 # Fiche RSI — seconde lecture CLAUDE (26/09) · sources : E:/nokido_veille_rsi (lecture seule, rien exécuté)
+
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
 Déplacée le 27/09 depuis `sandbox/veille_rsi/fiche_rsi_seconde_lecture_claude_2026-09-26.md` (la copie sandbox n'est plus qu'un pointeur).
 Extraits bornés : `sandbox/veille_rsi/extraits_mecanismes_2026-09-26.md` (README 30 l., 18 occurrences/dépôt).
 Limite DITE : extraits par mots-clés, pas lecture intégrale — une primitive absente des extraits n'est pas absente du dépôt.

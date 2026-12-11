@@ -153,12 +153,15 @@ def self_snapshot() -> Dict[str, Any]:
     }
 
     # 6. Budget
-    cost_usd_today = 0.0
+    cost_usd_today = None  # None = INCONNU (rapport illisible), jamais 0.0 fabrique
+    cout_inconnu = None
     daily_budget = float(os.environ.get("LAFORGE_DAILY_BUDGET_USD", 5.0))
     cortisol_quota_cloud = 0.0
     try:
         from nokido_agent.app.forge_token_monitor import daily_report
-        cost_usd_today = float(daily_report().get("daily_cost_usd", 0.0) or 0.0)
+        _rep = daily_report()
+        cost_usd_today = float(_rep.get("daily_cost_usd", 0.0) or 0.0)
+        cout_inconnu = _rep.get("cout_inconnu_par_executant") or {}
     except Exception:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_self_awareness.py', 162, exc_info=True)
     try:
@@ -169,6 +172,7 @@ def self_snapshot() -> Dict[str, Any]:
 
     budget = {
         "cost_usd_today": cost_usd_today,
+        "cout_inconnu_par_executant": cout_inconnu,
         "daily_budget": daily_budget,
         "cortisol_quota_cloud": cortisol_quota_cloud
     }

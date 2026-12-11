@@ -1,6 +1,6 @@
 ---
 name: forge-m2m-agy
-description: "À utiliser pour faire travailler AGY (Antigravity) ou lui parler sans copier-coller : déléguer une tâche, lui demander un avis ou un artefact, vérifier qu'il a répondu, comprendre pourquoi il se tait. Donne la voie prouvée (tâche ANTIGRAVITY, exécuteur, artefact jugé), la carte de ses surfaces et les pièges déjà payés."
+description: "À utiliser pour faire travailler AGY (Antigravity) ou lui parler sans copier-coller : déléguer une tâche, lui demander un avis ou un artefact, vérifier qu'il a répondu, comprendre pourquoi il se tait."
 ---
 
 # forge-m2m-agy — travailler avec AGY sans redécouvrir
@@ -20,14 +20,17 @@ Voie prouvée de bout en bout le 14/10 (`job_92340852…`, `job_53238598…`). *
 ## Déléguer
 
 ```
-task action=assign agent=ANTIGRAVITY intent=HANDOFF_NEXT description="RESERVE A ANTIGRAVITY ..."
+task action=assign agent=ANTIGRAVITY intent=HANDOFF_NEXT description="taille: S ..."
 ```
 
 La description dit, dans cet ordre :
-1. `RESERVE A ANTIGRAVITY` en tête (sinon réaffectable), puis `taille: S|M|L` (effort bas sauf L) ;
+1. `taille: S|M|L` en tête (effort bas sauf L). JAMAIS « RESERVE A » : règle owner 3/11, refusée par le garde (elle empêche la réaffectation quand l'exécuteur est hors service) ; l'agent se choisit par `agent=` seul. `agent=AUTO` route sans contrôle (18/11 : parti sur AGY, quota payé) ;
 2. **quoi lire** : `read` / `read_function_body` du hub, chemins ABSOLUS, fonctions et lignes nommées, jamais un fichier entier ; jamais de shell (refusé sous `--sandbox`, AGY s'arrête sans livrer) ; « si un outil t'est refusé, écris quand même ce que tu as pu lire » ;
 3. **quoi produire** : un artefact à chemin relatif dans son worktree ; pour un avis, « lecture seule sauf ton fichier de réponse » ;
 4. **dernière ligne** : `{"intent":"OK_DONE","pointer_ref":"<chemin de l'artefact>"}`.
+
+- Gratuit d'abord.
+- Si le délégué tiers ne fournit aucune valeur mesurée (rendu vide, repli local sans lecture de fichiers, RED non observé, ou cause non établie après 2 rendus), confier la tâche à **ANTIGRAVITY** avec consigne ciblée fonction+ligne et effort bas.
 
 Session < ~20 min (plafond 24 min 30) : un calcul long part en `run_job`. Message ≤ 30 000 caractères : au-delà, pointer un fichier. Base à mesurer : chemin ABSOLU de la base vivante. Veille : `forge_job_watch_cli.py --task <id>`. Le résultat revient en `task_result` à l'émetteur.
 

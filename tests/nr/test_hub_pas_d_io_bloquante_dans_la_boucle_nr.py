@@ -406,9 +406,17 @@ def test_les_routes_corrigees_ne_redeviennent_pas_des_coroutines(nom):
 
 def test_rag_stats_ferme_sa_connexion_meme_sur_erreur():
     """Trois scans longs sur une base verrouillee sont precisement la ou une
-    exception survient — et la connexion fuyait."""
+    exception survient — et la connexion fuyait.
+
+    Depuis le 2026-11-13, rag_stats n'ouvre plus aucune connexion (instantane de la
+    phase health, RULES_SHARED owner 24/10) : la garde exige qu'une connexion qui
+    reapparaitrait revienne avec son `finally`."""
     for n in ast.walk(_arbre()):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "rag_stats":
+            ouvre = any(isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
+                        and x.func.attr == "connect" for x in ast.walk(n))
+            if not ouvre:
+                return
             assert any(isinstance(x, ast.Try) and x.finalbody
                        for x in ast.walk(n)), (
                 "rag_stats n'a pas de `finally` : la connexion a la base de "

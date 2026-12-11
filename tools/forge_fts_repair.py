@@ -90,15 +90,29 @@ def ingestion_active() -> list[str]:
 # BM25, donc le classement de TOUTES les recherches (501 255 entrees mortes mesurees
 # en juillet, 27 % de l'index). `_bi` purge l'entree de la ligne de meme `id` AVANT
 # l'insertion, quel que soit le verbe employe par l'ecrivain.
+#
+# 30/11 (NR tests/nr/test_rag_fts_or_ignore_ne_casse_pas_nr.py, rouge 4/4 puis vert) : ce 'delete' ne s'emet PLUS en
+# BEFORE INSERT. Un BEFORE tire AVANT la contrainte d'unicite : sous INSERT OR IGNORE (~35 ecrivains, cliquet du 01/10)
+# la ligne etait ignoree, restait en base mais sortait de l'index -> « database disk image is malformed ». Le BEFORE met
+# l'ancienne ligne de cote (1 emplacement) ; l'AFTER INSERT, qui ne tire QUE si la ligne est vraiment inseree (donc
+# remplacee), emet le 'delete'. Meme patron que tools/forge_rag_fts_migration.py (rag_fts).
+_ATTENTE_DDL = (
+    "CREATE TABLE IF NOT EXISTS rag_chunks_fts_attente(slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT, "
+    "rid INTEGER, text TEXT, source TEXT, domain TEXT)",
+)
 _TRIGGERS = {
     "rag_chunks_fts_bi": (
         "CREATE TRIGGER rag_chunks_fts_bi BEFORE INSERT ON rag_chunks BEGIN\n"
-        "  INSERT INTO rag_chunks_fts(rag_chunks_fts, rowid, text, source, domain)\n"
-        "  SELECT 'delete', rowid, text, source, domain FROM rag_chunks\n"
+        "  DELETE FROM rag_chunks_fts_attente WHERE id = new.id;\n"
+        "  INSERT OR REPLACE INTO rag_chunks_fts_attente(slot, id, rid, text, source, domain)\n"
+        "  SELECT 1, id, rowid, text, source, domain FROM rag_chunks\n"
         "  WHERE id = new.id;\n"
         "END"),
     "rag_chunks_fts_ai": (
         "CREATE TRIGGER rag_chunks_fts_ai AFTER INSERT ON rag_chunks BEGIN\n"
+        "  INSERT INTO rag_chunks_fts(rag_chunks_fts, rowid, text, source, domain)\n"
+        "  SELECT 'delete', rid, text, source, domain FROM rag_chunks_fts_attente WHERE id = new.id;\n"
+        "  DELETE FROM rag_chunks_fts_attente WHERE id = new.id;\n"
         "  INSERT INTO rag_chunks_fts(rowid, text, source, domain)\n"
         "  VALUES (new.rowid, new.text, new.source, new.domain);\n"
         "END"),
@@ -147,15 +161,29 @@ def poser_triggers(retirer: bool = False) -> dict:
 
     avant = triggers_etat()
 
+    def _norme(s):
+        return " ".join((s or "").split())
+
     def _op(cx):
         faits = []
+        if not retirer:
+            for ddl in _ATTENTE_DDL:
+                cx.execute(ddl)
         for nom, ddl in _TRIGGERS.items():
             if retirer:
                 cx.execute(f"DROP TRIGGER IF EXISTS {nom}")
                 faits.append("drop:" + nom)
-            elif nom in avant["manquants"]:
+                continue
+            # 30/11 : un trigger POSE mais au DDL perime (rag_chunks_fts_bi d'avant le correctif) est REMPLACE ; ne
+            # creer que les manquants laissait l'ancien en place sur V:.
+            ligne = cx.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (nom,)).fetchone()
+            if ligne is None:
                 cx.execute(ddl)
                 faits.append("create:" + nom)
+            elif _norme(ligne[0]) != _norme(ddl):
+                cx.execute(f"DROP TRIGGER {nom}")
+                cx.execute(ddl)
+                faits.append("replace:" + nom)
         return faits
 
     faits = write_retry(_op)

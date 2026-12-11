@@ -38,6 +38,12 @@
 
   function pastille(p) {
     var s = document.createElement("span");
+    if (p.disabled_by_policy) {
+      s.className = "perime";
+      s.title = p.disabled_by_policy;
+      s.textContent = "interdit par politique";
+      return s;
+    }
     if (!p.vault_key) { s.className = "laforge-status laforge-status-info"; s.textContent = "sans coffre"; return s; }
     if (p.has_key) { s.className = "laforge-status laforge-status-up"; s.textContent = "cle presente"; return s; }
     s.className = "laforge-status laforge-status-down";
@@ -316,22 +322,25 @@
 
       var actions = document.createElement("div");
       actions.className = "actions";
-      var saisir = document.createElement("button");
-      saisir.className = "laforge-btn laforge-btn-ghost";
-      saisir.type = "button";
-      saisir.textContent = etat.ouvert === p.name ? "fermer" : (p.has_key ? "remplacer la cle" : "saisir la cle");
-      saisir.disabled = !p.vault_key;
-      if (!p.vault_key) saisir.title = "ce fournisseur n'a aucun emplacement de cle au coffre";
-      saisir.addEventListener("click", function () {
-        etat.ouvert = etat.ouvert === p.name ? null : p.name;
-        rendre();
-      });
-      actions.appendChild(saisir);
+      if (!p.disabled_by_policy) {
+        var saisir = document.createElement("button");
+        saisir.className = "laforge-btn laforge-btn-ghost";
+        saisir.type = "button";
+        saisir.textContent = etat.ouvert === p.name ? "fermer" : (p.has_key ? "remplacer la cle" : "saisir la cle");
+        saisir.disabled = !p.vault_key;
+        if (!p.vault_key) saisir.title = "ce fournisseur n'a aucun emplacement de cle au coffre";
+        saisir.addEventListener("click", function () {
+          etat.ouvert = etat.ouvert === p.name ? null : p.name;
+          rendre();
+        });
+        actions.appendChild(saisir);
+      }
 
       var tester = document.createElement("button");
       tester.className = "laforge-btn laforge-btn-ghost";
       tester.type = "button";
       tester.textContent = "tester";
+      if (p.disabled_by_policy) { tester.disabled = true; tester.title = p.disabled_by_policy; }
       tester.addEventListener("click", async function () {
         tester.disabled = true;
         dire("Test de " + p.name + "…", "info");

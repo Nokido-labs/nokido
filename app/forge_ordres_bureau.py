@@ -33,7 +33,12 @@ s'enregistre sous les deux noms (meme motif que `forge_mcp_elicitation`).
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -92,6 +97,35 @@ DECISIONS = {
     "ci-lancement": ("Lancer un workflow de CI GitHub",
                      "Oui : le hub declenche le workflow specifie sur la ref demandee (consomme du quota GitHub Actions). "
                      "Non : rien n'est lance."),
+    # 11/11 (owner, choix multiple) : ECRITURES de la chaine de release -- un agent DEMANDE, l'owner valide au tray,
+    # le hub execute (tools/forge_release_chaine.py). Liste fermee ; aucune suppression, aucun forcage.
+    "release-chaine-execution": ("Ecrire sur le depot public (chaine de release)",
+                                 "Oui : le hub execute l'operation nommee (push du dist, release, pieces ou wiki) "
+                                 "sur le depot PUBLIC. Non : rien n'est ecrit."),
+    # 20/11 R0-b (owner : « toi seul, via le tray ») : GO de l'owner sur un item en attente ; un agent DEMANDE,
+    # l'owner decide, le decideur ecrit go_owner/<cle>. Aucun agent ne forge un GO.
+    "go-accord": ("Accorder un GO owner a un item en attente",
+                  "Oui : la cle est inscrite a la zone go_owner (le PUCT debloque l'item). Non : rien ne change."),
+    # 25/11 (choix owner, option 1) : repli tray Oui/Non pour `run action=integrer allow_critical` quand l'elicitation
+    # MCP est INDISPONIBLE. Parametres stockes EN MEMOIRE du hub au depot ; sur Oui, le hub reconcilie lui-meme.
+    "integrer-critique": ("Integrer un lot touchant des fichiers CRITIQUES",
+                          "Oui : le hub reconcilie les fichiers nommes dans alpha avec derogation CRITICAL_FILE "
+                          "(apply=True). Non : rien n'est applique."),
+    # 03/12 (owner : « pourquoi j'ai ENCORE ete oblige de lancer cette commande manuellement et en admin ? ») :
+    # repli tray Oui/Non des ORDRES_HUB (pair-repondre, pair-approuver) quand l'elicitation est INDISPONIBLE
+    # (client OAuth sans Mcp-Session-Id) ou EXPIRE. Avant : une commande brute a coller (cmd-36b6c3d6e908).
+    "pair-ordre": ("Communiquer avec un pair (claude.ai, ChatGPT)",
+                   "Oui : le hub execute l'ordre du pair affiche (une reponse SORT vers le cloud). "
+                   "Non : rien n'est envoye ni approuve."),
+    # 07/12 (choix owner « Ligne maintenant, tray apres ») : repli tray Oui/Non de `run action=moltbook operation=publier`
+    # quand l'elicitation est INDISPONIBLE (pont nokido-oauth sans Mcp-Session-Id). NR test_moltbook_publier_tray_nr.
+    "moltbook-publier": ("Publier sur Moltbook (compte Nokido)",
+                         "Oui : le hub envoie UNE fois le texte affiche, defi resolu par un grand modele. "
+                         "Non : rien n'est envoye."),
+    # 07/12 (owner « Oui, repli tray + restart-hub » ; NR test_gordon_repli_tray_nr) : Gordon sans elicitation
+    "gordon-consulter": ("Consulter Gordon (lecture seule, session owner)",
+                         "Oui : le hub pose UNE fois la question affichee a Gordon, en lecture seule. "
+                         "Non : rien n'est lance."),
 }
 #: Ordres deposes SANS question : lecture seule, rien n'est expose ni coupe.
 SANS_CONFIRMATION = frozenset({"tailscale-statut"})
@@ -125,6 +159,14 @@ ORDRES_A_DECISION = frozenset(DECISIONS)
 DUREE_DECISION_S = 600.0           # la fenetre du tray reste ouverte le temps que l'owner lise
 _A_DECIDER: dict = {}              # ordre_id -> (ordre, consommateur, echeance)
 _DECIDEURS: dict = {}              # action -> callable(cible, oui) enregistre par le hub
+_CLE_INTEGRITE: bytes = os.urandom(32)
+_EMPREINTES_ORDRES: dict = {}      # ordre_id -> HMAC-SHA256 des parametres stockes au depot (en MEMOIRE du hub)
+
+
+def _empreinte_parametres(parametres: dict) -> str:
+    """Empreinte HMAC-SHA256 canonique des parametres stockes au depot (detecte toute alteration avant decision)."""
+    canon = json.dumps(parametres, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hmac.new(_CLE_INTEGRITE, canon, hashlib.sha256).hexdigest()
 
 
 def _consigner(evenement: str, **champs) -> None:
@@ -145,6 +187,7 @@ def _purger(maintenant: float) -> None:
     ete execute, et personne ne doit le croire en cours."""
     for o in [o for o in _ORDRES if o["echeance"] <= maintenant]:
         _ORDRES.remove(o)
+        _EMPREINTES_ORDRES.pop(o["id"], None)
         _consigner("echu", id=o["id"], action=o["action"], demandeur=o["demandeur"])
 
 
@@ -173,8 +216,22 @@ def _boite_du_demandeur(nom: str) -> str:
 
 def _notifier_demandeur(destinataire: str, message: str) -> bool:
     """Depose le compte rendu dans la boite que le demandeur releve (agent_messages : meme primitive que hub
-    action=send ; boite resolue par le registre, _boite_du_demandeur)."""
+    action=send ; boite resolue par le registre, _boite_du_demandeur).
+    03/12 (owner « corrige ») : agent_messages n'est releve par PERSONNE pour un client OAuth (`hub poll` lit
+    pending_notifications + le postal) -> 3 comptes rendus `pending` jamais lus. Le compte rendu part AUSSI par le
+    postal, comme handle_notify (post + facteur du canal) : la ou poll le releve. L'archive agent_messages reste."""
+    demandeur = str(destinataire)
     destinataire = _boite_du_demandeur(destinataire)
+    try:
+        try:
+            from nokido_agent.app import forge_postal as _postal
+        except ImportError:  # repli checkout
+            import forge_postal as _postal
+        _pm = _postal.post("HUB", demandeur, message)
+        _postal.facteur(_pm.get("recipient_channel", ""))
+    except Exception as exc:  # noqa: BLE001 - l'archive ci-dessous reste ; l'echec est DIT
+        print("[ordres_bureau] compte rendu non poste au postal pour %s (%s) | consequence: invisible a hub poll"
+              % (demandeur, type(exc).__name__), file=sys.stderr)
     try:
         import hashlib
         try:
@@ -243,10 +300,12 @@ def solder_redemarrages(boot_ts: float, notifier=None, journal: Path | None = No
 
 
 def deposer(action: str, demandeur: str, raison: str = "", maintenant: float | None = None,
-            a_valider: bool = False, cible: str = "") -> dict:
+            a_valider: bool = False, cible: str = "", parametres: dict | None = None) -> dict:
     """Depose un ordre a usage unique. N'est appele qu'apres un ACCEPTE de l'owner, OU marque `a_valider` : le tray
     fait alors monter une fenetre de validation et n'execute que sur le Oui de l'owner (owner 30/10).
-    `cible` (3/11) : objet de la decision (ex. identifiant de demande OAuth), rendu au decideur."""
+    `cible` (3/11) : objet de la decision (ex. identifiant de demande OAuth), rendu au decideur.
+    `parametres` (25/11) : dictionnaire stocke EN MEMOIRE du hub avec l'ordre (ex. integrer-critique), scelle par
+    HMAC au depot pour detecter toute alteration avant decision."""
     if action not in ACTIONS and action not in DECISIONS:
         raise ValueError("action non confirmable : %r (connues : %s)" % (action, ", ".join(list(ACTIONS) + list(DECISIONS))))
     if action in DECISIONS and not a_valider:
@@ -259,12 +318,19 @@ def deposer(action: str, demandeur: str, raison: str = "", maintenant: float | N
         ordre["a_valider"] = True
     if cible:
         ordre["cible"] = str(cible)[:200]
+    if parametres is not None:
+        ordre["parametres"] = json.loads(json.dumps(parametres, ensure_ascii=False))
     with _VERROU:
         _purger(t)
         _ORDRES.append(ordre)
+        if "parametres" in ordre:
+            _EMPREINTES_ORDRES[ordre["id"]] = _empreinte_parametres(ordre["parametres"])
     _consigner("depose", id=ordre["id"], action=action, demandeur=ordre["demandeur"],
                raison=ordre["raison"])
-    return dict(ordre)
+    retour = dict(ordre)
+    if "parametres" in ordre:
+        retour["parametres"] = json.loads(json.dumps(ordre["parametres"], ensure_ascii=False))
+    return retour
 
 
 def recents(n: int = 8, journal: Path | None = None) -> list:
@@ -339,7 +405,56 @@ def _prete_pour_powershell(texte: str) -> str:
     return "& " + t if t.startswith('"') else t
 
 
+_RX_PROSE_EN_TETE = re.compile(r'^(?P<prose>[^"&\n]*\s[^"&\n]*?)\s*:\s+(?P<cmd>["&].*)$', re.S)
+
+
+_RX_ID_EN_TETE = re.compile(r"^\s*cmd-[0-9a-f]{6,}\s*:\s*")
+
+
+def sans_identifiant(texte: str) -> str:
+    """L'id d'une commande reste interne : jamais devant le texte colle (vecu 08/12, `cmd-293622980c2a : cd /d`)."""
+    return _RX_ID_EN_TETE.sub("", str(texte or "")).strip()
+
+
+# Formes cmd.exe qui echouent (ou font autre chose) dans PowerShell 7. `&&` y est valide : non refuse.
+# `%VAR%` : 3 caracteres au moins, pour laisser passer les formats git (`%an%x09`).
+_FORMES_CMD = (
+    (re.compile(r"(?:^|[;&|\n])\s*(?:cd|chdir)\s+/d\b", re.I), "`cd /d` : ecrire Set-Location \"<dossier>\""),
+    (re.compile(r"(?:^|[;&|\n])\s*set\s+(?:/[ap]\s+)?\"?\w+=", re.I), "`set X=` : ecrire $env:X = \"valeur\""),
+    (re.compile(r"%(?!x[0-9A-Fa-f]{2}%)[A-Za-z_][A-Za-z0-9_()]{2,}%"), "`%VAR%` : ecrire $env:VAR"),
+)
+
+
+def motif_syntaxe_cmd(texte: str) -> str | None:
+    """Le motif du refus si `texte` porte une forme cmd.exe, sinon None."""
+    return next((motif for rx, motif in _FORMES_CMD if rx.search(str(texte or ""))), None)
+
+
+def _separer_commande(texte: str, raison: str = "") -> tuple:
+    """La COMMANDE seule dans `texte`, copiable telle quelle ; le reste dans `raison` (owner 03/12 : « tu avais
+    encore mis des commentaires dans la commande !!! », cmd-7975506192b5 commencait par « AVANT 22 h (...) : »).
+    Prose en tete (`<mots> : "<exe>" ...`) et commentaire final (`  # ...` hors guillemets) partent dans la raison."""
+    t = sans_identifiant(texte)
+    notes = []
+    m = _RX_PROSE_EN_TETE.match(t)
+    if m:
+        notes.append(m.group("prose").strip())
+        t = m.group("cmd").strip()
+    guillemet = None
+    for i, ch in enumerate(t):
+        if ch in "\"'":
+            guillemet = None if guillemet == ch else (ch if guillemet is None else guillemet)
+        elif ch == "#" and guillemet is None and i > 0 and t[i - 1].isspace():
+            notes.append(t[i + 1:].strip())
+            t = t[:i].rstrip()
+            break
+    if not notes:
+        return t, str(raison or "")
+    return t, " ; ".join(x for x in [str(raison or "").strip(), *notes] if x)
+
+
 def deposer_commande(demandeur: str, texte: str, raison: str = "") -> dict:
+    texte, raison = _separer_commande(texte, raison)
     c = {"evt": "depose", "id": "cmd-" + uuid.uuid4().hex[:12], "texte": _prete_pour_powershell(texte),
          "raison": str(raison or "")[:500], "demandeur": str(demandeur or "?"), "depose_a": time.time()}
     with _VERROU:
@@ -403,6 +518,346 @@ def enregistrer_decideur(action: str, fonction) -> None:
     _DECIDEURS[action] = fonction
 
 
+def decideur_go_accorder(cible: str, oui: bool, ordre_id: str = "") -> dict | str:
+    """Decideur de `go-accord` : SEUL ecrivain de la zone go_owner, et seulement sur le Oui de l'owner."""
+    if not oui:
+        return "GO refuse par l'owner : rien ecrit"
+    try:
+        from nokido_agent.app.forge_swarm_blackboard import ecrire_go_owner
+    except ImportError:
+        from app.forge_swarm_blackboard import ecrire_go_owner
+    return ecrire_go_owner(cible, ordre_id)
+
+
+_RE_SHA_INTEGRER = re.compile(r"^[0-9a-f]{7,40}$")
+_RE_REL_INTEGRER = re.compile(r"^[A-Za-z0-9_./+@-]+$")
+_RE_TEST_INTEGRER = re.compile(
+    r"^tests/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*(?:test_[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+_test)\.py(?:::[A-Za-z0-9_.-]+)*$"
+)
+_RE_AGENT_INTEGRER = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_MODES_INTEGRER_CRITIQUE = frozenset({"reconcilier", "reconcilier_sauvegarde"})
+REFUS_INTEGRER_CRITIQUE = "integration critique refusee par l'owner"
+
+
+def _valider_parametres_integrer_critique(params: dict | None, depot: Path | None = None) -> tuple[dict | None, str | None]:
+    """Validation stricte des parametres d'un ordre `integrer-critique` (au depot ET re-validee par le decideur)."""
+    if not isinstance(params, dict):
+        return None, "REFUS : parametres d'integration absents ou invalides"
+    racine = Path(depot).resolve() if depot is not None else ROOT.resolve()
+    mode = params.get("mode", "reconcilier")
+    if mode not in _MODES_INTEGRER_CRITIQUE:
+        return None, "REFUS : mode interdit pour integrer-critique (%r)" % (mode,)
+
+    tests_raw = params.get("tests")
+    if not isinstance(tests_raw, list) or not tests_raw:
+        return None, "REFUS : tests obligatoire et non vide"
+    tests_dir = (racine / "tests").resolve()
+    tests_valides: list[str] = []
+    for item in tests_raw:
+        if not isinstance(item, str) or not item or len(item) > 240:
+            return None, "REFUS : test invalide (%r)" % (item,)
+        norm = item.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if not _RE_TEST_INTEGRER.match(norm):
+            return None, "REFUS : test hors liste blanche (%r)" % (item,)
+        test_file = norm.split("::", 1)[0]
+        if any(not seg or seg in (".", "..") or seg.startswith((".", "-")) for seg in test_file.split("/")):
+            return None, "REFUS : chemin de test interdit (%r)" % (item,)
+        try:
+            resolved = (racine / test_file).resolve()
+            if resolved == tests_dir or not resolved.is_relative_to(tests_dir):
+                return None, "REFUS : test hors repertoire tests/ (%r)" % (item,)
+        except OSError:
+            return None, "REFUS : chemin de test non resolu (%r)" % (item,)
+        tests_valides.append(norm)
+
+    fichiers_raw = params.get("fichiers")
+    if not isinstance(fichiers_raw, list) or not fichiers_raw:
+        return None, "REFUS : fichiers obligatoire et non vide"
+    fichiers_valides: list[str] = []
+    for item in fichiers_raw:
+        if not isinstance(item, str) or not item or len(item) > 240:
+            return None, "REFUS : chemin de fichier invalide (%r)" % (item,)
+        norm = item.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if (not norm or norm.startswith(("/", "-")) or ":" in norm
+                or any(not seg or seg in (".", "..") or seg.startswith("-") for seg in norm.split("/"))
+                or not _RE_REL_INTEGRER.match(norm)):
+            return None, "REFUS : fichier hors liste blanche (%r)" % (item,)
+        try:
+            if not (racine / norm).resolve().is_relative_to(racine):
+                return None, "REFUS : fichier hors depot (%r)" % (item,)
+        except OSError:
+            return None, "REFUS : chemin de fichier non resolu (%r)" % (item,)
+        fichiers_valides.append(norm)
+
+    sha = params.get("sha")
+    sauvegarde = params.get("sauvegarde")
+    sauv_norm = None
+    if mode == "reconcilier":
+        if not isinstance(sha, str) or not _RE_SHA_INTEGRER.match(sha):
+            return None, "REFUS : sha invalide (%r)" % (sha,)
+        if sauvegarde not in (None, ""):
+            return None, "REFUS : sauvegarde interdite en mode reconcilier"
+        sauv_norm = None
+    else:
+        if sha not in (None, ""):
+            return None, "REFUS : sha interdit en mode reconcilier_sauvegarde"
+        if not isinstance(sauvegarde, str) or not sauvegarde:
+            return None, "REFUS : sauvegarde obligatoire en mode reconcilier_sauvegarde"
+        sauv_norm = sauvegarde.replace("\\", "/")
+        while sauv_norm.startswith("./"):
+            sauv_norm = sauv_norm[2:]
+        if (not sauv_norm.startswith("sandbox/sauvegardes_executeurs/")
+                or ".." in sauv_norm.split("/") or not _RE_REL_INTEGRER.match(sauv_norm)):
+            return None, "REFUS : dossier sauvegarde hors liste blanche (%r)" % (sauvegarde,)
+        sauv_root = (racine / "sandbox" / "sauvegardes_executeurs").resolve()
+        try:
+            if not (racine / sauv_norm).resolve().is_relative_to(sauv_root):
+                return None, "REFUS : sauvegarde hors sandbox/sauvegardes_executeurs (%r)" % (sauvegarde,)
+        except OSError:
+            return None, "REFUS : chemin sauvegarde non resolu (%r)" % (sauvegarde,)
+        sha = None
+
+    sujet = params.get("sujet", "")
+    if sujet is None:
+        sujet = ""
+    if not isinstance(sujet, str) or len(sujet) > 120:
+        return None, "REFUS : sujet doit etre une chaine <= 120 caracteres"
+    if sujet.startswith("-") or any(ord(ch) < 32 for ch in sujet) or any(ch in "&|;<>^%!`$" for ch in sujet):
+        return None, "REFUS : sujet contient un caractere interdit"
+
+    agent_val = str(params.get("agent") or "").strip()
+    if not _RE_AGENT_INTEGRER.match(agent_val) or agent_val.startswith("-"):
+        return None, "REFUS : identifiant agent invalide (%r)" % (agent_val,)
+
+    return {
+        "mode": mode,
+        "sha": sha,
+        "sauvegarde": sauv_norm,
+        "fichiers": fichiers_valides,
+        "tests": tests_valides,
+        "sujet": sujet,
+        "agent": agent_val,
+    }, None
+
+
+def _fichiers_critiques_pour_affichage(fichiers: list[str]) -> list[str]:
+    """Identifie les fichiers critiques pour affichage en clair dans la fenetre du tray (fail-closed)."""
+    try:
+        try:
+            from nokido_agent.tools import forge_critical_gate as _cg
+        except ImportError:
+            from tools import forge_critical_gate as _cg  # type: ignore[no-redef]
+        return list(_cg.fichiers_critiques(fichiers))
+    except Exception:  # noqa: BLE001 - fail-closed : ne rien masquer a l'owner
+        return list(fichiers)
+
+
+def deposer_integrer_critique(
+    demandeur: str,
+    *,
+    sha: str | None = None,
+    fichiers: list[str] | None = None,
+    tests: list[str] | None = None,
+    sujet: str = "",
+    agent: str = "",
+    mode: str = "reconcilier",
+    sauvegarde: str | None = None,
+    raison: str = "",
+    depot: Path | None = None,
+) -> dict:
+    """25/11 (choix owner, option 1) : depose une decision `integrer-critique` a_valider au tray quand
+    l'elicitation MCP est INDISPONIBLE (patron `release-chaine-execution`). Les parametres sont stockes
+    AVEC l'ordre EN MEMOIRE du hub ; rien n'est applique avant le Oui de l'owner."""
+    val, err = _valider_parametres_integrer_critique(
+        {
+            "mode": mode,
+            "sha": sha,
+            "sauvegarde": sauvegarde,
+            "fichiers": fichiers,
+            "tests": tests,
+            "sujet": sujet,
+            "agent": agent or demandeur,
+        },
+        depot=depot,
+    )
+    if err or val is None:
+        return {"etat": REFUSE, "raison": err or "parametres invalides"}
+    critiques = _fichiers_critiques_pour_affichage(val["fichiers"])
+    params_stockes = dict(val, critiques=critiques)
+    cible = val["sha"] if val["mode"] == "reconcilier" else str(val["sauvegarde"])
+    motif = raison or ("Integrer %s (%d fichier(s), %d critique(s)) pour %s"
+                       % (cible, len(val["fichiers"]), len(critiques), val["agent"]))
+    o = deposer("integrer-critique", demandeur, motif, a_valider=True, cible=cible, parametres=params_stockes)
+    return {
+        "etat": DEPOSE,
+        "depose": True,
+        "a_valider": True,
+        "ordre": o["id"],
+        "echeance_s": ECHEANCE_S,
+        "note": "fenetre de validation au tray : rien n'est integre sans le Oui de l'owner",
+    }
+
+
+def _git_integrer(argv: list[str], cwd: Path) -> tuple[int, str, str]:
+    p = subprocess.run(
+        ["git", "-c", "safe.directory=*", *argv],
+        cwd=str(cwd), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=30,
+    )
+    return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
+
+
+def decideur_integrer_critique(
+    cible: str,
+    oui: bool,
+    parametres: dict | None = None,
+    ordre_id: str = "",
+    *,
+    root: Path | None = None,
+    reconcilier_fn=None,
+    reconcilier_sauvegarde_fn=None,
+    git_fn=None,
+) -> dict | str:
+    """Decision owner au tray (action `integrer-critique`).
+
+    Securite non negociable :
+    - n'execute QUE des parametres STOCKES par le hub au depot (empreinte HMAC verifiee), jamais un texte du tray ;
+    - RE-VALIDE la cible avant execution (sha existant, fichiers inclus dans le commit/manifeste, tests non vide) ;
+    - appelle `forge_merge_gate.reconcilier(..., allow_critical=True, apply=True)` (ou `reconcilier_sauvegarde`) ;
+    - `ok=False` se dit : un Oui n'est pas un succes.
+    """
+    if not oui:
+        if ordre_id:
+            with _VERROU:
+                _EMPREINTES_ORDRES.pop(ordre_id, None)
+        return REFUS_INTEGRER_CRITIQUE
+
+    if not isinstance(parametres, dict):
+        msg = "REFUS : parametres d'integration absents"
+        return {"ok": False, "applique": False, "decision": msg, "error": msg}
+
+    with _VERROU:
+        attendue = _EMPREINTES_ORDRES.pop(ordre_id, None) if ordre_id else None
+    if attendue is not None and not hmac.compare_digest(_empreinte_parametres(parametres), attendue):
+        msg = "REFUS : parametres alteres apres depot"
+        return {"ok": False, "applique": False, "decision": msg, "error": msg}
+    # 25/11 nuit (revue Claude de 339b7bb80, NR test_integrer_critique_repli_tray_nr::test_empreinte_absente_refuse) :
+    # l'empreinte vit en MEMOIRE du hub ; absente (hub redemarre, ordre inconnu, appel sans ordre_id) = integrite NON
+    # prouvee = rien n'est execute (fail-closed). Le refus tombe juste avant l'execution : les validations disent
+    # d'abord leur motif.
+    refus_empreinte = None if attendue is not None else (
+        "REFUS : empreinte du depot absente (hub redemarre ou ordre inconnu) : redeposer la demande")
+
+    depot = Path(root).resolve() if root is not None else ROOT.resolve()
+    val, err = _valider_parametres_integrer_critique(parametres, depot=depot)
+    if err or val is None:
+        return {"ok": False, "applique": False, "decision": err or "REFUS : parametres invalides",
+                "error": err or "parametres invalides"}
+
+    cible_attendue = val["sha"] if val["mode"] == "reconcilier" else val["sauvegarde"]
+    if str(cible or "") != str(cible_attendue or ""):
+        msg = "REFUS : cible incoherente avec les parametres deposes"
+        return {"ok": False, "applique": False, "decision": msg, "error": msg}
+
+    if val["mode"] == "reconcilier":
+        lancer_git = git_fn or _git_integrer
+        sha = str(val["sha"])
+        rc_sha, _, _ = lancer_git(["rev-parse", "--verify", "--quiet", "%s^{commit}" % sha], depot)
+        if rc_sha != 0:
+            msg = "REFUS : sha inexistant (%s)" % sha
+            return {"ok": False, "applique": False, "sha": sha, "decision": msg, "error": msg}
+        rc_f, out_f, _ = lancer_git(["diff", "--name-only", "alpha..." + sha], depot)
+        if rc_f != 0 or not (out_f or "").strip():
+            rc_f, out_f, _ = lancer_git(["show", "--name-only", "--format=", sha], depot)
+        if rc_f != 0:
+            msg = "REFUS : fichiers du commit illisibles (%s)" % sha
+            return {"ok": False, "applique": False, "sha": sha, "decision": msg, "error": msg}
+        fichiers_commit = {ligne.strip().replace("\\", "/") for ligne in out_f.splitlines() if ligne.strip()}
+        hors_commit = [f for f in val["fichiers"] if f not in fichiers_commit]
+        if hors_commit:
+            msg = "REFUS : fichier(s) hors du commit %s : %s" % (sha, ", ".join(hors_commit))
+            return {"ok": False, "applique": False, "sha": sha, "decision": msg, "error": msg}
+
+        if refus_empreinte:
+            return {"ok": False, "applique": False, "sha": sha, "decision": refus_empreinte, "error": refus_empreinte}
+        if reconcilier_fn is None:
+            try:
+                from nokido_agent.tools.forge_merge_gate import reconcilier as reconcilier_fn
+            except ImportError:
+                from tools.forge_merge_gate import reconcilier as reconcilier_fn  # type: ignore[no-redef]
+        try:
+            res = reconcilier_fn(
+                sha,
+                list(val["fichiers"]),
+                apply=True,
+                agent=val["agent"],
+                sujet=val["sujet"],
+                tests=list(val["tests"]),
+                root=depot,
+                allow_critical=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - l'echec est DIT a l'owner, jamais avale
+            return {"ok": False, "applique": False, "sha": sha,
+                    "error": "%s: %s" % (type(exc).__name__, str(exc)[:200]),
+                    "decision": "ECHEC : %s" % type(exc).__name__}
+    else:
+        sauv = str(val["sauvegarde"])
+        d_sauv = (depot / sauv).resolve()
+        sauv_root = (depot / "sandbox" / "sauvegardes_executeurs").resolve()
+        if not d_sauv.is_relative_to(sauv_root) or not (d_sauv / "manifeste.json").is_file():
+            msg = "REFUS : sauvegarde introuvable (%s)" % sauv
+            return {"ok": False, "applique": False, "sauvegarde": sauv, "decision": msg, "error": msg}
+        try:
+            man = json.loads((d_sauv / "manifeste.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            msg = "REFUS : manifeste de sauvegarde illisible (%s)" % sauv
+            return {"ok": False, "applique": False, "sauvegarde": sauv, "decision": msg, "error": msg}
+        fichiers_sauv = {str(x).replace("\\", "/").lstrip("./")
+                         for x in (man.get("fichiers") or []) if isinstance(x, str)}
+        hors_sauv = [f for f in val["fichiers"] if f not in fichiers_sauv]
+        if hors_sauv:
+            msg = "REFUS : fichier(s) hors de la sauvegarde : %s" % ", ".join(hors_sauv)
+            return {"ok": False, "applique": False, "sauvegarde": sauv, "decision": msg, "error": msg}
+
+        if refus_empreinte:
+            return {"ok": False, "applique": False, "sauvegarde": sauv, "decision": refus_empreinte,
+                    "error": refus_empreinte}
+        if reconcilier_sauvegarde_fn is None:
+            try:
+                from nokido_agent.tools.forge_merge_gate import (
+                    reconcilier_sauvegarde as reconcilier_sauvegarde_fn,
+                )
+            except ImportError:
+                from tools.forge_merge_gate import (  # type: ignore[no-redef]
+                    reconcilier_sauvegarde as reconcilier_sauvegarde_fn,
+                )
+        try:
+            res = reconcilier_sauvegarde_fn(
+                sauv,
+                list(val["fichiers"]),
+                apply=True,
+                agent=val["agent"],
+                sujet=val["sujet"],
+                tests=list(val["tests"]),
+                root=depot,
+                allow_critical=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - l'echec est DIT a l'owner, jamais avale
+            return {"ok": False, "applique": False, "sauvegarde": sauv,
+                    "error": "%s: %s" % (type(exc).__name__, str(exc)[:200]),
+                    "decision": "ECHEC : %s" % type(exc).__name__}
+
+    if isinstance(res, dict):
+        out = dict(res)
+        out.setdefault("ok", bool(out.get("applique") is True))
+        return out
+    return {"ok": False, "applique": False, "resultat": res}
+
+
 def decider(consommateur: str, ordre_id: str, oui: bool, maintenant: float | None = None,
             ring: int | None = None) -> dict:
     """3/11 E4 : decision de l'owner, rapportee par le consommateur PROUVE qui a pris l'ordre -- et lui seul.
@@ -427,23 +882,50 @@ def decider(consommateur: str, ordre_id: str, oui: bool, maintenant: float | Non
                      else "pris par un autre consommateur" if entree[1] != qui else "decision echue")
             if entree is not None and entree[2] < t:
                 _A_DECIDER.pop(ordre_id, None)
+                _EMPREINTES_ORDRES.pop(ordre_id, None)
             _consigner("decision_refusee", id=ordre_id, consommateur=qui, motif=motif)
             return {"etat": REFUSE, "raison": motif}
         _A_DECIDER.pop(ordre_id, None)
     ordre = entree[0]
     fonction = _DECIDEURS.get(ordre["action"])
     if fonction is None:
+        with _VERROU:
+            _EMPREINTES_ORDRES.pop(ordre_id, None)
         _consigner("decision_refusee", id=ordre_id, consommateur=qui, motif="aucun decideur enregistre")
         return {"etat": REFUSE, "raison": "aucun decideur enregistre pour %s (hub non arme ?)" % ordre["action"]}
     try:
-        if ring is None:
+        if ordre["action"] == "go-accord":
+            retour = fonction(ordre.get("cible", ""), bool(oui), ordre_id=ordre_id)  # provenance du GO
+        elif ordre["action"] in ("integrer-critique", "pair-ordre", "moltbook-publier", "gordon-consulter"):
+            retour = fonction(ordre.get("cible", ""), bool(oui),
+                              parametres=ordre.get("parametres"), ordre_id=ordre_id)
+        elif ring is None:
             retour = fonction(ordre.get("cible", ""), bool(oui))               # appel historique, inchange
         else:
             retour = fonction(ordre.get("cible", ""), bool(oui), ring=ring)
     except Exception as exc:  # noqa: BLE001 - dit : la decision n'a pas abouti
         _consigner("decision_echouee", id=ordre_id, consommateur=qui, erreur=type(exc).__name__)
         return {"etat": REFUSE, "raison": "decision non appliquee (%s)" % type(exc).__name__}
-    _consigner("decide", id=ordre_id, action=ordre["action"], consommateur=qui, oui=bool(oui), ring=ring)
+    finally:
+        with _VERROU:
+            _EMPREINTES_ORDRES.pop(ordre_id, None)
+    # Owner 02/12 (« j'ai dit oui au tray, il serait bien que tu le voies ») : l'issue d'une decision ne vivait que
+    # dans la fenetre du tray ; le journal disait « decide » sans resultat et le demandeur n'apprenait rien
+    # (ordre-03c6dd8579ea : Oui owner, rien integre, cause illisible). L'issue est consignee ET notifiee.
+    if isinstance(retour, dict):
+        bilan = {k: (str(retour[k])[:300] if isinstance(retour[k], str) else retour[k])
+                 for k in ("ok", "applique", "decision", "error", "etat") if k in retour}
+    elif isinstance(retour, str):
+        bilan = {"decision": retour[:300]}
+    else:
+        bilan = None
+    _consigner("decide", id=ordre_id, action=ordre["action"], consommateur=qui, oui=bool(oui), ring=ring,
+               resultat=bilan)
+    if ordre.get("demandeur"):
+        echec = isinstance(retour, dict) and retour.get("ok") is False
+        _notifier_demandeur(ordre["demandeur"], json.dumps({
+            "intent": "ERR_INTERNAL" if echec else "OK_DONE", "pointer_ref": "ordre:%s" % ordre_id,
+            "action": ordre["action"], "oui": bool(oui), "resultat": bilan}, ensure_ascii=False, default=str))
     return {"etat": "DECIDE", "oui": bool(oui), "retour": retour if isinstance(retour, (str, dict)) else None}
 
 
@@ -540,6 +1022,202 @@ def _executer_hub(ordre: str, demandeur: str, cible: str, texte: str, pointeur: 
     return {"etat": "EXECUTE" if (res or {}).get("ok") else "ECHEC", "ordre": ordre, "resultat": res}
 
 
+def deposer_pair_ordre(ordre: str, demandeur: str, cible: str, texte: str = "", pointeur: str = "",
+                       motif: str = "") -> dict:
+    """03/12 : depose un ORDRE_HUB du pair a valider au tray (patron `integrer-critique`). Les parametres sont
+    stockes EN MEMOIRE du hub, scelles par empreinte ; rien ne sort avant le Oui de l'owner."""
+    params = {"ordre": ordre, "cible": str(cible), "texte": str(texte or "")[:1000], "pointeur": str(pointeur or ""),
+              "demandeur": str(demandeur or "?")}
+    return deposer("pair-ordre", demandeur, motif or "%s -> %s" % (ordre, str(cible)[:80]), a_valider=True,
+                   cible=str(cible), parametres=params)
+
+
+def decideur_pair_ordre(cible: str, oui: bool, parametres: dict | None = None, ordre_id: str = "") -> dict | str:
+    """Decision owner au tray (action `pair-ordre`). N'execute QUE les parametres stockes au depot (empreinte
+    verifiee, fail-closed si absente) ; `ok=False` se dit : un Oui n'est pas un succes."""
+    with _VERROU:
+        attendue = _EMPREINTES_ORDRES.pop(ordre_id, None) if ordre_id else None
+    if not oui:
+        return "REFUS : ordre du pair refuse par l'owner, rien n'est envoye"
+
+    def _refus(msg: str) -> dict:
+        _consigner("pair_ordre_refuse", id=ordre_id, motif=msg)
+        return {"ok": False, "decision": msg, "error": msg}
+
+    if not isinstance(parametres, dict):
+        return _refus("REFUS : parametres absents")
+    if attendue is None:
+        return _refus("REFUS : empreinte du depot absente (hub redemarre ou ordre inconnu) : redeposer la demande")
+    if not hmac.compare_digest(_empreinte_parametres(parametres), attendue):
+        return _refus("REFUS : parametres alteres apres depot")
+    ordre = parametres.get("ordre")
+    if ordre not in ORDRES_HUB:
+        return _refus("REFUS : ordre du pair inconnu %r" % (ordre,))
+    if str(cible or "") != str(parametres.get("cible") or ""):
+        return _refus("REFUS : cible incoherente avec les parametres deposes")
+    if ordre == "pair-repondre" and not parametres.get("pointeur"):
+        return _refus("REFUS : pair-repondre exige un pointeur")
+    res = _executer_hub(ordre, str(parametres.get("demandeur") or "?"), str(parametres["cible"]),
+                        str(parametres.get("texte") or ""), str(parametres.get("pointeur") or ""))
+    return dict(res, ok=res.get("etat") == "EXECUTE")
+
+
+# Auto-enregistrement (03/12) : le decideur vit dans CE module, aucun import circulaire a eviter -- le hub
+# (CRITICAL_FILE) n'a pas a le cabler. Sans lui, le Oui du tray rendrait « aucun decideur enregistre ».
+enregistrer_decideur("pair-ordre", decideur_pair_ordre)
+
+
+def deposer_moltbook_publier(brouillon: str, sha12: str, demandeur: str, cible: str = "", texte: str = "",
+                             motif: str = "") -> dict:
+    """07/12 : depose la decision `moltbook-publier` a valider au tray (patron pair-ordre). Parametres scelles par
+    empreinte, EN MEMOIRE du hub ; le texte exact y figure pour que la fenetre le montre. Rien ne sort avant le Oui."""
+    params = {"brouillon": str(brouillon), "sha12": str(sha12), "texte": str(texte or "")[:6000],
+              "cible": str(cible or "")[:200], "demandeur": str(demandeur or "?")}
+    return deposer("moltbook-publier", demandeur, motif or "publier %s (empreinte %s)" % (brouillon, sha12),
+                   a_valider=True, cible=str(cible or brouillon), parametres=params)
+
+
+def _publier_moltbook_owner(brouillon: str, sha12: str, timeout: float = 240.0) -> dict:
+    """Lance `tools/forge_moltbook.py --publier <id> <sha12> --defi-auto` sous session OWNER (seule a tenir la cle) ;
+    rend le JSON de la CLI. Delai depasse = INCERTAIN (lire le statut du brouillon, jamais renvoyer)."""
+    import sys as _sys_p
+    try:
+        from nokido_agent.app.forge_python_bin import LAFORGE_PYTHON as _py
+    except Exception:  # noqa: BLE001 -- repli sur l'interpreteur courant du hub
+        _py = _sys_p.executable
+    depot = Path(__file__).resolve().parent.parent
+    script = (depot / "tools" / "forge_moltbook.py").resolve()
+    from nokido_agent.app.forge_sandbox_exec import run_argv_as_owner
+    try:
+        res = run_argv_as_owner([str(_py), str(script), "--publier", brouillon, sha12, "--defi-auto"],
+                                timeout=timeout, cwd=str(depot), capture_output=True)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "verdict": "INDISPONIBLE", "motif": "execution owner impossible (%s)" % type(exc).__name__}
+    if res.get("timed_out"):
+        return {"ok": False, "verdict": "INCERTAIN",
+                "motif": "delai depasse : lire le statut du brouillon avant tout nouvel essai"}
+    for ligne in reversed([l for l in (res.get("stdout") or "").splitlines() if l.strip()]):
+        try:
+            d = json.loads(ligne)
+        except ValueError:  # muet-ok : ligne non JSON (journal) -> la precedente est lue
+            continue
+        if isinstance(d, dict):
+            return d
+    return {"ok": False, "verdict": "ECHEC", "rc": res.get("rc"),
+            "motif": (res.get("stderr") or "aucune sortie JSON de forge_moltbook")[-300:]}
+
+
+def decideur_moltbook_publier(cible: str, oui: bool, parametres: dict | None = None,
+                              ordre_id: str = "") -> dict | str:
+    """Decision owner au tray (action `moltbook-publier`). N'execute QUE les parametres scelles au depot (empreinte,
+    fail-closed si absente) ; `ok` = PUBLIE constate par la CLI, jamais un Oui pris pour un succes."""
+    import re as _re_d
+    with _VERROU:
+        attendue = _EMPREINTES_ORDRES.pop(ordre_id, None) if ordre_id else None
+    if not oui:
+        return "REFUS : publication Moltbook refusee par l'owner, rien n'est envoye"
+
+    def _refus(msg: str) -> dict:
+        _consigner("moltbook_publier_refuse", id=ordre_id, motif=msg)
+        return {"ok": False, "decision": msg, "error": msg}
+
+    if not isinstance(parametres, dict):
+        return _refus("REFUS : parametres absents")
+    if attendue is None:
+        return _refus("REFUS : empreinte du depot absente (hub redemarre ou ordre inconnu) : redeposer la demande")
+    if not hmac.compare_digest(_empreinte_parametres(parametres), attendue):
+        return _refus("REFUS : parametres alteres apres depot")
+    b, s = str(parametres.get("brouillon") or ""), str(parametres.get("sha12") or "")
+    if not _re_d.fullmatch(r"mb_\d{14}_[0-9a-f]{6}", b) or not _re_d.fullmatch(r"[0-9a-f]{12}", s):
+        return _refus("REFUS : identifiant ou empreinte de brouillon invalide")
+    res = _publier_moltbook_owner(b, s)
+    return dict(res, ok=bool(res.get("ok")) and res.get("statut") == "PUBLIE")
+
+
+enregistrer_decideur("moltbook-publier", decideur_moltbook_publier)
+
+
+def _question_gordon_valide(question) -> bool:
+    """Memes bornes que ToolRegistry._valider_args_gordon : chaine 1..1000, ni tiret initial, ni controle, ni
+    caractere special de shell. Revalidee AU MOMENT du Oui (defense en profondeur, apres l'empreinte)."""
+    if not isinstance(question, str):
+        return False
+    q = question.strip()
+    return (0 < len(q) <= 1000 and not q.startswith("-") and not any(ord(c) < 32 for c in q)
+            and not any(c in "&|;<>^%!`$" for c in q))
+
+
+def deposer_gordon_consulter(question: str, timeout, demandeur: str) -> dict:
+    """07/12 (NR test_gordon_repli_tray_nr) : depose la decision `gordon-consulter` a valider au tray quand
+    l'elicitation est INDISPONIBLE. Question exacte scellee par empreinte ; rien n'est lance avant le Oui."""
+    params = {"question": str(question or "")[:1000], "timeout": float(timeout or 150),
+              "demandeur": str(demandeur or "?")}
+    return deposer("gordon-consulter", demandeur, "consulter Gordon : %s" % params["question"][:300],
+                   a_valider=True, cible="gordon", parametres=params)
+
+
+def _consulter_gordon_owner(question: str, timeout: float = 150.0) -> dict:
+    """Lance `tools/forge_gordon.py <question>` sous session OWNER (meme voie que ToolRegistry._handle_gordon) ;
+    rend le JSON de Gordon, ou un verdict TIMEOUT / INDISPONIBLE / ECHEC qui le dit."""
+    import sys as _sys_g
+    try:
+        from nokido_agent.app.forge_python_bin import LAFORGE_PYTHON as _py
+    except Exception:  # noqa: BLE001 -- repli sur l'interpreteur courant du hub
+        _py = _sys_g.executable
+    depot = Path(__file__).resolve().parent.parent
+    script = (depot / "tools" / "forge_gordon.py").resolve()
+    from nokido_agent.app.forge_sandbox_exec import run_argv_as_owner
+    try:
+        res = run_argv_as_owner([str(_py), str(script), question], timeout=float(timeout), cwd=str(depot),
+                                capture_output=True)
+    except Exception as exc:  # noqa: BLE001
+        return {"verdict": "INDISPONIBLE", "motif": "execution owner impossible (%s)" % type(exc).__name__}
+    if res.get("timed_out"):
+        return {"verdict": "TIMEOUT", "motif": "forge_gordon depasse le delai (%s s)" % timeout}
+    brut = (res.get("stdout") or "").strip()
+    try:
+        d = json.loads(brut) if brut else None
+    except ValueError:  # muet-ok : sortie non JSON -> verdict ECHEC juste en dessous
+        d = None
+    if isinstance(d, dict):
+        return d
+    return {"verdict": "ECHEC", "rc": res.get("rc"),
+            "motif": ((res.get("stderr") or brut or "aucune sortie JSON de forge_gordon")[-300:])}
+
+
+def decideur_gordon_consulter(cible: str, oui: bool, parametres: dict | None = None,
+                              ordre_id: str = "") -> dict | str:
+    """Decision owner au tray (action `gordon-consulter`). N'execute QUE la question scellee au depot (empreinte,
+    fail-closed si absente), revalidee ; `ok` = Gordon a rendu un verdict, jamais un Oui pris pour un succes."""
+    with _VERROU:
+        attendue = _EMPREINTES_ORDRES.pop(ordre_id, None) if ordre_id else None
+    if not oui:
+        return "REFUS : consultation Gordon refusee par l'owner, rien n'est lance"
+
+    def _refus(msg: str) -> dict:
+        _consigner("gordon_consulter_refuse", id=ordre_id, motif=msg)
+        return {"ok": False, "decision": msg, "error": msg}
+
+    if not isinstance(parametres, dict):
+        return _refus("REFUS : parametres absents")
+    if attendue is None:
+        return _refus("REFUS : empreinte du depot absente (hub redemarre ou ordre inconnu) : redeposer la demande")
+    if not hmac.compare_digest(_empreinte_parametres(parametres), attendue):
+        return _refus("REFUS : parametres alteres apres depot")
+    q = parametres.get("question")
+    if not _question_gordon_valide(q):
+        return _refus("REFUS : question invalide")
+    try:
+        t = min(300.0, max(10.0, float(parametres.get("timeout") or 150)))
+    except (TypeError, ValueError):
+        return _refus("REFUS : timeout invalide")
+    res = _consulter_gordon_owner(q.strip(), t)
+    return dict(res, ok=str(res.get("verdict") or "") not in ("ECHEC", "TIMEOUT", "INDISPONIBLE"))
+
+
+enregistrer_decideur("gordon-consulter", decideur_gordon_consulter)
+
+
 def _surface_de(agent: str):
     """`surface` declaree (interactive / autonomous / internal) au registre des identites ; None si illisible --
     jamais « interactive » par defaut : un registre muet garde le dialogue."""
@@ -581,6 +1259,18 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
             _consigner("commande_refusee", demandeur=demandeur, motifs=len(fuites))
             return {"etat": REFUSE, "raison": "la commande porte un secret (%d motif(s)) : jamais par le presse-papier"
                     % len(fuites)}
+        # 08/12 : la commande part telle quelle au presse-papier -- jugee sur le texte PUR, pas sur la prose.
+        pure = _separer_commande(texte)[0]
+        refus = None
+        if not pure:
+            refus = "commande vide une fois l'id et les commentaires retires"
+        elif texte_caviarde(pure):
+            refus = "texte caviarde ([..._N]) : redeposer la commande d'origine, non alteree"
+        elif motif_syntaxe_cmd(pure):
+            refus = "forme cmd.exe, le terminal de l'owner est PowerShell 7 -- %s" % motif_syntaxe_cmd(pure)
+        if refus:
+            _consigner("commande_refusee", demandeur=demandeur, raison=refus)
+            return {"etat": REFUSE, "raison": refus}
         return {"etat": DEPOSE, "commande": deposer_commande(demandeur, texte, raison)["id"]}
     if ordre == "commandes-en-attente":
         return {"etat": "LISTE", "commandes": commandes_en_attente()}
@@ -595,6 +1285,15 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
             str(cible)[:40], (" : %s" % raison) if raison else ""), a_valider=True, cible=str(cible))
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
                 "note": "fenetre de validation au tray : rien n'est revoque sans le Oui de l'owner"}
+    if ordre == "go-accorder":
+        import re
+        c = str(cible or "")
+        if not re.fullmatch(r"[\w\-.]+", c):
+            return {"etat": REFUSE, "raison": "go-accorder exige `cible` (cle d'item) de motif [\\w\\-.]+"}
+        o = deposer("go-accord", demandeur, "Accorder le GO owner a l'item %s%s" % (
+            c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
+        return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
+                "note": "fenetre de validation au tray : rien n'est ecrit sans le Oui de l'owner"}
     if ordre == "ci-lancer":
         # 6/11 : DEMANDE de lancement CI GitHub -> cible obligatoire de forme <workflow>.yml@<ref>
         # Validation stricte par regex, puis decision owner a la fenetre du tray ; rien n'est lance sans le Oui.
@@ -606,18 +1305,36 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
             c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
                 "note": "fenetre de validation au tray : rien n'est lance sans le Oui de l'owner"}
+    if ordre == "release-chaine":
+        # 11/11 : DEMANDE d'ecriture de release -> cible dans la liste FERMEE de forge_release_chaine ; decision
+        # owner a la fenetre du tray, rien n'est ecrit sans le Oui.
+        try:
+            from nokido_agent.tools.forge_release_chaine import analyser_cible
+        except Exception:  # noqa: BLE001 - module illisible : refus DIT, jamais une cible admise par defaut
+            analyser_cible = None
+        c = str(cible or "")
+        if analyser_cible is None or analyser_cible(c) is None:
+            return {"etat": REFUSE, "raison": "release-chaine exige `cible` parmi dist-pousser@vX.Y.Z, "
+                                              "release-brouillon@vX.Y.Z, release-pieces@vX.Y.Z, wiki-pousser"}
+        o = deposer("release-chaine-execution", demandeur, "Ecriture de release %s%s" % (
+            c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
+        return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
+                "note": "fenetre de validation au tray : rien n'est ecrit sans le Oui de l'owner"}
     if ordre in ("decision-oui", "decision-non", "decision-oui-ring1"):
         # 3/11 E4 (plan OAuth MCP) : REPONSE du tray a une DECISION (oauth-consentement), cible = id de l'ordre.
         # Aucune elicitation : l'owner a deja tranche dans la fenetre du tray. `decider` n'admet QUE le consommateur
         # prouve qui a pris l'ordre -- un agent qui appelle cette porte est refuse (il ne s'auto-approuve pas).
         # decision-oui-ring1 (3/11) : l'owner a accorde les droits eleves a la 2e fenetre du tray.
         if ordre == "decision-oui-ring1":
-            return decider(demandeur, cible, True, ring=1)
-        return decider(demandeur, cible, ordre == "decision-oui")
+            import asyncio as _aio
+            return await _aio.to_thread(decider, demandeur, cible, True, ring=1)
+        import asyncio as _aio
+        # le decideur (ex. integrer-critique : pytest) est bloquant : jamais sur la boucle du hub
+        return await _aio.to_thread(decider, demandeur, cible, ordre == "decision-oui")
     if ordre not in ACTIONS and ordre not in ORDRES_HUB:
         # Les ordres de COMMANDE (traites plus haut) sont listes aussi (21/10) : sans eux, la route du tray
         # n'etait connue que de la memoire d'un agent, jamais d'une installation neuve.
-        ordres_speciaux = {"ci-lancer", "oauth-revoquer", *ORDRES_COMMANDES}
+        ordres_speciaux = {"ci-lancer", "release-chaine", "oauth-revoquer", "go-accorder", *ORDRES_COMMANDES}
         connus = sorted(set(ACTIONS) | set(ORDRES_HUB) | ordres_speciaux)
         return {"etat": REFUSE, "raison": "ordre inconnu %r (connus : %s)" % (ordre, ", ".join(connus))}
     if ordre in ORDRES_HUB and not cible:
@@ -643,6 +1360,13 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
         o = deposer("restart", demandeur, raison, a_valider=True)
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
                 "note": "fenetre de validation au tray : l'ordre ne s'execute que sur le Oui de l'owner"}
+    if demandeur_prouve and _surface_de(demandeur) == "interactive" and ordre in ORDRES_HUB:
+        # 03/12 (1er usage reel de 8106b88a7) : cette branche rendait encore la commande a coller pour un ordre du
+        # pair. Comme `restart` ci-dessus : fenetre Oui/Non au tray, le hub execute sur le Oui.
+        o = deposer_pair_ordre(ordre, demandeur, cible, texte, pointeur,
+                               motif="demande du CLI pilote : %s" % titre)
+        return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
+                "note": "fenetre de validation au tray : rien ne sort sans le Oui de l'owner"}
     if demandeur_prouve and _surface_de(demandeur) == "interactive":
         # Owner 17/10 : la demande admin monte dans le CLI PILOTE (identite prouvee par son jeton, carte AGY
         # job_04ab2eb5) -- la question se pose dans SA session ; l'accord de l'owner reste le geste qu'il lance.
@@ -653,6 +1377,14 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
     if etat != "ACCEPTE":
         _consigner("non_depose", action=ordre, demandeur=demandeur, etat=etat)
         rep = dict(r or {}, depose=False)
+        if etat in ("EXPIRE", "INDISPONIBLE") and ordre in ORDRES_HUB:
+            # 03/12 : un ordre du pair se valide a la fenetre Oui/Non du tray, le hub l'execute sur le Oui ;
+            # plus jamais une commande a coller en console (owner 29/09 et 03/12).
+            o = deposer_pair_ordre(ordre, demandeur, cible, texte, pointeur,
+                                   motif="dialogue %s : %s" % (etat, titre))
+            rep["repli_tray"] = o["id"]
+            rep["note"] = "fenetre de validation au tray : rien ne sort sans le Oui de l'owner"
+            return rep
         if etat in ("EXPIRE", "INDISPONIBLE"):
             # Repli PERSISTANT (19/10 : pair-approuver, dialogue expire a 120 s, rien depose) : la COMMANDE que
             # l'owner lancera lui-meme -- son geste reste l'accord ; jamais un ordre executable sans ACCEPTE.

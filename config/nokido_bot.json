@@ -1,0 +1,28 @@
+{
+  "login": "nokido-agent[bot]",
+  "user_id": 363697338,
+  "slug": "nokido-agent",
+  "app_id": 6014381,
+  "installation_id": 187999232,
+  "roles": {
+    "publieur": [
+      {
+        "depot": "Nokido-labs/nokido",
+        "branches": ["main"],
+        "tags": ["v*"]
+      }
+    ],
+    "agents": [
+      {
+        "depot": "Nokido-labs/nokido-private",
+        "branches": ["tache/*"]
+      }
+    ]
+  },
+  "private_key_secret": "NOKIDO_AGENT_APP_PRIVATE_KEY",
+  "depots_locaux": [
+    "C:/tmp/nokido-dist",
+    "%NOKIDO_ROOT%"
+  ]
+}
+

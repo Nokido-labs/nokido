@@ -41,7 +41,10 @@ def test_un_bilan_ancien_porte_son_age_sur_chaque_ligne(tmp_path, monkeypatch):
     entrees, note = ma._proprioceptive()
     ram = [e["texte"] for e in entrees if "RAM" in e["texte"]]
     assert ram and "il y a 48 min" in ram[0], ram
-    assert all("il y a" in e["texte"] for e in entrees), "le score aussi date du bilan"
+    # 10/12 : depuis le 23/11 une ligne d'anergie des pipelines (source pipelines_officiels, mesure PRESENTE, age 0) peut
+    # suivre ; l'invariant porte sur les lignes TIREES DU BILAN, qui doivent toutes porter son age.
+    du_bilan = [e for e in entrees if e["source"] == "health_diagnostic"]
+    assert du_bilan and all("il y a" in e["texte"] for e in du_bilan), "le score aussi date du bilan"
     assert note and "48 min" in note
 
 

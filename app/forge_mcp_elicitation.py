@@ -285,13 +285,203 @@ async def demander(message: str, schema: dict, delai: float = DELAI_REPONSE_S) -
     return _interpreter(rep)
 
 
+_PREUVES_OWNER: dict = {}
+_PREUVES_VERROU = threading.Lock()
+_PREUVE_TTL_S = 300.0
+
+
+def emettre_preuve_owner() -> str:
+    """Jeton a usage unique, emis UNIQUEMENT par une confirmation owner ACCEPTEE (ou le Oui du tray)."""
+    jeton = "owner-" + uuid.uuid4().hex + uuid.uuid4().hex
+    with _PREUVES_VERROU:
+        t = time.time()
+        for k in [k for k, v in _PREUVES_OWNER.items() if v < t]:
+            _PREUVES_OWNER.pop(k, None)
+        _PREUVES_OWNER[jeton] = t + _PREUVE_TTL_S
+    return jeton
+
+
+def consommer_preuve_owner(jeton) -> bool:
+    """True une seule fois pour un jeton emis et non expire. Fail-closed."""
+    if not isinstance(jeton, str) or not jeton:
+        return False
+    with _PREUVES_VERROU:
+        exp = _PREUVES_OWNER.pop(jeton, None)
+    return exp is not None and exp >= time.time()
+
+
 async def confirmer_owner(action: str, detail: str = "", delai: float = DELAI_REPONSE_S) -> dict:
-    """ACCEPTE seulement si l'owner a coche `confirmer`. Tout autre etat = ne pas agir."""
+    """ACCEPTE seulement si l'owner a coche `confirmer`. Tout autre etat = ne pas agir.
+
+    Un ACCEPTE porte `preuve_owner` (jeton a usage unique, non fabricable par l'appelant)."""
+    r = await _confirmer_owner_brut(action, detail, delai)
+    if isinstance(r, dict) and r.get("etat") == ACCEPTE:
+        r = dict(r)
+        r["preuve_owner"] = emettre_preuve_owner()
+    return r
+
+
+async def _confirmer_owner_brut(action: str, detail: str = "", delai: float = DELAI_REPONSE_S) -> dict:
     if not str(action).strip():
         return {"etat": INDISPONIBLE, "raison": "aucune action a confirmer n'est decrite"}
+    _ctx = _MRTR.get()
+    if _ctx is not None:  # client 2026-07-28 : MRTR (NR test_mrtr_confirmation_owner_nr), jamais l'ancien flux
+        return _ctx.confirmer(action, detail)
     message = "Nokido demande votre accord : %s" % action + ("\n\n%s" % detail if detail else "")
     r = await demander(message, SCHEMA_CONFIRMATION, delai)
     if r.get("etat") == ACCEPTE and (r.get("contenu") or {}).get("confirmer") is not True:
         return {"etat": REFUSE, "raison": "formulaire valide sans cocher la confirmation",
                 "contenu": r.get("contenu")}
     return r
+
+
+# ── MRTR (MCP 2026-07-28) ──────────────────────────────────────────────────────────────
+# Decision owner 07/12 « Liste blanche + tray en repli » (NR test_mrtr_confirmation_owner_nr). En 2026-07-28 le
+# serveur ne peut plus emettre `elicitation/create` : il repond `resultType: input_required` (inputRequests +
+# requestState) et le client RELANCE le meme tools/call avec `inputResponses`. L'accord vient alors du CLIENT, pas
+# d'un geste prouve : il n'est accepte que pour un agent de la liste blanche owner (sa session interactive) ;
+# tout autre client -> INDISPONIBLE, donc repli tray. requestState = entree hostile (spec) : HMAC d'une cle propre
+# au processus (un redemarrage invalide tout), lie a l'agent, a l'outil, aux arguments, a l'action ; 5 min ; usage
+# unique. inputResponses n'est lu qu'au niveau de `params` (le client), jamais dans `arguments` (le modele).
+ENTREE_REQUISE = "ENTREE_REQUISE"
+TTL_MRTR_S = 300
+CLE_MRTR = "confirmer_owner"
+_MRTR: contextvars.ContextVar = contextvars.ContextVar("contexte_mrtr", default=None)
+_CLE_HMAC_MRTR = os.urandom(32)
+_NONCES_MRTR: dict = {}
+# 07/12 essai reel : 10 fenetres (le hub ne lisait pas la reponse et redemandait). Appel deja questionne dans la
+# minute et revenu sans reponse lisible = PAS de nouvelle fenetre : INDISPONIBLE (repli tray).
+_DEMANDES_MRTR: dict = {}
+ANTI_BOUCLE_MRTR_S = 60
+LISTE_BLANCHE_MRTR = Path(__file__).resolve().parents[1] / "config" / "mrtr_liste_blanche.json"
+JOURNAL_MRTR = Path(__file__).resolve().parents[1] / "sandbox" / "logs" / "mrtr.jsonl"
+
+
+def liste_blanche_mrtr() -> set:
+    """Agents (majuscules) dont l'accord MRTR vaut accord owner. Fichier absent ou illisible = ensemble vide (tray)."""
+    try:
+        d = json.loads(LISTE_BLANCHE_MRTR.read_text(encoding="utf-8"))
+        return {str(a).strip().upper() for a in (d.get("agents") or []) if str(a).strip()}
+    except (OSError, ValueError, AttributeError):  # muet-ok : liste illisible = personne (fail-closed, tray)
+        return set()
+
+
+def _empreinte(obj) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+
+
+def _signer(d: dict) -> str:
+    import base64
+    import hmac
+    corps = base64.urlsafe_b64encode(json.dumps(d, sort_keys=True).encode("utf-8")).decode().rstrip("=")
+    return corps + "." + hmac.new(_CLE_HMAC_MRTR, corps.encode(), "sha256").hexdigest()
+
+
+def _verifier(etat: str):
+    import base64
+    import hmac
+    try:
+        corps, sig = str(etat).split(".", 1)
+        if not hmac.compare_digest(hmac.new(_CLE_HMAC_MRTR, corps.encode(), "sha256").hexdigest(), sig):
+            return None
+        return json.loads(base64.urlsafe_b64decode(corps + "=" * (-len(corps) % 4)))
+    except (ValueError, TypeError):  # muet-ok : etat mal forme = invalide, le refus est rendu par l'appelant
+        return None
+
+
+class ContexteMRTR:
+    """Un tools/call d'un client 2026 : ce que le CLIENT a envoye (params), jamais ce que le modele a mis dans
+    `arguments`. `demande` est rempli quand une confirmation est requise ; le hub le rend en input_required."""
+
+    def __init__(self, agent, outil, params):
+        p = params if isinstance(params, dict) else {}
+        args = p.get("arguments") if isinstance(p.get("arguments"), dict) else {}
+        self.agent = str(agent or "").upper()
+        self.outil = str(outil or "")
+        self.args = _empreinte({k: v for k, v in args.items() if not str(k).startswith("_")})
+        self.glisse = any(k in args for k in ("inputResponses", "requestState"))
+        self.reponses = p.get("inputResponses") if isinstance(p.get("inputResponses"), dict) else None
+        self.etat = p.get("requestState") if isinstance(p.get("requestState"), str) else None
+        self.demande = None
+        self.jeton = None
+        # 07/12 essai reel : 10 relances de Claude Code sans inputResponses vu -> OU sont-ils ? (noms seuls)
+        try:
+            meta = p.get("_meta") if isinstance(p.get("_meta"), dict) else {}
+            JOURNAL_MRTR.parent.mkdir(parents=True, exist_ok=True)
+            with open(JOURNAL_MRTR, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"ts": time.time(), "agent": self.agent, "outil": self.outil,
+                                    "cles_params": sorted(str(k) for k in p), "cles_meta": sorted(str(k) for k in meta),
+                                    "cles_arguments": sorted(str(k) for k in args)[:40],
+                                    "reponses": self.reponses is not None, "etat": self.etat is not None}) + "\n")
+        except Exception as e:  # noqa: BLE001 - une mesure ne casse jamais un appel
+            print("[mcp/mrtr] journal non ecrit (%s)" % type(e).__name__, file=sys.stderr)
+
+    def confirmer(self, action: str, detail: str) -> dict:
+        if self.agent not in liste_blanche_mrtr():
+            return {"etat": INDISPONIBLE, "raison": "MRTR : client %s hors liste blanche owner (repli tray)" % self.agent}
+        if self.glisse:
+            return {"etat": INDISPONIBLE, "raison": "MRTR : inputResponses/requestState dans les arguments, ignores"}
+        act = _empreinte([str(action), str(detail)])
+        if self.reponses is None or self.etat is None:
+            cle_appel = (self.agent, self.outil, self.args, act)
+            maintenant = time.time()
+            for k in [k for k, t in _DEMANDES_MRTR.items() if maintenant - t > ANTI_BOUCLE_MRTR_S]:
+                _DEMANDES_MRTR.pop(k, None)
+            if cle_appel in _DEMANDES_MRTR:
+                return {"etat": INDISPONIBLE, "raison": "MRTR : relance sans reponse lisible (inputResponses absent "
+                        "des params) ; pas de nouvelle fenetre, repli tray"}
+            _DEMANDES_MRTR[cle_appel] = maintenant
+            message = "Nokido demande votre accord : %s" % action + ("\n\n%s" % detail if detail else "")
+            if len(message) > MESSAGE_MAX:
+                message = message[:MESSAGE_MAX] + "\n[message tronque]"
+            nonce = uuid.uuid4().hex
+            self.demande = {"inputRequests": {CLE_MRTR: {"method": "elicitation/create", "params": {
+                "mode": "form", "message": message, "requestedSchema": SCHEMA_CONFIRMATION}}},
+                "requestState": _signer({"a": self.agent, "o": self.outil, "g": self.args, "x": act,
+                                         "exp": time.time() + TTL_MRTR_S, "n": nonce})}
+            return {"etat": ENTREE_REQUISE, "raison": "accord demande au client par MRTR"}
+        d = _verifier(self.etat)
+        if not isinstance(d, dict):
+            return {"etat": REFUSE, "raison": "MRTR : requestState invalide (signature)"}
+        if (d.get("a"), d.get("o"), d.get("g"), d.get("x")) != (self.agent, self.outil, self.args, act):
+            return {"etat": REFUSE, "raison": "MRTR : requestState lie a un autre appel (agent, outil, arguments, action)"}
+        maintenant = time.time()
+        if not isinstance(d.get("exp"), (int, float)) or d["exp"] < maintenant:
+            return {"etat": REFUSE, "raison": "MRTR : requestState expire"}
+        for n in [n for n, e in _NONCES_MRTR.items() if e < maintenant]:
+            _NONCES_MRTR.pop(n, None)
+        if d.get("n") in _NONCES_MRTR:
+            return {"etat": REFUSE, "raison": "MRTR : requestState deja utilise"}
+        _NONCES_MRTR[d.get("n")] = d["exp"]
+        _DEMANDES_MRTR.pop((self.agent, self.outil, self.args, act), None)  # echange conclu : l'appel est libre
+        rep = self.reponses.get(CLE_MRTR)
+        r = _interpreter({"result": rep if isinstance(rep, dict) else {}})
+        if r.get("etat") == ACCEPTE and (r.get("contenu") or {}).get("confirmer") is not True:
+            return {"etat": REFUSE, "raison": "formulaire valide sans cocher la confirmation"}
+        return r
+
+
+def ouvrir_mrtr(agent, outil, params, est_2026: bool):
+    """Pose le contexte MRTR autour d'un tools/call (client 2026 seulement) ; None sinon. A FERMER par fermer_mrtr."""
+    if not est_2026:
+        return None
+    ctx = ContexteMRTR(agent, outil, params)
+    ctx.jeton = _MRTR.set(ctx)
+    return ctx
+
+
+def fermer_mrtr(ctx) -> None:
+    if ctx is not None and ctx.jeton is not None:
+        try:
+            _MRTR.reset(ctx.jeton)
+        except ValueError:  # muet-ok : jeton d'un autre contexte (tache SSE) -> le contexte meurt avec elle
+            pass
+        ctx.jeton = None
+
+
+def resultat_mrtr(ctx):
+    """Le `result` JSON-RPC a rendre a la place du resultat de l'outil, si une confirmation a ete demandee."""
+    if ctx is None or not ctx.demande:
+        return None
+    return dict(resultType="input_required", **ctx.demande)

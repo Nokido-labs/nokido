@@ -85,8 +85,8 @@ def test_le_dispatch_compte_la_lecture_de_code_par_run():
 
 def test_governed_edit_juge_le_domaine_avant_d_ecrire():
     # 2026-11-08 : le verdict tourne hors de la boucle (alerte embolie event_loop) ; l'ordre reste l'invariant.
-    i = _REG.index("_cog = await _aio_cog.to_thread(_vcog, agent, str(path), content)")
-    assert i < _REG.index("verdict = governed_write(str(path), content", i), "juge AVANT l'ecriture"
+    i = _REG.index("_cog = _vcog(agent, str(path), content)")
+    assert i < _REG.index("governed_write(str(path), content", i), "juge AVANT l'ecriture"
 
 
 def test_la_recon_deleguee_est_une_consultation_du_domaine():
@@ -128,7 +128,7 @@ def test_seule_une_edition_reussie_remet_l_impulsion_a_zero():
     """Revue adverse de Codex (17/10, CONFIRME) : la remise etait faite AVANT le handler, donc par un governed_edit
     trivial ou rate -- une rafale se vidait d'un appel. Elle vit desormais APRES l'ecriture reussie."""
     assert "_brk3.impulsion_remise(" not in _REG, "plus de remise dans le dispatch, avant validation"
-    i = _REG.index("verdict = governed_write(str(path), content")
+    i = _REG.index("governed_write(str(path), content")
     j = _REG.index('if not verdict.get("ok"):', i)
     assert "impulsion_remise(" in _REG[j:j + 700], "remise APRES l'ecriture reussie"
 

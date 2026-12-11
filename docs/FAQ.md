@@ -81,6 +81,8 @@ curl http://localhost:8765/supervisor/status
 
 ## Glossaire
 
+> **Lexique propre à Nokido** (organes, rings, garde-fous, SSoT, constitution sémantique) → voir [GLOSSAIRE.md](GLOSSAIRE.md). Ci-dessous : les 19 termes génériques IA/infra.
+
 | Terme | Définition simple |
 |-------|-------------------|
 | **RAG** | Retrieval-Augmented Generation — le LLM répond en s'appuyant sur des documents récupérés, pas juste sur sa mémoire d'entraînement |

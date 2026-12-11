@@ -100,6 +100,13 @@ JETONS_INJECTES = {
 }
 
 
+# INTERRUPTEURS dont le NOM porte le motif : une valeur de comportement (0/1), jamais une valeur d'authentification.
+# Declares un par un, {nom: SEUL fichier admis} ; NOM_SECRET reste intact (rejeu 4d898603f : COUNT_TOKENS).
+INTERRUPTEURS = {
+    "LAFORGE_CLAUDE_COUNT_TOKENS": "tools/forge_task_executor.py",  # =0 coupe les lectures de comptage a l'API
+}
+
+
 def _exempt(rel: str) -> bool:
     r = rel.replace("\\", "/")
     return r in EXEMPTS or r.startswith(PREFIXES_EXEMPTS)
@@ -136,6 +143,8 @@ def scanner(tout: bool = False, racine: Path | None = None,
                 for m in LECTURE.finditer(ligne):
                     cle = m.group(1) or m.group(2) or ""
                     if not NOM_SECRET.search(cle) or NON_SECRET.search(cle):
+                        continue
+                    if INTERRUPTEURS.get(cle) == rel:
                         continue
                     if JETONS_INJECTES.get(cle) == rel:
                         if tout:

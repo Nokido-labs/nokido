@@ -433,11 +433,14 @@ def _supervisor_claimed() -> dict:
     -> on ne devine pas, on ne reconcilie pas."""
     import json as _j
     import urllib.request as _u
+    global _SUPERVISEUR_LU
     name_port = {"NokidoLlamaEmbed": 8099, "NokidoLlamaReranker": 8100}
     out = {}
+    _SUPERVISEUR_LU = False
     try:
         with _u.urlopen("http://127.0.0.1:8765/supervisor/status", timeout=4) as r:
             svc = _j.loads(r.read()).get("services", {})
+        _SUPERVISEUR_LU = True
         for n, port in name_port.items():
             i = svc.get(n) or {}
             if i.get("status") == "running" and i.get("pid"):
@@ -470,6 +473,34 @@ _PILIERS = (("NokidoLlamaEmbed", 8099, "embed.wanted"),
 # Le drapeau appartient au SERVICE : on le redemande a `_PILIERS` plutot que de
 # le relire dans la chaine `raison`, qui est de la prose destinee a un humain.
 _DRAPEAU_PAR_SERVICE = {nom: drapeau for nom, _port, drapeau in _PILIERS}
+
+
+# SOMMEIL NON DEFAIT (09/12 23:09 : STOP owner defait en 13 s par ce keeper, sur une intention vieille de 157 s).
+# Un pilier vu eveille puis arrete SANS que le keeper l'ait decide invalide les intentions ANTERIEURES ; une pose
+# posterieure reveille aussitot (meme regle que forge_docker_keeper._noter_arret_externe). Superviseur illisible =
+# on ne marque rien (UNKNOWN != arrete).
+_REPERTOIRE_INTENTIONS = _Path_amorce(__file__).resolve().parent.parent / "sandbox"
+_UP_DERNIER: dict = {}
+_SUPERVISEUR_LU = False
+
+
+def _intention_posterieure_a_l_arret(port: int, drapeau: str, up: bool) -> bool:
+    """False si le pilier est a l'arret et que l'intention date d'avant cet arret."""
+    marque = _REPERTOIRE_INTENTIONS / (drapeau + ".arret_externe")
+    if _SUPERVISEUR_LU:
+        if _UP_DERNIER.get(port) and not up:
+            try:
+                marque.write_text(str(time.time()), encoding="utf-8")
+                print(f"[llama-keeper] :{port} arrete hors keeper -- intentions anterieures sans effet", flush=True)
+            except OSError as e:
+                print(f"[llama-keeper] arret de :{port} NON marque ({e})", flush=True)
+        _UP_DERNIER[port] = up
+    if up:
+        return True
+    try:
+        return (_REPERTOIRE_INTENTIONS / drapeau).stat().st_mtime > marque.stat().st_mtime
+    except OSError:
+        return True  # pas de marque (ou pas de drapeau : _intention_voulue tranche)
 
 
 def _observer_signal(signal: str) -> None:
@@ -537,11 +568,17 @@ def _dette_embed() -> int:
         return -1
     for e in evts:
         if isinstance(e, dict) and e.get("kind") == "embed_consolidation_debt":
+            brut = (e.get("payload") or {}).get("hot_null")
+            if brut is None:
+                return -1  # evenement sans compte : illisible, pas « zero »
             try:
-                return int((e.get("payload") or {}).get("hot_null") or 0)
+                return int(brut)
             except Exception:  # noqa: BLE001
                 return -1
-    return 0
+    # 19/11 : l'evenement de dette ABSENT des 30 derniers non traites rendait 0 -> « dette resorbee »,
+    # drain arrete apres une passe de 503 chunks avec ~701 000 restants (et deja a 07:58:59, au boot).
+    # Absence de mesure != mesure d'absence : -1, le keeper s'abstient. Seul hot_null == 0 MESURE arrete.
+    return -1
 
 
 # Dette minimale avant d'armer le drain : evite de le faire flapper sur quelques chunks.
@@ -552,6 +589,29 @@ HB_DRAIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 # Instant du dernier arret ACCEPTE : un battement anterieur est celui du processus arrete (18/10 : 471 ordres
 # d'arret repetes toutes les 30 s pendant 5 min sur ce battement-la, enquete AGY job_0b1eed08).
 _DRAIN_ARRET_TS = 0.0
+
+
+# 06/12 (owner « on fera la vectorisation sur kaggle, allège la charge » ; NR test_drain_vectorisation_deportee_nr) :
+# le drain local tenait l'embedder a 96 % GPU Compute (job_0b805caa9296) et ce keeper le relancait 300 s apres tout
+# arret. Decision owner = fichier de politique ; present -> drain tenu eteint, DISABLED_BY_POLICY (un CHOIX, pas une
+# panne) ; illisible -> drain retenu et dit (UNKNOWN, jamais « pas de decision »). Retirer le fichier rend la main a la
+# regle de dette.
+POLITIQUE_VECTORISATION = _Path_amorce(__file__).resolve().parent.parent / "sandbox" / "vectorisation_deportee.json"
+
+
+def _politique_vectorisation() -> tuple:
+    """(etat, detail) : ("DEPORTEE", vers) | ("AUCUNE", "") | ("ILLISIBLE", cause)."""
+    import json
+
+    try:
+        d = json.loads(_Path_amorce(POLITIQUE_VECTORISATION).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "AUCUNE", ""
+    except (OSError, ValueError) as e:
+        return "ILLISIBLE", type(e).__name__
+    if not isinstance(d, dict):
+        return "ILLISIBLE", "pas un objet"
+    return "DEPORTEE", str(d.get("vers") or "?")
 
 
 def _drain_on_demand(ram: float) -> list:
@@ -568,10 +628,10 @@ def _drain_on_demand(ram: float) -> list:
     jamais.
     """
     global _DRAIN_ARRET_TS
-    dette = _dette_embed()
-    if dette < 0:
-        return []  # illisible -> abstention, on n'eteint pas sur une non-mesure
-    embed_up = 8099 in _supervisor_claimed()
+    etat_pol, detail_pol = _politique_vectorisation()
+    if etat_pol == "ILLISIBLE":
+        print(f"[llama-keeper] politique de vectorisation ILLISIBLE ({detail_pol}) -- drain retenu", flush=True)
+        return [f"NokidoEmbedTrigger retenu : politique de vectorisation ILLISIBLE ({detail_pol})"]
     hb = HB_DRAIN
     try:
         mtime_hb = os.path.getmtime(hb) if os.path.exists(hb) else None
@@ -579,7 +639,19 @@ def _drain_on_demand(ram: float) -> list:
     except Exception:  # noqa: BLE001
         return []  # heartbeat illisible -> abstention
     nom = "NokidoEmbedTrigger"
-    if dette >= DETTE_MIN and embed_up and not vivant and ram <= FREE_AT:
+    politique = f"DISABLED_BY_POLICY (vectorisation deportee vers {detail_pol}, decision owner)"
+    if etat_pol == "DEPORTEE":
+        if not vivant or mtime_hb <= _DRAIN_ARRET_TS:
+            return [f"{nom} {politique}"]  # eteint, ou arret deja accepte (battement du processus arrete)
+        dette, embed_up = 0, False  # sous la decision owner, un drain qui bat est arrete (chemin d'arret commun)
+    else:
+        dette = _dette_embed()
+        if dette < 0:
+            return []  # illisible -> abstention, on n'eteint pas sur une non-mesure
+        embed_up = 8099 in _supervisor_claimed()
+    if etat_pol == "DEPORTEE":
+        acte, raison = "stopped", politique
+    elif dette >= DETTE_MIN and embed_up and not vivant and ram <= FREE_AT:
         acte, raison = "running", f"dette={dette} chunks + embedder up + ram {ram:.0f}%"
     elif dette == 0 and vivant:
         if mtime_hb <= _DRAIN_ARRET_TS:
@@ -653,8 +725,8 @@ def _pilier_inutile(nom: str, port: int, drapeau: str, conns: int, up: bool) -> 
     if _intention_perimee(drapeau) is not True:
         return False          # fraiche, ou ABSENTE (outil de l'owner) -> on n'y touche pas
     if port == 8099 or "Embed" in nom:
-        dette = _dette_embed()
-        if dette != 0:        # dette restante OU capteur muet (-1) -> on s'abstient
+        # Vectorisation DEPORTEE (decision 06/12) : la dette ne passe plus par l'embedder local, elle ne le retient plus.
+        if _politique_vectorisation()[0] != "DEPORTEE" and _dette_embed() != 0:  # dette OU capteur muet (-1)
             return False
         if _activite_recente(port) is not False:   # decode sur la fenetre, OU illisible -> on s'abstient
             return False
@@ -744,6 +816,11 @@ def _piliers_on_demand(ram: float) -> list:
     claimed = _supervisor_claimed()
     if not claimed and not any(_intention_voulue(d) for _, _, d in _PILIERS):
         return []  # superviseur muet ET aucune intention -> rien a decider
+    # 19/11 : besoin MESURE (embedding_local_mesure_bornage_2026-09-06 : :8099 borne plafonne a ~2,5 Go).
+    _BESOIN_PILIER_GB = {
+        "NokidoLlamaEmbed": 2.5,
+        "NokidoLlamaRerank": 1.5,
+    }
     actes = []
     _bloc: list[str] = []   # besoins exprimes et NON satisfaits, a rendre visibles
     for nom, port, drapeau in _PILIERS:
@@ -756,10 +833,46 @@ def _piliers_on_demand(ram: float) -> list:
         _observer_signal(drapeau)
         voulu = _intention_voulue(drapeau) and _pilier_accorde(drapeau)
         up = port in claimed
+        voulu = _intention_posterieure_a_l_arret(port, drapeau, up) and voulu
         conns = _conns_port(port)
         if voulu and not up and ram <= RELOAD_OK:
+            # voie historique INCHANGEE (NR test_piliers_constatent_leur_transduction).
             actes.append((nom, "running",
                           f"intention {drapeau} + ram {ram:.0f}% <= {RELOAD_OK:.0f}%"))
+        elif voulu and not up:
+            # 19/11 (doctrine owner 15/11) : au-dessus du seuil, on ARBITRE par la demande en Go disponibles au lieu
+            # de refuser (la machine ne descend jamais sous ~77 % : le pilier ne demarrait plus jamais).
+            import psutil
+            from nokido_agent.app.forge_resource_manager import _ADMISSION_RESERVE_GB, liberer_ram_pour_hub
+
+            besoin = _BESOIN_PILIER_GB.get(nom, 2.5)
+            seuil_gb = besoin + _ADMISSION_RESERVE_GB
+            dispo_gb = psutil.virtual_memory().available / (1024 ** 3)
+            if dispo_gb < seuil_gb:
+                needed = seuil_gb - dispo_gb
+                try:
+                    liberer_ram_pour_hub(needed, prouve=True)
+                except Exception as e:  # noqa: BLE001 -- jamais muet : on journalise et on re-mesure la dispo reelle
+                    print(
+                        f"[llama-keeper] pilier {nom} liberer_ram_pour_hub({needed:.2f} Go) "
+                        f"ECHOUE ({type(e).__name__}: {e}) -> poursuite sur dispo mesuree",
+                        flush=True,
+                    )
+                dispo_gb = psutil.virtual_memory().available / (1024 ** 3)
+            if dispo_gb >= seuil_gb:
+                actes.append((
+                    nom,
+                    "running",
+                    f"intention {drapeau} + dispo {dispo_gb:.2f} Go >= {besoin:.2f} + {_ADMISSION_RESERVE_GB:.2f} Go",
+                ))
+            else:
+                _msg = (
+                    f"{nom} RECLAME mais NON DEMARRE : dispo {dispo_gb:.2f} Go < "
+                    f"besoin {besoin:.2f} Go + reserve {_ADMISSION_RESERVE_GB:.2f} Go "
+                    f"(contention memoire, liberation insuffisante)"
+                )
+                _bloc.append(_msg)
+                _dire_contention(nom, _msg)
         elif (not voulu) and up and ram >= FREE_AT and conns == 0 and _activite_recente(port) is not True:
             # `is not True` : seul un decodage PROUVE sur la fenetre retient l'arret sous pression (15/10, pack
             # natif coupe entre deux lots) ; illisible garde l'ancienne regle, la pression RAM reste servie.
@@ -779,21 +892,6 @@ def _piliers_on_demand(ram: float) -> list:
             actes.append((nom, "stopped",
                           f"INUTILE : {drapeau} perime + 0 connexion "
                           f"(ram {ram:.0f}%, non declenchant)"))
-        elif voulu and not up:
-            # CONTENTION : le pilier est RECLAME et ne demarre pas. Sans cette
-            # branche, le heartbeat rendait `piliers: -` -- c'est-a-dire « rien a
-            # signaler » -- alors qu'un besoin exprime restait insatisfait.
-            # MESURE 2026-08-19 : `embed.wanted` frais depuis 444 s, RAM a 78 %
-            # parce que le coder (4,40 Go, `llama.wanted` frais lui aussi) tenait
-            # la place. DEUX intentions fraiches, UNE seule place, AUCUN arbitre
-            # -- et le silence faisait passer ce blocage pour un etat nominal.
-            # Les 172 607 chunks sans vecteur attendaient derriere.
-            # On ne tranche PAS ici : arbitrer entre deux consommateurs legitimes
-            # est une politique, pas un correctif de keeper. On le NOMME.
-            _msg = (f"{nom} RECLAME mais NON DEMARRE : ram {ram:.0f}% > {RELOAD_OK:.0f}% "
-                    f"(contention memoire, aucun arbitrage entre consommateurs)")
-            _bloc.append(_msg)
-            _dire_contention(nom, _msg)
     if not actes:
         # ⚠️ On rend `_bloc` MEME sans acte : c'est precisement le cas ou le
         # keeper ne peut rien faire, et donc celui ou son silence trompe le plus.
@@ -810,6 +908,9 @@ def _piliers_on_demand(ram: float) -> list:
             res = _ensure(nom, etat)
             ok = bool((res or {}).get("success")) if isinstance(res, dict) else bool(res)
             if ok:
+                # Mon propre geste n'est pas un arret externe ; un demarrage compte des maintenant.
+                _port = next((p for n, p, _ in _PILIERS if n == nom), None)
+                _UP_DERNIER[_port] = etat == "running"
                 # SEUL chemin qui a REELLEMENT agi sur le corps. C'est ici -- et
                 # nulle part ailleurs -- que `rerank.wanted` cesse d'etre
                 # « LU SANS EFFET » dans `couplage()`.

@@ -172,7 +172,7 @@ def test_delegation_pilotee_par_acp_client_double(tmp_path, monkeypatch):
     vus = {}
     monkeypatch.setattr(
         T, "_clore_delegation",
-        lambda task_id, token, ok, detail, intent=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
+        lambda task_id, token, ok, detail, intent=None, verdict=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
     )
 
     task = {
@@ -243,7 +243,7 @@ def test_le_juge_refuse_une_livraison_vide(tmp_path, monkeypatch):
     vus = {}
     monkeypatch.setattr(
         T, "_clore_delegation",
-        lambda task_id, token, ok, detail, intent=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
+        lambda task_id, token, ok, detail, intent=None, verdict=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
     )
 
     task = {"id": "job_empty_01", "agent": "OPENCODE_NEMOTRON", "description": "Fais rien"}
@@ -367,7 +367,7 @@ def test_jeton_instance_absent_delegation_refusee_et_dite(tmp_path, monkeypatch)
     vus = {}
     monkeypatch.setattr(
         T, "_clore_delegation",
-        lambda task_id, token, ok, detail, intent=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
+        lambda task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
     )
 
     task = {
@@ -431,7 +431,7 @@ def test_set_model_qui_leve_est_dit_dans_le_detail(tmp_path, monkeypatch):
     vus = {}
     monkeypatch.setattr(
         T, "_clore_delegation",
-        lambda task_id, token, ok, detail, intent=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
+        lambda task_id, token, ok, detail, intent=None, verdict=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
     )
 
     task = {
@@ -473,7 +473,7 @@ def test_set_model_via_request_qui_leve_est_dit_dans_le_detail(tmp_path, monkeyp
     vus = {}
     monkeypatch.setattr(
         T, "_clore_delegation",
-        lambda task_id, token, ok, detail, intent=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
+        lambda task_id, token, ok, detail, intent=None, verdict=None: vus.setdefault("clos", (task_id, token, ok, detail, intent))
     )
 
     task = {

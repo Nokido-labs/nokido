@@ -26,7 +26,8 @@ def test_relais_valide_et_delegue():
     rep = R.traiter({"prompt": "dis OK", "system_prompt": "sys"}, lambda p, s: vu.append((p, s)) or "OK")
     assert rep == {"response": "OK"} and vu == [("dis OK", "sys")]
     assert "error" in R.traiter({"prompt": ""}, lambda p, s: "x")
-    assert "error" in R.traiter({"prompt": "x" * 40000}, lambda p, s: "x")
+    # 05/12 soir : un long prompt n'est plus refuse, il est relaye entier (pointeur pose par GeminiCLI en aval)
+    assert R.traiter({"prompt": "x" * 40000}, lambda p, s: "x") == {"response": "x"}
     assert "error" in R.traiter({"prompt": "dis OK"}, lambda p, s: (_ for _ in ()).throw(RuntimeError("agy KO")))
 
 

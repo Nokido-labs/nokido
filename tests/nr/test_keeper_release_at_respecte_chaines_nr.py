@@ -21,6 +21,7 @@ def cadre(tmp_path, monkeypatch):
     p.write_text(json.dumps({"debut": time.time() - 500, "echeance": time.time() - 10, "delai": 90}),
                  encoding="utf-8")
     monkeypatch.setattr(K, "_release_at_path", lambda: p)
+    monkeypatch.setattr(K, "WANT_FLAG", tmp_path / "docker.wanted")  # isole claims/flags dans tmp_path
     monkeypatch.setattr(K, "_lire_claims", lambda: [])
     monkeypatch.setattr(K, "palier_courant", lambda: "NORMAL")
     monkeypatch.setattr(K, "intentions_docker_en_attente", lambda: 0)

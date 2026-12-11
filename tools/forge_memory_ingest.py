@@ -75,7 +75,8 @@ DOMAINE = "episodic_memory"
 #   2. la dedup compare `_text_fingerprint` = md5 des 200 PREMIERS caracteres.
 #      Un chunk dont seul le CORPS change garde son empreinte : il est SAUTE.
 #      Le lexical sert alors l'ancienne version en croyant s'etre mis a jour —
-#      exactement le defaut deja paye sur `INSERT OR IGNORE INTO rag_fts`.
+#      exactement le defaut deja paye sur l'ecriture lexicale manuelle d'antan.
+#      rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
 #
 # Remede LOCAL a cet adaptateur (ne pas toucher au pipeline partage) :
 # id derive de la POSITION seule, empreinte sur le texte ENTIER. Le trigger

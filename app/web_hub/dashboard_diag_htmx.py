@@ -18,44 +18,59 @@ from .htmx_helpers import htmx_layout, htmx_partial, htmx_table, htmx_alert
 ROOT = Path(__file__).resolve().parent.parent.parent
 
 
+def _diagnose() -> dict:
+    """Source réelle des pouls, isolée pour être doublée par le NR d'exécution."""
+    try:
+        from app.forge_supervisor_diag import diagnose
+    except ImportError:  # compat paquet installe
+        from nokido_agent.app.forge_supervisor_diag import diagnose
+
+    return diagnose()
+
+
+def _faits() -> dict:
+    """Snapshot des causes mesurables, double par le NR d'execution."""
+    from app.web_hub.diag_causes import collecter_faits
+
+    return collecter_faits()
+
+
+def _formater_cause(cause: dict) -> str:
+    from app.web_hub.diag_causes import formater_cause
+
+    return formater_cause(cause)
+
+
 def _diag_partial() -> str:
     """Render daemon health table fragment (HTMX swap target)."""
     sys.path.insert(0, str(ROOT))
     try:
-        from nokido_agent.app.forge_supervisor_diag import diagnose
-
-        d = diagnose()
+        d = _diagnose()
+        faits = _faits()
     except Exception as e:
         return htmx_alert(f"diag KO: {e}", "error")
 
-    counts = d.get("counts", {})
-    total = d.get("total", 0)
+    from app.web_hub.diag_causes import ROUGES, STATUTS, classer_statut, emetteur
 
-    # Summary cards
-    summary = f"""<div class="grid grid-cols-4 gap-3 mb-4">
-  <div class="bg-green-50 border border-green-200 rounded p-3 text-center">
-    <div class="text-2xl font-bold text-green-700">{counts.get("FRESH", 0)}</div>
-    <div class="text-xs text-green-600">FRESH (&lt;5min)</div>
-  </div>
-  <div class="bg-blue-50 border border-blue-200 rounded p-3 text-center">
-    <div class="text-2xl font-bold text-blue-700">{counts.get("OK", 0)}</div>
-    <div class="text-xs text-blue-600">OK (&lt;1h)</div>
-  </div>
-  <div class="bg-yellow-50 border border-yellow-200 rounded p-3 text-center">
-    <div class="text-2xl font-bold text-yellow-700">{counts.get("STALE", 0)}</div>
-    <div class="text-xs text-yellow-600">STALE (&lt;1j)</div>
-  </div>
-  <div class="bg-red-50 border border-red-200 rounded p-3 text-center">
-    <div class="text-2xl font-bold text-red-700">{counts.get("DEAD", 0)}</div>
-    <div class="text-xs text-red-600">DEAD (&gt;=1j)</div>
-  </div>
-</div>"""
+    classes = {}
+    for name, info in d.get("heartbeats", {}).items():
+        s = classer_statut(name, info, faits)
+        if s["statut"] == "ORPHELIN":
+            s = classer_statut(name, {**info, "emetteur": emetteur(name)}, faits)
+        classes[name] = s
+
+    # Summary cards (:8766 semantic tokens) : une par CAUSE, rouge pour l'inexplique seul.
+    tons = {"VIVANT": "ok", **{c: "err" for c in ROUGES}}
+    summary = '<div class="nk-kpi-grid">' + "".join(
+        f'<div class="nk-kpi nk-kpi--{tons.get(c, "info")}">'
+        f'<div class="nk-kpi__val">{sum(1 for s in classes.values() if s["statut"] == c)}</div>'
+        f'<div class="nk-kpi__lbl">{c}</div></div>' for c in STATUTS) + "</div>"
 
     # Table rows
     rows = []
     for name, info in sorted(d.get("heartbeats", {}).items(), key=lambda x: x[1].get("age_s", 0), reverse=True):
         age_s = info.get("age_s", 0)
-        status = info.get("status", "?")
+        status = classes[name]["statut"]
         critical = info.get("critical", False)
         optional = info.get("optional", False)
         tag = "CRITICAL" if critical else ("optional" if optional else "")
@@ -68,43 +83,42 @@ def _diag_partial() -> str:
             age_str = f"{age_s / 3600:.1f}h"
         else:
             age_str = f"{age_s / 86400:.1f}j"
-        rows.append([name, status, age_str, tag])
+        rows.append([name, status, age_str, tag, _formater_cause(classes[name]["cause"])])
 
     table = htmx_table(
-        ["daemon", "status", "age", "tag"],
+        ["daemon", "status", "age", "tag", "pourquoi"],
         rows,
     )
 
     alerts = ""
-    for name in d.get("critical_dead", []):
-        alerts += htmx_alert(f"DEAD CRITICAL: {name}", "error")
-    for name in d.get("stale_critical", []):
-        alerts += htmx_alert(f"STALE CRITICAL: {name}", "warning")
+    for liste, titre, ton in (("critical_dead", "DEAD CRITICAL", "error"),
+                              ("stale_critical", "STALE CRITICAL", "warning")):
+        for name in d.get(liste, []):
+            s = classes.get(name)
+            if s and s["rouge"]:  # un arret voulu, un sommeil ou une cadence tenue n'alertent pas
+                alerts += htmx_alert(f"{titre}: {name} — {_formater_cause(s['cause'])}", ton)
 
     return f"""<div id="diag-content">
 {alerts}
 {summary}
 {table}
-<div class="text-xs text-gray-500 mt-2">timestamp: {d.get("timestamp", "?")}</div>
+<div class="nk-muted mono" style="font-size:11px;margin-top:10px">timestamp: {d.get("timestamp", "?")}</div>
 </div>"""
 
 
 def render_diag_page() -> str:
     """Full HTML page with auto-refresh every 30s via HTMX."""
-    body = f"""<div class="max-w-6xl mx-auto p-6">
-<div class="flex justify-between items-center mb-4">
-  <h1 class="text-2xl font-bold">Nokido Daemon Health</h1>
-  <div class="text-sm text-gray-500">
-    Auto-refresh 30s
-    <span class="htmx-indicator spinner ml-1"></span>
-  </div>
-</div>
+    body = f"""<header class="nk-console-head">
+  <div class="nk-console-title"><strong>Nokido Daemon Health</strong><span>santé des daemons · auto-refresh 30s</span></div>
+  <div class="nk-hmetrics"><span class="nk-muted" style="font-size:12px">Auto-refresh 30s <span class="htmx-indicator spinner"></span></span></div>
+</header>
+<main class="nk-console-main"><div class="nk-wrap">
 <div hx-get="/dashboard/diag/partial"
      hx-trigger="load, every 30s"
      hx-swap="innerHTML">
 {_diag_partial()}
 </div>
-</div>"""
+</div></main>"""
     return htmx_layout("Nokido Diag", body)
 
 

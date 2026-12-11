@@ -76,9 +76,80 @@ def _is_descendant(pid: int, ancestor: int, max_depth: int = 8) -> bool:
     return False
 
 
+REGISTRE = __import__("pathlib").Path(__file__).resolve().parents[1] / "sandbox" / "port_reconcile_registre.jsonl"
+
+
+def consigner(zombies: list, chemin=None, maintenant=None) -> None:
+    from pathlib import Path
+    import time
+    cible = Path(chemin) if chemin is not None else REGISTRE
+    ts = time.time() if maintenant is None else float(maintenant)
+    try:
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        with open(cible, "a", encoding="utf-8") as f:
+            for z in (zombies or []):
+                f.write(json.dumps({"ts": ts, **z}, ensure_ascii=False) + "\n")
+    except OSError:
+        __import__("logging").getLogger(__name__).debug("registre port_reconcile non ecrit", exc_info=True)
+
+
+def recidives(chemin=None, maintenant=None, fenetre_s: int = 86400, seuil: int = 3) -> dict:
+    from pathlib import Path
+    import time
+    cible = Path(chemin) if chemin is not None else REGISTRE
+    ts = time.time() if maintenant is None else float(maintenant)
+    compte: dict = {}
+    try:
+        for ligne in cible.read_text(encoding="utf-8").splitlines():
+            if not ligne.strip():
+                continue
+            ent = json.loads(ligne)
+            if ts - float(ent.get("ts") or 0) <= fenetre_s:
+                svc = ent.get("service")
+                if svc:
+                    compte[svc] = compte.get(svc, 0) + 1
+    except Exception:
+        return {}
+    return {s: n for s, n in compte.items() if n >= seuil}
+
+
+_RUNTIMES_NOTRES = frozenset({
+    "python.exe", "pythonw.exe", "deno.exe", "node.exe", "llama-server.exe", "nssm.exe",
+    "python", "python3", "deno", "node", "llama-server",
+})
+_SYSTEME = frozenset({"system", "svchost.exe", "services.exe", "lsass.exe", "wininit.exe", "smss.exe", "csrss.exe"})
+
+
+def classer_ecouteur(nom, exe, cmdline, racine=None) -> str:
+    """Un ecouteur sur un port revendique est-il A NOUS ? `notre` | `tiers` | `incertain`.
+
+    CONTROL != OWNERSHIP : pouvoir terminer un processus n'autorise pas a le faire. Mesure 19/11
+    (alerte 795) : le « doublon » tue trois fois sur le 8080 de NokidoSearxng etait
+    `svchost.exe -k NetSvcs -p -s iphlpsvc`, le service Windows Assistance IP (regle portproxy).
+    Liste BLANCHE : n'est `notre` que ce qui le prouve (ligne de commande sous la racine Nokido,
+    ou un de nos runtimes hors du repertoire systeme). Identite illisible = `incertain`, jamais `notre`.
+    """
+    import os
+    from pathlib import Path
+
+    n = (nom or "").lower()
+    e = (exe or "").lower().replace("/", "\\")
+    c = (cmdline or "").lower().replace("/", "\\")
+    sysroot = (os.environ.get("SystemRoot") or r"C:\Windows").lower().rstrip("\\")
+    if n in _SYSTEME or (e and e.startswith(sysroot + "\\")):
+        return "tiers"
+    r = str(racine or Path(__file__).resolve().parents[1]).lower().replace("/", "\\")
+    if c and r in c:
+        return "notre"
+    if n in _RUNTIMES_NOTRES and e:
+        return "notre"
+    return "incertain"
+
+
 def run_cycle(kill: bool = True) -> dict:
     """Reconcilie les listeners fantomes de TOUS les ports geres. Retour type organe."""
     import psutil
+    import time
 
     claimed = _supervisor_ports()
     if not claimed:
@@ -93,7 +164,7 @@ def run_cycle(kill: bool = True) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "reason": f"net_connections: {e}", "reconciled": []}
 
-    reconciled, zombies, skipped = [], [], []
+    reconciled, zombies, skipped, tiers = [], [], [], []
     for port, (name, legit) in claimed.items():
         pids = listeners.get(port, set())
         if not pids:
@@ -111,12 +182,34 @@ def run_cycle(kill: bool = True) -> dict:
         for pid in pids:
             if pid in legit_set:
                 continue  # GARDE 2 : le legit et ses descendants/forks sont intouchables
-            # zombie : ecoute le port mais n'est NI le revendique NI un de ses descendants
-            z = {"port": port, "service": name, "zombie_pid": pid, "legit_pid": legit}
+            # GARDE 3 (19/11) : l'ecouteur doit etre PROUVE notre avant d'etre un zombie. Un tiers
+            # (service systeme, portproxy) ou un incertain est RENDU dans `tiers`, jamais termine
+            # ni consigne : il ne fabrique pas de recidive pour le service revendique.
+            ident: dict = {}
+            try:
+                p = psutil.Process(pid)
+            except Exception as e:  # noqa: BLE001
+                tiers.append({"port": port, "service": name, "pid": pid, "classe": "incertain",
+                              "raison": str(e)[:100]})
+                continue
+            for _cle, _lire in (("nom", p.name), ("exe", p.exe), ("ppid", p.ppid),
+                                ("cmdline", lambda: " ".join(p.cmdline())[:200]),
+                                ("age_s", lambda: round(time.time() - p.create_time()))):
+                try:
+                    ident[_cle] = _lire()
+                except Exception:  # noqa: BLE001
+                    __import__("logging").getLogger(__name__).debug("identite %s illisible pid=%s", _cle, pid)
+            classe = classer_ecouteur(ident.get("nom"), ident.get("exe"), ident.get("cmdline"))
+            if classe != "notre":
+                tiers.append({"port": port, "service": name, "pid": pid, "classe": classe,
+                              **{k: ident[k] for k in ("nom", "ppid", "cmdline") if k in ident}})
+                continue
+            # zombie : ecoute le port, prouve notre, mais n'est NI le revendique NI un de ses descendants
+            z = {"port": port, "service": name, "zombie_pid": pid, "legit_pid": legit,
+                 **{k: v for k, v in ident.items() if k != "exe"}}
             zombies.append(z)
             if kill:
                 try:
-                    p = psutil.Process(pid)
                     p.terminate()
                     try:
                         p.wait(timeout=5)
@@ -125,8 +218,11 @@ def run_cycle(kill: bool = True) -> dict:
                     reconciled.append(pid)
                 except Exception as e:  # noqa: BLE001
                     z["err"] = str(e)[:100]
+    if zombies:
+        consigner(zombies)
     return {"ok": True, "n_ports": len(claimed), "zombies": zombies,
-            "reconciled": reconciled, "skipped": skipped}
+            "reconciled": reconciled, "skipped": skipped, "tiers": tiers,
+            "recidives": recidives() if reconciled else {}}
 
 
 if __name__ == "__main__":

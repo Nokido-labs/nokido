@@ -18,6 +18,8 @@ Usage :
 from __future__ import annotations
 
 import os
+import re
+import secrets
 import sys
 import urllib.request
 from pathlib import Path
@@ -32,6 +34,16 @@ if _RACINE_AMORCE not in _sys_amorce.path:
     _sys_amorce.path.insert(0, _RACINE_AMORCE)
 
 BASE = "http://127.0.0.1:8765"
+
+
+def _jeton_sujet() -> str:
+    """Jeton de sujet du job par l'accesseur UNIQUE (classe INJECTE, 1e706fc2505e) :
+    jamais `os.environ` en direct, que le cliquet secrets-hors-coffre refuse."""
+    try:
+        from nokido_agent.app.forge_agent_credential import jeton_sujet_du_job
+    except ImportError:
+        from app.forge_agent_credential import jeton_sujet_du_job
+    return jeton_sujet_du_job()
 
 
 def _token() -> str:
@@ -113,6 +125,74 @@ def _sous_system() -> bool:
         return False
 
 
+_RE_AGENT_PART = re.compile(r"\A[A-Za-z0-9_\-]{1,40}\Z")
+_RE_TRACEPARENT = re.compile(r"\A00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}\Z")
+
+
+def _filtrer_agent_part(raw: str) -> str:
+    if not isinstance(raw, str) or any(c in raw for c in "\r\n\x00"):
+        return ""
+    s = raw.strip()
+    if not s or s.startswith("-"):
+        return ""
+    return s if _RE_AGENT_PART.match(s) else ""
+
+
+def _agent_par_defaut() -> str:
+    """Nom de l'ordre quand l'appelant n'a pas pose NOKIDO_CTL_AGENT (02/12 : une quinzaine d'appelants ne le posent
+    pas, leurs ordres etaient journalises « ? »). Derive du script PARENT (declare, pas prouve -- mais nomme) ;
+    illisible ou refuse par le validateur = SUPERVISOR_CTL. NR : tests/nr/test_ordres_superviseur_nommes_nr.py."""
+    import re as _re  # noqa: PLC0415
+
+    nom = ""
+    try:
+        import psutil  # noqa: PLC0415
+
+        cmd = psutil.Process(os.getppid()).cmdline()
+        nom = next((Path(a).stem for a in reversed(cmd) if str(a).endswith(".py")), "") or Path(cmd[0]).stem
+    except Exception:  # noqa: BLE001 - parent illisible : nom generique, jamais « ? »
+        nom = ""
+    nom = _re.sub(r"[^A-Za-z0-9_]", "_", nom)[:40].strip("_")
+    return (_valider_ctl_agent("CTL>" + nom) if nom else "") or "SUPERVISOR_CTL"
+
+
+def _valider_ctl_agent(raw: str) -> str:
+    if not isinstance(raw, str) or any(c in raw for c in "\r\n\x00"):
+        return ""
+    s = raw.strip()
+    if not s:
+        return ""
+    parts = s.split(">")
+    if len(parts) not in (1, 2):
+        return ""
+    return s if all(_RE_AGENT_PART.match(p) and not p.startswith("-") for p in parts) else ""
+
+
+def _traceparent_valide(raw: str) -> bool:
+    if not isinstance(raw, str) or any(c in raw for c in "\r\n\x00"):
+        return False
+    s = raw.strip()
+    if not _RE_TRACEPARENT.match(s):
+        return False
+    return set(s[3:35]) != {"0"} and set(s[36:52]) != {"0"}
+
+
+def _resoudre_traceparent() -> tuple[str, bool]:
+    env_tp = os.environ.get("NOKIDO_TRACEPARENT", "")
+    if _traceparent_valide(env_tp):
+        return env_tp.strip(), False
+    tid = secrets.token_hex(16)
+    while set(tid) == {"0"}:
+        tid = secrets.token_hex(16)
+    pid = secrets.token_hex(8)
+    while set(pid) == {"0"}:
+        pid = secrets.token_hex(8)
+    tp = f"00-{tid}-{pid}-01"
+    if not _traceparent_valide(tp):
+        raise ValueError("traceparent W3C invalide")
+    return tp, True
+
+
 def _via_hub(action: str, service: str):
     """(code, corps) si le hub a TRAITE la demande ; None si injoignable ou refus explicite.
 
@@ -123,11 +203,23 @@ def _via_hub(action: str, service: str):
     etat = _MUTATIONS_HUB.get(action)
     if etat is None:
         return None
+    if not _jeton_sujet() and not _sous_system():
+        try:
+            from nokido_agent.app.forge_oauth_route import preparer_env_jeton_sujet
+            preparer_env_jeton_sujet("SUPERVISOR_CTL", portees=["nokido_ensure_service:appel"], ttl=120)
+        except Exception as exc:  # noqa: BLE001 - contexte sans secret HMAC (ex. bac)
+            print(
+                "[supervisor_ctl] preparer_env_jeton_sujet echec (%s)" % type(exc).__name__,
+                file=sys.stderr,
+            )
     try:
         from nokido_agent.app.forge_hub_client import HubClient
 
-        rep = HubClient(agent="SUPERVISOR_CTL").tool(
-            "nokido_ensure_service", {"service": service, "desired_state": etat})
+        params: dict[str, str] = {"service": service, "desired_state": etat}
+        origine = _filtrer_agent_part(os.environ.get("NOKIDO_CTL_AGENT", ""))
+        if origine:
+            params["origine"] = origine
+        rep = HubClient(agent="SUPERVISOR_CTL").tool("nokido_ensure_service", params)
     except Exception:  # noqa: BLE001 - client indisponible : le repli le dira
         return None
     if rep is None or _refus_du_hub(rep):
@@ -143,16 +235,30 @@ def _via_hub(action: str, service: str):
 jeton_superviseur = _token
 
 
+_TRACE_AFFICHEE = False  # 03/12 : une ligne trace= par EXECUTION, pas par sondage (150+ lignes sur la console owner)
+
+
 def _call(path: str, method: str = "GET") -> tuple[int, str]:
+    global _TRACE_AFFICHEE
     req = urllib.request.Request(BASE + path, method=method)
     tok = _token()
     if tok:
         req.add_header("authorization", tok)
     # L'organe qui ordonne se NOMME (lu par _journalOrdre du superviseur) : sans lui l'ordre est journalise « ? »
     # (15/10, arrets de NokidoLlamaEmbed retrouves seulement par le journal du keeper).
-    agent = os.environ.get("NOKIDO_CTL_AGENT", "").strip()
+    # ABSENT != REFUSE : variable absente -> nom par defaut ; valeur hostile ou trop longue -> AUCUN nom (le refus
+    # reste visible, test_ensure_service_ordre_attribue_nr), jamais maquille par un nom derive.
+    _agent_brut = os.environ.get("NOKIDO_CTL_AGENT", "")
+    agent = _valider_ctl_agent(_agent_brut) if _agent_brut.strip() else _agent_par_defaut()
     if agent:
         req.add_header("LaForge-Agent-Name", agent)
+    tp, genere = _resoudre_traceparent()
+    if not _traceparent_valide(tp):
+        raise ValueError("traceparent W3C invalide")
+    req.add_header("traceparent", tp)
+    if genere and not _TRACE_AFFICHEE:
+        _TRACE_AFFICHEE = True
+        print(f"trace={tp}")
     with urllib.request.urlopen(req, timeout=15) as r:
         return r.status, r.read().decode("utf-8", "replace")
 

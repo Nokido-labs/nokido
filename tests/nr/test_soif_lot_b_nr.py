@@ -26,6 +26,9 @@ from nokido_agent.app import forge_db_path as fdb  # noqa: E402
 from nokido_agent.app import forge_epistemic_veille as ev  # noqa: E402
 from nokido_agent.app import forge_memory_availability as fma  # noqa: E402
 
+# Etat REEL du collecteur de manques, capte a l'import (avant toute fixture) : aucun test ne doit l'ecrire.
+_COLLECTEUR_REEL = Path(str(ev.COLLECTEUR_ETAT))
+
 
 # ── faux services ─────────────────────────────────────────────────────────────────────
 class _Rep:
@@ -78,6 +81,8 @@ def soif(tmp_path, monkeypatch):
     monkeypatch.setattr(fdb, "db_path", lambda *a, **k: db)
     monkeypatch.setattr(ev, "manifold_error", lambda v: 0.1)          # sur la variete
     monkeypatch.setattr(ev, "LACUNES", tmp_path / "soif_lacunes.json")
+    # Etat du collecteur de manques : celui du test, jamais le reel (5e pre-vol du 13/11).
+    monkeypatch.setattr(ev, "COLLECTEUR_ETAT", tmp_path / "collecteur_etat.json")
     monkeypatch.setattr(fma, "snapshot", lambda *a, **k: _snap(0.0))
     return tmp_path
 
@@ -224,6 +229,16 @@ def demon(soif, monkeypatch, ressentis):
     monkeypatch.setattr(d, "_decision_examen", lambda besoin: "nr")
     monkeypatch.setattr(d, "_reveiller_piliers", lambda attente_s=None: (True, "nr"))
     monkeypatch.setattr(d, "_manque_interne", lambda q: ["forge_x"])   # interne : pas de veille
+    # HERMETICITE (pre-vol du 13/11) : `_mesurer_homologues` lit le VRAI registre
+    # sandbox/workspace/homologues.json et ouvre une lacune par homologue non couvert, dans le
+    # fichier de lacunes du test. Non doublee, le nombre de lacunes dependait de la machine :
+    # `(k,) = ev.lire_lacunes()` a rendu 4 lacunes au lieu de 1. La mesure physiologique a ses
+    # propres NR ; ici elle est neutralisee.
+    monkeypatch.setattr(d, "_mesurer_homologues", lambda *a, **k: {"mesures": 0, "ouvertes": 0})
+    # HERMETICITE (5e pre-vol du 13/11) : `_remesurer_lacunes` collecte les manques des VRAIS bancs et
+    # dettes (`ev.collecter_sources`) ; periode refractaire echue, elle ouvrait 3 lacunes de plus dans le
+    # fichier du test. Le collecteur a ses propres NR ; ici il est neutralise.
+    monkeypatch.setattr(ev, "collecter_sources", lambda *a, **k: {"bancs": "double (NR)", "dettes": "double (NR)"})
     monkeypatch.setattr(d, "_marque_dernier_examen", lambda: soif / "dernier_examen")
     monkeypatch.setattr(d, "_demande_manuelle", lambda: soif / "examen.wanted")
     cx = sqlite3.connect(":memory:")
@@ -246,6 +261,26 @@ def test_cycle_ouvre_puis_ferme_par_remesure(demon, monkeypatch):
     monkeypatch.setattr(d, "REMESURE_DELAI_S", 0.0)
     r2 = d.run_once(cx)
     assert r2["lacunes"]["fermees"] == 1 and ev.lire_lacunes()[k]["etat"] == ev.FERMEE_PAR_REMESURE
+
+
+def test_le_demon_du_test_ne_touche_pas_le_vrai_collecteur(demon):
+    """HERMETICITE (5e pre-vol du 13/11) : `_remesurer_lacunes` appelle `ev.collecter_sources`, qui tient sa
+    periode refractaire dans le VRAI `COLLECTEUR_ETAT` et lit les VRAIS bancs et dettes. Selon l'heure du dernier
+    passage reel, le test voyait « refractaire » (vert) ou collectait des manques reels (4 lacunes au lieu de 1 :
+    rouge du 5e pre-vol) -- et, dans les deux cas, ecrivait l'etat reel du collecteur."""
+    assert Path(str(ev.COLLECTEUR_ETAT)).resolve() != _COLLECTEUR_REEL.resolve()
+
+
+def test_horloge_avancee_la_collecte_n_ouvre_aucune_lacune_de_plus(demon, monkeypatch):
+    """Periode refractaire TOUJOURS echue ici (horloge + 30 j) : seule la lacune d'intention s'ouvre,
+    quels que soient les bancs et dettes reels de la machine."""
+    d, cx, faits, journal = demon
+    _cov_fixe(monkeypatch, {"ok": True, "gap": None, "score": -3.0,
+                            "verdict": "indetermine_abstention", "instrument": ev.INSTRUMENT_DENSE})
+    reel = d.time.time
+    monkeypatch.setattr(d.time, "time", lambda: reel() + 30 * 86400)
+    d.run_once(cx)
+    assert len(ev.lire_lacunes()) == 1, ev.lire_lacunes()
 
 
 def test_cycle_aveugle_ni_lacune_ni_veille(demon, monkeypatch):

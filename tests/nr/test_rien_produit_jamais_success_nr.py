@@ -31,16 +31,19 @@ def _cloture(monkeypatch, ok, detail, intent=None):
     return vus, marques
 
 
+# 15/11 (725e267ee, « un echec declare ... n'est jamais done ») : l'owner a AFFINE la cause que ce NR figeait a NON_LIVRE.
+# L'invariant du 7/11 reste entier (jamais SUCCESS, jamais done, jamais INCONNU) ; la cause est desormais la plus
+# precise : derniere ligne sans intent + 0 commit + 0 fichier -> ILLISIBLE ; intent final ERR_* + 0 commit -> l'intent.
 def test_aucun_effet_n_est_pas_success(monkeypatch):
     assert T._statut_livraison(True, RIEN) != "SUCCESS"
     vus, marques = _cloture(monkeypatch, True, RIEN)
-    assert vus == ["NON_LIVRE"] and marques == [False]
+    assert vus == ["ILLISIBLE"] and marques == [False]
 
 
 def test_json_final_err_internal_n_est_pas_success(monkeypatch):
     assert T._statut_livraison(True, FICHIER, "ERR_INTERNAL") != "SUCCESS"
     vus, marques = _cloture(monkeypatch, True, FICHIER, "ERR_INTERNAL")
-    assert vus == ["NON_LIVRE"] and marques == [False]
+    assert vus == ["ERR_INTERNAL"] and marques == [False]
 
 
 def test_la_veille_suit_la_cause():

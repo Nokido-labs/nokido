@@ -221,6 +221,28 @@ def search_remote(qvec, k: int = 10, host: str = "127.0.0.1", port: int = DEFAUL
     return [(cid, sim) for cid, sim in out.get("results", [])]
 
 
+def classer_echec_dense(exc: BaseException) -> str:
+    """CÔTÉ HUB : la cause d'un echec de search_remote, DITE plutot que « injoignable » (04/12 : un timeout du sidecar
+    vers Qdrant se lisait comme une panne de transport). TIMEOUT_AMONT (sidecar -> Qdrant, 500 « timed out »),
+    TIMEOUT (hub -> sidecar), INJOIGNABLE (connexion refusee/coupee), HTTP_<code>, sinon ILLISIBLE.
+    Liste BLANCHE : l'inconnu n'est jamais range du cote transitoire."""
+    import socket
+    import urllib.error
+
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            corps = exc.read(400).decode("utf-8", "replace").lower()
+        except Exception:  # noqa: BLE001 - corps illisible : on garde le code HTTP
+            corps = ""
+        return "TIMEOUT_AMONT" if "timed out" in corps else "HTTP_%d" % exc.code
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(cause, (TimeoutError, socket.timeout)):
+        return "TIMEOUT"
+    if isinstance(cause, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError)):
+        return "INJOIGNABLE"
+    return "ILLISIBLE"
+
+
 def sidecar_alive(host: str = "127.0.0.1", port: int = DEFAULT_PORT, timeout: float = 0.5) -> bool:
     import urllib.request
     try:

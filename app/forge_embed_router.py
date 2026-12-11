@@ -92,6 +92,13 @@ def _embed_brain_worker(text: str, timeout: float = 30.0) -> list[float] | None:
 # --- Provider 2 : HuggingFace Inference API ---
 
 # HF Inference Providers (free 2025+) — remplace api-inference.huggingface.co deprecated
+# Espace vectoriel de rag_chunks.embedding, declare UNE fois : tous les fournisseurs admis ci-dessous (llama8099,
+# cloudflare, hf, modal, openrouter) servent ce modele et cette dimension. Lu par le manifeste d'identite de
+# l'index vectoriel (forge_vector_index._declared_embed_model) : changer de modele = changer ICI, et le manifeste
+# refusera alors un checkpoint bati dans l'ancien espace (DERIVE) au lieu de melanger les vecteurs.
+EMBED_MODEL_ID = "BAAI/bge-m3"
+EMBED_DIM = 1024
+
 HF_BGE_M3_URL = "https://router.huggingface.co/hf-inference/models/BAAI/bge-m3/pipeline/feature-extraction"
 
 
@@ -272,17 +279,9 @@ def _modal_url() -> str:
     donc invisible, et `health_providers()` rendait `not_configured` sur une
     app parfaitement vivante. `get_secret` porte deja la chaine de precedence
     (coffre -> WCM -> Nokido.env -> environnement) : on la reutilise plutot que
-    d'en ecrire une seconde.
+    d'en ecrire une seconde. Le corps vit dans `_secret_ou_env` (cliquet clones 08/12).
     """
-    try:
-        from nokido_agent.app.forge_secrets import get_secret
-
-        v = get_secret(MODAL_ENDPOINT_ENV)
-        if v:
-            return v
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(f"{MODAL_ENDPOINT_ENV} illisible ({type(exc).__name__}) -> repli environnement")
-    return os.environ.get(MODAL_ENDPOINT_ENV) or ""
+    return _secret_ou_env(MODAL_ENDPOINT_ENV)
 
 
 def _modal_call(texts: list[str], timeout: float = 20.0) -> list[list[float]] | None:
@@ -324,6 +323,78 @@ def _modal_call(texts: list[str], timeout: float = 20.0) -> list[list[float]] | 
         return None
 
 
+# TEI sur Modal L4 (tools/deploy_modal_bge_m3_tei.py) -- bascule owner 17/11 : meme
+# modele BGE-M3, app separee, endpoint protege par la cle d'API de TEI.
+MODAL_TEI_ENDPOINT_ENV = "LAFORGE_MODAL_TEI_URL"
+MODAL_TEI_KEY_ENV = "LAFORGE_MODAL_TEI_KEY"
+
+
+def _secret_ou_env(nom: str) -> str:
+    """Coffre (chaine de precedence de get_secret) puis environnement, comme `_modal_url`."""
+    try:
+        from nokido_agent.app.forge_secrets import get_secret
+
+        v = get_secret(nom)
+        if v:
+            return v
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"{nom} illisible ({type(exc).__name__}) -> repli environnement")
+    return os.environ.get(nom) or ""
+
+
+def _modal_tei_url() -> str:
+    return _secret_ou_env(MODAL_TEI_ENDPOINT_ENV)
+
+
+def _modal_tei_cle() -> str:
+    return _secret_ou_env(MODAL_TEI_KEY_ENV)
+
+
+def _modal_tei_call(texts: list[str], timeout: float = 60.0) -> list[list[float]] | None:
+    """TEI : POST <url>/embed {inputs, normalize, truncate} -> [[...], ...] (liste nue).
+
+    Fail-closed : sans cle, aucun appel (l'endpoint refuserait, et un endpoint qui
+    accepterait sans cle serait un defaut de deploiement a ne pas masquer). Lot
+    filtre par masquer_pour_cloud ; une reponse dont la longueur differe du lot
+    est rejetee (decalage texte/vecteur = corruption silencieuse a l'ecriture).
+    """
+    url, cle = _modal_tei_url(), _modal_tei_cle()
+    if not url or not cle:
+        return None
+    propres = masquer_pour_cloud(texts, "modal_tei_embed")
+    if propres is None:
+        return None
+    try:
+        body = json.dumps({"inputs": propres, "normalize": True, "truncate": True}).encode()
+        req = urllib.request.Request(
+            url.rstrip("/") + "/embed",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {cle}",
+                "User-Agent": "Mozilla/5.0 LaForge-Embed",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read())
+        if not isinstance(data, list) or len(data) != len(propres):
+            logger.warning("[embed:modal_tei] reponse inattendue (%s vecteurs pour %d textes)",
+                           len(data) if isinstance(data, list) else type(data).__name__, len(propres))
+            return None
+        return data
+    except Exception as e:  # noqa: BLE001 - la cause se DIT, meme forme que _modal_call
+        _corps = ""
+        _lire = getattr(e, "read", None)
+        if callable(_lire):
+            try:
+                _corps = _lire().decode("utf-8", "replace")[:220]
+            except Exception:  # noqa: BLE001
+                _corps = ""
+        logger.warning("[embed:modal_tei] appel KO (%s %s) %s", type(e).__name__,
+                       getattr(e, "code", ""), _corps.strip())
+        return None
+
+
 def masquer_pour_cloud(texts: list[str], outil: str) -> list[str] | None:
     """Texte a envoyer a un fournisseur d'embedding CLOUD : masque, ou None (= ne rien envoyer).
 
@@ -338,6 +409,20 @@ def masquer_pour_cloud(texts: list[str], outil: str) -> list[str] | None:
     except Exception as e:  # noqa: BLE001 - fail-closed, dit
         logger.warning("[embed:%s] REFUSE : masqueur indisponible (%s) -- rien n'est envoye",
                        outil, type(e).__name__)
+        return None
+    # 16/11 (owner « go modal » sur le palier CHAUD) : le masqueur ne retirait que secrets et infrastructure ; un
+    # chunk portant un sujet prive partait brut. Lot touchant un sujet prive -> rien n'est envoye (le local le
+    # vectorisera). Liste illisible = OUI (fail-closed, sujet_prive). NR test_embed_cloud_sans_sujet_prive_nr.
+    try:
+        from nokido_agent.app.forge_web_fallback import sujet_prive
+    except Exception:  # noqa: BLE001
+        try:
+            from forge_web_fallback import sujet_prive
+        except Exception as e:  # noqa: BLE001 - juge des sujets prives absent : fail-closed, dit
+            logger.warning("[embed:%s] REFUSE : juge des sujets prives indisponible (%s)", outil, type(e).__name__)
+            return None
+    if any(sujet_prive(t or "") for t in texts):
+        logger.info("[embed:%s] lot NON envoye : sujet prive (%d texte(s), relais local)", outil, len(texts))
         return None
     propres, masques = [], 0
     for t in texts:
@@ -369,6 +454,63 @@ _WANT_TS: dict = {}
 SANDBOX_INTENTIONS = Path(__file__).resolve().parent.parent / "sandbox"
 
 
+# 09/12 (owner « ca coagule ») : l'intention `embed.wanted` ne se nourrit plus du travail qu'elle permet. Un DEMANDEUR
+# la pose et tient un BAIL ; un succes ne la renouvelle que pendant ce bail, sans l'allonger. Chaque pose nomme son
+# appelant dans le drapeau (JSON ; les lecteurs ne regardent que le mtime) et dans un journal borne.
+_BAIL_S = 900.0
+_JOURNAL_MAX_OCTETS = 256 * 1024
+# Requetes interactives : embedder endormi -> FTS seul, sans reveil (sauf `exige_vectoriel`).
+_APPELANTS_SANS_REVEIL = ("forge_mcp_registry",)
+
+
+def _cadre_externe():
+    """Premier cadre d'appel HORS de ce module, ou None."""
+    f = sys._getframe(1)
+    while f is not None and f.f_code.co_filename == _cadre_externe.__code__.co_filename:
+        f = f.f_back
+    return f
+
+
+def _appelant() -> str:
+    """`module:fonction` du demandeur ; ILLISIBLE si la pile ne le nomme pas (fil de pool)."""
+    f = _cadre_externe()
+    module = str(f.f_globals.get("__name__", "")) if f is not None else ""
+    if not module or module == "threading" or module.startswith("concurrent."):
+        return "ILLISIBLE"
+    if module == "__main__":
+        module = Path(f.f_code.co_filename).stem
+    return module.rsplit(".", 1)[-1] + ":" + f.f_code.co_name
+
+
+def lire_intention(chemin) -> dict:
+    """Contenu d'un drapeau ; un horodatage NU (ancien format) se lit appelant ILLISIBLE. {} si absent."""
+    try:
+        brut = Path(chemin).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    try:
+        d = json.loads(brut)
+    except ValueError:
+        d = None
+    if isinstance(d, dict):
+        return d
+    return {"appelant": "ILLISIBLE", "motif": "ILLISIBLE", "format": "nu"} if brut else {}
+
+
+def _journaliser_intention(ligne: dict) -> None:
+    """Journal borne, a cote des drapeaux (donc redirige avec eux par les NR)."""
+    cible = Path(SANDBOX_INTENTIONS) / "intentions_journal.jsonl"
+    try:
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        if cible.exists() and cible.stat().st_size > _JOURNAL_MAX_OCTETS:
+            lignes = cible.read_text(encoding="utf-8", errors="replace").splitlines(True)
+            cible.write_text("".join(lignes[len(lignes) // 2:]), encoding="utf-8")
+        with open(cible, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ligne, ensure_ascii=False) + "\n")
+    except OSError as e:
+        logger.warning("[intention] journal NON ecrit (%s)", e)
+
+
 def declare_wanted(flag: str, cooldown: float = 300.0, motif: str = "") -> bool:
     """Pose l'intention `sandbox/<flag>` — le corps VEUT ce pilier maintenant.
 
@@ -386,6 +528,19 @@ def declare_wanted(flag: str, cooldown: float = 300.0, motif: str = "") -> bool:
     refusee — et le DIT : une ecriture refusee ne doit pas passer pour un succes.
     """
     import time as _t
+
+    # CI-RAM-RESERVE-001 : pilier endormi SOUS reservation CI -> ne pas le rallumer, et le DIRE (jamais silencieux).
+    if flag in ("embed.wanted", "rerank.wanted"):
+        try:
+            from nokido_agent.app.forge_resource_manager import reservation_ci_active
+
+            resa = reservation_ci_active()
+        except Exception as exc:  # noqa: BLE001 - regulateur illisible : on ne bloque pas une reclamation
+            logger.debug("[intention] reservation CI illisible (%r)", exc)
+            resa = None
+        if resa and flag in (resa.get("services") or []):
+            logger.warning("[intention] %s NON POSEE : dense indisponible (reservation RAM CI), repli lexical", flag)
+            return False
 
     # Le corps ARBITRE avant que le client ne pose son drapeau. Sans cet appel une
     # reclamation valait un ORDRE : le client echouait, posait l'intention, le keeper
@@ -409,7 +564,25 @@ def declare_wanted(flag: str, cooldown: float = 300.0, motif: str = "") -> bool:
     _cible = _sb / flag
 
     now = _t.time()
-    if now - _WANT_TS.get(flag, 0.0) < cooldown:
+    trace = flag == "embed.wanted"
+    tenue = trace and motif == _MOTIF_TENUE
+    # La tenue a son propre frein : elle ne doit pas retarder le renouvellement de bail d'un demandeur.
+    cle = flag + ":tenue" if tenue else flag
+    if trace:
+        appelant = _appelant()
+        if tenue:
+            ancien = lire_intention(_cible)
+            bail_fin = float(ancien.get("bail_fin") or 0.0)
+            demandeur = ancien.get("demandeur") or "ILLISIBLE"
+            if bail_fin <= now:
+                if now - _WANT_TS.get(flag + ":refus", 0.0) >= cooldown:
+                    _WANT_TS[flag + ":refus"] = now
+                    _journaliser_intention({"ts": now, "acte": "tenue_refusee", "appelant": appelant,
+                                            "motif": "aucun demandeur ne tient de bail"})
+                return False
+        else:
+            bail_fin, demandeur = now + _BAIL_S, appelant
+    if now - _WANT_TS.get(cle, 0.0) < cooldown:
         # LE COOLDOWN RAISONNE SUR LA MEMOIRE DU PROCESSUS, JAMAIS SUR LE DISQUE.
         # MESURE RUNTIME 2026-09-20 : `sandbox/rerank.wanted` a 0 octet depuis
         # 69,6 min -> `_intention_voulue()` rend False et le corps se croit sans
@@ -432,7 +605,12 @@ def declare_wanted(flag: str, cooldown: float = 300.0, motif: str = "") -> bool:
             # plus : on le DIT et on repose, plutot que de laisser le corps aveugle.
             logger.warning("[intention] %s ILLISIBLE sous cooldown (%r) -- repose", flag, _exc)
             _restant = b""
-        if _restant.strip():
+        # 09/12 : un arret marque par le keeper APRES le drapeau le rend sans effet ; la demande nouvelle passe.
+        try:
+            arretee = (_sb / (flag + ".arret_externe")).stat().st_mtime >= _cible.stat().st_mtime
+        except OSError:
+            arretee = False
+        if _restant.strip() and not arretee:
             return False            # intention valide et fraiche : le frein tient
         logger.warning(
             "[intention] %s cooldown OUTREPASSE -- le drapeau sur disque est %s, "
@@ -440,7 +618,12 @@ def declare_wanted(flag: str, cooldown: float = 300.0, motif: str = "") -> bool:
             "absent" if not _cible.exists() else "vide")
     try:
         _sb.mkdir(parents=True, exist_ok=True)
-        _cible.write_text(str(now), encoding="utf-8")
+        contenu = str(now)
+        if trace:
+            fiche = {"ts": now, "appelant": appelant, "motif": motif or "ILLISIBLE", "demandeur": demandeur,
+                     "nature": "tenue" if tenue else "demande", "bail_fin": bail_fin}
+            contenu = json.dumps(fiche, ensure_ascii=False)
+        _cible.write_text(contenu, encoding="utf-8")
         # RELECTURE OBLIGATOIRE — une ecriture qui rend la main n'est pas une
         # intention posee. MESURE 2026-09-20 : `sandbox/rerank.wanted` a 0 octet
         # avec un mtime de 25 min, pendant que le journal ne portait AUCUNE ligne
@@ -460,8 +643,12 @@ def declare_wanted(flag: str, cooldown: float = 300.0, motif: str = "") -> bool:
     except Exception as exc:  # noqa: BLE001
         logger.warning("[intention] %s NON POSEE (%r)", flag, exc)
         return False
-    _WANT_TS[flag] = now
+    _WANT_TS[cle] = now
     logger.warning("[intention] %s posee%s", flag, (" -- " + motif) if motif else "")
+    if trace:
+        if appelant == "ILLISIBLE":
+            logger.warning("[intention] %s : appelant ILLISIBLE (pile sans demandeur nommable)", flag)
+        _journaliser_intention(dict(fiche, acte="pose"))
     # DECLARER ce qu'on vient d'ECRIRE. La docstring ci-dessus nomme deja le defaut
     # -- « un lecteur sans declarant ne vaut rien » -- mais ce poseur ne l'alimentait
     # pas lui-meme. Mesure du 2026-09-20 par forge_signal_coupling :
@@ -516,10 +703,28 @@ def _campagne_cloud_bat(fraicheur_s: float = 180.0) -> bool:
         return False
     if d.get("fini"):
         return False
-    return (_t.time() - float(d.get("ts") or 0)) < fraicheur_s
+    # 19/11 : le battement peut porter un ts EPOCH ou ISO (mode drain local de la campagne, 17/11). Un float() nu
+    # HORS du try levait ValueError a chaque reveil : :8099 ne se rallumait plus, 705 502 chunks figes.
+    # Illisible -> la campagne ne couvre rien (on ne bloque pas une reclamation).
+    brut = d.get("ts") or 0
+    try:
+        ts = float(brut)
+    except (TypeError, ValueError):
+        try:
+            from datetime import datetime as _dt
+
+            ts = _dt.fromisoformat(str(brut).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            logger.warning("[intention] battement de campagne illisible (ts=%r) -- ne couvre pas la file", brut)
+            return False
+    return (_t.time() - ts) < fraicheur_s
 
 
-def declare_embed_wanted(cooldown: float = 300.0) -> bool:
+_MOTIF_INJOIGNABLE = ":8099 injoignable ; sans reveil, les nouveaux chunks entrent SANS vecteur"
+_MOTIF_TENUE = ":8099 au travail : un client l'emploie, l'intention le tient eveille"
+
+
+def declare_embed_wanted(cooldown: float = 300.0, motif: str = _MOTIF_INJOIGNABLE) -> bool:
     """Declare que quelquun ATTEND lembedder :8099 (patron sandbox/*.wanted).
 
     Depuis le boot-trim RAM du 2026-08-10, NokidoLlamaEmbed demarre disabled. Sans ce
@@ -535,9 +740,9 @@ def declare_embed_wanted(cooldown: float = 300.0) -> bool:
         logger.info("[intention] embed.wanted NON posee : une campagne cloud "
                     "couvre deja la file (eviter 12 Go d'embedder redondant)")
         return False
-    return declare_wanted(
-        "embed.wanted", cooldown,
-        ":8099 injoignable ; sans reveil, les nouveaux chunks entrent SANS vecteur")
+    # 02/12 : le motif suit la CAUSE. `_tenir_intention_8099` pose aussi l'intention sur SUCCES ; avec un motif unique
+    # « injoignable », le journal de la soif accusait :8099 alors que /health rendait 200 (job_0b9ccfbb6c73).
+    return declare_wanted("embed.wanted", cooldown, motif)
 
 
 def _role_embed_local_autorise() -> bool:
@@ -645,13 +850,26 @@ def _apprendre_limite_8099(exc: urllib.error.HTTPError) -> bool:
     return True
 
 
+def _tenir_intention_8099() -> None:
+    """19/11 : un client qui TRAVAILLE tient l'embedder. Le routeur ne posait `embed.wanted` qu'en cas d'echec : en plein
+    travail reussi l'intention expirait (TTL 900 s) et la quarantaine GPU du superviseur, qui epargne l'organe dont
+    l'intention est fraiche, l'endormait 40 fois en 8 h. Pose bornee par le cooldown de declare_embed_wanted (300 s) ;
+    une pose qui echoue ne casse jamais l'embedding."""
+    try:
+        declare_embed_wanted(motif=_MOTIF_TENUE)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"intention embed.wanted non posee : {e}")
+
+
 def _post_embeddings_8099(texts: list[str], timeout: float) -> dict:
     """POST /v1/embeddings borne a la limite de l'embedder ; un refus « too large » est appris
     et la requete rejouee UNE fois, bornee a ce que le serveur a nomme."""
     for essai in (1, 2):
         envoyes = _borner_textes_8099(texts, _limite_8099())
         try:
-            return _appel_8099("/v1/embeddings", {"input": envoyes}, timeout)
+            reponse = _appel_8099("/v1/embeddings", {"input": envoyes}, timeout)
+            _tenir_intention_8099()
+            return reponse
         except urllib.error.HTTPError as e:
             if essai == 2 or e.code != 500 or not _apprendre_limite_8099(e):
                 raise
@@ -709,7 +927,8 @@ def _embed_llama8099(text: str, timeout: float = 30.0) -> list[float] | None:
         return None
 
 
-def _llama8099_call(texts: list[str], timeout: float = 60.0) -> list[list[float]] | None:
+def _llama8099_call(texts: list[str], timeout: float = 60.0,
+                    exige_vectoriel: bool = False) -> list[list[float]] | None:
     """Batch BGE-M3 via :8099 (OpenAI /v1/embeddings accepte input=[liste]). Préserve l'ordre
     (data[].index si présent). Local, GPU, sans egress -> 1er essai du batch souverain."""
     if not _role_embed_local_autorise():
@@ -748,7 +967,19 @@ def _llama8099_call(texts: list[str], timeout: float = 60.0) -> list[list[float]
             "[llama8099] appel ECHOUE (%s: %s) — %d texte(s) | consequence: le repli "
             "local est ecarte de l'election et le corpus attend un provider cloud",
             type(e).__name__, str(e)[:120], len(texts))
-        declare_embed_wanted()
+        # Le reveil ne doit JAMAIS masquer la cause (mesure 17/11) : il levait ValueError ici,
+        # et l'appelant ne voyait que « llama8099:ValueError » au lieu du 10054 / 503 reel.
+        cadre = _cadre_externe()
+        module = str(cadre.f_globals.get("__name__", "")) if cadre is not None else ""
+        if not exige_vectoriel and module.rsplit(".", 1)[-1] in _APPELANTS_SANS_REVEIL:
+            logger.warning("[llama8099] DEGRADE : requete interactive, embedder indisponible -- FTS seul, "
+                           "pas de reveil")
+            return None
+        try:
+            declare_embed_wanted()
+        except Exception as e_reveil:  # noqa: BLE001
+            logger.warning("[llama8099] reveil (embed.wanted) a leve %s: %s -- cause de l'echec "
+                           "ci-dessus inchangee", type(e_reveil).__name__, str(e_reveil)[:120])
         return None
 
 
@@ -857,15 +1088,47 @@ def _cloudflare_call(texts: list[str], timeout: float = 30.0) -> list[list[float
     propres = masquer_pour_cloud(texts, "cloudflare_embed")
     if propres is None:
         return None
+    # SOUS-LOTS (mesure 17/11 job_820e7025b107) : Workers AI refuse une requete dont
+    # l'estimation depasse 60 000 tokens (« 187957 exceeded this model context window »)
+    # et le lot ENTIER retombait sur Modal (quota mensuel). Decoupe par budget de
+    # caracteres, ordre conserve ; un seul sous-lot en echec = None (jamais de lot partiel).
+    sous_lots, courant, taille = [], [], 0
+    for t in propres:
+        if courant and taille + len(t) > CLOUDFLARE_CARS_PAR_REQUETE:
+            sous_lots.append(courant)
+            courant, taille = [], 0
+        courant.append(t)
+        taille += len(t)
+    if courant:
+        sous_lots.append(courant)
+    tous = []
+    # SORTIE IPv4 : l'allowlist du token refuse l'IPv6 (code 9109), voir `_ConnexionIPv4`.
+    ouvreur = _opener_ipv4()
+    for lot in sous_lots:
+        vecs = _cloudflare_requete(acc, key, lot, timeout, _j, _u, ouvreur)
+        if vecs is None:
+            return None
+        tous.extend(vecs)
+    if len(tous) != len(texts):
+        logger.warning("[embed:cloudflare] %d vecteurs pour %d textes", len(tous), len(texts))
+        return None
+    return tous
+
+
+# Budget par requete Workers AI : fenetre de 60 000 tokens (entree + sortie estimees).
+# 40 000 caracteres reste dessous meme au pire cas d'un token par caractere.
+CLOUDFLARE_CARS_PAR_REQUETE = 40_000
+
+
+def _cloudflare_requete(acc, key, propres, timeout, _j, _u, ouvreur):
+    """UNE requete Workers AI bge-m3 sur un sous-lot deja filtre par masquer_pour_cloud."""
     req = _u.Request(
         "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/baai/bge-m3" % acc,
         data=_j.dumps({"text": propres}).encode("utf-8"),
         headers={"Authorization": "Bearer %s" % key, "Content-Type": "application/json"},
     )
     try:
-        # SORTIE IPv4 : l'allowlist du token refuse l'IPv6 (code 9109). Voir
-        # `_ConnexionIPv4` pour la mesure qui l'etablit.
-        with _opener_ipv4().open(req, timeout=timeout) as r:
+        with ouvreur.open(req, timeout=timeout) as r:
             d = _j.loads(r.read())
     except Exception as e:  # noqa: BLE001
         _corps = ""
@@ -884,7 +1147,7 @@ def _cloudflare_call(texts: list[str], timeout: float = 30.0) -> list[list[float
     data = res.get("data") or res.get("response") or res.get("embeddings")
     # SHAPE VERIFIEE, pas supposee : un provider qui rend 200 avec une forme
     # inattendue ecrirait des vecteurs faux, silencieusement.
-    if not data or len(data) != len(texts) or len(data[0]) != 1024:
+    if not data or len(data) != len(propres) or len(data[0]) != 1024:
         logger.warning("[embed:cloudflare] shape inattendue : type=%s n=%s dim=%s cles=%s",
                        type(data).__name__,
                        (len(data) if isinstance(data, list) else "?"),

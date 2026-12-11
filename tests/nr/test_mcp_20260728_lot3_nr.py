@@ -73,5 +73,6 @@ def test_hub_ne_derive_pas_le_ring_du_declare():
     src = (ROOT / "tools" / "nokido_hub.py").read_text(encoding="utf-8")
     i = src.index("_decl26 = _declared_meta")
     bloc = src[i:i + 500]
-    assert "ring=ring" in bloc and "principal=principal" in bloc
+    # 21/11 (S1-bis, lots JSON) : le ring resolu est porte PAR MESSAGE (`msg_ring`) ; il reste le ring RESOLU, jamais le declare.
+    assert ("ring=ring" in bloc or "ring=msg_ring" in bloc) and "principal=principal" in bloc
     assert "ring = " not in bloc and "ring=_decl26" not in bloc

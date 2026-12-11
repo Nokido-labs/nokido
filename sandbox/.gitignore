@@ -1,0 +1,41 @@
+# sandbox/.gitignore — 21/11 (owner : IDE AGY « too many active changes ») : 23 648 fichiers non suivis, ~22 500
+# dans ces dossiers d'EXECUTION (caches, bacs de CI, copies de bancs, worktrees de test, sauvegardes d'executeurs).
+# Ignores ici : git ne les voit plus ; les organes qui les lisent (reconciliateur, CI locale, bancs) les lisent sur disque,
+# inchanges. Rien de livrable n'est ignore : consignes, rendus, rapports restent visibles.
+
+# CONFIDENTIALITE : cache de lecture conditionnelle par ETag (app/forge_token_cache.py), il garde des EXTRAITS de
+# fichiers lus ; le depot est public, il ne doit jamais etre committe (1 fichier l'etait depuis 6241e97ad, retire du suivi).
+token_cache/
+tiktoken_cache/
+
+# bacs et caches de tests / CI
+ci_LaForgeSbxOffline/
+ci_LaForgeSbxOnline/
+# 21/11 : HOME de la CI locale du compte owner (gitconfig `[safe] directory`), artefact -- jamais suivi
+ci_Naarob/
+pytest_basetemp*/
+profil_basetemp/
+.pytest_cache/
+gocache/
+
+# copies et worktrees de travail jetables
+mtwt/
+bancs_copies/
+mutation_wt/
+ci_reference_wt/
+
+# etats d'execution des organes (regeneres)
+claude_hook_state/
+skill_hints_etat/
+baux_priorite/
+run_sorties/
+generations_en_attente/
+
+# CONFIDENTIALITE (consigne P, 21/11) : profils headless par slot (AGY, CODEX_HOME, Mammouth...) = magasins de jetons
+# OAuth du slot -- jamais committes
+profils_headless/
+# journaux de debug MCP de Claude headless, un par tache (filtres des jetons, mais restent des traces locales)
+jobs/*/claude_debug.log
+
+# sauvegardes d'executeurs : lues par le reconciliateur sur disque (forge_merge_gate reconcilier_sauvegarde), jamais par git
+sauvegardes_executeurs/

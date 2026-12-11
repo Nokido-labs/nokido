@@ -185,10 +185,29 @@ def token_budget(affect: dict, base: int = 0):
     return int(mult * base) if base else round(mult, 3)
 
 
+RECOMPENSE_SENSIBILITE_MAX = 0.2  # reward_salience a 1.0 abaisse le plancher de recompense de 20 % au plus
+
+
+def sensibilite_recompense() -> float:
+    """Facteur [0.8..1.0] sur le plancher de publication d'une RECOMPENSE (PPR-2, 20/11).
+    L'hormone module la SENSIBILITE du recepteur, jamais un ordre. Absente, expiree ou
+    illisible -> 1.0 : UNKNOWN n'est pas CALME, et rien n'est module sur une lecture douteuse."""
+    try:
+        from nokido_agent.app import forge_endocrine as fe
+        r = fe.read_full("reward_salience")
+        if r is None or r.expired:
+            return 1.0
+        return 1.0 - RECOMPENSE_SENSIBILITE_MAX * max(0.0, min(1.0, float(r.level)))
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
 def publish(verdict: AmygdalaVerdict, floor: float = 0.4, ttl_s: int = 120,
             source: str = "amygdala") -> Optional[str]:
     """Relache une hormone de salience sur le bus endocrine (boucle prouvee).
     Retourne le nom d'hormone relachee, ou None si sous le plancher."""
+    if verdict.tag == "reward":
+        floor = floor * sensibilite_recompense()
     if verdict.salience < floor or verdict.tag == "neutral":
         return None
     try:
@@ -202,9 +221,38 @@ def publish(verdict: AmygdalaVerdict, floor: float = 0.4, ttl_s: int = 120,
         return f"ERR:{type(e).__name__}:{e}"
 
 
-def appraise_and_publish(event, context: str = "", floor: float = 0.4):
+# HABITUATION (18/11, B1c, owner « pousser l'analogie avec le corps au maximum »). Un stimulus qui se REPETE sans
+# consequence voit la reponse amygdalienne decroitre (habituation synaptique) : sans elle, la voie haute recevrait
+# chaque evenement critique (108 000 a ce jour) et tiendrait la vigilance haute en permanence -- un organisme epuise.
+# Meme loi que la clairance endocrine : demi-vie par repetition dans la fenetre. La voie BASSE n'habitue PAS : une
+# menace reelle (injection) SENSIBILISE, elle ne s'efface pas a force d'etre vue.
+HABITUATION_FENETRE_S = 600
+_HABITUATION: dict = {}
+
+
+def _habituer(cle: str, maintenant: Optional[float] = None) -> float:
+    """Facteur d'habituation de ce stimulus (1.0 = premier, 0.5 = deuxieme...) ; enregistre l'exposition."""
+    import time as _t
+    t = _t.time() if maintenant is None else maintenant
+    vus = [x for x in _HABITUATION.get(cle, []) if t - x < HABITUATION_FENETRE_S]
+    facteur = math.pow(0.5, len(vus))
+    vus.append(t)
+    _HABITUATION[cle] = vus[-32:]
+    return facteur
+
+
+def appraise_and_publish(event, context: str = "", floor: float = 0.4, source: str = "amygdala",
+                         habituation: Optional[str] = None, plancher_salience: Optional[float] = None):
+    """Evalue puis publie. `source` nomme la VOIE qui a stimule (semantic_firewall = voie basse, critical_events = voie
+    haute) ; `habituation` = cle du stimulus pour la voie haute (None = aucune habituation, voie basse)."""
     v = appraise(event, context)
-    released = publish(v, floor=floor)
+    if plancher_salience is not None:
+        from dataclasses import replace
+        v = replace(v, salience=round(max(v.salience, float(plancher_salience)), 3))
+    if habituation:
+        from dataclasses import replace
+        v = replace(v, salience=round(v.salience * _habituer(habituation), 3))
+    released = publish(v, floor=floor, source=source)
     return v, released
 
 

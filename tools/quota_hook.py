@@ -160,9 +160,10 @@ def main():
     ]
 
     boot_section = "\n".join(lines)
-    current = GEMINI_MD.read_text(encoding="utf-8") if GEMINI_MD.exists() else ""
-    current = re.sub(r"## BOOT CONTEXT.*?---\n", "", current, flags=re.DOTALL)
-    GEMINI_MD.write_text(boot_section + current, encoding="utf-8")
+    # 26/11 (audit z.ai A2) : un etat de SESSION n'a pas sa place dans un fichier de regles versionne -- le bloc
+    # du 08/09 y etait lu comme actuel 2,5 mois plus tard. Il sort sur stdout (contexte injecte par le hook) ;
+    # GEMINI.md n'est plus jamais reecrit ici. NR : tests/nr/test_quota_hook_n_ecrit_pas_gemini_md_nr.py.
+    print(boot_section)
 
     # 4. Notifier hub
     hub_call(

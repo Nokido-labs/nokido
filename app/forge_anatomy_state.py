@@ -299,40 +299,94 @@ def _hormones_active() -> dict[str, float]:
         return {}
 
 
+OUTIL_2_ORGANE: dict[str, str] = {
+    "rag": "rag_cortex",
+    "biblio": "rag_cortex",
+    "ask": "llm_router",
+    "introspect": "cortex",
+    "orchestrate": "cortex",
+    "plan": "cortex",
+    "memory": "hippocampus",
+    "blackboard_propose_fact": "hippocampus",
+    "blackboard_read_zone": "hippocampus",
+    "run": "silo_code",
+    "auto_test": "silo_code",
+    "governed_edit": "silo_code",
+    "read": "silo_code",
+    "get_file_skeleton": "silo_code",
+    "read_function_body": "silo_code",
+    "firewall": "firewall",
+    "membrane": "membrane",
+    "netcfg": "netcfg",
+    "crawl": "browser",
+    "web_search": "browser",
+    "skill": "guardian",
+    "hub": "hub",
+    "query": "thalamus",
+    "route_task": "thalamus",
+}
+
+_SONDES_SANTE = ("/health", "healthcheck", "pouls", "heartbeat", "ping", "get_mode", "ordre_bureau")
+
+
+def _est_sonde_sante(ev: dict) -> bool:
+    """True si l'evenement est une sonde de sante ou du polling d'infrastructure."""
+    target = str(ev.get("target") or "").strip().lower()
+    action = str(ev.get("action") or "").strip().lower()
+    tool = str(ev.get("tool") or "").strip().lower()
+    if target in ("/", ":7500/", ":7500") or target.endswith(":7500/"):
+        return True
+    texte = f"{target} {action} {tool}"
+    return any(s in texte for s in _SONDES_SANTE)
+
+
 def _trafic_par_organe(window_seconds: int, organs: dict) -> dict[str, int]:
     """Nombre de requetes observees PAR ORGANE dans la fenetre.
 
-    POURQUOI (mesure du 2026-09-18) : la carte etait FIGEE -- sur cinq secondes,
-    zero organe sur vingt-deux changeait d'activite, de couleur ou de sante. La
-    raison n'etait pas le rendu : `_organ_activity` partait d'une base constante
-    de 0.3 et n'ajoutait que des bonus HORMONAUX, or les hormones etaient a zero.
-    Tous les organes valaient donc 0.3, en permanence.
+    Exclure sondes : les sondes de sante et le polling d'infrastructure
+    (healthcheck, get_mode/ordre_bureau, pouls, sonde `/` sur :7500) sont
+    comptes a part sous `_sondes` et jamais affiches comme activite d'un organe.
 
-    Le trafic, lui, existe et ne cesse pas : huit cents evenements d'audit frais,
-    dont sept cent soixante-treize requetes HTTP, le plus recent a zero seconde.
-    C'est une mesure REELLE, disponible, et qui bouge -- il suffisait de la lire.
-
-    Rend un dictionnaire VIDE si la source est illisible : l'appelant doit alors
-    s'abstenir d'ajouter quoi que ce soit, et surtout pas supposer une activite
-    nulle. Une source muette n'est pas une absence de trafic.
+    Lit deux sources : `forge_audit_log.query_recent(800)` et
+    `forge_network_logger.net_history(800)` (via `OUTIL_2_ORGANE`).
+    Rend un dictionnaire VIDE si aucune source n'est lisible.
     """
+    spans: list[dict] = []
+    net_events: list[dict] = []
+    sources_ok = 0
+
     try:
         import sys as _s
-
         _s.path.insert(0, str(_ROOT / "app"))
         from nokido_agent.app.forge_audit_log import query_recent
-    except Exception:
-        return {}
+        spans = query_recent(limit=800) or []
+        sources_ok += 1
+    except Exception:  # noqa: BLE001 - muet-ok : audit illisible = source absente, l'autre source reste lue
+        _log_anat = __import__("logging").getLogger(__name__)
+        _log_anat.debug("trafic anatomie : audit illisible", exc_info=True)
+
     try:
-        spans = query_recent(limit=800)
-    except Exception:
+        from nokido_agent.app.forge_network_logger import net_history
+        net_events = net_history(limit=800) or []
+        sources_ok += 1
+    except Exception:  # noqa: BLE001 - muet-ok : flux reseau illisible = source absente, l'autre source reste lue
+        __import__("logging").getLogger(__name__).debug("trafic anatomie : flux reseau illisible", exc_info=True)
+
+    if sources_ok == 0:
         return {}
+
     now = time.time()
+    fenetre = max(window_seconds, 60)
     compte: dict[str, int] = {}
     _non_mappes = 0
+    _sondes = 0
+
     for sp in spans:
         ts = sp.get("ts") or 0
-        if now - ts > max(window_seconds, 60):
+        if now - ts > fenetre:
+            continue
+        if _est_sonde_sante(sp):
+            _sondes += 1
             continue
         cible = _organ_of(sp.get("action") or sp.get("agent"), organs)
         if not cible:
@@ -343,6 +397,33 @@ def _trafic_par_organe(window_seconds: int, organs: dict) -> dict[str, int]:
             compte[cible] = compte.get(cible, 0) + 1
         else:
             _non_mappes += 1
+
+    for ev in net_events:
+        # 23/11 revue Claude : le flux reel rend `ts` en ISO (TypeError sinon) et un appel = IN + OUT (on ne compte
+        # que IN). NR test_anatomie_trafic_forme_reelle_nr.
+        ts = ev.get("ts") or ev.get("timestamp") or 0
+        if isinstance(ts, str):
+            try:
+                import datetime as _dt_anat
+                ts = _dt_anat.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                ts = 0
+        if not ts or now - ts > fenetre:
+            continue
+        if not str(ev.get("direction") or "IN").upper().endswith("IN"):
+            continue
+        if _est_sonde_sante(ev):
+            _sondes += 1
+            continue
+        tool = str(ev.get("tool") or "").strip().lower()
+        cible = OUTIL_2_ORGANE.get(tool)
+        if cible and cible in organs:
+            compte[cible] = compte.get(cible, 0) + 1
+        else:
+            _non_mappes += 1
+
+    if _sondes:
+        compte["_sondes"] = _sondes
     # Ce qui n'a pas pu etre rattache est COMPTE, pas tu : sans ce chiffre, une
     # couverture de deux pour cent se lirait comme une carte complete.
     if _non_mappes:
@@ -533,6 +614,324 @@ def _live_flows_from_spans(window_seconds: int, organs: dict) -> list:
     return out
 
 
+# ─── Capteurs par organe (consigne UI 23/11 section C) ─────────────────────
+# MESURE 2026-11-23 : `/anatomy` affichait « 21 organes sans capteur de trafic ».
+# Le compte venait de `trafic_par_organe` SEUL (journal d'audit + journal reseau),
+# qui ne voit que les requetes MCP : un organe sans outil MCP n'y apparait jamais,
+# meme quand il bat. Or le corps publie deja trois familles d'emetteurs reels :
+#   - POULS    : sandbox/*.heartbeat, sandbox/trace_spine.jsonl (producteur/organe/ts,
+#                cf forge_trace_spine.py:363), sandbox/inspector_snapshot.json ;
+#   - COMPTEURS: derniere ligne de sandbox/vitals_history.jsonl (canaux nommes dans
+#                forge_vitals_channels.py:90-126) ;
+#   - JOURNAL  : `_trafic_par_organe` (inchange).
+# On les branche. Ce qui n'a AUCUN emetteur reste « sans_emetteur » / INCONNU avec
+# `trafic=None` -- jamais un 0 invente.
+
+# Un fichier de pouls plus vieux que ca est un RESIDU (service retire, renomme) :
+# il ne prouve plus la presence d'un emetteur.
+_RESIDU_S = 24 * 3600
+
+# Nom du fichier .heartbeat -> organe qui le porte.
+_POULS_2_ORGANE: dict[str, str] = {
+    "hub": "hub",
+    "autonomous_loops": "cortex",          # boucles d'evolution autonome = planification
+    "hot_folder": "ingest",
+    "idle_watchdog": "watchdog",
+    "inspector": "inspector",
+    "skill_curator": "guardian",           # SkillGuard
+    "acp_worker": "silo_code",             # execute les taches de code ACP
+    "llama_keeper": "ollama",              # LLM local
+    "lmstudio_keeper": "ollama",
+    "hebbian_linker": "hippocampus",       # consolidation des liens
+    "gate_consumer": "firewall",           # file de la porte de gouvernance
+    "qdrant_sync_daemon": "rag_cortex",
+    "brain_worker": "brain_worker",
+    "netcfg": "netcfg",
+}
+
+# Producteur de trace_spine.jsonl (minuscule, sous-chaine) -> organe.
+_TRACE_2_ORGANE: tuple[tuple[str, str], ...] = (
+    ("netcfg", "netcfg"),
+    ("denowebhub", "deno_hub"),
+    ("openaiproxy", "llm_router"),
+    ("hub", "hub"),
+)
+
+# Canal de vitals_history.jsonl -> organe (forge_vitals_channels.py:90-126).
+_COMPTEUR_2_ORGANE: dict[str, tuple[str, str]] = {
+    "q8766": ("hub", "req/min hub"),
+    "q8099": ("brain_worker", "req/min embedder"),
+    "q8100": ("rag_cortex", "req/min reranker"),
+    "q8091": ("ollama", "req/min llama natif"),
+    "q11434": ("ollama", "req/min ollama"),
+    "bev": ("deno_hub", "evts/s bus"),
+    "ipd": ("inspector", "ports down"),
+    "cgo": ("guardian", "plaies ouvertes (coagulation)"),
+}
+
+
+def _lire_queue(path: Path, max_octets: int = 65536) -> list[str]:
+    """Dernieres lignes d'un journal, lues par la FIN (jamais le fichier entier)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            taille = fh.tell()
+            fh.seek(max(0, taille - max_octets))
+            brut = fh.read()
+    except OSError:
+        return []
+    lignes = brut.decode("utf-8", errors="replace").splitlines()
+    if taille > max_octets and lignes:
+        lignes = lignes[1:]  # premiere ligne tronquee par le seek
+    return [l for l in lignes if l.strip()]
+
+
+def _ts_epoch(v) -> float | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v > 0 else None
+    if isinstance(v, str):
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _capteurs_par_organe(window_seconds: int, organs: dict,
+                         trafic: dict[str, int]) -> tuple[dict[str, dict], dict[str, int]]:
+    """Etat du capteur de chaque organe : `mesure` / `calme` / `sans_emetteur`.
+
+    - mesure        : au moins un emetteur a parle DANS la fenetre ; `trafic` = somme
+                      des valeurs observees (detail et unites dans `signaux`).
+    - calme         : un emetteur est present (pouls ou compteur de moins de 24 h)
+                      mais rien d'actif dans la fenetre ; `trafic` = 0 OBSERVE.
+    - sans_emetteur : aucun emetteur reel ; `trafic` = None, `mesure` = INCONNU.
+    """
+    now = time.time()
+    fenetre = max(int(window_seconds or 0), 120)
+    signaux: dict[str, list[dict]] = {n: [] for n in organs}
+
+    def _ajoute(organe: str, source: str, famille: str, age: float | None,
+                valeur: float, unite: str, actif: bool) -> None:
+        if organe in signaux:
+            signaux[organe].append({
+                "source": source, "famille": famille,
+                "age_s": None if age is None else round(age, 1),
+                "valeur": valeur, "unite": unite, "actif": actif,
+            })
+
+    # 1. JOURNAL (audit + reseau) : requetes observees dans la fenetre.
+    for organe, n in (trafic or {}).items():
+        if not organe.startswith("_") and n > 0:
+            _ajoute(organe, "journal audit/reseau", "journal", None, n, "requetes", True)
+
+    # 2. POULS : .heartbeat
+    for fp in glob.glob(str(_SANDBOX / "*.heartbeat")):
+        nom = Path(fp).stem
+        organe = _POULS_2_ORGANE.get(nom)
+        if not organe:
+            continue
+        try:
+            data = json.loads(Path(fp).read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):  # muet-ok : pouls en cours d'ecriture = capteur absent ce tour, jamais un zero
+            __import__("logging").getLogger(__name__).debug("capteurs anatomie : pouls %s illisible", nom,
+                                                            exc_info=True)
+            continue
+        ts = _ts_epoch(data.get("timestamp") or data.get("ts_unix") or data.get("ts")) \
+            if isinstance(data, dict) else None
+        if ts is None:
+            continue
+        age = now - ts
+        if age > _RESIDU_S:
+            continue
+        actif = age <= fenetre
+        _ajoute(organe, "pouls %s.heartbeat" % nom, "pouls", age, 1 if actif else 0, "battement", actif)
+
+    # 2b. POULS : trace_spine.jsonl (queue seulement) -- dernier evenement par producteur.
+    derniers: dict[str, float] = {}
+    for ligne in _lire_queue(_SANDBOX / "trace_spine.jsonl"):
+        try:
+            evt = json.loads(ligne)
+        except ValueError:  # muet-ok : 1re ligne coupee par la lecture de queue (_lire_queue lit des octets)
+            continue
+        prod = str(evt.get("producteur") or "")
+        ts = _ts_epoch(evt.get("ts"))
+        if prod and ts and ts > derniers.get(prod, 0):
+            derniers[prod] = ts
+    for prod, ts in derniers.items():
+        p = prod.lower()
+        organe = next((o for k, o in _TRACE_2_ORGANE if k in p), None)
+        if not organe:
+            continue
+        age = now - ts
+        if age > _RESIDU_S:
+            continue
+        actif = age <= fenetre
+        _ajoute(organe, "trace_spine %s" % prod, "pouls", age, 1 if actif else 0, "evenement", actif)
+
+    # 2c. POULS : instantane de l'inspecteur.
+    try:
+        insp = json.loads((_SANDBOX / "inspector_snapshot.json").read_text(encoding="utf-8"))
+        ts = _ts_epoch(insp.get("ts")) if isinstance(insp, dict) else None
+        if ts and now - ts <= _RESIDU_S:
+            age = now - ts
+            actif = age <= fenetre
+            _ajoute("inspector", "inspector_snapshot.json", "pouls", age, 1 if actif else 0, "instantane", actif)
+    except FileNotFoundError:  # muet-ok : inspecteur endormi = pas d'instantane, capteur absent
+        pass
+    except (OSError, ValueError):  # muet-ok : instantane en cours d'ecriture = capteur absent ce tour
+        __import__("logging").getLogger(__name__).debug("capteurs anatomie : inspector_snapshot.json illisible",
+                                                        exc_info=True)
+
+    # 3. COMPTEURS : derniere ligne de vitals_history.jsonl.
+    lignes = _lire_queue(_SANDBOX / "vitals_history.jsonl", 16384)
+    if lignes:
+        try:
+            row = json.loads(lignes[-1])
+        except ValueError:
+            row = None
+        ts = _ts_epoch(row.get("ts")) if isinstance(row, dict) else None
+        if ts and now - ts <= _RESIDU_S:
+            age = now - ts
+            for canal, (organe, unite) in _COMPTEUR_2_ORGANE.items():
+                v = row.get(canal)
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    continue  # canal absent = pas d'emetteur, pas un 0
+                actif = v > 0 and age <= fenetre
+                _ajoute(organe, "vitals_history %s" % canal, "compteur", age,
+                        v if age <= fenetre else 0, unite, actif)
+
+    caps: dict[str, dict] = {}
+    resume = {"mesures": 0, "calmes": 0, "sans_emetteur": 0, "total": len(organs)}
+    for organe in organs:
+        sig = signaux[organe]
+        actifs = [s for s in sig if s["actif"]]
+        if actifs:
+            etat, valeur = "mesure", int(round(sum(float(s["valeur"]) for s in actifs)))
+            resume["mesures"] += 1
+        elif sig:
+            etat, valeur = "calme", 0
+            resume["calmes"] += 1
+        else:
+            etat, valeur = "sans_emetteur", None
+            resume["sans_emetteur"] += 1
+        caps[organe] = {
+            "etat": etat,
+            "mesure": "INCONNU" if etat == "sans_emetteur" else "MESURE",
+            "trafic": valeur,
+            "signaux": sig,
+        }
+    return caps, resume
+
+
+# ── GREFFE DE L'ATLAS (choix owner 07/12 ~23 h 20 : « Directs + couche recensement ») ────────────────────────────
+# L'atlas des communications (app/forge_signal_atlas.py --communications) ecrit call_graph.ir.json : noeuds
+# (modules avec leur organe du RECENSEMENT, cibles http...) et aretes avec niveau (DECLARED / OBSERVED / STATIC_AST /
+# TEST_VERIFIED), resolution et preuve. Deux couches, jamais confondues :
+#   - directs : liens entre POINTS de la silhouette, rattaches par leur module (nom sans .py) ou leur port ;
+#   - recensement : liens entre organes du recensement qui portent au moins un point, avec la liste de ces points,
+#     JAMAIS projetes sur eux (mesure job_0c4858274fba : 7 organes pour 16 points, silos x3 -- projeter dessinerait
+#     chaque lien en triple, une precision inventee).
+# Source absente = ABSENT, illisible = ILLISIBLE : une liste vide ne se lit jamais comme une mesure.
+_ATLAS_IR = Path(__file__).resolve().parents[1] / "docs" / "architecture" / "call_graph.ir.json"
+_ATLAS_CACHE: dict[str, Any] = {"cle": None, "val": None}
+
+
+def _preuve_atlas(p: Any) -> str:
+    if not isinstance(p, dict):
+        return str(p or "")[:160]
+    f = p.get("fichier") or p.get("file") or p.get("source") or ""
+    ligne = p.get("ligne") or p.get("line")
+    if f and ligne:
+        return f"{f}:{ligne}"[:160]
+    return (str(f) if f else json.dumps(p, ensure_ascii=False))[:160]
+
+
+def _liens_atlas(organs: dict, chemin: Any = None) -> dict[str, Any]:
+    import re as _re
+
+    chemin = Path(chemin) if chemin else _ATLAS_IR
+    vide: dict[str, Any] = {"etat": "ABSENT", "source": str(chemin), "genere_ts": None,
+                            "directs": [], "recensement": []}
+    try:
+        mt = chemin.stat().st_mtime
+    except OSError:
+        return vide
+    cle = (str(chemin), mt, tuple(sorted(organs)))
+    if _ATLAS_CACHE["cle"] == cle:
+        return _ATLAS_CACHE["val"]
+    try:
+        ir = json.loads(chemin.read_text(encoding="utf-8"))
+        nodes, edges = ir["nodes"], ir["edges"]
+    except Exception as e:  # muet-ok : dit dans etat ILLISIBLE + raison
+        return {**vide, "etat": "ILLISIBLE", "genere_ts": mt, "raison": f"{type(e).__name__}: {e}"[:200]}
+
+    par_module: dict[str, list] = {}
+    par_port: dict[int, list] = {}
+    for k, o in organs.items():
+        if o.get("module"):
+            par_module.setdefault(str(o["module"]), []).append(k)
+        elif isinstance(o.get("port"), int):
+            par_port.setdefault(o["port"], []).append(k)
+    motifs = {port: _re.compile(r":%d(?!\d)" % port) for port in par_port}
+    id_points: dict[str, list] = {}
+    id_organe: dict[str, str] = {}
+    for n in nodes:
+        i = n.get("id")
+        if n.get("kind") == "module":
+            pts = par_module.get(Path(str(n.get("fichier") or "")).stem)
+            if pts:
+                id_points[i] = pts
+            if n.get("organe"):
+                id_organe[i] = n["organe"]
+        else:
+            txt = f"{i} {n.get('label', '')}"
+            for port, motif in motifs.items():
+                if motif.search(txt):
+                    id_points[i] = par_port[port]
+                    break
+    portant: dict[str, set] = {}
+    for i, pts in id_points.items():
+        if i in id_organe:
+            portant.setdefault(id_organe[i], set()).update(pts)
+
+    def _acc(acc: dict, paire: tuple, e: dict) -> None:
+        niv = acc.setdefault(paire, {}).setdefault(e.get("niveau") or "?", {"n": 0, "res": {}, "ex": None})
+        niv["n"] += 1
+        r = e.get("resolution") or "?"
+        niv["res"][r] = niv["res"].get(r, 0) + 1
+        if niv["ex"] is None:
+            niv["ex"] = _preuve_atlas(e.get("preuve"))
+
+    directs: dict = {}
+    recens: dict = {}
+    for e in edges:
+        s, d = e.get("src"), e.get("dst")
+        for a in id_points.get(s, ()):
+            for b in id_points.get(d, ()):
+                if a != b:
+                    _acc(directs, (a, b), e)
+        oa, ob = id_organe.get(s), id_organe.get(d)
+        if oa and ob and oa != ob and oa in portant and ob in portant:
+            _acc(recens, (oa, ob), e)
+    # Module PARTAGE (mesure job_6a73da685a8e : silo_code/security/recon = forge_silo_engine) : le meme lien se lit
+    # sur chaque point du module. Le dire, sinon trois traits valent une seule preuve.
+    partage = {k: sorted(v) for v in par_module.values() if len(v) > 1 for k in v}
+    val = {
+        "etat": "OK", "source": str(chemin), "genere_ts": mt,
+        "directs": [{"from": a, "to": b, "niveaux": nv,
+                     "module_partage_par": partage.get(a) or partage.get(b) or []}
+                    for (a, b), nv in sorted(directs.items())],
+        "recensement": [{"from": a, "to": b, "niveaux": nv, "points_from": sorted(portant[a]),
+                         "points_to": sorted(portant[b])} for (a, b), nv in sorted(recens.items())],
+    }
+    _ATLAS_CACHE.update(cle=cle, val=val)
+    return val
+
+
 def get_anatomy_state(window_seconds: int = 120) -> dict[str, Any]:
     heartbeats = _read_heartbeats(window_seconds)
     alive = [h for h in heartbeats if h["alive"]]
@@ -558,6 +957,8 @@ def get_anatomy_state(window_seconds: int = 120) -> dict[str, Any]:
             "color": _organ_color(activity, hormones),
             "health": _organ_health(name, len(alive), len(heartbeats), hormones),
         }
+
+    _caps, _caps_resume = _capteurs_par_organe(window_seconds, organs, _trafic)
 
     # Flows : RÉELS depuis les spans (audit.db) si dispo, sinon carte statique.
     _live = _live_flows_from_spans(window_seconds, organs)
@@ -596,7 +997,12 @@ def get_anatomy_state(window_seconds: int = 120) -> dict[str, Any]:
             "topologie DECLAREE, pas une mesure : les requetes HTTP n'emettent pas "
             "de span_id, donc aucune arete parent-enfant n'est reconstituable"
         ),
+        # Greffe de l'atlas (owner 07/12) : topologie PROUVEE par niveau, distincte de `flows` (live ou declares).
+        "liens_atlas": _liens_atlas(organs),
         "trafic_par_organe": _trafic,
+        # Etat du capteur de CHAQUE organe (mesure / calme / sans_emetteur=INCONNU).
+        "capteurs_par_organe": _caps,
+        "capteurs_resume": _caps_resume,
         "hormones": hormones,
         "daemons": {
             "alive": len(alive),

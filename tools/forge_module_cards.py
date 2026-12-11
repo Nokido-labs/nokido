@@ -241,7 +241,7 @@ def card_text(c: dict) -> str:
 
 def ingest_cards(cards: dict) -> int:
     """Ingere les cartes dans le RAG: rag_chunks (id stable) + rag_fts (recherchable)."""
-    import sqlite3, hashlib, time, re
+    import sqlite3, hashlib, time
     con = sqlite3.connect(DB, timeout=30)
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     n = 0
@@ -251,27 +251,12 @@ def ingest_cards(cards: dict) -> int:
         txt = card_text(c)
         cid = "card_" + hashlib.sha1(("card:" + mod).encode("utf-8")).hexdigest()[:12]
         src = "card/" + mod
-        # RELIQUAT P0 WAL (2026-09-23). `DELETE FROM rag_fts WHERE chunk_id=?` balayait
-        # la table FTS ENTIERE par carte : `chunk_id` y est UNINDEXED (6,2 Go / 2 min 44 s
-        # par commit, mesure au piege). Seul `text` est indexe : on restreint par une
-        # phrase de l'ANCIEN texte (lu par cle primaire), l'id reste le filtre exact.
-        # Sans ancien texte : carte neuve, ou ligne orpheline laissee — et DITE — a
-        # `purge_rag_fts_fantomes` (NREM3). NR : tests/nr/test_module_cards_sans_scan_nr.py
-        ancien = con.execute("SELECT text FROM rag_chunks WHERE id=?", (cid,)).fetchone()
+        # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
         con.execute(
             "INSERT OR REPLACE INTO rag_chunks (id, source, text, domain, hash, indexed_at, embedding) "
             "VALUES (?,?,?,?,?,?,NULL)",
             (cid, src, txt, "module_card", c.get("sha", ""), now),
         )
-        mots = re.findall(r"\w+", (ancien[0] if ancien else "") or "")[:8]
-        if mots:
-            con.execute("DELETE FROM rag_fts WHERE rowid IN (SELECT rowid FROM rag_fts "
-                        "WHERE rag_fts MATCH ? AND chunk_id = ?)", ('"%s"' % " ".join(mots), cid))
-        elif ancien:
-            print("[cards] %s : ancien texte sans mot exploitable -> ligne FTS laissee a "
-                  "purge_rag_fts_fantomes" % cid)
-        con.execute("INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?,?,?,?)",
-                    (cid, txt, src, "module_card"))
         n += 1
     con.commit()
     con.close()

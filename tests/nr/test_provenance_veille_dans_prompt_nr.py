@@ -216,8 +216,23 @@ def test_le_chemin_reel_va_bien_au_prompt_systeme():
     """
     src = (RACINE / "app" / "forge_agent_proxy.py").read_text(encoding="utf-8")
     assert "_build_system_prompt(" in src
-    fenetre = src[src.index("system_prompt = \"\" if raw else _build_system_prompt(") :][:400]
-    assert "_get_rag_context(" in fenetre, (
-        "le contexte RAG ne part plus dans _build_system_prompt : "
-        "le finding #6 change de forme, ce NR doit etre relu\n" + fenetre
+    # 06/12 : ancre sur l'APPEL, pas sur la branche raw -- `"" if raw` est devenu `(consigne_systeme or "") if raw`
+    # (consigne de tache epargnee par la compression) et le litteral cassait ce NR alors que l'invariant tenait.
+    import re
+
+    m = re.search(r"system_prompt = .{0,80}? if raw else _build_system_prompt\(", src)
+    assert m, "l'appel system_prompt = ... if raw else _build_system_prompt( a disparu : relire le finding #6"
+    # 10/12 (lot cache 29883f964) : le contexte RAG est VARIABLE, il quitte le bloc systeme FIGE (cache_control) et part
+    # en QUEUE du dernier tour utilisateur -- autorite plus BASSE que le systeme, ce que voulait le finding #6. On verifie
+    # la NOUVELLE destination : produit par _get_rag_context juste avant l'appel, ajoute a `message`, jamais au systeme.
+    avant = src[:m.start()][-600:]
+    apres = src[m.start():][:2000]
+    assert re.search(r"_rag_ctx = .{0,40}_get_rag_context\(", avant), (
+        "le contexte RAG n'est plus produit juste avant l'appel systeme : relire le finding #6\n" + avant
+    )
+    assert "_build_system_prompt(\n            \"\"," in apres or '_build_system_prompt("",' in apres, (
+        "le systeme ne doit plus recevoir le contexte RAG (bloc fige, autorite haute)\n" + apres
+    )
+    assert re.search(r"\[CONTEXT RAG NOKIDO\]\\n\{_rag_ctx\}", apres) and "message = message + _queue_variable" in apres, (
+        "le contexte RAG ne part plus en queue du message utilisateur : le finding #6 change de forme\n" + apres
     )

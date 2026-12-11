@@ -7,7 +7,7 @@ import forge_auth_jwt as jwt
 
 @pytest.fixture(autouse=True)
 def _set_secret(monkeypatch):
-    monkeypatch.setenv("LAFORGE_JWT_SECRET", "test_secret_xyz_123")
+    monkeypatch.setenv("LAFORGE_JWT_SECRET", "test_secret_xyz_123" + "_" * 13)  # >= 32 octets (RFC 7518 3.2)
     monkeypatch.delenv("FORGE_MCP_TOKEN", raising=False)
     yield
 
@@ -75,7 +75,7 @@ def test_missing_secret_returns_none_on_verify(monkeypatch):
     monkeypatch.delenv("LAFORGE_JWT_SECRET", raising=False)
     monkeypatch.delenv("FORGE_MCP_TOKEN", raising=False)
     # token genere avant : si plus de secret, verify fail
-    monkeypatch.setenv("LAFORGE_JWT_SECRET", "tmp")
+    monkeypatch.setenv("LAFORGE_JWT_SECRET", "tmp" + "-" * 29)  # >= 32 octets (RFC 7518 3.2)
     tok = jwt.issue_token("agt", ttl_s=60)
     monkeypatch.delenv("LAFORGE_JWT_SECRET", raising=False)
     assert jwt.verify_token(tok) is None

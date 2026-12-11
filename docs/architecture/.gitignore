@@ -1,0 +1,8 @@
+# Atlas vivant (owner 07/12 : regenerables, jamais commites -- ~11 Mo a chaque passage).
+# Regenerer : run action=trusted_script path=app/forge_signal_atlas.py script_args="--communications docs/architecture"
+call_graph.ir.json
+nokido_live_call_graph.html
+# Sorties de la v1 (scanner parallele retire, lot 6)
+call_graph.static.ir.json
+call_graph.fused.ir.json
+nokido_calls_explorer.html

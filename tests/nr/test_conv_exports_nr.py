@@ -111,8 +111,8 @@ def test_un_export_qui_grandit_reproduit_les_memes_fragments(tmp_path):
 def test_rien_n_est_tronque_et_les_blocs_d_outil_ne_sont_pas_indexes(tmp_path):
     _, _, f1, g1, f2 = _jeu(tmp_path)
     tous = _tous(f1) + _tous(f2) + _tous(g1)
-    trop_longs = [s for s, x in tous if len(x) > fx.CHUNK_MAX]
-    fuite_outil = [s for s, x in tous if "NE PAS INDEXER" in x]
+    trop_longs = [s for s, x, *_ in tous if len(x) > fx.CHUNK_MAX]
+    fuite_outil = [s for s, x, *_ in tous if "NE PAS INDEXER" in x]
     assert not trop_longs, "%d fragment(s) depassent CHUNK_MAX : un message long doit etre DECOUPE" % len(trop_longs)
     assert not fuite_outil, "un bloc d'outil a ete indexe (seuls les blocs `text` doivent entrer)"
 

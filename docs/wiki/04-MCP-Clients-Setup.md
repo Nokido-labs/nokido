@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 04 — MCP clients setup
-status: draft
+status: stable
 resource: repo://docs/wiki/04-MCP-Clients-Setup.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: df78e13e2711bef1
 ---
 
 # 04 — MCP clients setup
@@ -151,6 +151,9 @@ governance other clients fall back to MCP-only for.
 ---
 
 ## Gemini CLI
+
+> **Retired.** Gemini CLI has been replaced by Antigravity (agy CLI), documented below. This section is kept for
+> existing configurations only ; new setups use the Antigravity section.
 
 **Transport** : HTTP + Bearer token.
 **Config file** : `~/.gemini/settings.json`.
@@ -311,6 +314,48 @@ Cline uses two modes : `Plan` (ring 1, reasoning) and `Act` (ring 1, execution).
 Both OpenCode and Mistral Vibe are supported as first-class MCP HTTP clients (see badges in `README.md` and [25 — What's New](25-Whats-New.md)) :
 - **OpenCode** : config via `config/clients/opencode/README.md` and `opencode.json` (`http://127.0.0.1:8766/mcp`, `FORGE_TOKEN_OPENCODE`).
 - **Mistral Vibe** : configured with its HTTP MCP endpoint and bearer token from the vault.
+
+---
+
+## Mammouth Code
+
+**What it is** : a fork of opencode ([mammouth-ai/code](https://github.com/mammouth-ai/code)) — same config schema.
+**Transport** : HTTP + Bearer token, endpoint `http://127.0.0.1:8766/mcp`.
+**Config** : versioned in [`config/clients/mammouth/`](../../config/clients/mammouth/README.md) (`mammouth.jsonc`) ; point
+`OPENCODE_CONFIG_DIR` at that folder so the versioned config is the one that runs.
+**Identities** : `MAMMOUTH_CLI` (interactive, ring 3), `MAMMOUTH_DAEMON` (ring 3), `MAMMOUTH_HEADLESS` (ring 1),
+`MAMMOUTH_HOOK` (ring 4, observes and refuses, never acts). Native execution and write tools are denied by its
+`ask | allow | deny` permission model : writes go through the hub (`governed_edit`).
+
+---
+
+## ZCode (z.ai)
+
+**Transport** : HTTP + Bearer token, endpoint `http://127.0.0.1:8766/mcp`.
+**Identities** : `ZCODE_CLI` (interactive), `ZCODE_DAEMON`, `ZCODE_HEADLESS` — all ring 2 ; `ZCODE_HOOK` ring 4.
+The bearer is the identity's token from the vault (`nokido-secrets`), never a value pasted in the client config.
+
+---
+
+## Nod (n8n)
+
+[Nod](https://github.com/n8n-io/nod) is n8n's agent app, run self-hosted (Docker).
+**Model** : OpenAI-compatible provider pointing at the Nokido bridge — Server `http://host.docker.internal:7777/v1`
+(the container reaches the host bridge, `tools/forge_openai_proxy.py`). Pick a model **proven to call tools** ; the
+generic `nokido/auto` route can exhaust on tool-heavy requests.
+**MCP connector** : manual MCP server `http://host.docker.internal:8766/mcp`, option **Access token** = bearer of
+identity `NOD` (ring 1), from the vault.
+**Limits** : Nod's MCP client uses tools only — it never sends `resources/read`, so `nokido://` resources are not
+reachable from it.
+
+---
+
+## n8n
+
+n8n is **not** an MCP client of the hub : it uses Nokido as a **model** through the same OpenAI-compatible bridge
+(Base URL `http://host.docker.internal:7777/v1`). Compose file : [`deploy/n8n/compose.n8n.yml`](../../deploy/n8n/compose.n8n.yml).
+Its code sandbox (`n8n-sandbox`) runs as a separate stack ; its keys live in the vault and are injected at launch.
+Nod can drive n8n through n8n's own instance-level MCP server (`/mcp-server/http` + access token).
 
 ---
 

@@ -15,7 +15,9 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
+import functools
 import subprocess
 import sys
 import time
@@ -74,14 +76,54 @@ SVC_MAP = {
 }
 
 
-def _supervisor(action: str, name: str, timeout: int = 90) -> dict:
+_RE_AGENT_PART = re.compile(r"\A[A-Za-z0-9_\-]{1,40}\Z")
+_CTL_AGENT_CONTEXT: tuple[str, str] = ("", "")
+
+
+# Validateurs du nom d'agent : UNE definition, dans le client du superviseur qui les porte
+# (cliquet clones 08/12 : les deux corps etaient recopies a l'identique ici).
+from nokido_agent.tools.forge_supervisor_ctl import (  # noqa: E402
+    _filtrer_agent_part as _filtrer_agent,
+    _valider_ctl_agent,
+)
+
+
+def _ctl_agent(agent: str = "", origine: str = "") -> str:
+    ag = _filtrer_agent(agent)
+    orig = _filtrer_agent(origine)
+    if ag and orig:
+        return f"{orig}>{ag}"
+    return ag or orig
+
+
+def _ctl_env(agent: str = "", origine: str = "") -> dict[str, str]:
+    env = dict(os.environ)
+    for k, v in os.environ.items():
+        if k.startswith("NOKIDO_") and isinstance(v, str) and not any(c in v for c in "\r\n\x00"):
+            env[k] = v
+    env["NOKIDO_CTL_DIRECT"] = "1"
+    eff_ag, eff_orig = (agent, origine) if (agent or origine) else _CTL_AGENT_CONTEXT
+    if eff_ag or eff_orig:
+        ctl_ag = _ctl_agent(eff_ag, eff_orig)
+        if ctl_ag:
+            env["NOKIDO_CTL_AGENT"] = ctl_ag
+        else:
+            env.pop("NOKIDO_CTL_AGENT", None)
+    else:
+        cur = env.get("NOKIDO_CTL_AGENT", "")
+        if cur and not _valider_ctl_agent(cur):
+            env.pop("NOKIDO_CTL_AGENT", None)
+    return env
+
+
+def _supervisor(action: str, name: str, timeout: int = 90,
+                agent: str = "", origine: str = "") -> dict:
     """action in ensure|stop|restart — via l'outil servi forge_supervisor_ctl.
 
     Lance PAR le hub (`nokido_ensure_service`) : le marqueur dit a ctl de parler au
     superviseur directement, jamais de rappeler le hub (2026-09-28 : refus en ring 4, et
     recursion hub -> ctl -> hub si l'identite de ctl avait ete provisionnee)."""
-    env = dict(os.environ)
-    env["NOKIDO_CTL_DIRECT"] = "1"
+    env = _ctl_env(agent, origine)
     r = subprocess.run(
         [LAFORGE_PYTHON, str(ROOT / "tools" / "forge_supervisor_ctl.py"), action, name],
         capture_output=True, text=True, errors="replace", timeout=timeout, env=env,
@@ -659,6 +701,9 @@ def _audit_effacement_demande(motif: str) -> None:
         pass
 
 
+_SUBPROCESS_RUN_REEL = subprocess.run   # capturé à l'import : un test qui le remplace est reconnu
+
+
 def _ensure_docker(timeout_s: int = 140) -> bool:
     """Poste docker.wanted via forge_docker_agent (le keeper lance Docker Desktop
     en session user), puis attend le daemon. Réutilise forge_searxng_keeper._docker_daemon_up."""
@@ -699,7 +744,8 @@ def _ensure_docker(timeout_s: int = 140) -> bool:
         except (TypeError, ValueError):
             _hb_ts = 0.0
         _vu_apres_demande = _hb_ts > _flag_ts
-        if _stats.get("monitor_only") and not _stats.get("daemon_up") and _frais and _vu_apres_demande:
+        if (_stats.get("monitor_only") and not _stats.get("daemon_up") and _stats.get("sonde") != "ILLISIBLE"
+                and _frais and _vu_apres_demande):
             try:
                 _flag.unlink(missing_ok=True)
                 _audit_effacement_demande("keeper monitor_only APRES une demande fraiche (battement %.0f s apres)"
@@ -719,6 +765,15 @@ def _ensure_docker(timeout_s: int = 140) -> bool:
             "on ne sait pas s'il peut agir, on POSE la demande quand meme (fail-open "
             "assume : ne jamais fermer la seule porte d'entree de Docker)",
             type(e).__name__, str(e)[:90])
+    # 29/11 (décision owner, NR test_ensure_docker_jamais_reel_sous_pytest_nr) : un NR voisin de la veille a atteint ce
+    # chemin ; le SOUS-PROCESSUS échappe à la redirection des drapeaux du conftest et a posé le VRAI docker.wanted
+    # (21:16:41, compte LaForgeSbxOffline) -> le keeper a relancé Docker après l'arrêt owner. Sous pytest, avec le
+    # subprocess.run RÉEL, aucun lancement : refus dit. Un test qui remplace subprocess.run garde la logique entière.
+    if (os.environ.get("PYTEST_CURRENT_TEST") and subprocess.run is _SUBPROCESS_RUN_REEL
+            and os.environ.get("NOKIDO_TEST_REVEIL_REEL") != "1"):
+        print("[ensure_docker] REFUS sous pytest : le reveil reel est interdit aux tests "
+              "(NOKIDO_TEST_REVEIL_REEL=1 pour un test qui le veut vraiment)", flush=True)
+        return False
     subprocess.run(
         [LAFORGE_PYTHON, str(ROOT / "app" / "forge_docker_agent.py"), "--ensure-daemon", "--timeout", "120"],
         capture_output=True, text=True, errors="replace", timeout=40,
@@ -791,6 +846,23 @@ def _ram_pct() -> float:
 # porte la machine a 99,4 % — l'API du serveur a cesse de repondre et le hub
 # etait a un cheveu de la RCA connue. 85 % « autorisait » ce reveil.
 _MIN_LIBRE_GO = {"lmstudio": 7.0}
+
+
+def clore_reveil(service: str) -> None:
+    """Le service a ete endormi VOLONTAIREMENT apres usage : son dernier reveil a produit son effet, la refractaire est close.
+
+    Pour ce service seul ; RAM et place libre restent verifiees. Mesure 11/12 : graphe endormi par le portail a 16:16:57,
+    redemande a 16:17:10, refuse jusqu'a 180 s apres le reveil precedent -> page en attente sans fin."""
+    s = str(service or "").lower().strip()
+    try:
+        hist = json.loads(_REVEILS.read_text(encoding="utf-8"))
+        if isinstance(hist, dict) and hist.pop(s, None) is not None:
+            _REVEILS.write_text(json.dumps(hist), encoding="utf-8")
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as e:
+        print(f"[admission] refractaire de {s} NON close ({type(e).__name__}) | consequence: un reveil rapproche "
+              f"restera refuse {_REVEIL_REFRACTAIRE_S:.0f} s", flush=True)
 
 
 def _admission(s: str, st: str) -> dict | None:
@@ -911,15 +983,14 @@ def _stop_docker_gouverne(delai_s: float = 20.0, pas_s: float = 2.0) -> dict:
     return {"service": "docker", "desired": "stopped", "success": ok, "detail": detail}
 
 
-def _statut_mesure(name: str):
+def _statut_mesure(name: str, agent: str = "", origine: str = ""):
     """Statut MESURE d'un service : {pid, restarts, status} ou None si illisible.
 
     Passe par `forge_supervisor_ctl.py status <svc>` : sortie JSON complete, non
     tronquee. Superviseur illisible (rc 2) ou service absent (rc 1) -> None : c'est
     « non mesurable », jamais « arrete »."""
     import json
-    env = dict(os.environ)
-    env["NOKIDO_CTL_DIRECT"] = "1"
+    env = _ctl_env(agent, origine)
     ctl = str(ROOT / "tools" / "forge_supervisor_ctl.py")
     try:
         r = subprocess.run([LAFORGE_PYTHON, ctl, "status", name], capture_output=True,
@@ -951,6 +1022,36 @@ def _etat_restart(avant: dict | None, apres: dict | None) -> str:
     return "ECHEC_REDEMARRAGE"
 
 
+def _vitalite_lifecycle(res) -> None:
+    """Vitalite du pipeline officiel `services_lifecycle_intention` (config/pipelines_officiels.json, owner 23/11).
+
+    Une regulation par intention REELLE est consignee ; un refus d'admission motive (`refus`) est la
+    regulation qui FONCTIONNE, pas un echec du pipeline. Sous pytest non isole : rien n'est ecrit.
+    """
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        except ImportError:
+            from app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        d = res if isinstance(res, dict) else {}
+        ok = bool(d.get("success")) or bool(d.get("refus"))
+        _enreg_pipe("services_lifecycle_intention", ok,
+                    erreur="" if ok else str(d.get("detail") or d.get("error") or "")[:160])
+    except Exception:  # noqa: BLE001 - muet-ok : la vitalite ne change jamais un verdict de service
+        pass
+
+
+def _consigne_vitalite(fn):
+    """Enveloppe `ensure` : chaque sortie (il y en a beaucoup) passe par la vitalite, corps inchange."""
+    @functools.wraps(fn)
+    def _env(service: str, state: str) -> dict:
+        res = fn(service, state)
+        _vitalite_lifecycle(res)
+        return res
+    return _env
+
+
+@_consigne_vitalite
 def ensure(service: str, state: str) -> dict:
     s = service.lower().strip()
     st = state.lower().strip()
@@ -982,10 +1083,22 @@ def ensure(service: str, state: str) -> dict:
             if not _ensure_docker():
                 return {"service": "searxng", "desired": st, "success": False, "detail": "docker daemon down"}
             from nokido_agent.tools import forge_searxng_keeper as k
-            try:
-                k._ensure_running()
-            except Exception as e:  # noqa: BLE001
-                return {"service": "searxng", "desired": st, "success": False, "detail": f"ensure err: {e}"}
+            if st == "restarted":
+                # 19/11 : `restarted` etait traite comme `running` -- succes annonce, conteneur reste « Up 34 minutes »,
+                # un changement de settings.yml jamais applique. REQUESTED != ACHIEVED : on redemarre VRAIMENT, par la
+                # fonction du gardien (arret, attente de liberation du port, relance), et son refus se rend tel quel.
+                try:
+                    _r = k.redemarrer_sans_orphelin()
+                except Exception as e:  # noqa: BLE001
+                    return {"service": "searxng", "desired": st, "success": False, "detail": f"restart err: {e}"}
+                if not (isinstance(_r, dict) and _r.get("ok")):
+                    return {"service": "searxng", "desired": st, "success": False,
+                            "detail": "redemarrage refuse : %s" % str(_r)[:200]}
+            else:
+                try:
+                    k._ensure_running()
+                except Exception as e:  # noqa: BLE001
+                    return {"service": "searxng", "desired": st, "success": False, "detail": f"ensure err: {e}"}
             ok, info = k._probe_http()
             return {"service": "searxng", "desired": st, "success": bool(ok), "detail": str(info)[:140]}
         if st == "stopped":
@@ -998,7 +1111,9 @@ def ensure(service: str, state: str) -> dict:
         return _lmstudio(st)
 
     # service supervisé générique
-    name = SVC_MAP.get(s) or (service if service.startswith("Nokido") else None)
+    name = SVC_MAP.get(s) or (
+        service if service.startswith("Nokido") and re.match(r"\ANokido[A-Za-z0-9_\-]{1,60}\Z", service) else None
+    )
     if not name:
         return {"service": service, "success": False, "detail": f"service inconnu (connus: {sorted(SVC_MAP)})"}
     act = {"running": "ensure", "restarted": "restart", "stopped": "stop"}.get(st)
@@ -1130,15 +1245,22 @@ def ensure(service: str, state: str) -> dict:
 
 
 def main() -> int:
+    global _CTL_AGENT_CONTEXT
     ap = argparse.ArgumentParser(description="Bouton rouge déclaratif: assure l'état d'un service Nokido")
     ap.add_argument("--service", required=True)
     ap.add_argument("--state", default="running")
+    ap.add_argument("--agent", default="")
+    ap.add_argument("--origine", default="")
     a = ap.parse_args()
+    prev_ctx = _CTL_AGENT_CONTEXT
+    _CTL_AGENT_CONTEXT = (_filtrer_agent(a.agent), _filtrer_agent(a.origine))
     try:
         res = ensure(a.service, a.state)
     except Exception as e:  # noqa: BLE001
         import traceback
         res = {"success": False, "detail": f"{type(e).__name__}: {e}", "tb": traceback.format_exc()[-300:]}
+    finally:
+        _CTL_AGENT_CONTEXT = prev_ctx
     print(json.dumps(res, ensure_ascii=False))
     return 0
 

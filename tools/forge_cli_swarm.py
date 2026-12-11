@@ -238,7 +238,8 @@ def _outils_lecture(autorises: list | None = None) -> dict:
                 plan = " ".join(str(r[-1]) for r in con.execute("EXPLAIN QUERY PLAN " + sql, (str(terme), limite)))
                 if "VIRTUAL TABLE INDEX" not in plan.upper() or "rag_chunks" in plan:
                     return "refus : plan de requete sans index FTS (balayage interdit)"
-                rows = con.execute(sql, (str(terme), limite)).fetchall()
+                from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+                rows = executer_fts_classe(con, sql, (str(terme), limite))
             finally:
                 con.close()
         except sqlite3.Error as e:

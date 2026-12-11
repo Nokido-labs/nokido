@@ -415,6 +415,95 @@ def _fetch_agy_models_quota() -> dict[str, Any]:
     return out
 
 
+# 26/11 (owner, technique « opencode_quota_monitor », mode poll) : quotas lus par GET a 0 token. Cles au coffre
+# (_gs -> forge_secrets), jamais auth.json/opencode.json. Trois etats ; UNKNOWN n'est ni OK ni EPUISE.
+# NR : tests/nr/test_quota_get_zero_token_nr.py. OpenRouter reste servi par _fetch_openrouter.
+ETAT_OK, ETAT_EPUISE, ETAT_UNKNOWN = "OK", "EPUISE", "UNKNOWN"
+_ENDPOINTS_GET: dict[str, tuple[str, tuple[str, ...]]] = {
+    "opencode": ("https://opencode.ai/zen/go/v1/usage", ("OPENCODE_API_KEY",)),
+    "mammouth": ("https://api.mammouth.ai/key/info", ("MAMMOUTH_API_TOKEN",)),
+    "zai": ("https://api.z.ai/api/monitor/usage/quota/limit", ("ZAI_API_KEY", "ZHIPU_API_KEY")),
+    "deepseek": ("https://api.deepseek.com/user/balance", ("DEEPSEEK_API_KEY",)),
+    "kimi_coding": ("https://api.kimi.com/coding/v1/usages", ("KIMI_API_KEY", "MOONSHOT_API_KEY")),
+    "minimax": ("https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains", ("MINIMAX_API_KEY",)),
+}
+
+
+def _caviarder(objet: Any, cle: str) -> Any:
+    """Une reponse peut ECHOIR la cle (label, key_hint) : retrait EXACT de la cle connue (garanti), puis le
+    redacteur commun `forge_semantic_firewall.redact_text` (motifs de secrets) ; son mapping des valeurs d'origine
+    est jete, jamais rendu. JSON casse par la redaction -> texte redacte."""
+    texte = json.dumps(objet, ensure_ascii=False)
+    if cle:
+        texte = texte.replace(cle, "[CAVIARDE]")
+        if len(cle) >= 16:
+            texte = texte.replace(cle[:12], "[CAVIARDE]")
+    try:
+        try:
+            from nokido_agent.app.forge_semantic_firewall import redact_text
+        except ImportError:
+            from forge_semantic_firewall import redact_text
+        texte, _ = redact_text(texte)
+    except Exception as exc:  # noqa: BLE001 - la cle connue est deja retiree ; le motif generique manque, on le DIT
+        logging.getLogger(__name__).debug("[quota_get] redact_text indisponible (%s) : retrait exact seul",
+                                          type(exc).__name__)
+    try:
+        return json.loads(texte)
+    except ValueError:
+        return texte
+
+
+def fetch_quota_get(fournisseur: str, *, _ouvrir=None, timeout: float = 10.0) -> dict[str, Any]:
+    """Quota d'un fournisseur par son endpoint GET (0 token). etat = OK | EPUISE | UNKNOWN.
+
+    EPUISE seulement PROUVE (402/429, ou deepseek `is_available: false`) ; cle absente, 401/403, reseau, JSON
+    illisible -> UNKNOWN. Aucune cle ni URL complete dans le resultat ; `_ouvrir` = urlopen (injecte par les NR)."""
+    import urllib.error
+    import urllib.request
+
+    base: dict[str, Any] = {"source": "quota_get", "fournisseur": fournisseur, "ok": False}
+    spec = _ENDPOINTS_GET.get(fournisseur)
+    if spec is None:
+        return {**base, "etat": ETAT_UNKNOWN, "error": "fournisseur sans endpoint GET"}
+    url, noms = spec
+    cle = next((v for v in (_gs(n) for n in noms) if v), "")
+    if not cle:
+        return {**base, "etat": ETAT_UNKNOWN, "error": "cle absente du coffre (%s)" % "|".join(noms)}
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + cle, "Accept": "application/json",
+                                               "User-Agent": "nokido-quota/1"})
+    ouvrir = _ouvrir or urllib.request.urlopen
+    try:
+        with ouvrir(req, timeout=min(float(timeout), 10.0)) as r:
+            code = int(getattr(r, "status", 200) or 200)
+            corps = r.read(65536).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        if e.code in (402, 429):
+            return {**base, "etat": ETAT_EPUISE, "http": e.code}
+        return {**base, "etat": ETAT_UNKNOWN, "http": e.code, "error": "HTTP %d" % e.code}
+    except Exception as e:  # noqa: BLE001 - reseau/timeout : UNKNOWN nomme, jamais le message (il peut porter l'URL)
+        return {**base, "etat": ETAT_UNKNOWN, "error": type(e).__name__}
+    try:
+        data = json.loads(corps)
+    except ValueError:
+        return {**base, "etat": ETAT_UNKNOWN, "http": code, "error": "JSON illisible"}
+    data = _caviarder(data, cle)
+    if fournisseur == "deepseek" and isinstance(data, dict) and data.get("is_available") is False:
+        return {**base, "etat": ETAT_EPUISE, "http": code, "raw": data}
+    return {**base, "ok": True, "etat": ETAT_OK, "http": code, "raw": data}
+
+
+def _mesure_otel_claude(fetch_live: bool) -> dict[str, Any]:
+    """Jetons mesures des surfaces Claude Code (jour UTC). Appel HTTP : seulement si fetch_live."""
+    if not fetch_live:
+        return {"etat": "ILLISIBLE", "raison": "non interroge (fetch_live=False)"}
+    try:
+        from nokido_agent.tools import forge_claude_otel
+
+        return forge_claude_otel.mesurer_jour()
+    except Exception as e:  # noqa: BLE001 - observateur illisible : dit, jamais 0
+        return {"etat": "ILLISIBLE", "raison": type(e).__name__}
+
+
 def get_quota(provider: str, fetch_live: bool = False) -> dict[str, Any]:
     """Retourne l'etat quota d'un provider.
 
@@ -450,6 +539,10 @@ def get_quota(provider: str, fetch_live: bool = False) -> dict[str, Any]:
         else:
             out["agy_status"] = {"status": "inconnu", "ok": False}
 
+    # Observateur MESURE (OTel), a cote de l'estimation `local_24h`, jamais a sa place.
+    if p == "claude":
+        out["mesure_otel"] = _mesure_otel_claude(fetch_live)
+
     # Cache headers HTTP
     cached = _HEADER_CACHE.get(p)
     if cached:
@@ -471,6 +564,8 @@ def get_quota(provider: str, fetch_live: bool = False) -> dict[str, Any]:
             out["live"] = _fetch_groq_local_headers()
         elif p in ("agy", "antigravity"):
             out["live"] = {"source": "surfaces_indisponibles", "ok": True, "models": _fetch_agy_models_quota()}
+        elif p in _ENDPOINTS_GET:
+            out["live"] = fetch_quota_get(p)
         else:
             out["live"] = {"source": "none", "ok": False, "error": f"no live endpoint for {p}"}
 
@@ -502,6 +597,51 @@ def get_all_quotas(fetch_live: bool = False) -> dict[str, Any]:
     return out
 
 
+NON_MESURABLE = "non mesurable"
+
+
+def _quota_restant(live: dict[str, Any]) -> dict[str, Any]:
+    """Quota restant lu dans `live` ; sinon « non mesurable » + raison (jamais un 0 invente)."""
+    if live.get("ok"):
+        for champ in ("limit_remaining_usd", "remaining_requests", "remaining_tokens"):
+            if live.get(champ) is not None:
+                return {"mesurable": True, "champ": champ, "valeur": live[champ]}
+    raison = live.get("error") or ("live non interroge" if not live else "aucun champ de quota expose")
+    return {"mesurable": False, "valeur": NON_MESURABLE, "raison": raison}
+
+
+def census_providers(fetch_live: bool = False) -> dict[str, Any]:
+    """Census vivant par provider : appels, latence (token_usage 24h), quota restant si mesurable.
+
+    Erreurs : `token_usage` (app/forge_token_monitor.py:389) n'a pas de colonne d'erreur ->
+    « non mesurable » avec raison, jamais 0.
+    """
+    data = get_all_quotas(fetch_live=fetch_live)
+    rows_out = []
+    for prov, info in data["providers"].items():
+        if "error" in info and "local_24h" not in info:
+            rows_out.append({"provider": prov, "appels": None, "erreurs": NON_MESURABLE,
+                             "latence_ms": None, "quota": {"mesurable": False, "valeur": NON_MESURABLE,
+                                                           "raison": info["error"]}})
+            continue
+        local = info.get("local_24h", {})
+        rows = local.get("rows", []) if local.get("ok") else []
+        n = sum(r.get("n_calls") or 0 for r in rows)
+        lat = [(r.get("avg_lat_ms"), r.get("n_calls") or 0) for r in rows if r.get("avg_lat_ms")]
+        poids = sum(c for _, c in lat)
+        latence = round(sum(a * c for a, c in lat) / poids, 1) if poids else None
+        rows_out.append({
+            "provider": prov,
+            "appels": n if local.get("ok") else None,
+            "erreurs": NON_MESURABLE,
+            "erreurs_raison": "token_usage sans colonne d'erreur",
+            "latence_ms": latence,
+            "quota": _quota_restant(info.get("live", {})),
+            "source": local.get("source"),
+        })
+    return {"ts": data["ts"], "providers": rows_out}
+
+
 def quota_summary_text(fetch_live: bool = False) -> str:
     """Resume lisible pour TUI / logs."""
     data = get_all_quotas(fetch_live=fetch_live)
@@ -522,6 +662,17 @@ def quota_summary_text(fetch_live: bool = False) -> str:
             elif "active_account" in live:
                 line += f"  account={live['active_account']}"
         lines.append(line)
+        otel = info.get("mesure_otel")
+        if otel:
+            if otel.get("etat") == "MESURE":
+                if not otel.get("complet", True):
+                    lines.append(f"    - mesure OTel PARTIELLE : {otel.get('spans_illisibles')} span(s) illisible(s)")
+                for l in otel["lignes"]:
+                    lines.append(f"    - mesure OTel {l['jour_utc']} {l['surface']} {l['modele']}: "
+                                 f"entree={l['entree_totale']} (cache lu={l['cache_lecture']}, "
+                                 f"ecrit={l['cache_creation']}) sortie={l['sortie']}")
+            else:
+                lines.append(f"    - mesure OTel ILLISIBLE ({otel.get('raison')})")
         models = info.get("models")
         if models:
             for m_name, m_info in models.items():

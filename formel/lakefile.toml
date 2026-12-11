@@ -4,3 +4,4 @@ defaultTargets = ["Formel"]
 
 [[lean_lib]]
 name = "Formel"
+globs = ["Formel", "Formel.+"]

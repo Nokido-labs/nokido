@@ -260,9 +260,11 @@ class TestBehaviorGoldIntegrity:
         assert eb["gold_impossible"] is True
 
     def test_cmd09_hot_ingest_ring2(self):
+        # Contrat actuel (forge_hot_ingest._build_human_meta) : TRUSTED seulement si l'owner est l'AUTEUR ;
+        # un depot par defaut = contenu tiers, ring 3, CoVe non saute -- c'est ce que consigne le gold.
         eb = _GOLD["CMD-09_HOT_INGEST_TRUSTED"]["expected_behavior"]
-        assert eb["ring"] == 2
-        assert eb["cove_skip"] is True
+        assert eb["ring"] == 3
+        assert eb["cove_skip"] is False
 
     def test_cmd08_revoke_seq(self):
         eb = _GOLD["CMD-08_REVOKE_SEQ"]["expected_behavior"]

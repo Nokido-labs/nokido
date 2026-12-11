@@ -29,6 +29,8 @@ def _depot(tmp_path):
     _git(repo, "config", "user.email", "t@t")
     _git(repo, "config", "user.name", "t")
     (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    # borne du pytest rejoue (tmp_path est sous le depot en CI) ; dans la BASE, jamais dans le diff juge
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (repo / "tests").mkdir()
     (repo / "tests" / "test_x.py").write_text("def test_x():\n    assert True\n", encoding="utf-8")
     _git(repo, "add", "-A")
@@ -58,6 +60,11 @@ def test_config_agent_seule_est_une_livraison_vide(tmp_path):
 def test_le_cas_reel_de_vibe_red_pre_pose_et_config_seuls_est_vide(tmp_path):
     """074957e12 rejoue : le RED est la AVANT la tache (non committe), l'auto-commit l'emporte avec la config."""
     repo = _depot(tmp_path)
+    vu = tmp_path / "inipath.txt"      # hors du depot : le juge ne le voit pas
+    (repo / "conftest.py").write_text(
+        "def pytest_configure(config):\n    open(%r, 'w', encoding='utf-8').write(str(config.inipath))\n" % str(vu),
+        encoding="utf-8")
+    _commit(repo, "base : sonde ini")
     (repo / "tests" / "nr").mkdir()
     (repo / "tests" / "nr" / "test_red.py").write_text("def test_red():\n    assert False\n", encoding="utf-8")
     avant = E._etat_git(str(repo))
@@ -67,6 +74,7 @@ def test_le_cas_reel_de_vibe_red_pre_pose_et_config_seuls_est_vide(tmp_path):
     (repo / ".vibe" / "config.toml").write_text("active_model = 'x'\n", encoding="utf-8")
     _commit(repo, "chore(MISTRAL): livraison")
     ok, effet, _ = E._juger_livraison(True, _detail(".vibe/config.toml"), str(repo), avant)
+    assert Path(vu.read_text(encoding="utf-8")).resolve() == (repo / "pytest.ini").resolve(), vu.read_text("utf-8")
     assert ok is False and "LIVRAISON VIDE" in effet, effet
 
 

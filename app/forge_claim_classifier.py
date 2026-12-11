@@ -18,7 +18,11 @@ from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MLP_WEIGHTS = ROOT / "data" / "claim_classifier.pt"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees()
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    from app.forge_db_path import racine_donnees as _racine_donnees
+MLP_WEIGHTS = _racine_donnees() / "data" / "claim_classifier.pt"
 
 logger = logging.getLogger("claim_classifier")
 

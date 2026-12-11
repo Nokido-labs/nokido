@@ -422,6 +422,14 @@ def _reconstruire_index_fts() -> dict:
     # de 20 000, pour la meme raison qu'en dessous : un seuil en pourcentage
     # laisserait passer 36 000 references mortes comme negligeables.
     ecart_moteur = abs(_idx_moteur - _src)
+    # RECONSTRUCTIONS AUTOMATIQUES SUSPENDUES (17/11). Les ~470 k fragments DESACTIVES le 17/11 (« lier sans
+    # rapatrier ») sont SORTIS de rag_chunks_fts a dessein : l'ecart (~340 k, sqlite_stat1) est VOULU. La commande
+    # FTS5 'rebuild' reindexe TOUTES les lignes de rag_chunks, active=0 compris : elle aurait defait la
+    # desactivation et reecrit ~4 Go chaque nuit ; rebuild_fts_index recopie les 11 Go de rag_fts. Constat seul ;
+    # reconstruction = geste explicite (NOKIDO_FTS_REBUILD=1). NR tests/nr/test_circadian_sans_rebuild_auto_nr.py
+    if _os.environ.get("NOKIDO_FTS_REBUILD") != "1":
+        return {"fts": "constat", "ecart_rag_chunks_fts": ecart_moteur, "ecart_rag_fts": abs(_idx - _src),
+                "rebuild": "suspendu : ecarts voulus (desactivations 17/11) ; NOKIDO_FTS_REBUILD=1 pour reconstruire"}
     if ecart_moteur > 20_000:
         try:
             from nokido_agent.tools.forge_fts_repair import ingestion_active
@@ -488,6 +496,51 @@ def _reconstruire_index_fts() -> dict:
         logger.error("[circadian] reconstruction FTS impossible : %s: %s",
                      type(e).__name__, str(e)[:140])
         return {"fts": "ECHEC", "pourquoi": f"{type(e).__name__}: {str(e)[:90]}"}
+
+
+def _optimiser_planificateur_sur(conn) -> dict:
+    """`PRAGMA analysis_limit=400 ; PRAGMA optimize` sur une connexion ouverte : ANALYZE approximatif et BORNE.
+    Doc SQLite ingeree (docset:SQLite, « Periodically run PRAGMA optimize ») : une application a connexions longues le
+    lance periodiquement. Rend {optimize: fait|ECHEC, duree_s}."""
+    import sqlite3 as _s
+    import time as _t
+
+    t0 = _t.time()
+    try:
+        conn.execute("PRAGMA analysis_limit=400")
+        conn.execute("PRAGMA optimize")
+        return {"optimize": "fait", "duree_s": round(_t.time() - t0, 1)}
+    except _s.Error as e:
+        return {"optimize": "ECHEC", "pourquoi": f"{type(e).__name__}: {str(e)[:90]}"}
+
+
+def _optimiser_planificateur() -> dict:
+    """Statistiques du planificateur de `embeddings.db`, au sommeil profond SEULEMENT (16/11, accord owner).
+
+    Mesure : aucune `sqlite_stat1` sur 131 tables et 204 index ; premier passage manuel 78 s, 223 lignes de stats,
+    1 plan sur 13 change (index equivalent, job_8352139089af). Memes gardes que `_reconstruire_index_fts` : jamais
+    depuis un test, jamais hors NREM3, report si une ingestion ecrit."""
+    import os as _os
+
+    if _os.environ.get("PYTEST_CURRENT_TEST"):
+        return {"optimize": "sous pytest"}
+    if current_phase() is not Phase.NREM3:
+        return {"optimize": "hors phase", "phase": current_phase().value}
+    try:
+        from nokido_agent.tools.forge_fts_repair import ingestion_active
+
+        if ingestion_active():
+            return {"optimize": "reporte", "pourquoi": "ingestion active"}
+        from nokido_agent.app.forge_db_path import open_writer
+
+        c = open_writer()
+        try:
+            return _optimiser_planificateur_sur(c)
+        finally:
+            c.close()
+    except Exception as e:  # noqa: BLE001
+        logger.error("[circadian] PRAGMA optimize impossible : %s: %s", type(e).__name__, str(e)[:140])
+        return {"optimize": "ECHEC", "pourquoi": f"{type(e).__name__}: {str(e)[:90]}"}
 
 
 def _proposer_specs(racine, extracteur) -> dict:
@@ -708,6 +761,13 @@ PHASE_PROGRAM: dict[Phase, list[PhaseAction]] = {
             organ="hippocampe",
             why="resynchronise rag_fts et purge les entrees dont le chunk est mort",
         ),
+        PhaseAction(
+            "sqlite_optimize",
+            None,
+            handler=_optimiser_planificateur,
+            organ="hippocampe",
+            why="statistiques du planificateur SQLite (PRAGMA optimize borne) : sans elles, plans choisis a l'aveugle",
+        ),
     ],
     Phase.REM: [
         # 31/10 (choix owner « gate qui signale + nuit ») : specs produit perimees PROPOSEES, jamais ecrites.
@@ -782,10 +842,38 @@ HOMEO_AGE_MAX_S = 900
 PHASES_SOMMEIL = (Phase.NREM3, Phase.NREM1, Phase.REM)
 
 
-def inactivite_mesuree(tasks_db=None, ram=None, cpu=None, homeo=None, now=None) -> tuple:
+def _jobs_detaches_en_vol(jobs_dir, t, fenetre_s=7 * 86400) -> int:
+    """run_job detaches vivants : fiche sandbox/jobs/<id>.json recente, statut running, sans .rc, pid vivant.
+    Meme lecture que forge_job_runner.read_job (pid absent = `dead`, .rc = fini). Un pid reutilise compte en vol :
+    dans le doute on s'abstient de dormir. Dossier absent ou illisible -> l'exception remonte a l'appelant."""
+    import json as _json
+    from pathlib import Path as _P
+
+    import psutil as _ps
+    n = 0
+    for f in _P(jobs_dir).glob("job_*.json"):
+        try:
+            if t - f.stat().st_mtime > fenetre_s:
+                continue
+            rec = _json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # muet-ok : fiche en cours d'ecriture ou corrompue, une seule ; le registre reste lu
+        if rec.get("status", "running") != "running":
+            continue
+        rc = rec.get("rc_file")
+        if rc and _P(rc).exists():
+            continue
+        pid = rec.get("pid")
+        if pid and _ps.pid_exists(int(pid)):
+            n += 1
+    return n
+
+
+def inactivite_mesuree(tasks_db=None, ram=None, cpu=None, homeo=None, now=None, jobs_dir=None) -> tuple:
     """(True, motif) seulement si : aucune tache running/pending/claimed ni activite dans tasks.db depuis INACTIF_MINUTES,
-    RAM et CPU sous seuil, homeostat recent et non urgent. Source illisible ou perimee -> (False, motif) : UNKNOWN n'est
-    pas calme (constitution)."""
+    aucun run_job detache vivant (sandbox/jobs), RAM et CPU sous seuil, homeostat recent et non urgent. Source illisible
+    ou perimee -> (False, motif) : UNKNOWN n'est pas calme (constitution). Les jobs detaches : NR 06/12, NREM1 tiree
+    pendant deux run_job (40 Go lus sur C:), tasks.db seule ne les voyait pas."""
     import json as _json
     import sqlite3 as _sq
     from pathlib import Path as _P
@@ -810,6 +898,15 @@ def inactivite_mesuree(tasks_db=None, ram=None, cpu=None, homeo=None, now=None) 
         return False, "%d tache(s) en vol" % n_vol
     if n_rec:
         return False, "%d tache(s) actives dans les %d dernieres minutes" % (n_rec, INACTIF_MINUTES)
+    jd = _P(jobs_dir) if jobs_dir else racine / "sandbox" / "jobs"
+    if not jd.is_dir():
+        return False, "registre des jobs illisible (absent : %s) : on s'abstient" % jd.name
+    try:
+        n_jobs = _jobs_detaches_en_vol(jd, t)
+    except Exception as e:  # noqa: BLE001
+        return False, "registre des jobs illisible (%s) : on s'abstient" % type(e).__name__
+    if n_jobs:
+        return False, "%d job(s) detache(s) en vol (run_job)" % n_jobs
     try:
         import psutil as _ps
         ram = _ps.virtual_memory().percent if ram is None else ram

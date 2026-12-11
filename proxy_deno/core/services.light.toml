@@ -1,0 +1,70 @@
+# services.light.toml — profil allege du superviseur Nokido (Section D, 2026-11-26).
+#
+# Coexiste avec `services.toml` (organisme complet, inchange et profil par defaut).
+# Activation : `NOKIDO_PROFILE=light` (ou `LAFORGE_PROFILE=light` ou `--profile=light`).
+#
+# Contrat de residence :
+#   - resident au boot = le noyau seul qui repond au MCP en < 2 s (hub + SSoT) ;
+#   - objectif memoire au repos : ~100 Mo (mesure : tools/bench/mesure_profil_client.py) ;
+#   - tout le reste (Ollama, Qdrant, llama-server, proxies Deno, netcfg, executeurs,
+#     watchers) reste hors boot et demarre A LA DEMANDE via le catalogue `services.toml`
+#     (/supervisor/service/start/<nom>, /supervisor/llm/activate/<nom>).
+
+[profile]
+name = "light"
+description = "Profil allege client + SSoT : noyau MCP resident, reste a la demande"
+resident = ["NokidoMCP", "NokidoSSoTMaintainer"]
+on_demand_catalogue = "services.toml"
+
+[vars]
+ROOT        = "."
+PROXY_DIR   = "./proxy_deno"
+NOKIDO_BIN  = "C:/nokido"
+PYTHON      = "%USERPROFILE%/miniforge3/python.exe"
+PYTHON_HOME = "%USERPROFILE%/miniforge3"
+PY314       = "%USERPROFILE%/miniforge3/envs/laforge_py314/python.exe"
+PY314T      = "%USERPROFILE%/miniforge3/envs/laforge_py314t/python.exe"
+PY312_RYZEN = "%USERPROFILE%/miniforge3/envs/ryzen-ai-final/python.exe"
+DENO        = "%USERPROFILE%/.deno/bin/deno.exe"
+NOKIDO_DEPOT = "%NOKIDO_ROOT%"
+
+# ── VAGUE 1 : Noyau MCP (repond en < 2 s, sans prewarm dense ni sampler) ──
+[[service]]
+name = "NokidoMCP"
+logboot = true
+intention = "capability:hub"
+objectif = "emis<600 | listen | conn>0"
+wave = 1
+cmd = "${PY314}"
+args = ["tools/nokido_hub.py"]
+cwd = "${ROOT}"
+port = 8766
+health_path = "/health"
+capabilities = ["hub"]
+essential = true
+neverSleep = true
+heartbeat = "sandbox/hub.heartbeat"
+heartbeat_tier = "normal"
+# Profil allege : LAFORGE_RAG_PREWARM=0 (BM25/SQLite par defaut, pas de matrice dense
+# chargee au boot -> ~100 Mo RSS au repos, boot < 2 s) et LAFORGE_SAMPLER_AUTOSTART=0
+# (pas de boucle de sondes PowerShell en fond). Le tableau noir (forge_swarm_blackboard)
+# tourne in-process dans le hub.
+env = { PYTHONIOENCODING = "utf-8", SANDBOX_EXEC = "1", PYTHONUTF8 = "1", LAFORGE_RAG_PREWARM = "0", LAFORGE_SAMPLER_AUTOSTART = "0", LAFORGE_EVICT_DYNAMIC = "conditioned", LAFORGE_SWITCHES_DB_PATH = "${ROOT}/sandbox/access_switches.db", LAFORGE_MASTER_BORNE = "1", LAFORGE_ADMIN_TPM_ENFORCE = "1", NOKIDO_OAUTH_CLIENTS = "1" }
+
+# ── VAGUE 2 : Maintien SSoT (stdlib pur, leger) ───────────────────────────
+[[service]]
+name = "NokidoSSoTMaintainer"
+logboot = true
+intention = "memoire:ssot"
+objectif = "emis<900"
+wave = 2
+cmd = "${PYTHON}"
+args = ["app/forge_ssot_maintainer.py", "--daemon", "--interval", "300"]
+heartbeat = "sandbox/ssot_maintainer.heartbeat"
+cycle_s = 300
+heartbeat_max_s = 900
+heartbeat_tier = "slow"
+cwd = "${ROOT}"
+deps = [8766]
+essential = false
+env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONUTF8 = "1" }

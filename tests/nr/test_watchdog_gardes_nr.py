@@ -180,6 +180,20 @@ def test_linterpreteur_courant_prouve_sa_propre_presence():
     assert hd._interpreteur_laforge_present() is True
 
 
+def test_un_venv_hors_miniforge_temoigne_par_son_interpreteur_de_base(monkeypatch, tmp_path):
+    """Rejeu 8908d1923 : sous l'env isole du lock (venv hors miniforge3) et un compte de service, ni le chemin
+    courant ni le HOME ne menent a la racine ; l'interpreteur de base du venv, lui, la designe."""
+    racine = tmp_path / "miniforge3"
+    base = racine / "envs" / "laforge" / "python.exe"
+    base.parent.mkdir(parents=True)
+    base.write_text("", encoding="utf-8")
+    (racine / "python.exe").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "env_lock" / "Scripts" / "python.exe"))
+    monkeypatch.setattr(sys, "_base_executable", str(base), raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profil_de_service"))
+    assert hd._interpreteur_laforge_present() is True
+
+
 def test_une_declaration_qui_pointe_dans_le_vide_est_signalee(tmp_path):
     """Une declaration explicite fait AUTORITE : on repond sur elle. Enchainer sur un
     candidat de repli masquerait le defaut de configuration qu'on veut lever."""

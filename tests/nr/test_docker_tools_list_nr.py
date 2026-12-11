@@ -22,14 +22,25 @@ def _noms(reg, ring):
     return {t["name"] for t in reg.get_tool_list(ring=ring, agent="TEST_OWNER")}
 
 
-def test_catalogue_frais_visible_au_ring_1(monkeypatch):
+def test_catalogue_frais_masque_par_defaut(monkeypatch):
+    """16/11 (choix owner) : catalogue FRAIS = 103 outils, tools/list passait de 49 a 152. Masques par defaut ;
+    l'appel par nom reste ouvert, decouverte par docker_mcp-find."""
+    monkeypatch.delenv("LAFORGE_DOCKER_TOOLS_LIST", raising=False)
+    _catalogue(monkeypatch, "FRAIS", [{"name": "fetch", "description": "d", "inputSchema": {"type": "object"}}])
+    reg = ToolRegistry()
+    assert "docker_fetch" not in _noms(reg, 0) and "docker_fetch" not in _noms(reg, 1)
+
+
+def test_catalogue_frais_visible_au_ring_1_sur_interrupteur(monkeypatch):
     """Ring 1 par defaut (owner 28/10) : les clients ring 1 (Claude Code...) atteignent le gateway VIA le hub."""
+    monkeypatch.setenv("LAFORGE_DOCKER_TOOLS_LIST", "1")
     _catalogue(monkeypatch, "FRAIS", [{"name": "fetch", "description": "d", "inputSchema": {"type": "object"}}])
     reg = ToolRegistry()
     assert "docker_fetch" in _noms(reg, 0) and "docker_fetch" in _noms(reg, 1)
 
 
 def test_invisible_au_dela_du_ring_autorise(monkeypatch):
+    monkeypatch.setenv("LAFORGE_DOCKER_TOOLS_LIST", "1")
     _catalogue(monkeypatch, "FRAIS", [{"name": "fetch"}])
     reg = ToolRegistry()
     assert "docker_fetch" not in _noms(reg, 2)

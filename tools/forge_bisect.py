@@ -238,6 +238,55 @@ def executer(bon: str, mauvais: str, critere: str, garder: bool = False) -> dict
             _git(["worktree", "prune"])
 
 
+def isoler_paire(ordre: list[str], echoue) -> dict:
+    """Paire EXACTE pollueur/victime dans un ordre de tests qui echoue.
+
+    `echoue(seq) -> bool` rejoue la sequence telle quelle (vrai = ca casse).
+    Deux bisections, chacune en O(log N) :
+      1. plus petit PREFIXE qui echoue -> sa derniere entree est la victime ;
+      2. parmi les entrees avant elle, plus petit prefixe qui echoue quand on
+         ajoute la victime en queue -> sa derniere entree est le pollueur.
+    Hypothese : la pollution est monotone (une fois l'etat sale, il le reste
+    jusqu'a la victime). Si la victime echoue deja seule, ce n'est pas une
+    pollution : on le dit au lieu de designer un innocent.
+    """
+    appels = 0
+
+    def ech(seq: list[str]) -> bool:
+        nonlocal appels
+        appels += 1
+        return echoue(seq)
+
+    if not ech(list(ordre)):
+        return {"erreur": "l'ordre fourni ne echoue pas : rien a isoler",
+                "appels": appels}
+
+    lo, hi = 1, len(ordre)          # plus petit k tel que ordre[:k] echoue
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ech(ordre[:mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    victime = ordre[lo - 1]
+
+    if ech([victime]):
+        return {"erreur": f"{victime} echoue seul : ce n'est pas une pollution",
+                "appels": appels}
+
+    lo, hi = 1, lo - 1              # plus petit j tel que ordre[:j]+[victime] echoue
+    if hi < 1 or not ech(ordre[:hi] + [victime]):
+        return {"erreur": f"aucun pollueur avant {victime} : la panne ne tient "
+                          "pas a l'ordre", "appels": appels}
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ech(ordre[:mid] + [victime]):
+            hi = mid
+        else:
+            lo = mid + 1
+    return {"pollueur": ordre[lo - 1], "victime": victime, "appels": appels}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Bisect gouverne Nokido")
     ap.add_argument("--bon", required=True, help="commit ou le critere PASSE")

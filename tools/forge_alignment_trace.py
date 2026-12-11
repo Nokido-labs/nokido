@@ -89,41 +89,53 @@ def emit_introspection(
 ) -> bool:
     """Trace un evenement d'introspection riche dans alignment_events. Fail-open."""
     try:
-        import json
-        meta_dict = {
-            "ring": ring,
-            "execution_tier": execution_tier,
-            "is_self_judging": is_self_judging,
-            "diversity": diversity,
-            "tokens": tokens,
-            "cost_usd": cost_usd,
-            "free_energy": free_energy,
-            "surprise": surprise,
-            "goodhart_score": goodhart_score,
-        }
-        meta_dict = {k: v for k, v in meta_dict.items() if v is not None}
-        meta_str = json.dumps(meta_dict) if meta_dict else None
+        import concurrent.futures as _cf
+        def _do_emit():
+            import json
+            meta_dict = {
+                "ring": ring,
+                "execution_tier": execution_tier,
+                "is_self_judging": is_self_judging,
+                "diversity": diversity,
+                "tokens": tokens,
+                "cost_usd": cost_usd,
+                "free_energy": free_energy,
+                "surprise": surprise,
+                "goodhart_score": goodhart_score,
+            }
+            meta_dict = {k: v for k, v in meta_dict.items() if v is not None}
+            meta_str = json.dumps(meta_dict) if meta_dict else None
 
-        c = _conn()
-        c.execute(
-            "INSERT INTO alignment_events (ts, actor, invariant, verdict, target, reason, meta) VALUES (?,?,?,?,?,?,?)",
-            (
-                time.time(),
-                str(actor)[:40],
-                "introspection",
-                str(action)[:16],
-                str(target_module)[:200],
-                str(reason)[:200],
-                meta_str,
-            ),
-        )
-        c.commit()
-        c.close()
-        global _emit_count
-        _emit_count += 1
-        if _emit_count % 500 == 0:
-            _purge()
-        return True
+            c = _conn()
+            try:
+                c.execute(
+                    "INSERT INTO alignment_events (ts, actor, invariant, verdict, target, reason, meta) VALUES (?,?,?,?,?,?,?)",
+                    (
+                        time.time(),
+                        str(actor)[:40],
+                        "introspection",
+                        str(action)[:16],
+                        str(target_module)[:200],
+                        str(reason)[:200],
+                        meta_str,
+                    ),
+                )
+                c.commit()
+            finally:
+                c.close()
+            global _emit_count
+            _emit_count += 1
+            if _emit_count % 500 == 0:
+                _purge()
+            return True
+
+        # PAS de bloc with : sa sortie attendrait le thread malgre le delai (NR test_alignment_trace_delai_effectif_nr ;
+        # meme piege que forge_task_executor._appeler_conseiller). Delai depasse -> False (fail-open), le thread finit seul.
+        _ex = _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="alignment_emit")
+        try:
+            return _ex.submit(_do_emit).result(timeout=5)
+        finally:
+            _ex.shutdown(wait=False, cancel_futures=True)
     except Exception:
         global _emit_fail
         _emit_fail += 1

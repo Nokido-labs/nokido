@@ -69,6 +69,11 @@ if _APP not in sys.path:
 
 _ROOT = Path(_APP).parent
 JOURNAL = _ROOT / "sandbox" / "trace_spine.jsonl"
+# 04/12 (choix owner, liberer C: ; NR test_trace_spine_rotation_nr) : le journal atteignait 5,3 Go sans rotation.
+# Au-dela du plafond il est ARCHIVE en `<stem>.<horodatage>.jsonl`, forme deja relue par `relire` : rien n'est perdu.
+PLAFOND_JOURNAL_OCTETS = int(os.environ.get("NOKIDO_SPINE_PLAFOND_OCTETS", str(256 * 1024 * 1024)))
+_ROTATION_TOUS_LES = 200        # un stat toutes les N ecritures, pas a chaque trace
+_ECRITURES = 0
 
 SCHEMA_VERSION = 1
 
@@ -93,6 +98,10 @@ class Provenance:
     # Relations QUALIFIEES (2026-09-16). `cles_causales` reste pour la
     # compatibilite ascendante : c'est un tuple de NOMS, et un nom ne dit rien.
     relations: tuple = ()
+    # Champs de CONTENU que le relais ne recopie jamais (07/12, Atlas vivant) : un nerf qui transporte la teneur
+    # d'un appel (extrait, reponse) ferait entrer du contenu utilisateur dans le journal commun. Exclusion par
+    # CONTRAT, pas par filtre aval : ce qui n'entre pas ne peut pas fuir.
+    champs_exclus: tuple = ()
 
     def __post_init__(self):
         if self.horloge not in FORMATS:
@@ -252,6 +261,14 @@ declarer(Provenance("vitals_history", "regulation", "epoch_s", "ts",
 declarer(Provenance("event_log", "observabilite", "iso_tz", "timecode",
                     cles_causales=("session_id", "sequence_id", "prev_hash"),
                     note="chaine par hash ; 3616 h mais 0,2 evt/min"))
+# 07/12 (Atlas vivant des communications) : horloges MESUREES par verifier() (job_5daef1e5c617).
+declarer(Provenance("actes_agents", "SNC/hub", "iso_naif", "ts", repere="local",
+                    champs_exclus=("extrait", "reponse"),
+                    note="appel d'outil PAR AGENT (outil, action, statut, latence_ms) ; ecart -1 s en local, "
+                         "+3599 s en utc ; contenu des appels exclu"))
+declarer(Provenance("mcp_clients", "SNC/hub", "epoch_s", "ts", cles_causales=("session_id",),
+                    note="methodes MCP par client (initialize, tools/call, ping...) ; epoch, derniere ligne "
+                         "vieille d'1,5 h le 07/12 = peremption, pas un repere faux (5280 s, pas un multiple de 3600)"))
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +386,7 @@ def ingerer(producteur: str, brut: dict, kind: str = "mesure") -> tuple[dict | N
         "horloge_source": prov.horloge,
         "repere_source": prov.repere or "intrinseque",
         "kind": kind,
-        "data": {k: v for k, v in brut.items() if k != prov.champ_ts},
+        "data": {k: v for k, v in brut.items() if k != prov.champ_ts and k not in prov.champs_exclus},
     }
     for cle in prov.cles_causales:
         if brut.get(cle):
@@ -383,13 +400,28 @@ def ingerer(producteur: str, brut: dict, kind: str = "mesure") -> tuple[dict | N
     return evt, ""
 
 
+def _tourner_si_plein(p: Path) -> None:
+    """Archive le journal plein. Jamais bloquant : un autre ecrivain qui le tient (Windows) -> on retentera au
+    prochain controle ; l'ecriture, elle, n'est jamais refusee pour cause de rotation."""
+    try:
+        if p.stat().st_size < PLAFOND_JOURNAL_OCTETS:
+            return
+        os.replace(p, p.with_name("%s.%s.jsonl" % (p.stem, datetime.now().strftime("%Y%m%d%H%M%S%f"))))
+    except OSError:  # muet-ok : absent ou tenu par un autre ecrivain, retente au controle suivant
+        return
+
+
 def ecrire(evt: dict, journal: Path | None = None) -> bool:
     """Ecriture PRIMAIRE : append-only, sans verrou, survivant a la mort du hub.
 
     SQLite n'est qu'un index DERIVE, construit hors du chemin critique — trente
     producteurs ecrivant en synchrone dans une base recreeraient la contention
     qu'une ecriture perdue paye deja ailleurs dans le corps."""
+    global _ECRITURES
     p = journal or JOURNAL
+    _ECRITURES += 1
+    if _ECRITURES % _ROTATION_TOUS_LES == 0:
+        _tourner_si_plein(p)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         with open(p, "a", encoding="utf-8") as fh:
@@ -533,6 +565,8 @@ AFFERENCES = {
     "lifecycle_actions": ("jsonl", "sandbox/lifecycle_actions.jsonl"),
     "event_bus_replay": ("jsonl", "sandbox/event_bus_replay.jsonl"),
     "vitals_history": ("jsonl", "sandbox/vitals_history.jsonl"),
+    "actes_agents": ("jsonl", "logs/actes_agents.jsonl"),
+    "mcp_clients": ("jsonl", "sandbox/logs/mcp_clients.jsonl"),
 }
 
 

@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 15 — Glossary
-status: draft
+status: deprecated
 resource: repo://docs/wiki/15-Glossary.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 668113f31666f36a
 ---
 
 # 15 — Glossary

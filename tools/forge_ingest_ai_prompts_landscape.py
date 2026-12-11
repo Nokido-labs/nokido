@@ -308,53 +308,8 @@ def ingest(dry_run: bool = False) -> dict:
     if not dry_run:
         conn.commit()
 
-    # FTS sync — best-effort, schema-adaptive
-    n_fts = 0
-    if not dry_run and fts_cols:
-        try:
-            # Build SELECT list matching FTS column order
-            fts_select_cols = []
-            for fc in fts_cols:
-                if fc in {"source", "text", "domain"}:
-                    fts_select_cols.append(fc)
-                else:
-                    fts_select_cols.append("NULL")
-            select_expr = ",".join(fts_select_cols)
-            # Determine FTS insert syntax (with rowid if available)
-            for p in tqdm(files, desc="fts sync", unit="file"):
-                try:
-                    text = p.read_text(encoding="utf-8", errors="replace")
-                except Exception:
-                    __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_ingest_ai_prompts_landscape.py', 318, exc_info=True)
-                    continue
-                source = _source_for(p)
-                if p.suffix.lower() == ".json":
-                    chunks = _chunk_json(text)
-                else:
-                    chunks = _chunk_markdown_or_text(text)
-                for chunk in chunks:
-                    cid = _id(source, chunk)
-                    try:
-                        conn.execute(
-                            f"INSERT OR REPLACE INTO rag_fts(rowid,{','.join(fts_cols)}) "
-                            f"SELECT rowid,{select_expr} FROM rag_chunks WHERE id=?",
-                            (cid,),
-                        )
-                        n_fts += 1
-                    except Exception:
-                        # Fallback: no rowid alignment, plain insert
-                        try:
-                            conn.execute(
-                                f"INSERT INTO rag_fts({','.join(fts_cols)}) "
-                                f"SELECT {select_expr} FROM rag_chunks WHERE id=?",
-                                (cid,),
-                            )
-                            n_fts += 1
-                        except Exception:
-                            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_ingest_ai_prompts_landscape.py', 343, exc_info=True)
-            conn.commit()
-        except Exception as e:
-            print(f"  fts sync degraded: {e}", flush=True)
+    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+    n_fts = 0  # indexe par les triggers rag_fts_*
 
     size_after = DB.stat().st_size if DB.exists() else 0
     if conn is not None:

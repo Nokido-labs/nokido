@@ -34,6 +34,7 @@ import ast
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -338,11 +339,28 @@ def _verdict_troncature(p: Path, content: str) -> str | None:
     return None
 
 
+_VERROUS_CHEMINS: dict = {}
+_VERROUS_GARDE = threading.Lock()
+
+
+def verrou_chemin(path) -> "threading.RLock":
+    """Verrou (reentrant) propre a UN chemin absolu. 21/11 : le hub appelle governed_write hors de sa boucle
+    (asyncio.to_thread) ; la boucle ne serialise plus deux ecritures -- ce verrou le fait, par chemin.
+    NR tests/nr/test_boucle_hub_hors_gels_mesures_nr.py."""
+    p = Path(path)
+    if not p.is_absolute():
+        p = ROOT / p
+    cle = os.path.normcase(os.path.abspath(str(p)))
+    with _VERROUS_GARDE:
+        return _VERROUS_CHEMINS.setdefault(cle, threading.RLock())
+
+
 def governed_write(path: str, content: str, agent: str = "UNKNOWN",
                    allow_create: bool = True, allow_critical: bool = False) -> dict:
     """Écrit `content` dans `path` après gouvernance. Retourne un verdict structuré.
 
     BLOCK (ok=False) seulement sur : syntaxe .py cassée OU secret détecté. tree_locks = warn.
+    Appelée depuis un fil (hub, 21/11) : l'appelant tient verrou_chemin(path) autour de l'appel.
     """
     p = Path(path)
     if not p.is_absolute():

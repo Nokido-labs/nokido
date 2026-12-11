@@ -55,6 +55,10 @@ def test_aucun_reveil_par_la_route_wake_absente(monkeypatch):
 def test_l_eviction_retient_ce_qu_elle_endort(monkeypatch, tmp_path):
     _capturer(monkeypatch)
     monkeypatch.setattr(rm, "_EVINCES_PATH", tmp_path / "evinces.json")
+    # L'NR porte sur la rétention après un sommeil accepté ; les gardes de
+    # sûreté de l'exécuteur sont testées séparément et doivent être lisibles.
+    monkeypatch.setattr(rm, "_travail_en_vol", lambda _service: [])
+    monkeypatch.setattr(rm, "executeur_occupe", lambda _service: "LIBRE")
     ok, _ = rm._sleep_service_verdict("NokidoTaskExecutorOpencodeGptoss")
     assert ok and "NokidoTaskExecutorOpencodeGptoss" in rm._evinces()
 

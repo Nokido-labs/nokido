@@ -494,6 +494,513 @@ def findings(a=None):
     return reels
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# ATLAS DES COMMUNICATIONS (07/12, owner : « Atlas vivant »). L'atlas du cablage s'etend des SIGNAUX aux APPELS
+# (sites de forge_callgraph_jit), aux outils MCP (liste blanche du hub, federation) et aux OBSERVATIONS
+# (forge_trace_spine.relire). Il n'analyse rien de neuf : il fait parler les organes et TRADUIT leurs preuves.
+# Niveaux et resolutions ne se fusionnent jamais : une arete DECLARED et une arete OBSERVED entre les memes
+# extremites sont DEUX aretes.
+# ---------------------------------------------------------------------------------------------------------------
+NIVEAUX = ("DECLARED", "STATIC_AST", "OBSERVED", "TEST_VERIFIED")
+RESOLUTIONS = ("RESOLVED", "AMBIGUOUS", "DYNAMIC", "UNKNOWN", "UNREADABLE")
+_NIVEAU_DE = {DECLARE: "DECLARED", STATIQUE: "STATIC_AST", CONSTATE: "OBSERVED"}
+_HTTP_LIBS = ("requests", "httpx", "aiohttp", "urllib", "urllib3")
+_HTTP_VERBES = frozenset({"get", "post", "put", "patch", "delete", "head", "request", "send", "urlopen", "stream"})
+_LLM_SDK = ("chat.completions.create", "messages.create", "messages.stream", "responses.create",
+            "generate_content", "completions.create")
+_HOTES_LLM = frozenset({"api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.mistral.ai",
+                        "api.groq.com", "api.cohere.com", "api.cohere.ai", "integrate.api.nvidia.com", "openrouter.ai",
+                        "api.deepseek.com", "api.x.ai", "api.together.xyz"})
+_SUBPROC = frozenset({"run", "Popen", "call", "check_output", "check_call", "create_subprocess_exec",
+                      "create_subprocess_shell", "system", "popen"})
+
+
+def _module_ou_local(nom):
+    try:
+        return __import__("nokido_agent.app." + nom, fromlist=[nom])
+    except ImportError:  # muet-ok : hors paquet (script, job) le module se charge par app/ sur sys.path
+        return __import__(nom)
+
+
+def _tools_de(site):
+    """has_tools_definition a TROIS etats : True (vu), None (`**` : contenu inconnu), False (tout explicite, absent)."""
+    if "tools" in site["kwargs"] or "functions" in site["kwargs"]:
+        return True, "PRESENT"
+    if site["kwargs_dynamiques"]:
+        return None, "DYNAMIC"
+    return False, "ABSENT"
+
+
+def _base(chemin):
+    b = chemin.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return b[:-4] if b.endswith(".exe") else b
+
+
+def classer_site(site):
+    """(protocole, cible, resolution, (has_tools, statut) | None) -- ou None : le site n'est pas une communication.
+    Une cible calculee a l'execution est DYNAMIC, jamais devinee."""
+    expr, recv, a0 = site["expr"], site.get("receveur") or "", site.get("arg0")
+    racine = recv.split(".", 1)[0].split("(", 1)[0]
+    attr = expr.rsplit(".", 1)[-1]
+    if expr.endswith(_LLM_SDK):
+        return "llm_sdk", "ext:llm-sdk", "AMBIGUOUS", _tools_de(site)
+    if racine in ("subprocess", "os", "asyncio") and attr in _SUBPROC:
+        if a0 and "{}" not in a0:
+            return "subprocess", "proc:" + _base(a0), "RESOLVED", None
+        return "subprocess", "proc:?", "DYNAMIC", None
+    if expr.endswith("sqlite3.connect"):
+        if a0 and "{}" not in a0:
+            return "sqlite", "db:" + _base(a0), "RESOLVED", None
+        return "sqlite", "db:?", "DYNAMIC", None
+    url = a0 if a0 and a0.startswith(("http://", "https://", "ws://", "wss://")) else None
+    if url or (racine in _HTTP_LIBS and attr in _HTTP_VERBES):
+        if not url:
+            return "http", "http:?", "DYNAMIC", None
+        hote_port = url.split("//", 1)[1].split("/", 1)[0]
+        hote = hote_port.split(":", 1)[0].lower()
+        if "{}" in hote:
+            return "http", "http:?", "DYNAMIC", None
+        if hote in ("127.0.0.1", "localhost", "0.0.0.0"):
+            port = hote_port.split(":", 1)[1] if ":" in hote_port else "80"
+            return "http", "svc:127.0.0.1:%s" % port, "DYNAMIC" if "{}" in port else "RESOLVED", None
+        if hote in _HOTES_LLM:
+            charge = site["kwargs_dynamiques"] or bool({"json", "data", "content"} & set(site["kwargs"]))
+            return "llm_http", "ext:" + hote, "RESOLVED", (None, "DYNAMIC" if charge else "UNKNOWN")
+        return "http", "ext:" + hote, "RESOLVED", None
+    if site["type"] == "dynamique":
+        return "python_dynamic", "dyn:" + expr[:80], "DYNAMIC", None
+    return None
+
+
+def _organe_de(texte):
+    import re as _re
+    m = _re.search(r"__FORGE_COLOR__\s*=\s*['\"]([^'\"]+)", texte or "")
+    return m.group(1) if m else None
+
+
+def _organe_module(rel, texte, census):
+    """(organe, source). Autorite = recensement organ_map_full.json (cle : nom de fichier) ; __FORGE_COLOR__ n'est
+    qu'un repli DIT (07/12 : texte libre, ~200 « organes » faute de normalisation)."""
+    o = (census or {}).get(Path(rel).name)
+    if o:
+        return o, "census"
+    o = _organe_de(texte)
+    return (o, "__FORGE_COLOR__") if o else (None, None)
+
+
+def _census_organes():
+    p = ROOT / "sandbox" / "workspace" / "organ_map_full.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8")).get("module_organ") or {}, "ok (%s)" % p.name
+    except (OSError, ValueError) as exc:
+        return {}, "ILLISIBLE: %s" % type(exc).__name__
+
+
+def _agent_id(a):
+    """Identite agent insensible a la casse (07/12 : actes_agents ecrit OAUTH_nkc_..., mcp_clients OAUTH_NKC_...) ;
+    un identifiant de client OAuth est tronque a 18 caracteres."""
+    a = str(a or "INCONNU").upper()
+    return "agent:" + (a[:18] + "~" if a.startswith("OAUTH_") else a)
+
+
+def _observer(observations):
+    """Agrege les evenements du relais (deja sous contrat) en aretes OBSERVED : appels, erreurs, p50/p95, dernier vu."""
+    import statistics
+    from datetime import datetime, timezone
+    acc = {}
+    for ev in observations:
+        d, prod = ev.get("data") or {}, ev.get("producteur")
+        if prod == "actes_agents" and d.get("outil") and d.get("sens", "REPONSE") == "REPONSE":
+            cle = (_agent_id(d.get("agent")), "mcp:" + str(d["outil"]), "mcp_call", "mcp", prod)
+        elif prod == "mcp_clients" and d.get("methode"):
+            cle = (_agent_id(d.get("agent")), "mcpmeth:" + str(d["methode"]), "mcp_session", "mcp", prod)
+        else:
+            continue
+        a = acc.setdefault(cle, {"n": 0, "err": 0, "lat": [], "last": 0.0})
+        a["n"] += 1
+        a["err"] += str(d.get("statut", "OK")).upper() not in ("OK", "")
+        if isinstance(d.get("latence_ms"), (int, float)):
+            a["lat"].append(float(d["latence_ms"]))
+        a["last"] = max(a["last"], float(ev.get("ts") or 0))
+    out = []
+    for (src, dst, kind, proto, prod), a in acc.items():
+        lat = sorted(a["lat"])
+        out.append({"src": src, "dst": dst, "kind": kind, "protocol": proto, "niveau": "OBSERVED",
+                    "resolution": "RESOLVED",
+                    "preuve": {"source_trace": prod, "call_count": a["n"], "error_count": a["err"],
+                               "p50_ms": round(statistics.median(lat), 1) if lat else None,
+                               "p95_ms": round(lat[min(len(lat) - 1, int(0.95 * len(lat)))], 1) if lat else None,
+                               "last_seen_utc": datetime.fromtimestamp(a["last"], timezone.utc).strftime(
+                                   "%Y-%m-%dT%H:%M:%SZ") if a["last"] else None}})
+    return out
+
+
+def _aretes_code(racine, py, CG, AI, noeud, census=None):
+    """Aretes STATIC_AST (appels classes + imports internes, fichier:ligne) et fichiers illisibles."""
+    stems, edges, illisibles = {}, [], []
+    for rel in py:
+        stems.setdefault(Path(rel).stem, []).append(rel)
+    for rel in py:
+        chemin = racine / rel
+        try:
+            texte = chemin.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            texte = None
+        sites = CG.sites_appel(str(chemin)) if texte is not None else None
+        organe, source_organe = _organe_module(rel, texte, census)
+        noeud("mod:" + rel, "module", fichier=rel, organe=organe, organe_source=source_organe,
+              resolution="UNREADABLE" if sites is None else "RESOLVED")
+        if sites is None:
+            illisibles.append(rel)
+            continue
+        for s in sites:
+            c = classer_site(s)
+            if c is None:
+                continue
+            proto, cible, resol, tools = c
+            noeud(cible, proto)
+            e = {"src": "mod:" + rel, "dst": cible, "kind": "appel", "protocol": proto, "niveau": "STATIC_AST",
+                 "resolution": resol, "preuve": {"fichier": rel, "ligne": s["ligne"], "col": s["col"],
+                                                 "englobante": s["englobante"], "expr": s["expr"]}}
+            if tools is not None:
+                e["has_tools_definition"], e["tools_definition_status"] = tools
+            edges.append(e)
+        lignes = {}
+        AI._parse_one(chemin, lignes)
+        for imp, ls in lignes.items():
+            cand = next((stems[x] for x in reversed(imp.split(".")) if x in stems), None)
+            if not cand or cand == [rel]:
+                continue
+            dst = "mod:" + cand[0] if len(cand) == 1 else "ambig:" + Path(cand[0]).stem
+            for ln in ls:
+                edges.append({"src": "mod:" + rel, "dst": dst, "kind": "import", "protocol": "python_import",
+                              "niveau": "STATIC_AST", "resolution": "RESOLVED" if len(cand) == 1 else "AMBIGUOUS",
+                              "preuve": {"fichier": rel, "ligne": ln, "expr": imp}})
+    return edges, illisibles, stems
+
+
+def _fenetre_outils(sources, depuis_h):
+    """Fenetre REELLEMENT couverte par le relais des outils (actes_agents tourne : 38,2 h lues pour 168 h demandees
+    le 07/12). Sans mesure, la demandee est rendue et DITE non mesuree."""
+    r = sources.get("observations:actes_agents")
+    if isinstance(r, dict) and isinstance(r.get("etendue_h"), (int, float)):
+        return min(float(depuis_h), float(r["etendue_h"])), "mesuree"
+    return float(depuis_h), "demandee, non mesuree"
+
+
+def _source_illisible(v):
+    return str(v).startswith("ILLISIBLE") or (isinstance(v, dict) and bool(v.get("refus")))
+
+
+def atlas_communications(racine=None, fichiers=None, outils_declares=None, observations=None, signaux=None,
+                         serveurs_mcp=None, junit=None, depuis_h=168.0):
+    """L'IR des communications. Chaque source est injectable (NR) ; absente, elle est lue sur le vivant et son
+    etat est publie dans `sources` (ILLISIBLE dit, jamais tu)."""
+    import time
+    racine = Path(racine) if racine else ROOT
+    vivant = fichiers is None
+    sources, nodes = {}, {}
+    AI = _module_ou_local("forge_ast_index")
+    CG = _module_ou_local("forge_callgraph_jit")
+    fr = frontiere() if vivant else {"mode": "injecte", "degradee": False, "fichiers": fichiers, "raison": None}
+    py = [f for f in fr["fichiers"] if f.endswith(".py")]
+
+    def noeud(i, kind, **extra):
+        nodes.setdefault(i, {"id": i, "kind": kind, "label": i.split(":", 1)[-1], **extra})
+
+    census = None
+    if vivant:
+        census, sources["organes"] = _census_organes()
+    edges, illisibles, stems = _aretes_code(racine, py, CG, AI, noeud, census)
+    if vivant:
+        CG._persister_index()
+    if signaux is None:
+        try:
+            signaux = atlas()
+            sources["signaux"] = "ok (%d)" % len(signaux["signaux"])
+        except Exception as exc:  # noqa: BLE001
+            signaux, sources["signaux"] = {"signaux": []}, "ILLISIBLE: %s" % exc
+    for d in signaux.get("signaux", []):
+        sid = "sig:" + d["signal"]
+        noeud(sid, "signal", genre=d.get("kind"))
+        for role, cote in (("emet", "emetteurs"), ("consomme", "consommateurs")):
+            for mod, v in (d.get(cote) or {}).items():
+                niv = _NIVEAU_DE.get(v.get("preuve"))
+                if niv is None:
+                    continue
+                src, dst = ("mod:" + mod, sid) if role == "emet" else (sid, "mod:" + mod)
+                edges.append({"src": src, "dst": dst, "kind": role, "protocol": "signal", "niveau": niv,
+                              "resolution": "RESOLVED",
+                              "preuve": {"source": "forge_signal_atlas", "detail": v.get("detail")}})
+    if outils_declares is None:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("_hub_mw", str(ROOT / "tools" / "hub_middleware.py"))
+            mw = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mw)
+            outils_declares = sorted(mw._ALLOWED_TOOLS)
+            sources["outils_declares"] = "ok (%d)" % len(outils_declares)
+        except Exception as exc:  # noqa: BLE001
+            outils_declares, sources["outils_declares"] = [], "ILLISIBLE: %s" % exc
+    noeud("hub:mcp", "hub")
+    for t in outils_declares:
+        noeud("mcp:" + t, "mcp_tool")
+        edges.append({"src": "hub:mcp", "dst": "mcp:" + t, "kind": "expose", "protocol": "mcp", "niveau": "DECLARED",
+                      "resolution": "RESOLVED", "preuve": {"source": "tools/hub_middleware.py::_ALLOWED_TOOLS"}})
+    if serveurs_mcp is None:
+        try:
+            serveurs_mcp = _module_ou_local("forge_mcp_federation")._load_fed_config() or {}
+            sources["federation"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            serveurs_mcp, sources["federation"] = {}, "ILLISIBLE: %s" % exc
+    noms_fed = serveurs_mcp.get("servers", serveurs_mcp) if isinstance(serveurs_mcp, dict) else serveurs_mcp
+    for nom in (list(noms_fed) if isinstance(noms_fed, (dict, list)) else []):
+        nom = nom.get("name") if isinstance(nom, dict) else nom
+        if nom:
+            noeud("mcpext:%s" % nom, "mcp_server")
+            edges.append({"src": "hub:mcp", "dst": "mcpext:%s" % nom, "kind": "federe", "protocol": "mcp",
+                          "niveau": "DECLARED", "resolution": "UNKNOWN",
+                          "preuve": {"source": "forge_mcp_federation._load_fed_config"}})
+    if observations is None:
+        observations = []
+        TS = _module_ou_local("forge_trace_spine")
+        for prod in ("actes_agents", "mcp_clients"):
+            evts, rapport = TS.relire(prod, depuis=time.time() - depuis_h * 3600)
+            observations += evts
+            sources["observations:" + prod] = rapport
+    obs = _observer(observations)
+    for e in obs:
+        noeud(e["src"], "agent_client")
+        noeud(e["dst"], "mcp_tool" if e["dst"].startswith("mcp:") else "mcp_method")
+    edges += obs
+    if junit:
+        import xml.etree.ElementTree as ET
+        try:
+            par = {}
+            for tc in ET.parse(junit).getroot().iter("testcase"):
+                f = (tc.get("file") or tc.get("classname", "").replace(".", "/") + ".py").replace("\\", "/")
+                d = par.setdefault(f, [0, 0])
+                d[1 if (tc.find("failure") is not None or tc.find("error") is not None) else 0] += 1
+            for f, (ok, ko) in par.items():
+                lignes = {}
+                AI._parse_one(racine / f, lignes)
+                for imp in lignes:
+                    cand = next((stems[x] for x in reversed(imp.split(".")) if x in stems), None)
+                    if cand and len(cand) == 1 and not ko:
+                        noeud("test:" + f, "test")
+                        edges.append({"src": "test:" + f, "dst": "mod:" + cand[0], "kind": "teste",
+                                      "protocol": "pytest", "niveau": "TEST_VERIFIED", "resolution": "RESOLVED",
+                                      "preuve": {"junit": Path(junit).name, "ok": ok, "ko": ko}})
+            sources["junit"] = "ok (%d fichiers)" % len(par)
+        except Exception as exc:  # noqa: BLE001
+            sources["junit"] = "ILLISIBLE: %s" % exc
+    trouves = []
+    obs_outils = {e["dst"][4:] for e in obs if e["kind"] == "mcp_call"}
+    lisible = not any(_source_illisible(v) for k, v in sources.items() if k.startswith("observations"))
+    if lisible:
+        heures, mesure = _fenetre_outils(sources, depuis_h)
+        for t in sorted(set(outils_declares) - obs_outils):
+            trouves.append({"verdict": "OUTIL_ANNONCE_NON_OBSERVE", "sujet": t,
+                            "raison": "aucun appel journalise par actes_agents sur %.1f h (fenetre %s, %.0f h "
+                                      "demandees ; ce relais ne journalise pas tous les outils) : ce n'est pas une "
+                                      "preuve d'absence d'usage" % (heures, mesure, depuis_h)})
+    for t in sorted(obs_outils - set(outils_declares)):
+        trouves.append({"verdict": "OUTIL_OBSERVE_NON_DECLARE", "sujet": t,
+                        "raison": "appele (relais) mais absent de la liste blanche du hub"})
+    for k, v in sources.items():
+        if _source_illisible(v):
+            trouves.insert(0, {"verdict": "SOURCE_ILLISIBLE", "sujet": k, "raison": str(v)[:200]})
+    if fr.get("degradee"):
+        trouves.insert(0, {"verdict": "FRONTIERE_DEGRADEE", "sujet": "perimetre", "raison": str(fr.get("raison"))})
+    edges.sort(key=lambda e: (e["src"], e["dst"], e["kind"], e["niveau"], e["preuve"].get("ligne") or 0))
+    for i, e in enumerate(edges):
+        e["id"] = "e%05d" % i
+
+    def compte(cle):
+        return {v: sum(1 for e in edges if e[cle] == v) for v in sorted({e[cle] for e in edges})}
+
+    return {"schema": "nokido.atlas.communications/1",
+            "genere_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "perimetre": {"mode": fr["mode"], "degradee": fr["degradee"], "fichiers": len(py),
+                          "illisibles": illisibles},
+            "sources": sources, "nodes": sorted(nodes.values(), key=lambda n: n["id"]), "edges": edges,
+            "findings": trouves,
+            "stats": {"noeuds": len(nodes), "aretes": len(edges), "par_niveau": compte("niveau"),
+                      "par_resolution": compte("resolution"), "par_protocole": compte("protocol")}}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# VUES PASSIVES n8n / Node-RED (07/12, Atlas vivant lot 5). L'organe rend ses propres vues, comme to_mermaid/to_html.
+# La v1 (scripts/export_n8n_nod.py) exportait des noeuds OPERATIONNELS : ici noOp desactives, notes, declencheur
+# manuel ; workflow inactif ; agregat par organe et par NIVEAU (jamais fusionnes) ; inconnus comptes et conserves.
+# ---------------------------------------------------------------------------------------------------------------
+_N8N_PASSIFS = frozenset({"n8n-nodes-base.noOp", "n8n-nodes-base.stickyNote", "n8n-nodes-base.manualTrigger"})
+_MAX_N8N = 90
+
+
+def _groupe_de_noeud(ir):
+    noeuds = {n["id"]: n for n in ir.get("nodes", [])}
+
+    def groupe(i):
+        n = noeuds.get(i) or {"kind": "?"}
+        if n.get("kind") == "module":
+            return "organe " + (n.get("organe") or "sans organe declare")
+        return str(n.get("kind"))
+    return groupe
+
+
+def _preuve_courte(p):
+    if p.get("fichier"):
+        return "%s:%s" % (p["fichier"], p.get("ligne", "?"))
+    if p.get("source_trace"):
+        return "%s x%s" % (p["source_trace"], p.get("call_count", "?"))
+    return ", ".join("%s=%s" % kv for kv in list(p.items())[:2]) or "?"
+
+
+def _liens_par_groupe(ir, groupe):
+    """{(groupe src, groupe dst): {niveau: {n, res{resolution: n}, ex}}} -- un niveau, une entree."""
+    acc = {}
+    for e in ir.get("edges", []):
+        d = acc.setdefault((groupe(e["src"]), groupe(e["dst"])), {}).setdefault(
+            e["niveau"], {"n": 0, "res": {}, "ex": None})
+        d["n"] += 1
+        d["res"][e["resolution"]] = d["res"].get(e["resolution"], 0) + 1
+        if d["ex"] is None:
+            d["ex"] = _preuve_courte(e.get("preuve") or {})
+    return acc
+
+
+def _par_resolution(ir):
+    c = {}
+    for e in ir.get("edges", []):
+        c[e["resolution"]] = c.get(e["resolution"], 0) + 1
+    return dict(sorted(c.items()))
+
+
+def _note_n8n(i, nom, texte, x=-420, y=0):
+    return {"id": "note%04d" % i, "name": nom, "type": "n8n-nodes-base.stickyNote", "typeVersion": 1,
+            "position": [x, y], "parameters": {"content": texte, "width": 400, "height": 240}}
+
+
+def _legende(ir):
+    return ("Atlas vivant des communications de Nokido -- vue PASSIVE : aucun noeud n'agit, workflow inactif. "
+            "Niveaux jamais fusionnes : DECLARED, STATIC_AST, OBSERVED, TEST_VERIFIED. Resolutions DYNAMIC, UNKNOWN, "
+            "AMBIGUOUS, UNREADABLE conservees. Une absence d'arete OBSERVED n'est pas une absence d'usage. "
+            "Source : %s du %s." % (ir.get("schema"), ir.get("genere_utc")))
+
+
+def _workflow_n8n(nom, groupes, liens, ir, par_res):
+    noeuds, cnx = [], {}
+    for i, g in enumerate(sorted(groupes)):
+        sortants = [(b, niv, d) for (a, b), par in sorted(liens.items()) if a == g for niv, d in sorted(par.items())]
+        notes = "\n".join("-> %s [%s] %d lien(s) %s ex %s" % (b, niv, d["n"], json.dumps(d["res"], sort_keys=True),
+                                                             d["ex"]) for b, niv, d in sortants[:40])
+        if len(sortants) > 40:
+            notes += "\n... %d autres liens : voir call_graph.ir.json" % (len(sortants) - 40)
+        noeuds.append({"id": "n%04d" % i, "name": g, "type": "n8n-nodes-base.noOp", "typeVersion": 1,
+                       "disabled": True, "position": [300 * (i % 10), 200 * (i // 10)], "parameters": {},
+                       "notes": notes, "notesInFlow": False})
+        cibles = sorted({b for b, _, _ in sortants if b in groupes and b != g})
+        if cibles:
+            cnx[g] = {"main": [[{"node": b, "type": "main", "index": 0} for b in cibles]]}
+    noeuds.append(_note_n8n(len(noeuds), "legende", _legende(ir)))
+    return {"name": nom, "active": False, "nodes": noeuds, "connections": cnx, "settings": {"executionOrder": "v1"},
+            "meta": {"nokido": {"schema_ir": ir.get("schema"), "genere_utc": ir.get("genere_utc"),
+                                "par_resolution": par_res, "passif": True}}}
+
+
+def to_n8n(ir, max_noeuds=_MAX_N8N):
+    """{chemin relatif: workflow}. Au plus max_noeuds groupes : un workflow ; au-dela : un MAITRE (notes par organe,
+    declencheur manuel desactive) + un sous-workflow par organe et un pour les groupes hors organe."""
+    import re as _re
+    groupe = _groupe_de_noeud(ir)
+    liens = _liens_par_groupe(ir, groupe)
+    par_res = _par_resolution(ir)
+    groupes = {g for ab in liens for g in ab}
+    titre = "Nokido - atlas des communications (passif)"
+    if len(groupes) <= max_noeuds:
+        return {"nokido_calls.n8n.json": _workflow_n8n(titre, groupes, liens, ir, par_res)}
+    poids = {}
+    for (a, b), par in liens.items():
+        for d in par.values():
+            poids[a] = poids.get(a, 0) + d["n"]
+            poids[b] = poids.get(b, 0) + d["n"]
+    out, notes = {}, []
+    familles = sorted(g for g in groupes if g.startswith("organe ")) + ["hors organes"]
+    for f in familles:
+        membres = {f} if f != "hors organes" else {g for g in groupes if not g.startswith("organe ")}
+        voisins = {b if a in membres else a for (a, b) in liens if a in membres or b in membres} - membres
+        if len(membres) + len(voisins) > max_noeuds:
+            voisins = set(sorted(voisins, key=lambda g: -poids.get(g, 0))[:max(0, max_noeuds - len(membres))])
+        sous = membres | voisins
+        lies = {ab: par for ab, par in liens.items() if (ab[0] in membres or ab[1] in membres)}
+        if not lies:
+            continue
+        rel = "n8n/%s.json" % (_re.sub(r"[^A-Za-z0-9_-]+", "_", f.replace("organe ", "")).strip("_") or "x")
+        out[rel] = _workflow_n8n("%s - %s" % (titre, f), sous, lies, ir, par_res)
+        notes.append((f, rel, sum(d["n"] for par in lies.values() for d in par.values())))
+    maitre_noeuds = [_note_n8n(0, "legende", _legende(ir))]
+    for i, (f, rel, n) in enumerate(notes, 1):
+        maitre_noeuds.append(_note_n8n(i, f[:60], "%s : %d lien(s) -> sous-workflow %s" % (f, n, rel),
+                                       x=420 * (i % 8), y=280 * (i // 8)))
+    maitre_noeuds.append({"id": "depart", "name": "depart (desactive)", "type": "n8n-nodes-base.manualTrigger",
+                          "typeVersion": 1, "disabled": True, "position": [-420, 300], "parameters": {}})
+    out["nokido_calls.n8n.json"] = {"name": titre, "active": False, "nodes": maitre_noeuds, "connections": {},
+                                    "settings": {"executionOrder": "v1"},
+                                    "meta": {"nokido": {"schema_ir": ir.get("schema"),
+                                                        "genere_utc": ir.get("genere_utc"),
+                                                        "par_resolution": par_res, "passif": True,
+                                                        "sous_workflows": [r for _, r, _ in notes]}}}
+    return out
+
+
+def to_nodered(ir):
+    """Flux Node-RED de COMMENTAIRES seuls (aucun fil, aucun noeud actif). Aucune instance joignable le 07/12 :
+    le flux porte « NON VALIDE », jamais une validation fabriquee."""
+    groupe = _groupe_de_noeud(ir)
+    liens = _liens_par_groupe(ir, groupe)
+    tab = {"id": "nokido_atlas", "type": "tab", "label": "Nokido atlas (passif)", "disabled": True,
+           "info": "NON VALIDE : aucune instance Node-RED joignable a la generation (%s) ; vue passive, "
+                   "commentaires seuls, jamais importee ni executee. Source %s." % (ir.get("genere_utc"),
+                                                                                    ir.get("schema"))}
+    out = [tab]
+    for i, g in enumerate(sorted({g for ab in liens for g in ab})):
+        lignes = ["-> %s [%s] %d %s ex %s" % (b, niv, d["n"], json.dumps(d["res"], sort_keys=True), d["ex"])
+                  for (a, b), par in sorted(liens.items()) if a == g for niv, d in sorted(par.items())]
+        out.append({"id": "c%04d" % i, "type": "comment", "z": "nokido_atlas", "name": g[:60],
+                    "info": "\n".join(lignes[:40]), "x": 200 + 260 * (i % 8), "y": 80 + 80 * (i // 8),
+                    "wires": []})
+    return out
+
+
+def valider_passif(wfs, ir):
+    """Violations (liste vide = conforme) : type hors liste blanche, workflow actif, noOp non desactive,
+    credential, valeur ressemblant a un secret, perte d'inconnus (compte par resolution IR != export)."""
+    import re as _re
+    rx = _re.compile(r"sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._-]{16,}|xox[bp]-[A-Za-z0-9-]+"
+                     r"|AKIA[0-9A-Z]{16}|password\s*[=:]", _re.I)
+    v = []
+    for nom, wf in sorted(wfs.items()):
+        if wf.get("active") is not False:
+            v.append("%s : active doit valoir false" % nom)
+        for n in wf.get("nodes", []):
+            t = n.get("type")
+            if t not in _N8N_PASSIFS:
+                v.append("%s : noeud %r de type %s interdit" % (nom, n.get("name"), t))
+            elif t != "n8n-nodes-base.stickyNote" and n.get("disabled") is not True:
+                v.append("%s : noeud %r non desactive" % (nom, n.get("name")))
+            if "credentials" in n:
+                v.append("%s : noeud %r porte des credentials" % (nom, n.get("name")))
+        if rx.search(json.dumps(wf, ensure_ascii=False)):
+            v.append("%s : valeur ressemblant a un secret" % nom)
+    attendu = _par_resolution(ir)
+    vu = (((wfs.get("nokido_calls.n8n.json") or {}).get("meta") or {}).get("nokido") or {}).get("par_resolution") or {}
+    for r in sorted(set(attendu) | set(vu)):
+        if attendu.get(r, 0) != vu.get(r, 0):
+            v.append("perte d'inconnus : resolution %s IR %d != export %d" % (r, attendu.get(r, 0), vu.get(r, 0)))
+    return v
+
+
 def graphe_nx(a=None):
     """DiGraph networkx : noeuds = modules et signaux, aretes portant leur preuve."""
     import networkx as nx
@@ -855,9 +1362,32 @@ def _main(argv=None):
     ap.add_argument("--signal", help="un signal a-t-il un consommateur declare ?")
     ap.add_argument("--flux", action="store_true",
                     help="etat dynamique producteur -> signal -> consommateur -> effet")
+    ap.add_argument("--communications", metavar="DOSSIER",
+                    help="atlas des communications : ecrit call_graph.ir.json + nokido_live_call_graph.html")
+    ap.add_argument("--junit", metavar="XML", help="avec --communications : tests passes -> TEST_VERIFIED")
+    ap.add_argument("--depuis-h", type=float, default=168.0, help="fenetre des observations (heures)")
     args = ap.parse_args(argv)
 
     a = atlas()
+    if args.communications:
+        d = Path(args.communications)
+        if not d.is_absolute():
+            d = ROOT / d
+        d.mkdir(parents=True, exist_ok=True)
+        ir = atlas_communications(signaux=a, junit=args.junit, depuis_h=args.depuis_h)
+        (d / "call_graph.ir.json").write_text(json.dumps(ir, ensure_ascii=False, indent=1), encoding="utf-8")
+        page = _module_ou_local("forge_graph_explorer").page_autonome(ir)
+        (d / "nokido_live_call_graph.html").write_text(page, encoding="utf-8")
+        wfs = to_n8n(ir)
+        for rel, wf in wfs.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(json.dumps(wf, ensure_ascii=False, indent=1), encoding="utf-8")
+        (d / "nokido_calls.nodered.json").write_text(json.dumps(to_nodered(ir), ensure_ascii=False, indent=1),
+                                                     encoding="utf-8")
+        violations = valider_passif(wfs, ir)
+        print(json.dumps({"ecrit": str(d), "stats": ir.get("stats"), "n8n": sorted(wfs),
+                          "violations_passif": violations}, ensure_ascii=False))
+        return 1 if violations else 0
     if args.flux:
         f = flux(a)
         s = synthese(f)

@@ -157,8 +157,66 @@ def identifier(port_source: Optional[int]) -> Dict[str, Any]:
     return out
 
 
+# Profondeur de remontee des parents pour trouver l'executeur de taches qui a lance le client (opencode.exe ->
+# node -> ... -> python forge_task_executor.py --agent X). Borne : la provenance est un indice local, pas une enquete.
+_PROFONDEUR_PROVENANCE = 6
+
+
+def provenance(pid: Optional[int]) -> Dict[str, Any]:
+    """Executeur de taches parent (valeur de son --agent) et dossier de travail du client. Ne LEVE jamais.
+
+    Choix owner 28/11 : la politique s'aligne sur les executants (bac, worktree par identite et provenance), pas sur
+    des noms de processus. Une lecture impossible laisse `executeur` a None (INDETERMINE, jamais NON)."""
+    out: Dict[str, Any] = {"executeur": None, "cwd": None, "raison": ""}
+    if not pid:
+        out["raison"] = "pid absent"
+        return out
+    try:
+        import psutil
+        p = psutil.Process(int(pid))
+        try:
+            out["cwd"] = p.cwd()
+        except Exception:  # noqa: BLE001
+            out["raison"] = "cwd illisible"
+        q = p
+        for _ in range(_PROFONDEUR_PROVENANCE):
+            try:
+                q = q.parent()
+            except Exception:  # noqa: BLE001
+                q = None
+            if q is None:
+                break
+            try:
+                cmd = q.cmdline()
+            except Exception:  # noqa: BLE001  # muet-ok : parent d'un autre compte -> on remonte ; executeur None = INDETERMINE
+                continue
+            if any("forge_task_executor" in str(c) for c in cmd) and "--agent" in cmd:
+                i = cmd.index("--agent")
+                if i + 1 < len(cmd):
+                    out["executeur"] = str(cmd[i + 1]).upper()
+                    break
+    except Exception as e:  # noqa: BLE001
+        out["raison"] = "provenance illisible (%s)" % type(e).__name__
+    return out
+
+
+def _verdict_provenance(ident: Dict[str, Any], identite: str) -> Optional[Dict[str, Any]]:
+    """AUTORISE si l'identite PROUVEE (jeton) a ete lancee par SON executeur depuis un worktree ; REFUSE si un autre
+    executeur l'a lancee (signal d'usurpation) ; None sinon (la politique de noms reprend la main)."""
+    pv = provenance(ident.get("pid"))
+    ex = pv.get("executeur")
+    cwd = str(pv.get("cwd") or "").lower().replace("\\", "/")
+    if ex and ex != str(identite).upper():
+        return dict(ident, etat=REFUSE, provenance=pv,
+                    motif="identite %s prouvee mais lancee par l'executeur %s" % (identite, ex))
+    if ex and "worktree" in cwd:
+        return dict(ident, etat=AUTORISE, provenance=pv,
+                    motif="provenance prouvee : executeur %s, worktree %s" % (ex, cwd[-60:]))
+    return None
+
+
 def verdict(port_source: Optional[int], politique: Optional[dict] = None,
-            port_ecoute: Optional[int] = None) -> Dict[str, Any]:
+            port_ecoute: Optional[int] = None, identite: Optional[str] = None) -> Dict[str, Any]:
     """(etat, pid, process, raison). L'interdiction PRIME sur l'autorisation.
 
     Ordre voulu : un nom present dans les deux listes est REFUSE. Devant une
@@ -211,6 +269,10 @@ def verdict(port_source: Optional[int], politique: Optional[dict] = None,
             return dict(ident, etat=REFUSE,
                         motif="binaire hors des chemins autorises (%s)" % exe[:80])
 
+    if identite:
+        _pv = _verdict_provenance(ident, identite)
+        if _pv is not None:
+            return _pv
     if not autorises:
         if chemins:
             # Chemin verifie et conforme : c'est une preuve plus forte qu'un nom.
@@ -220,7 +282,9 @@ def verdict(port_source: Optional[int], politique: Optional[dict] = None,
         # controle ; rendre REFUSE couperait tout le monde. L'indetermine est le
         # seul etat honnete tant que personne n'a decide.
         return dict(ident, etat=INDETERMINE,
-                    motif="aucune liste d'autorises : politique non encore decidee")
+                    motif=("aucune liste d'autorises ; provenance non prouvee (executeur de %s dans un worktree)"
+                           % identite) if identite else
+                    "aucune liste d'autorises : politique non encore decidee")
     if nom in autorises:
         return dict(ident, etat=AUTORISE, motif="processus autorise par la politique")
     return dict(ident, etat=REFUSE, motif="processus absent de la liste d'autorises")

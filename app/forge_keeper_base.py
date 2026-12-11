@@ -193,7 +193,8 @@ def find(pattern: str, *, limit: int = 8, source_like: str | None = None, source
             q += " AND " + filtre_sql_sources_fiables()
         q += " ORDER BY bm25(rag_fts) LIMIT ?"
         args.append(limit)
-        return [{"source": s, "preview": t} for s, t in con.execute(q, args).fetchall()]
+        from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+        return [{"source": s, "preview": t} for s, t in executer_fts_classe(con, q, args)]
     except Exception as e:  # noqa: BLE001
         return [{"error": f"{type(e).__name__}: {e}"}]
     finally:

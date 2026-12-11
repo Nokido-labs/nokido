@@ -12588,16 +12588,6 @@
   "empreinte_vue": "a62bf71ea05794ad",
   "vu_le": "2026-09-29T15:31:25Z"
  },
- "tools/forge_patch_hub_elicitation.py": {
-  "docstring_vue": "cable l'elicitation MCP dans le hub (fichiers CRITIQUES)",
-  "empreinte_vue": "0ceae5f2497e93d6",
-  "vu_le": "2026-09-29T15:31:25Z"
- },
- "tools/forge_patch_hub_ordres_bureau.py": {
-  "docstring_vue": "cable `hub action=redemarrer_stack|ordre_bureau` (fichier CRITIQUE)",
-  "empreinte_vue": "ab8caf701d357df8",
-  "vu_le": "2026-09-29T15:31:25Z"
- },
  "tools/forge_patch_hub_sse_conforme.py": {
   "docstring_vue": "l'ouverture du flux SSE de `tools/call` devient un COMMENTAIRE SSE (fichier CRITIQUE `tools/nokido_hub.py`)",
   "empreinte_vue": "1f09c48f139868c4",

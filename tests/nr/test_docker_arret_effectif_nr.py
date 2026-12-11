@@ -46,6 +46,9 @@ def _keeper(monkeypatch, tmp_path, moteur_meurt_apres):
     flag = tmp_path / "crawl4ai.wanted"
     flag.write_text("1")
     monkeypatch.setattr(m, "CRAWL4AI_FLAG", flag)
+    # 24/11 (owner) : seul un Docker DEMARRE PAR LE KEEPER s'eteint ; ces cas modelent ce Docker-la.
+    monkeypatch.setattr(m, "WANT_FLAG", tmp_path / "docker.wanted")
+    m._marquer_lancement_keeper()
     return m, appels, flag
 
 

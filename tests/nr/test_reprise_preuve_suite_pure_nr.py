@@ -83,10 +83,17 @@ def test_le_chemin_reel_sort_avant_toute_bascule(monkeypatch, capsys):
     # restaurees -- sans cela les tests suivants heritaient de `--only pytest` (3 echecs d'ordre, mesures le 14/10).
     for g in ("_ONLY", "_EMPREINTES_FERMETURE"):
         monkeypatch.setattr(C, g, getattr(C, g, None))
-    monkeypatch.setattr(C, "_reprendre_preuve_suite_pure", lambda: 0)
+    # `main` transmet la revision a reprendre : `--reference`, sinon HEAD. Le bouchon n'a PAS de valeur par defaut :
+    # un appel sans argument doit echouer, et la valeur recue est verifiee.
+    recus = []
+    monkeypatch.setattr(C, "_reprendre_preuve_suite_pure", lambda ref: recus.append(ref) or 0)
     monkeypatch.setattr(C, "_ecrire_ci_proof", lambda *a, **k: (_ for _ in ()).throw(AssertionError("gate lance")))
-    monkeypatch.setattr(sys, "argv", ["ci_local.py", "--only", "pytest", "--reprendre-preuve"])
-    assert C.main() == 0
+    base = ["ci_local.py", "--only", "pytest", "--reprendre-preuve"]
+    for options, attendu in (([], "HEAD"), (["--reference", SHA], SHA)):
+        recus.clear()
+        monkeypatch.setattr(sys, "argv", base + options)
+        assert C.main() == 0
+        assert recus == [attendu]
 
 
 def test_sans_racine_declaree_rien_n_est_repris(monkeypatch, capsys):
@@ -102,7 +109,10 @@ def test_le_workflow_passe_la_racine_et_garde_le_rejeu_force():
     assert "rejouer_suite_pure" in d[True]["workflow_dispatch"]["inputs"]
     etape = next(s for s in d["jobs"]["pytest-pur"]["steps"] if "ci_local.py" in (s.get("run") or ""))
     assert "nokido_proof" in etape["env"]["NOKIDO_PREUVES_PARTAGEES"]
-    assert "--reprendre-preuve" in etape["run"] and "rejouer_suite_pure" in etape["run"]
+    # 04/12 : depuis aaeed8f12 (zizmor template-injection), l'entree passe par l'ENV de l'etape, jamais interpolee
+    # dans le script : le run lit $env:INPUTS_REJOUER_SUITE_PURE, lie a inputs.rejouer_suite_pure.
+    assert "--reprendre-preuve" in etape["run"] and "rejouer_suite_pure" in etape["run"].lower()
+    assert "inputs.rejouer_suite_pure" in str(etape["env"].get("INPUTS_REJOUER_SUITE_PURE", ""))
     assert "'--turbo'" in etape["run"], "le runner rejoue la suite pure en turbo quand il ne reprend pas la preuve"
     assert "$args" not in etape["run"], "$args est une variable automatique PowerShell"
 

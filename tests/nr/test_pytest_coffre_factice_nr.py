@@ -34,7 +34,10 @@ def test_get_secret_sert_le_factice_sans_atteindre_le_vrai_coffre():
     from nokido_agent.app import forge_secrets as fs
 
     cle = sorted(k for k in data if k.startswith("FORGE_TOKEN_"))[0]
-    journal = Path(fs._JOURNAL_OBSERVATIONS)
+    # 10/12 : tests/conftest.py::_isolate_journaux_coffre redirige l'audit vers le bac du test ; l'invariant porte sur
+    # le journal REEL de production, expose par le harnais (repli : le chemin du module, comportement d'avant).
+    import os
+    journal = Path(os.environ.get("NOKIDO_TEST_JOURNAL_COFFRE_REEL") or fs._JOURNAL_OBSERVATIONS)
     avant = journal.stat().st_size if journal.exists() else 0
     assert (fs.get_secret(cle) == data[cle]) is True
     assert (journal.stat().st_size if journal.exists() else 0) == avant, "l'observation du coffre a ete atteinte"

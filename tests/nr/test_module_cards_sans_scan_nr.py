@@ -48,6 +48,11 @@ def _base(tmp_path):
         "CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id UNINDEXED, text, source UNINDEXED,"
         " domain UNINDEXED);"
     )
+    import importlib.util as _ilu  # rag_fts en contenu externe (2026-11-18)
+    _sp = _ilu.spec_from_file_location("forge_rag_fts_migration", Path(__file__).resolve().parents[2] / "tools" / "forge_rag_fts_migration.py")
+    _mig = _ilu.module_from_spec(_sp)
+    _sp.loader.exec_module(_mig)
+    assert _mig.migrer_base_factice(con).get("ok")
     con.close()
     return db
 

@@ -373,7 +373,10 @@ def test_le_detenteur_du_port_est_verifie_meme_au_premier_passage(code):
     m = re.search(r"restartCount\s*>\s*0", zone)
     if m is None:
         return  # la garde a ete retiree ou remplacee : propriete obtenue
-    contexte = zone[max(0, m.start() - 400):m.start() + 400]
+    # La sonde (`const vitalite = await appHealthy(...)`) precede le `if` de plus de 400 car. depuis que le journal
+    # APPLICATION_DOWN et la relance explicite s'y sont intercales : fenetre elargie, propriete inchangee (la
+    # condition d'adoption/kill doit dependre d'une sonde applicative, ici `mort`).
+    contexte = zone[max(0, m.start() - 1500):m.start() + 400]
     assert any(n in contexte for n in SONDE), (
         "l'auto-guerison (kill du detenteur du port) reste gardee par le SEUL "
         "`restartCount > 0`, sans consulter la sante applicative.\n"

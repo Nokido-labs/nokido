@@ -45,7 +45,7 @@ def test_veille_par_urls_seme_le_contexte_et_saute_la_recherche(monkeypatch):
     conn = _capturer(monkeypatch)
     urls = ["https://arxiv.org/abs/2601.21842", "https://dl.acm.org/doi/10.1145/192724.192731"]
     assert wa.create_job(theme="biblio methodes", urls=urls, agent="TEST").startswith("wj_")
-    assert _noeuds(conn) == ["crawl", "ingest", "store"]
+    assert _noeuds(conn) == ["crawl", "ingest", "store", "digest"]  # 25/11 : noeud digest
     ctx = next(json.loads(p[1]) for s, p in conn.q if s.startswith("INSERT INTO agent_chain_context"))
     assert [r["url"] for r in ctx["refined"]] == urls and ctx["theme"] == "biblio methodes"
     job = next(p for s, p in conn.q if s.startswith("INSERT INTO watch_jobs"))
@@ -65,7 +65,8 @@ def test_les_urls_designees_passent_le_seuil_de_pertinence_de_l_ingestion(monkey
 def test_sans_urls_la_chaine_reste_en_sept_etapes(monkeypatch):
     conn = _capturer(monkeypatch)
     wa.create_job(theme="t", agent="TEST")
-    assert _noeuds(conn) == ["keywords", "verify_kw", "search", "refine", "crawl", "ingest", "store"]
+    assert _noeuds(conn) == ["keywords", "verify_kw", "search", "refine", "crawl", "ingest", "store",
+                             "digest"]  # 25/11 : porte de digestion, noeud digest sur toute chaine
 
 
 @pytest.mark.parametrize("mauvaise", ["file:///C:/Windows/win.ini", "C:/secret.txt", "ftp://x.org/a", ""])

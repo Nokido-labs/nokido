@@ -48,6 +48,8 @@ def embedder(monkeypatch, tmp_path):
     registre = tmp_path / "rag_fragments_tronques.jsonl"
     monkeypatch.setattr(er, "REGISTRE_TRONQUES", registre)
     monkeypatch.setattr(er, "_appel_8099", _appel)
+    # 19/11 : un appel reussi entretient desormais embed.wanted ; un test ne doit jamais poser le vrai drapeau.
+    monkeypatch.setattr(er, "declare_embed_wanted", lambda *a, **k: None)
     monkeypatch.setattr(er, "_limite_8099", lambda: 100 + er._JETONS_SPECIAUX_8099)
     monkeypatch.setattr(er, "_role_embed_local_autorise", lambda: True)
     monkeypatch.setattr(er, "_politique_embed", lambda: None)

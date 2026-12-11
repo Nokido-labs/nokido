@@ -251,27 +251,14 @@ def _selection_github(fichiers: list[tuple[str, str]],
 
 
 def _retirer_chunk(conn, cid: str, log: list | None = None) -> None:
-    """Retire un chunk ET sa ligne lexicale, sans balayer `rag_fts`.
+    """Retire un chunk de `rag_chunks` ; la ligne lexicale suit par les triggers.
 
-    L'ancien texte est lu par cle primaire AVANT la suppression : c'est lui que
-    `forge_db_path.purger_fts` cherche par MATCH. `DELETE FROM rag_fts WHERE chunk_id=?`
-    balayait tout l'index lexical sous verrou d'ecriture (`chunk_id` est UNINDEXED) --
-    une fois PAR morceau en --redo (2026-09-27). Une erreur sur `rag_chunks` remonte ;
-    une purge lexicale ratee est DITE dans le journal, pas avalee.
+    L'index `rag_fts` est tenu par `rag_fts_ad` / `rag_fts_au` sur `rag_chunks` :
+    plus de purge manuelle (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md).
+    Une erreur sur `rag_chunks` remonte.
     """
-    from nokido_agent.app.forge_db_path import purger_fts
-
-    ancien = conn.execute("SELECT text FROM rag_chunks WHERE id=?", (cid,)).fetchone()
+    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
     conn.execute("DELETE FROM rag_chunks WHERE id=?", (cid,))
-    if ancien is None:
-        return
-    try:
-        _n, laissees = purger_fts(conn, [(cid, ancien[0])])
-        if laissees and log is not None:
-            log.append(f"    ({cid} : ligne FTS laissee a purge_rag_fts_fantomes)")
-    except sqlite3.Error as e:
-        if log is not None:
-            log.append(f"    (rag_fts non purge pour {cid} : {type(e).__name__})")
 
 
 def _process_github(c: dict, args) -> dict:
@@ -404,10 +391,6 @@ def _process_one(c: dict, args, run_started: str) -> dict:
         # du gaspillage. Backoff croissant, 4 essais, puis on rend la main proprement.
         import time as _t
 
-        # Texte AVANT `_step_ingest`, lu par cle primaire : la resynchro FTS d'une reecriture
-        # en place purge par MATCH (forge_db_path.purger_fts), il lui faut l'ANCIEN texte --
-        # apres l'INSERT OR REPLACE, rag_chunks ne porte plus que le nouveau.
-        _avant = conn.execute("SELECT text FROM rag_chunks WHERE id=?", (base_id,)).fetchone()
         n = None
         for _att in range(4):
             try:
@@ -439,19 +422,7 @@ def _process_one(c: dict, args, run_started: str) -> dict:
                                     (base_id,)).fetchone()
             nouvelle = int(nouvelle[0] or 0) if nouvelle else 0
             if nouvelle > c["len"]:
-                try:
-                    from nokido_agent.app.forge_db_path import purger_fts
-
-                    actuel = conn.execute("SELECT text FROM rag_chunks WHERE id=?",
-                                          (base_id,)).fetchone()
-                    # l'ANCIEN texte (ligne laissee si `_step_ingest` n'a pas resynchronise) ET
-                    # le nouveau (ligne deja posee par lui) : une seule ligne apres l'INSERT
-                    purger_fts(conn, [(base_id, t[0] or "") for t in (_avant, actuel) if t])
-                    conn.execute(
-                        "INSERT INTO rag_fts (chunk_id, text, source, domain) "
-                        "SELECT id, text, source, domain FROM rag_chunks WHERE id=?", (base_id,))
-                except Exception as e:  # noqa: BLE001
-                    log.append(f"    (rag_fts non resynchronise : {type(e).__name__})")
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
                 log.append(f"    -> 1 chunk REECRIT en place ({c['len']} -> {nouvelle} chars),"
                            f" meme id")
                 return {"status": "done", "n": 1, "log": log}

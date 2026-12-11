@@ -51,6 +51,36 @@ def _conn():
     return c
 
 
+# Incident 04/12 (regle du 24/10, jamais de balayage massif du RAG) : ce cycle hebdomadaire comptait rag_chunks
+# (~10 M lignes) par `active` (MULTI-INDEX OR = lecture de toute la table, ~185 Mo/s pendant 25 min) et tirait au
+# sort par ORDER BY RANDOM(). Les distributions sont desormais ESTIMEES sur un echantillon borne : au plus
+# ECH_GRAINES x ECH_PAS lignes lues, quel que soit le volume. NR : tests/nr/test_curiosite_sans_balayage_rag_nr.py.
+ECH_GRAINES = 200   # graines rowid tirees au hasard
+ECH_PAS = 25        # plage rowid lue par graine (au plus ECH_PAS lignes)
+
+
+def echantillon_borne(c, colonnes: str, condition: str = "", params: tuple = (),
+                      graines: int = ECH_GRAINES, pas: int = ECH_PAS) -> tuple[list, float]:
+    """(lignes, facteur) lues par graines rowid sur plages bornees : jamais de SCAN ni de tri global.
+
+    `condition` commence par AND et n'utilise que des valeurs liees (`params`). `facteur` = lignes de la table par
+    rowid couvert, pour extrapoler un compte : une ESTIMATION, jamais un recensement (un domaine absent de
+    l'echantillon n'est pas un domaine absent de la base)."""
+    import random
+
+    haut = c.execute("SELECT MAX(rowid) FROM rag_chunks LIMIT 1").fetchone()[0] or 0
+    if haut <= 0:
+        return [], 0.0
+    graines = max(1, min(int(graines), haut // max(1, int(pas)) + 1))
+    lignes = []
+    for g in sorted(random.sample(range(1, haut + 1), graines)):
+        lignes.extend(c.execute(
+            "SELECT %s FROM rag_chunks WHERE rowid >= ? AND rowid < ? %s" % (colonnes, condition),
+            (g, g + int(pas), *params)).fetchall())
+    couvert = graines * int(pas)
+    return lignes, (haut / couvert) if couvert else 0.0
+
+
 # --- 1. Scan distribution ---
 
 
@@ -59,15 +89,11 @@ def scan_domain_distribution() -> dict[str, int]:
     domain rares = potentiels gaps."""
     c = _conn()
     try:
-        rows = c.execute("""
-            SELECT domain, COUNT(*) as n
-            FROM rag_chunks
-            WHERE (active IS NULL OR active = 1)
-              AND domain IS NOT NULL
-            GROUP BY domain
-            ORDER BY n DESC
-        """).fetchall()
-        return {r["domain"]: r["n"] for r in rows}
+        # ESTIMATION sur echantillon borne (incident 04/12) ; `+active` : jamais l'index de cette colonne quasi constante
+        lignes, facteur = echantillon_borne(
+            c, "domain", "AND domain IS NOT NULL AND (+active IS NULL OR +active = 1)")
+        compte = Counter(r["domain"] for r in lignes)
+        return {d: max(1, round(n * facteur)) for d, n in compte.most_common()}
     finally:
         c.close()
 
@@ -76,9 +102,11 @@ def scan_predicate_distribution() -> dict[str, int]:
     """Count claims per predicate."""
     c = _conn()
     try:
+        # borne : la table est petite (823 lignes au 04/12), la borne la garde petite pour ce cycle
         rows = c.execute("""
             SELECT predicates FROM chunk_claims
             WHERE predicates IS NOT NULL
+            LIMIT 50000
         """).fetchall()
         counter = Counter()
         for r in rows:
@@ -96,14 +124,14 @@ def scan_recency() -> dict[str, float]:
     """Last_ingested per domain. Domains pas updated depuis > 30j = gaps."""
     c = _conn()
     try:
-        rows = c.execute("""
-            SELECT domain, MAX(ingested_at) as last_ing
-            FROM rag_chunks
-            WHERE (active IS NULL OR active = 1)
-              AND domain IS NOT NULL
-            GROUP BY domain
-        """).fetchall()
-        return {r["domain"]: r["last_ing"] for r in rows}
+        # ESTIMATION (incident 04/12) : derniere ingestion OBSERVEE dans l'echantillon borne, pas le max de la base
+        lignes, _ = echantillon_borne(
+            c, "domain, ingested_at", "AND domain IS NOT NULL AND (+active IS NULL OR +active = 1)")
+        vu: dict = {}
+        for r in lignes:
+            if r["ingested_at"] and (r["domain"] not in vu or r["ingested_at"] > vu[r["domain"]]):
+                vu[r["domain"]] = r["ingested_at"]
+        return vu
     finally:
         c.close()
 
@@ -265,7 +293,8 @@ def detect_stack_gaps(max_gaps: int = 6) -> list[dict]:
     return out[:max_gaps]
 
 
-def detect_knowledge_gaps(min_domain_floor: int = 3, recency_threshold_days: int = 30) -> list[dict]:
+def detect_knowledge_gaps(min_domain_floor: int = 3, recency_threshold_days: int = 30,
+                          domain_dist: dict | None = None, pred_dist: dict | None = None) -> list[dict]:
     from nokido_agent.app.forge_epistemic_veille import coverage_dense
     """Identifie gaps multi-types :
     1. domain_under_represented : domain avec < min_domain_floor chunks
@@ -274,8 +303,9 @@ def detect_knowledge_gaps(min_domain_floor: int = 3, recency_threshold_days: int
     4. high_entropy_predicates : predicates les + frequents mais distribution claims floue
     """
     gaps = []
-    domain_dist = scan_domain_distribution()
-    pred_dist = scan_predicate_distribution()
+    # incident 04/12 : le cycle calculait deux fois chaque distribution ; il les passe desormais
+    domain_dist = scan_domain_distribution() if domain_dist is None else domain_dist
+    pred_dist = scan_predicate_distribution() if pred_dist is None else pred_dist
     recency = scan_recency()
 
     # Type 1 : domain sous-represente
@@ -715,28 +745,33 @@ def compression_progress(domain: str = None, sample_size: int = 200, baseline_da
 
         cutoff = (datetime.now(timezone.utc) - timedelta(days=baseline_days)).isoformat()
 
-        where_dom = f"AND domain='{domain}'" if domain else ""
+        # Incident 04/12 : ORDER BY RANDOM() triait toute la table. Les deux groupes sont lus par l'index
+        # d'ingestion, de part et d'autre du seuil, dans une fenetre de baseline_days : lecture bornee par LIMIT
+        # et par la fenetre. Le domaine passe en valeur liee (plus de f-string dans le SQL).
+        debut = (datetime.now(timezone.utc) - timedelta(days=2 * baseline_days)).isoformat()
+        where_dom = "AND domain = ?" if domain else ""
+        extra = (domain,) if domain else ()
 
-        # Baseline : chunks plus anciens
+        # Baseline : les plus recents AVANT le seuil
         rows_old = c.execute(
             f"""
-        SELECT text FROM rag_chunks
-        WHERE ingested_at < ? {where_dom}
+        SELECT text FROM rag_chunks INDEXED BY idx_rag_chunks_ingested_at
+        WHERE ingested_at < ? AND ingested_at >= ? {where_dom}
         AND text IS NOT NULL AND length(text) > 50
-        ORDER BY RANDOM() LIMIT ?
+        ORDER BY ingested_at DESC LIMIT ?
         """,
-            (cutoff, sample_size),
+            (cutoff, debut, *extra, sample_size),
         ).fetchall()
 
-        # Recent : chunks recents
+        # Recent : les plus recents depuis le seuil
         rows_new = c.execute(
             f"""
-        SELECT text FROM rag_chunks
+        SELECT text FROM rag_chunks INDEXED BY idx_rag_chunks_ingested_at
         WHERE ingested_at >= ? {where_dom}
         AND text IS NOT NULL AND length(text) > 50
-        ORDER BY RANDOM() LIMIT ?
+        ORDER BY ingested_at DESC LIMIT ?
         """,
-            (cutoff, sample_size),
+            (cutoff, *extra, sample_size),
         ).fetchall()
 
         if not rows_old or not rows_new:
@@ -948,7 +983,7 @@ def curiosity_cycle(dry_run: bool = False, n_themes: int = GAP_THEME_BUDGET_PER_
         logger.info(f"  stagnant domains (CP>0.05): {stagnant_domains[:5]}")
 
     logger.info("[2b/4] Detect knowledge gaps...")
-    gaps = detect_knowledge_gaps()
+    gaps = detect_knowledge_gaps(domain_dist=domain_dist, pred_dist=pred_dist)
     # Boost gaps des domains stagnants (CP) en tete de liste
     if stagnant_domains:
         gaps_stagnant = [g for g in gaps if g.get("domain") in stagnant_domains]

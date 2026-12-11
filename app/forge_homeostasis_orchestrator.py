@@ -265,13 +265,48 @@ class FlowRegulator:
 _novelty = None  # lazy-loaded on first tick to avoid loading torch at startup
 
 
+NOVELTY_FENETRE = int(os.environ.get("LAFORGE_HOMEO_NOVELTY_FENETRE", "256"))  # memoire bornee
+
+
+class NoveltyLegere:
+    """Nouveaute SANS torch : distance moyenne (L1 normalisee) du vecteur a une fenetre
+    glissante bornee (deque maxlen). CAUSE MEMOIRE (Lot A, mesure) : l'ancien chemin
+    importait torch au 1er tick (~0,8 Go prives des le demarrage). Le vecteur ne porte que
+    6 mesures utiles sur 64 : un autoencoder n'y apporte rien. torch reste accessible via
+    LAFORGE_HOMEO_NOVELTY_TORCH=1."""
+
+    def __init__(self, maxlen: int = NOVELTY_FENETRE, base_threshold: float = 0.05):
+        from collections import deque
+
+        self._win = deque(maxlen=max(2, int(maxlen)))
+        self.threshold = base_threshold
+
+    def set_threshold(self, t: float) -> None:
+        self.threshold = float(t)
+
+    def check_and_alert(self, vec) -> dict:
+        v = list(vec)
+        if len(self._win) < 3:
+            return {"score": 0.0, "threshold": self.threshold, "alert": False}
+        n = len(self._win)
+        score = sum(sum(abs(a - b) for a, b in zip(v, w)) / len(v) for w in self._win) / n
+        score = round(score, 4)
+        return {"score": score, "threshold": self.threshold, "alert": score > self.threshold}
+
+    def learn_pattern(self, vec) -> None:
+        self._win.append(list(vec))
+
+
 def _get_novelty() -> object:
     global _novelty
     if _novelty is None:
         try:
-            from nokido_agent.app.forge_novelty_organ import AugmentedNovelty
+            if os.environ.get("LAFORGE_HOMEO_NOVELTY_TORCH") == "1":
+                from nokido_agent.app.forge_novelty_organ import AugmentedNovelty
 
-            _novelty = AugmentedNovelty(input_dim=64, base_threshold=0.05)
+                _novelty = AugmentedNovelty(input_dim=64, base_threshold=0.05)
+            else:
+                _novelty = NoveltyLegere(base_threshold=0.05)
         except Exception:
             _novelty = False  # sentinel: tried and failed, don't retry
     return _novelty if _novelty is not False else None
@@ -419,7 +454,6 @@ def _ram_pct() -> float:
 def _get_novelty_vector() -> Optional["torch.Tensor"]:
     """Génère un vecteur 64-dim des métriques système pour l'Autoencoder."""
     try:
-        import torch
         import psutil
         import math
 
@@ -435,7 +469,11 @@ def _get_novelty_vector() -> Optional["torch.Tensor"]:
         # 5-7: État des processus (zombies, threads)
         vec[5] = len(psutil.pids()) / 1000.0
         # Reste : Padding ou bruit déterministe
-        return torch.FloatTensor(vec).unsqueeze(0)
+        if os.environ.get("LAFORGE_HOMEO_NOVELTY_TORCH") == "1":
+            import torch
+
+            return torch.FloatTensor(vec).unsqueeze(0)
+        return vec
     except Exception:
         return None
 
@@ -458,11 +496,25 @@ def _algedonic_signals(out: dict) -> list[dict]:
             sigs.append({"kind": "delivery_integrity", "severity": "high",
                          "detail": f"{_f.get('kind')}:{_f.get('target')} {_f.get('detail')}"})
 
-    # Des listeners fantomes ont ete termines = le perimetre du soi a bouge.
+    # Des listeners fantomes ont ete termines = soin fait (medium) ; echec ou recidive = high.
     _rc = (ph.get("reconcile") or {}).get("result") or {}
-    if isinstance(_rc, dict) and _rc.get("reconciled"):
-        sigs.append({"kind": "port_reconcile", "severity": "high",
-                     "detail": f"listeners fantomes termines: {_rc['reconciled']}"})
+    if isinstance(_rc, dict):
+        _zombies = _rc.get("zombies") or []
+        if _rc.get("reconciled"):
+            _tues = [z for z in _zombies if not z.get("err")] or [{"service": "?", "port": "?", "zombie_pid": p} for p in _rc["reconciled"]]
+            _desc = ", ".join(
+                f"{z.get('service', '?')}:{z.get('port', '?')} pid={z.get('zombie_pid', '?')} ppid={z.get('ppid', '?')} {z.get('nom', '')}".strip()
+                for z in _tues
+            )
+            sigs.append({"kind": "port_reconcile", "severity": "medium",
+                         "detail": f"doublons d'ecoute termines (soin fait) : {_desc}"})
+        for _z in _zombies:
+            if _z.get("err"):
+                sigs.append({"kind": "port_reconcile_echec", "severity": "high",
+                             "detail": f"{_z.get('service', '?')}:{_z.get('port', '?')} pid={_z.get('zombie_pid', '?')} non termine : {_z.get('err')}"})
+        for _svc, _n in (_rc.get("recidives") or {}).items():
+            sigs.append({"kind": "port_reconcile_recidive", "severity": "high",
+                         "detail": f"{_svc} : {_n} doublons d'ecoute en 24 h -- son redemarrage laisse un ecouteur orphelin ; decision : corriger ce redemarrage"})
 
     # Capture AGY absente (0 session indexee en 24 h alors que des transcripts existent).
     _ag = (ph.get("capture_agy") or {}).get("result") or {}
@@ -523,6 +575,20 @@ def tick(state: dict) -> dict:
 
     # W. Daemon watchdog (chaque tick — léger, redémarre les daemons stale)
     out["phases"]["watchdog"] = _safe_call("watchdog", _watchdog_daemons)
+
+    # WAL. Pouls du WAL de la base RAG (owner 2026-11-17), chaque tick : MODE OMBRE (mesure + phase choisie,
+    # journal sandbox/logs/wal_pouls.jsonl, aucune action sans drapeau wal_pouls.actif). La famine de checkpoint
+    # se lit d'un pouls a l'autre, d'ou la mesure precedente gardee dans `state`.
+    try:
+        from nokido_agent.app.forge_db_path import pouls_wal
+
+        _wp = _safe_call("wal_pouls", lambda: pouls_wal(ram, state.get("wal_mo_precedent")))
+        out["phases"]["wal_pouls"] = _wp
+        _wr = _wp.get("result") or {}
+        if isinstance(_wr, dict) and _wr.get("wal_mo") is not None:
+            state["wal_mo_precedent"] = _wr["wal_mo"]
+    except ImportError as e:
+        out["phases"]["wal_pouls"] = {"ok": False, "err": str(e)}
 
     # RB. Sentinel de reboot (owner 2026-07-23) : le corps SENT son propre redémarrage.
     try:
@@ -610,6 +676,28 @@ def tick(state: dict) -> dict:
                   f"quota_exhausted {_er.get('quota_pressure')})", flush=True)
     except ImportError as e:
         out["phases"]["econome"] = {"ok": False, "err": str(e)}
+
+    # F. Veille (owner 26/11 « cable ca ») : le TRAVAIL en attente porte l'intention de reveil de son consommateur
+    # (NokidoWatchAgent), quel que soit le chemin d'entree de la veille -- create_job ne suffisait pas (reprises
+    # directes restees 2 h 15 `pending keywords`). Idempotent, timeout dur par _safe_call.
+    try:
+        # G. Biblio (score sante 02/12) : fiches biblio_raw en attente -> reveil de NokidoBiblioWorker (meme patron).
+        try:
+            from nokido_agent.app.forge_biblio_worker import reveiller_si_biblio_en_attente
+            _rb = _safe_call("biblio_consommateur", reveiller_si_biblio_en_attente)
+            out.setdefault("phases", {})["biblio_consommateur"] = _rb
+        except Exception as _e_bib:  # noqa: BLE001 - phase non fatale, l'echec est dit
+            print(f"  [biblio] reveil du consommateur KO : {_e_bib}", flush=True)
+        from nokido_agent.app.forge_watch_agent import reveiller_si_travail_en_attente
+
+        _rv = _safe_call("veille_consommateur", reveiller_si_travail_en_attente)
+        out["phases"]["veille_consommateur"] = _rv
+        _rvr = _rv.get("result") or {}
+        if isinstance(_rvr, dict) and _rvr.get("etat") not in (None, "RIEN_EN_ATTENTE"):
+            print(f"  [veille] {_rvr.get('chaines_en_attente')} chaine(s) en attente -> consommateur "
+                  f"{_rvr.get('etat')} {_rvr.get('motif') or ''}", flush=True)
+    except ImportError as e:
+        out["phases"]["veille_consommateur"] = {"ok": False, "err": str(e)}
 
     # 2. Plan + Execute : pluripotent worker selon hormones
     # (via _safe_call = timeout dur : le rag_warmer embed = suspect n1 du wedge)

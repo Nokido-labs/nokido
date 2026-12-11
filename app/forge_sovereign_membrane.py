@@ -60,12 +60,18 @@ logger = logging.getLogger(__name__)
 # c'est une liste de documents publics a nettoyer, pas un sujet.
 MASQUE_SUJET = "[SUJET_PRIVE]"
 # Liste blanche : tout client LLM hors d'ici est expose. Un demon interne n'envoie rien a un modele et reste hors du filtre.
-_AGENTS_SANS_FILTRE = frozenset({"CLAUDE", "CLAUDE_HEADLESS", "CLAUDE_API", "ANTIGRAVITY", "AGY", "GEMINI"})
+# 19/11 (decision owner, choix multiple « Lever entierement », informe que ce qui part vers Codex part chez son
+# fournisseur) : « codex ne devrait pas avoir de frein sur sujet prive, il est ring 1 aussi ». CODEX rejoint la liste
+# blanche et quitte les prefixes exposes. La decision ne vaut QUE pour Codex : NR test_membrane_codex_sans_filtre_nr.
+_AGENTS_SANS_FILTRE = frozenset({"CLAUDE", "CLAUDE_HEADLESS", "CLAUDE_API", "ANTIGRAVITY", "AGY", "GEMINI", "CODEX"})
 _CLIENTS_OAUTH_SANS_FILTRE = frozenset({"Claude Code (nokido-oauth)", "Google Antigravity"})
-_PREFIXES_EXPOSES = ("OPENCODE", "VIBE", "MISTRAL", "CODEX", "CLINE", "COPILOT", "MAMMOUTH", "BRIDGE")
+_PREFIXES_EXPOSES = ("OPENCODE", "VIBE", "MISTRAL", "CLINE", "COPILOT", "MAMMOUTH", "BRIDGE")
 _CACHE_SUJETS: dict = {"cle": None, "valeur": None}
 _CACHE_CLIENTS: dict = {"cle": None, "valeur": {}}
 _CACHE_IDENTITES: dict = {"cle": None, "valeur": set()}
+# 20/11 (owner, choix multiple « Tout le ring 1, sans exception ») : le ring DECLARE au registre fait foi.
+_REGISTRE_IDENTITES = Path(__file__).resolve().parent.parent / "config" / "agent_identities.json"
+_CACHE_RINGS: dict = {"cle": None, "valeur": {}}
 
 
 # Choix owner 6/11 : le cloud ne recoit un texte du RAG que si sa PROVENANCE est publique. Liste blanche : conversations,
@@ -92,16 +98,18 @@ def _motifs_secrets() -> list:
 
 
 def _lire_sujets() -> dict:
-    from nokido_agent.app.forge_git_egress import sujets_prives
-    return sujets_prives()
+    from nokido_agent.app.forge_git_egress import sujets_exposition
+    return sujets_exposition()
 
 
 def _cle_sujets():
     from nokido_agent.app.forge_git_egress import SUJETS_PRIVES
+    p = Path(SUJETS_PRIVES)
     try:
-        return Path(SUJETS_PRIVES).stat().st_mtime_ns
+        st = p.stat()
+        return (str(p), st.st_mtime_ns, st.st_size)
     except OSError:  # muet-ok : liste absente (distribution publique) : rien a proteger, le lecteur rend du vide
-        return 0
+        return (str(p), 0, 0)
 
 
 def _sujets_compiles() -> dict:
@@ -110,6 +118,8 @@ def _sujets_compiles() -> dict:
     if _CACHE_SUJETS["valeur"] is not None and _CACHE_SUJETS["cle"] == cle:
         return _CACHE_SUJETS["valeur"]
     brut = _lire_sujets()
+    if not isinstance(brut, dict) or brut.get("erreurs"):
+        raise RuntimeError("sujets d'exposition invalides : %s" % (brut.get("erreurs")[:3] if isinstance(brut, dict) else type(brut).__name__))
     mots = [re.compile(m, re.I) for m in brut.get("mots", [])]
     retirer = [re.compile(m, re.I) for m in brut.get("retirer", [])]
     valeur = {"mots": mots, "masques": mots + retirer, "chemins": [str(g).replace("\\", "/") for g in brut.get("chemins", [])]}
@@ -150,12 +160,39 @@ def _est_interne(nom: str) -> bool:
         return False
 
 
+def _ring_registre(nom: str) -> int | None:
+    """Ring declare au registre pour cette identite (nom ou alias, casse ignoree) ; None si absente ou registre illisible."""
+    try:
+        p = Path(_REGISTRE_IDENTITES)
+        cle = (str(p), p.stat().st_mtime_ns)
+        if _CACHE_RINGS["cle"] != cle:
+            d = json.loads(p.read_text(encoding="utf-8")).get("agents") or {}
+            rings: dict = {}
+            for k, v in d.items():
+                r = v.get("ring") if isinstance(v, dict) else None
+                if isinstance(r, int) and not isinstance(r, bool):
+                    for x in [k, *(v.get("aliases") or [])]:
+                        rings[str(x).upper()] = r
+            _CACHE_RINGS.update(cle=cle, valeur=rings)
+        return _CACHE_RINGS["valeur"].get(str(nom).upper())
+    except Exception as exc:  # noqa: BLE001 - registre illisible : None, les regles par nom gardent le filtre ferme
+        logger.warning("[membrane] rings du registre illisibles (%s) : regles par nom", type(exc).__name__)
+        return None
+
+
+def _ring_ouvert(ring) -> bool:
+    return isinstance(ring, int) and not isinstance(ring, bool) and ring <= 1
+
+
 def agent_expose(agent, ring=None) -> bool:
     """Vrai si les sujets prives doivent etre retenus pour cet agent. Mesure du 6/11 : `read` et `rag` s'ouvrent aux rings 3 et 4 ;
-    une identite inconnue de ces rings est donc exposee, sauf service declare au registre (liste blanche)."""
-    a = str(agent or "").strip()
-    if a.casefold().startswith("agt_"):
-        a = a[4:]
+    une identite inconnue de ces rings est donc exposee, sauf service declare au registre (liste blanche).
+    20/11 (owner, « tout le ring 1, sans exception ») : un ring <= 1 -- passe par le hub ou DECLARE au registre, nom ou alias --
+    n'est jamais expose, prefixe expose ou non (24 identites ring 1 etaient filtrees par les listes de noms)."""
+    brut = str(agent or "").strip()
+    a = brut[4:] if brut.casefold().startswith("agt_") else brut
+    if _ring_ouvert(ring) or (a and (_ring_ouvert(_ring_registre(a)) or _ring_ouvert(_ring_registre(brut)))):
+        return False
     if a.casefold().startswith("oauth_"):
         return _nom_client_oauth(a[6:]) not in _CLIENTS_OAUTH_SANS_FILTRE
     a = a.upper()

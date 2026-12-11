@@ -63,8 +63,12 @@ if str(APP) not in sys.path:
 def _check_authority(caller_agent_id: str) -> dict:
     """
     Vérifie si l'agent appelant a le droit d'écrire/exécuter.
-    Fallback d'urgence : LAFORGE_AUTHORITY_BYPASS=true dans .env
-    désactive le garde-fou (breakglass).
+    Fallback d'urgence (breakglass) : la variable d'ENVIRONNEMENT
+    LAFORGE_AUTHORITY_BYPASS=true, posée par l'owner au lancement du hub, désactive
+    ce garde-fou. Elle ne se pose PAS dans Nokido.env : ce nom est classé secret par
+    `forge_secrets.est_un_secret`, donc `injecter_env_depuis_coffre` ne l'injecte jamais
+    depuis le fichier (NR tests/nr/test_breakglass_pas_depuis_le_env_nr.py ; décision
+    owner du 2026-11-13 : la ligne est retirée de Nokido.env).
     """
     if os.environ.get("LAFORGE_AUTHORITY_BYPASS", "").lower() == "true":
         # BREAKGLASS BRUYANT ET CONDITIONNEL (2026-09-02).
@@ -97,7 +101,7 @@ def _check_authority(caller_agent_id: str) -> dict:
                        "LAFORGE_AUTHORITY_BYPASS=true ; exposition=%s"
                        % _expo.get("etat"))
         return {"ok": True, "level": "BYPASS",
-                "reason": "breakglass .env actif (journalise ; la capability HMAC "
+                "reason": "breakglass actif par variable d'environnement (journalise ; la capability HMAC "
                           "reste exigee la ou elle s'applique)"}
     try:
         from nokido_agent.app.forge_agent_authority import check_write_permission

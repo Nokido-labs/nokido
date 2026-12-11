@@ -1,0 +1,6 @@
+rules:
+  dangerous-triggers:
+    ignore:
+      - cla.yml:21  # pull_request_target, n'extrait jamais le code de la PR
+      - dependabot-verdict.yml:14  # workflow_run, extrait la branche par defaut, code de confiance
+      - miroirs-publics.yml:27  # workflow_run, extrait la branche par defaut, code de confiance

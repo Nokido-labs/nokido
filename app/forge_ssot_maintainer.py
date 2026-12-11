@@ -261,14 +261,119 @@ def etat_roadmap_fin(texte) -> str:
     return "SANS_MARQUEUR"
 
 
+# ── Perimetre UNIQUE de la roadmap (2026-11-16) ──────────────────────────
+# Mesure job_4bacf04af4a6 : `docs/roadmap_state.json` publiait `P0 = []` alors
+# que le `roadmap_decompte` DU MEME FICHIER comptait 9 P0 NON CLOS. Deux
+# fonctions lisaient deux perimetres differents du meme tableau noir :
+# `decompte_roadmap` (3 zones, sans filtre de categorie) et
+# `_roadmap_build_doc` (architecture_rules category=roadmap seule, en-tete
+# `P0:` ou cle `roadmap_p0_*`). Un P0 porte par la zone `roadmap` (JSON
+# ROADMAP_ITEM, priorite = champ `prio`) etait donc COMPTE sans etre PUBLIE.
+# La lecture est desormais faite UNE fois, ici : un perimetre, pas deux.
+
+
+def _priorite_roadmap(cle: str, texte: str, alias: dict | None = None) -> str:
+    """Priorite P0-P3 d'un fait roadmap, "" si aucune source ne la donne.
+
+    La declaration EXPLICITE prime : champ `prio`/`priorite` d'un JSON ROADMAP_ITEM,
+    puis en-tete `P0: ...`. Ensuite la cle (`P0_x`, `roadmap_p0_...`), puis l'alias
+    declare (config/roadmap_alias.json). On ne devine jamais : une priorite absente
+    reste absente (l'item n'entre dans aucune liste, mais il reste COMPTE).
+    """
+    import re as _re
+
+    t = texte if isinstance(texte, str) else ""
+    if t.strip().startswith("{"):
+        try:
+            obj = json.loads(t)
+        except Exception:  # noqa: BLE001
+            obj = None
+        if isinstance(obj, dict):
+            champ = str(obj.get("prio") or obj.get("priorite") or "").strip().upper()
+            if _re.match(r"^P[0-3]$", champ):
+                return champ
+    m = _re.match(r"^\s*(P[0-3])\s*[:\-]", t)
+    if m:
+        return m.group(1).upper()
+    k = (cle or "").strip()
+    m = _re.match(r"^(P[0-3])[_\-]", k, _re.I)
+    if m:
+        return m.group(1).upper()
+    m = _re.match(r"^roadmap[_\-]?(P[0-3])", k, _re.I)
+    if m:
+        return m.group(1).upper()
+    p = str((alias or {}).get((cle or "")) or "").strip().upper()
+    return p if _re.match(r"^P[0-3]$", p) else ""
+
+
+def _texte_item_roadmap(texte: str) -> str:
+    """Texte lisible d'un item : `titre` d'un ROADMAP_ITEM JSON, sinon le fait sans `P0:`."""
+    import re as _re
+
+    t = (texte or "").strip()
+    if t.startswith("{"):
+        try:
+            obj = json.loads(t)
+        except Exception:  # noqa: BLE001
+            obj = None
+        if isinstance(obj, dict):
+            for champ in ("titre", "texte"):
+                v = obj.get(champ)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+    m = _re.match(r"^\s*P[0-3]\s*[:\-]\s*(.+)$", t, _re.S)
+    return (m.group(1) if m else t).strip()
+
+
+def iter_roadmap_items(alias: dict | None = None):
+    """Itere le PERIMETRE CANONIQUE : architecture_rules + roadmap + active_bugs.
+
+    Rend un dict par fait, avec les memes cles pour les deux consommateurs :
+    `{zone, cle, texte, etat, priorite, permanent, retenu}`.
+
+    `retenu` porte le tri : un fait PERMANENT est exclu, et dans
+    `architecture_rules` seul un fait qui se NOMME roadmap entre (cle `P[0-3]_` /
+    `roadmap_` / `bug_` / `chantier_`, en-tete `P[0-3]:`, ou alias declare). Les
+    zones `roadmap` et `active_bugs` sont roadmap par construction.
+    """
+    import re as _re
+    from nokido_agent.app.forge_swarm_blackboard import read_zone as _rz
+
+    if alias is None:
+        alias, _err = _alias_roadmap()
+    for zone in ("architecture_rules", "roadmap", "active_bugs"):
+        for f in _rz(zone, limit=100000) or []:
+            if not isinstance(f, dict):
+                continue
+            cle = f.get("key") or ""
+            txt = f.get("value") or f.get("fact") or ""
+            if not isinstance(txt, str):
+                txt = str(txt)
+            permanent = _marqueur_roadmap(txt).startswith("PERMANENT")
+            motif = (bool(_re.match(_RM_CLE, cle, _re.I))
+                     or bool(_re.match(r"^\s*P[0-3]\s*[:\-]", txt))
+                     or cle in alias)
+            yield {
+                "zone": zone,
+                "cle": cle,
+                "texte": txt,
+                "etat": etat_roadmap_fin(txt),
+                "priorite": _priorite_roadmap(cle, txt, alias),
+                "permanent": permanent,
+                "retenu": (not permanent) and (zone != "architecture_rules" or motif),
+            }
+
+
 def decompte_roadmap() -> dict:
     """Compte TOUTE la roadmap du tableau noir (lecture seule, zones sans filtre de categorie).
 
     Cause des 70 : l'ancien filtre ne lisait que architecture_rules category='roadmap' (limit 200) puis
     exigeait `P[012]:` en tete ou une cle `roadmap_p[012]` ; les zones roadmap/active_bugs et les cles
     P*_/bug_/chantier_ etaient ignorees, et l'inconnu etait range OUVERT.
+
+    Le PERIMETRE est `iter_roadmap_items` — le MEME que `_roadmap_build_doc` publie.
+    C'est ce qui garantit qu'un P0 compte ici est un P0 visible dans les listes.
     """
-    import re as _re
     from nokido_agent.app.forge_swarm_blackboard import read_zone as _rz
 
     par_etat = {e: 0 for e in _ETATS_ROADMAP}
@@ -279,30 +384,23 @@ def decompte_roadmap() -> dict:
     alias_comptees: dict = {}
     for z in ("tree_locks", "scratch"):
         exclus[z] = len(_rz(z, limit=100000) or [])
-    for zone in ("architecture_rules", "roadmap", "active_bugs"):
-        for f in _rz(zone, limit=100000) or []:
-            if not isinstance(f, dict):
-                continue
-            key = f.get("key") or ""
-            txt = f.get("value") or f.get("fact") or ""
-            if not isinstance(txt, str):
-                txt = str(txt)
-            if _marqueur_roadmap(txt).startswith("PERMANENT"):
-                exclus["permanent"] += 1
-                continue
-            motif = (bool(_re.match(_RM_CLE, key, _re.I)) or bool(_re.match(r"^\s*P[0-3]\s*[:\-]", txt))
-                     or key in alias)
-            if key in alias and zone == "architecture_rules":
-                alias_comptees[key] = alias[key]
-            if zone == "architecture_rules" and not motif:
-                if etat_roadmap_fin(txt) != "SANS_MARQUEUR":
-                    hors.append(key)
-                continue
-            etat = etat_roadmap_fin(txt)
-            par_etat[etat] += 1
-            par_zone[zone] = par_zone.get(zone, 0) + 1
-            if etat == "SANS_MARQUEUR":
-                sans.append({"cle": key, "zone": zone, "texte": " ".join(txt.split())[:80]})
+    for it in iter_roadmap_items(alias):
+        if it["permanent"]:
+            exclus["permanent"] += 1
+            continue
+        if it["zone"] == "architecture_rules" and it["cle"] in alias:
+            alias_comptees[it["cle"]] = alias[it["cle"]]
+        if not it["retenu"]:
+            # architecture_rules non-motif : un fait qui PORTE un marqueur roadmap est
+            # signale (hors_motif_cles) plutot que compte ; l'inconnu reste muet.
+            if it["etat"] != "SANS_MARQUEUR":
+                hors.append(it["cle"])
+            continue
+        par_etat[it["etat"]] += 1
+        par_zone[it["zone"]] = par_zone.get(it["zone"], 0) + 1
+        if it["etat"] == "SANS_MARQUEUR":
+            sans.append({"cle": it["cle"], "zone": it["zone"],
+                         "texte": " ".join(it["texte"].split())[:80]})
     return {
         "total": sum(par_etat.values()), "par_etat": par_etat, "par_zone": par_zone,
         "exclus": exclus, "hors_motif_cle": len(hors), "hors_motif_cles": sorted(hors),
@@ -332,79 +430,75 @@ def _roadmap_build_doc() -> dict:
         doc["system_state"] = _roadmap_capture_state()
     except Exception as exc:  # noqa: BLE001
         doc["system_state"] = {"_error": f"{type(exc).__name__}: {exc}"}
-    # Derive P0/P1/P2 depuis les faits roadmap du blackboard (architecture_rules) —
-    # comble la dette : le maintainer captait system_state mais pas les items roadmap.
+    # Derive P0/P1/P2 depuis le PERIMETRE CANONIQUE de la roadmap (3 zones, sans
+    # filtre de categorie) — le MEME que `decompte_roadmap`. Deux lectures
+    # divergentes du meme tableau noir, c'est le defaut mesure le 16/11 : P0 = []
+    # publie a cote d'un decompte de 9 P0 NON CLOS.
     try:
-        import re as _re
-        from nokido_agent.app.forge_swarm_blackboard import read_zone as _rz
-        # FENETRE LARGE. A 40, les faits les plus ANCIENS sortaient du tri
-        # updated_at DESC des qu'on en ajoutait de nouveaux : mesure 2026-07-27,
-        # cinq notes du soir ont fait DISPARAITRE un bloqueur du SSoT (4 -> 3).
-        # Un blocage qui s'efface parce qu'il a vieilli est un mensonge par
-        # omission — c'est le meme cap silencieux que celui corrige plus haut.
-        facts = _rz("architecture_rules", category="roadmap", limit=200) or []
+        alias, _alias_err = _alias_roadmap()
+        items = list(iter_roadmap_items(alias))
         pri = {"P0": [], "P1": [], "P2": []}
-        # Un fait DEDIE ("P1: <item>." en tete, ou cle roadmap_p1_*) est une declaration
-        # d'intention ; une mention de "P1" au fil d'un paragraphe n'en est pas une. Le
-        # minage regex sur de la prose rendait des items coupes en plein mot (mesure
-        # 2026-07-22 : "stale PARTIEL) · hybride Phase 4 cable+tests 9/9"). On collecte
-        # donc les deux, et le STRUCTURE prime des qu'il existe.
-        structured = {"P0": [], "P1": [], "P2": []}
-        # Cles alignees sur structured : elles rendent le plafond REVERSIBLE
+        # Cles alignees sur pri : elles rendent le plafond REVERSIBLE
         # (cf _plafonne(refs=...)) — un item laisse dehors reste ADRESSABLE.
-        struct_keys = {"P0": [], "P1": [], "P2": []}
+        pri_keys = {"P0": [], "P1": [], "P2": []}
         # Comptage par etat et inventaire des items CLOS. Sans ce comptage, un
         # etat qui ne publie que les ouverts laisse croire que le reste n'existe
         # pas : une borne doit dire COMBIEN, pas seulement montrer ce qui reste.
         statuts: dict = {}
         clos: list = []
-        for fct in facts:
-            txt = (fct.get("value") or fct.get("fact") or "") if isinstance(fct, dict) else str(fct)
-            key = (fct.get("key") or "") if isinstance(fct, dict) else ""
-            head = _re.match(r"^\s*(P[012])\s*[:\-]\s*(.+)$", txt.strip(), _re.S)
-            if head or _re.match(r"(?i)^roadmap[_\-]p[012]", key):
-                p = head.group(1) if head else key[8:10].upper()
-                etat = etat_roadmap(txt)
-                statuts[etat] = statuts.get(etat, 0) + 1
-                item = _coupe((head.group(2) if head else txt).strip().rstrip(".").strip(),
-                              200, ref=("bb:%s" % key if key else ""))
-                if etat != "OUVERT":
-                    # Un item clos n'est PAS supprime — il change d'etat et reste
-                    # adressable. « Geler, jamais supprimer » : la mesure suivante
-                    # doit pouvoir le rouvrir sur une contradiction.
-                    if item:
-                        clos.append({"priorite": p, "etat": etat, "cle": key, "item": item})
-                    continue
-                if item and p in structured and item not in structured[p]:
-                    structured[p].append(item)
-                    struct_keys[p].append(key)
+        for it in items:
+            if not it["retenu"]:
                 continue
-            for p in ("P0", "P1", "P2"):
-                for m in _re.finditer(rf"{p}[\s\-A-Za-z]*[:\-]\s*([^.;]+?)(?=\s+P[012]\b|[.;]|$)", txt):
-                    item = _coupe(m.group(1).strip(), 120)
-                    if item and item not in pri[p]:
-                        pri[p].append(item)
-        if any(structured.values()):
-            pri = structured
-            pri_keys = struct_keys
-        else:
-            pri_keys = {"P0": [], "P1": [], "P2": []}
-        if any(pri.values()):
-            doc["roadmap"] = {k: _plafonne(v, 10, pri_keys.get(k))
-                              for k, v in pri.items()}
-            doc["source"] = "blackboard architecture_rules (category=roadmap)"
-            # INVENTAIRE COMPLET, jamais plafonne ni tronque : meme un fait sorti
-            # par le cap des 10 reste retrouvable ici. C'est le filet qui garantit
-            # qu'AUCUNE trace d'action passee ne se perde entre blackboard et SSoT.
-            doc["refs"] = {
-                "zone": "architecture_rules", "category": "roadmap",
-                "n_faits": len(facts),
-                "keys": sorted(k for k in ((f.get("key") or "")
-                                           for f in facts if isinstance(f, dict)) if k),
-            }
-        # Publies MEME quand aucun item structure n'a ete trouve : un comptage
-        # absent ne se distingue pas d'un comptage a zero, et c'est la confusion
-        # que ce champ existe pour tuer.
+            etat = it["etat"]
+            # `etat_roadmap` (binaire) pour le COMPTAGE, `etat_roadmap_fin` (liste
+            # blanche) pour la PUBLICATION : un marqueur inconnu reste compte comme
+            # du travail, et seul CLOS sort un item des listes.
+            marque = etat_roadmap(it["texte"])
+            statuts[marque] = statuts.get(marque, 0) + 1
+            priorite = it["priorite"]
+            # Un fait sans texte publiable garde sa CLE comme item : une cle P0
+            # non close qui disparaitrait des listes serait exactement le defaut
+            # corrige ici, par un autre chemin.
+            libelle = _texte_item_roadmap(it["texte"]) or it["cle"]
+            item = _coupe(libelle.rstrip(".").strip(),
+                          200, ref=("bb:%s" % it["cle"] if it["cle"] else ""))
+            if etat == "CLOS":
+                # Un item clos n'est PAS supprime — il change d'etat et reste
+                # adressable. « Geler, jamais supprimer » : la mesure suivante
+                # doit pouvoir le rouvrir sur une contradiction.
+                if item:
+                    clos.append({"priorite": priorite, "etat": etat, "cle": it["cle"], "item": item})
+                continue
+            # LISTE BLANCHE : seul CLOS sort des listes. SANS_MARQUEUR, PARTIEL et
+            # etat inconnu restent VISIBLES — ce qui n'est pas prouve fini est a faire.
+            if priorite not in pri or not item:
+                continue
+            # Une cle = un item : la meme cle relue dans deux zones ne se publie pas
+            # deux fois. Sans cle, le texte fait l'identite.
+            if (it["cle"] and it["cle"] in pri_keys[priorite]) or (
+                    not it["cle"] and item in pri[priorite]):
+                continue
+            pri[priorite].append(item)
+            pri_keys[priorite].append(it["cle"])
+        # Le perimetre a ete LU : la publication suit ce qu'il porte, meme zero.
+        # Garder les listes d'un doc precedent ferait revivre des items retires du
+        # blackboard — le mensonge inverse de celui corrige ici.
+        doc["roadmap"] = {k: _plafonne(v, 10, pri_keys.get(k)) for k, v in pri.items()}
+        # Inventaire des CLES par priorite, non plafonne et dans l'ORDRE des listes :
+        # « affichees + nommees dans les autres = inventaire » devient VERIFIABLE.
+        doc["roadmap_cles"] = {k: list(pri_keys.get(k) or []) for k in pri}
+        doc["source"] = "blackboard architecture_rules + roadmap + active_bugs"
+        # INVENTAIRE COMPLET, jamais plafonne ni tronque : meme un fait sorti par le
+        # cap des 10 reste retrouvable ici. C'est le filet qui garantit qu'AUCUNE
+        # trace d'action passee ne se perde entre blackboard et SSoT.
+        doc["refs"] = {
+            "zone": "architecture_rules+roadmap+active_bugs", "category": None,
+            "n_faits": len(items),
+            "keys": sorted(k for k in (it["cle"] for it in items if it["retenu"]) if k),
+        }
+        # Publies MEME quand aucun item n'a ete trouve : un comptage absent ne se
+        # distingue pas d'un comptage a zero, et c'est la confusion que ce champ
+        # existe pour tuer.
         statuts.setdefault("OUVERT", 0)
         doc["roadmap_statuts"] = statuts
         doc["roadmap_clos"] = clos
@@ -611,6 +705,54 @@ def _selftest() -> int:
     return 0
 
 
+def _docs_inscriptible() -> bool:
+    """Essai d'ecriture REEL dans docs/ (os.access ment sous Windows : il ne lit pas les ACL)."""
+    import tempfile
+    docs = Path(__file__).resolve().parent.parent / "docs"
+    try:
+        with tempfile.NamedTemporaryFile(dir=docs, prefix=".ssot_sonde_", delete=True):
+            return True
+    except OSError:
+        return False
+
+
+def rafraichir_une_fois() -> dict:
+    """Rafraichissement unique (lance par le hook post-commit, sous le compte du COMMITTEUR). 16/11 : sous un compte
+    de bac a sable les 5 domaines echouaient (PermissionError docs/) et le journal s'emplissait de JSON sans date.
+    Sans droit : rien n'est tente, c'est DIT ; le service NokidoSSoTMaintainer (300 s) rafraichit. NR
+    test_ssot_rafraichir_sans_droit_nr."""
+    from datetime import datetime as _dt
+    ts = _dt.now().isoformat(timespec="seconds")
+    if not _docs_inscriptible():
+        return {"ts": ts, "etat": "SAUTE_SANS_DROIT",
+                "raison": "compte sans droit d'ecriture sur docs/ : rafraichissement laisse a NokidoSSoTMaintainer"}
+    return {"ts": ts, "etat": "FAIT", "resultats": refresh_all()}
+
+
+def run_daemon(interval_s: int = 300, once: bool = False) -> int:
+    """Boucle residente du mainteneur SSoT, cadencée sur le coeur (forge_heartbeat.Cadence)."""
+    from nokido_agent.app.forge_heartbeat import Cadence
+
+    cad = Cadence("ssot_maintainer", cycle_s=interval_s)
+    while True:
+        if not cad.tour():
+            if once:
+                return 0
+            cad.dormir()
+            continue
+        try:
+            refresh_all()
+            cad.cycle_termine(ok=True, note="refresh_all")
+            if once:
+                return 0
+        except Exception as _e:  # noqa: BLE001
+            print(f"[ssot daemon] err: {_e}", flush=True)
+            cad.cycle_termine(ok=False, note=repr(_e))
+            if once:
+                return 4
+        cad.dormir()
+
+
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description="Maintainer SSoT — refresh structuré (trusted).")
@@ -625,22 +767,6 @@ if __name__ == "__main__":
         print(json.dumps(regen_full(_a.regen), ensure_ascii=False))
         raise SystemExit(0)
     if _a.daemon:
-        import time as _t
-        while True:
-            try:
-                refresh_all()
-                # Pouls APRES un refresh reussi : un SSoT fige doit se voir. Recense
-                # SUPERVISE le 2026-07-28 — lance sans heartbeat, donc mort silencieuse.
-                try:
-                    from nokido_agent.app.forge_heartbeat import beat_daemon
-
-                    beat_daemon("ssot_maintainer", interval_s=_a.interval)
-                except Exception as exc:  # noqa: BLE001
-                    # Ce daemon etait deja SUPERVISE sans heartbeat (mort silencieuse).
-                    # Rater le heartbeat SANS le dire recreerait exactement ce trou.
-                    _LOG.warning("ssot_maintainer: heartbeat NON arme (%r) -> mort silencieuse possible", exc)
-            except Exception as _e:  # noqa: BLE001
-                print(f"[ssot daemon] err: {_e}", flush=True)
-            _t.sleep(_a.interval)
-    print(json.dumps(refresh_all(), ensure_ascii=False))
+        raise SystemExit(run_daemon(_a.interval))
+    print(json.dumps(rafraichir_une_fois(), ensure_ascii=False))
     raise SystemExit(0)

@@ -163,6 +163,14 @@ def test_repli_gratuit_seul_tout_payant_laissee_sur_place(bus, tmp_path):
     assert E._reaffecter(t, "NON LIVRE", ordre=("CLAUDE_HEADLESS",)) is None
 
 
-def test_sans_interrupteur_le_payant_reste_eligible(bus):
+def test_sans_interrupteur_le_payant_reste_eligible(bus, monkeypatch):
+    # 30/11 : les seules surfaces payantes reelles sont Claude headless, desormais jamais en repli (_JAMAIS_EN_REPLI) ;
+    # la propriete « sans interrupteur, le payant reste eligible » se teste sur une payante declaree pour le test.
+    monkeypatch.setattr(E, "_SURFACES_PAYANTES", frozenset(E._SURFACES_PAYANTES) | {"MISTRAL"})
     t = {"id": "t1", "agent": "OPENCODE_DEFAUT3", "description": "audit lot 3"}
-    assert E._reaffecter(t, "NON LIVRE", ordre=("CLAUDE_HEADLESS",)) == "CLAUDE_HEADLESS"
+    assert E._reaffecter(t, "NON LIVRE", ordre=("MISTRAL",)) == "MISTRAL"
+
+
+def test_claude_headless_jamais_en_repli_meme_sans_interrupteur(bus):
+    t = {"id": "t1", "agent": "OPENCODE_DEFAUT3", "description": "audit lot 3"}
+    assert E._reaffecter(t, "NON LIVRE", ordre=("CLAUDE_HEADLESS",)) is None

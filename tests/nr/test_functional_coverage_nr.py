@@ -1,7 +1,7 @@
 """
 test_functional_coverage_nr.py — Tests fonctionnels pour coverage réelle
 =========================================================================
-Frappe 1 : Utilitaires purs (forge_metrics, forge_version, forge_unified_logger...)
+Frappe 1 : Utilitaires purs (forge_metrics, forge_version...)
 Frappe 2 : MultiLLMBridge avec mocks API
 Frappe 3 : PersistentMCPClient avec mock transport
 """
@@ -108,48 +108,8 @@ class TestForgeVersion:
         assert len(parts) >= 1
 
 
-class TestForgeUnifiedLogger:
-    """Tests forge_unified_logger."""
-
-    def test_get_logger_returns_logger(self):
-        """get_logger() retourne un objet."""
-        from forge_unified_logger import get_logger
-        logger = get_logger("test_module")
-        assert logger is not None
-
-    def test_logger_has_methods(self):
-        """Logger a les méthodes info/warning/error."""
-        from forge_unified_logger import get_logger
-        logger = get_logger("test")
-        assert hasattr(logger, "info")
-        assert hasattr(logger, "error")
-
-    def test_logger_info_no_crash(self):
-        """logger.info() ne plante pas."""
-        from forge_unified_logger import get_logger
-        logger = get_logger("test")
-        logger.info("Message de test coverage")
-
-    def test_timeout_guard_context_manager(self):
-        """TimeoutGuard est un context manager."""
-        from forge_unified_logger import TimeoutGuard, get_logger
-        lg = get_logger("test")
-        tg = TimeoutGuard(logger=lg, label="test_cov")
-        assert hasattr(tg, "__enter__") and hasattr(tg, "__exit__")
-
-    def test_timeout_guard_usage(self):
-        """TimeoutGuard utilisable comme context manager."""
-        from forge_unified_logger import TimeoutGuard, get_logger
-        lg = get_logger("test")
-        with TimeoutGuard(logger=lg, label="test_ok", warn_ms=5000):
-            time.sleep(0.01)
-
-    def test_get_log_path(self):
-        """get_log_path() retourne un Path."""
-        from forge_unified_logger import get_log_path
-        p = get_log_path()
-        assert isinstance(p, (str, Path))
-
+# TestForgeUnifiedLogger retire : forge_unified_logger supprime (app/ ->
+# dd166e0e9 ; shadow_mutation/ -> c0926484c), aucun module de remplacement.
 
 class TestForgeIntentParser:
     """Tests forge_intent_parser."""
@@ -192,28 +152,25 @@ class TestForgeIntentParser:
 class TestForgeContext:
     """Tests forge_context."""
 
-    def test_get_active_mode(self):
-        """get_active_mode() retourne une string."""
-        from forge_context import get_active_mode
-        mode = get_active_mode()
-        assert isinstance(mode, str)
+    # get_active_mode / update_agent_status / push_notification : retirees
+    # volontairement de forge_context (marqueurs "REMOVED 2026-04-16 ...
+    # orpheline (0 import, 0 usage)" dans app/forge_context.py) -> tests retires.
 
-    def test_set_active_mode(self):
-        """set_active_mode() fonctionne."""
-        from forge_context import set_active_mode, get_active_mode
-        set_active_mode("TEST_COV", reason="coverage")
-        mode = get_active_mode()
-        assert isinstance(mode, str)
+    def test_set_active_mode(self, tmp_path, monkeypatch):
+        """set_active_mode() ecrit le mode -- dans un bridge_state JETABLE.
 
-    def test_update_agent_status(self):
-        """update_agent_status() ne plante pas."""
-        from forge_context import update_agent_status
-        update_agent_status("test_agent", "idle")
+        NR 2026-12-04 : ce test ecrivait le VRAI bridge_state.json, et le tray
+        affichait « TEST_COV » comme mode actif de Nokido apres chaque passe de tests.
+        """
+        import json
 
-    def test_push_notification(self):
-        """push_notification() ne plante pas."""
-        from forge_context import push_notification
-        push_notification("coverage test message")
+        import forge_context
+        etat = tmp_path / "bridge_state.json"
+        monkeypatch.setattr(forge_context, "_STATE_PATH", etat)
+        monkeypatch.setattr(forge_context, "active_mode", forge_context.active_mode)
+        monkeypatch.setattr(forge_context, "permissions", forge_context.permissions)
+        forge_context.set_active_mode("TEST_COV", reason="coverage")
+        assert json.loads(etat.read_text(encoding="utf-8"))["active_mode"] == "TEST_COV"
 
 
 class TestForgeIdleWatchdog:

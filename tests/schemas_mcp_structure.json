@@ -128,6 +128,9 @@
    "message": {
     "type": "string"
    },
+   "model": {
+    "type": "string"
+   },
    "provider": {
     "type": "string"
    },
@@ -300,6 +303,27 @@
   },
   "required": [
    "calls"
+  ],
+  "type": "object"
+ },
+ "conseiller": {
+  "additionalProperties": false,
+  "properties": {
+   "consigne": {
+    "type": "string"
+   },
+   "explanation": {
+    "type": "string"
+   },
+   "question": {
+    "type": "string"
+   },
+   "task_id": {
+    "type": "string"
+   }
+  },
+  "required": [
+   "question"
   ],
   "type": "object"
  },
@@ -616,11 +640,37 @@
  },
  "github": {
   "properties": {
+   "action": {
+    "enum": [
+     "bot_commit",
+     "bot_ref",
+     "bot_publier_arbre"
+    ],
+    "type": "string"
+   },
+   "ajouts_b64": {
+    "type": "object"
+   },
+   "branche": {
+    "type": "string"
+   },
+   "depot": {
+    "type": "string"
+   },
+   "depot_git": {
+    "type": "string"
+   },
    "explanation": {
+    "type": "string"
+   },
+   "github_url": {
     "type": "string"
    },
    "limit": {
     "type": "integer"
+   },
+   "message": {
+    "type": "string"
    },
    "path": {
     "type": "string"
@@ -628,7 +678,19 @@
    "query": {
     "type": "string"
    },
+   "ref": {
+    "type": "string"
+   },
    "repo": {
+    "type": "string"
+   },
+   "role": {
+    "type": "string"
+   },
+   "sha": {
+    "type": "string"
+   },
+   "sha_local": {
     "type": "string"
    },
    "sub": {
@@ -642,11 +704,17 @@
      "search"
     ],
     "type": "string"
+   },
+   "suppressions": {
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
+   },
+   "tete_attendue": {
+    "type": "string"
    }
   },
-  "required": [
-   "repo"
-  ],
   "type": "object"
  },
  "governed_edit": {
@@ -764,7 +832,9 @@
      "quota_report",
      "confirmer_owner",
      "fils",
-     "liberer_ram"
+     "liberer_ram",
+     "kaggle_writeups",
+     "kaggle_mcp"
     ],
     "type": "string"
    },
@@ -1351,8 +1421,30 @@
      "worker_status",
      "run_job",
      "job_status",
-     "job_kill"
+     "job_kill",
+     "integrer",
+     "gordon",
+     "wolfram",
+     "moltbook"
     ],
+    "type": "string"
+   },
+   "agent": {
+    "type": "string"
+   },
+   "allow_critical": {
+    "type": "boolean"
+   },
+   "apply": {
+    "type": "boolean"
+   },
+   "attempt": {
+    "type": "integer"
+   },
+   "base": {
+    "type": "string"
+   },
+   "brouillon": {
     "type": "string"
    },
    "code": {
@@ -1367,8 +1459,17 @@
    "container": {
     "type": "string"
    },
+   "contenu": {
+    "type": "string"
+   },
    "explanation": {
     "type": "string"
+   },
+   "fichiers": {
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
    },
    "force": {
     "type": "boolean"
@@ -1377,6 +1478,14 @@
     "type": "string"
    },
    "lane": {
+    "type": "string"
+   },
+   "mode": {
+    "enum": [
+     "reconcilier",
+     "reconcilier_sauvegarde",
+     "verifier_livraison"
+    ],
     "type": "string"
    },
    "network": {
@@ -1388,7 +1497,29 @@
    "online": {
     "type": "boolean"
    },
+   "operation": {
+    "enum": [
+     "home",
+     "feed",
+     "search",
+     "post",
+     "comments",
+     "notifications",
+     "profil",
+     "preparer_post",
+     "preparer_commentaire",
+     "capter",
+     "publier"
+    ],
+    "type": "string"
+   },
    "path": {
+    "type": "string"
+   },
+   "post_id": {
+    "type": "string"
+   },
+   "question": {
     "type": "string"
    },
    "rss_cap_mb": {
@@ -1406,14 +1537,38 @@
     ],
     "type": "string"
    },
+   "sauvegarde": {
+    "type": "string"
+   },
    "script": {
     "type": "string"
    },
    "script_args": {
     "type": "string"
    },
+   "sha": {
+    "type": "string"
+   },
+   "submolt": {
+    "type": "string"
+   },
+   "sujet": {
+    "type": "string"
+   },
+   "task_id": {
+    "type": "string"
+   },
+   "tests": {
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
+   },
    "timeout": {
     "type": "integer"
+   },
+   "titre": {
+    "type": "string"
    }
   },
   "required": [
@@ -1549,8 +1704,14 @@
    "job_id": {
     "type": "string"
    },
+   "motif": {
+    "type": "string"
+   },
    "priority": {
     "type": "integer"
+   },
+   "remplace": {
+    "type": "string"
    },
    "result": {
     "type": "string"

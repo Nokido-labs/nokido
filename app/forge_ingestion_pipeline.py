@@ -332,31 +332,37 @@ def daemon_loop(interval_s: int = 300, top_k: int = 10) -> None:
     Comportement :
       - Watch WATCH_DIR pour CREATE/MODIFY *.txt -> enqueue dans queue.Queue
       - Consumer main thread drain queue -> scan_and_process(top_k)
-      - Backup periodique COARSE_INTERVAL_S (= 5x interval_s) au cas ou
+      - Backup periodique COARSE_INTERVAL_S (= 5x interval_s) via cad.tour() au cas ou
         watchdog rate un event (defense in depth).
-      - Fallback total vers polling si watchdog import echoue.
+      - Pouls sur le coeur (forge_heartbeat.Cadence) : attente par tranches de cad.tick_s
+        avec battement a chaque tranche vide, traitement immediat sur stimulus.
+      - Fallback total vers polling (pilote par cad.tour() / cad.dormir()) si watchdog import echoue.
     """
+    from nokido_agent.app import forge_heartbeat as _hb
+
     log.info(f"[ingest-daemon] start — watch={WATCH_DIR} interval={interval_s}s")
-    _beat("start")
     WATCH_DIR.mkdir(parents=True, exist_ok=True)
 
     try:
         import queue as _queue
-        import threading as _threading
         from watchdog.observers import Observer  # type: ignore
         from watchdog.events import FileSystemEventHandler  # type: ignore
     except ImportError as exc:
         log.warning(f"[ingest-daemon] watchdog missing ({exc}) — polling fallback")
+        cad = _hb.Cadence("ingestion_pipeline", cycle_s=interval_s)
         while True:
+            if not cad.tour():
+                cad.dormir()
+                continue
             try:
                 stats = scan_and_process(top_k=top_k)
-                _beat(f"ok:{stats['processed']} processed")
+                cad.cycle_termine(ok=True, note=f"ok:{stats['processed']} processed")
                 if stats["processed"]:
                     log.info(f"[ingest-daemon] cycle done: {stats}")
             except Exception as e:
-                _beat(f"error:{e}")
+                cad.cycle_termine(ok=False, note=f"error:{e}")
                 log.error(f"[ingest-daemon] cycle error: {e}")
-            time.sleep(interval_s)
+            cad.dormir()
 
     # Event-driven path
     evt_queue: _queue.Queue = _queue.Queue(maxsize=500)
@@ -388,23 +394,24 @@ def daemon_loop(interval_s: int = 300, top_k: int = 10) -> None:
     log.info(f"[ingest-daemon] watchdog Observer started on {WATCH_DIR}")
 
     coarse_interval_s = max(interval_s * 5, 1800)  # backup full-scan 30min min
-    last_coarse_ts = 0.0
+    cad = _hb.Cadence("ingestion_pipeline", cycle_s=coarse_interval_s)
 
     try:
         # Initial scan = process pending non-processed at boot
         try:
             stats = scan_and_process(top_k=top_k)
-            _beat(f"boot:{stats['processed']} processed")
+            cad.cycle_termine(ok=True, note=f"boot:{stats['processed']} processed")
             log.info(f"[ingest-daemon] boot scan done: {stats}")
         except Exception as e:
+            cad.cycle_termine(ok=False, note=f"boot error:{e}")
             log.error(f"[ingest-daemon] boot scan err: {e}")
+        cad.battre()
 
         while True:
             # Drain events (debounce 2s : si plusieurs events arrivent groupes,
-            # 1 seul scan suffit). Wait first event jusqu'a coarse_interval_s.
-            wait_s = min(60.0, max(1.0, coarse_interval_s - (time.time() - last_coarse_ts)))
+            # 1 seul scan suffit). Attendre le premier event par tranches de cad.tick_s.
             try:
-                first = evt_queue.get(timeout=wait_s)
+                first = evt_queue.get(timeout=cad.tick_s)
                 events_batch = [first]
                 debounce_until = time.time() + 2.0
                 while time.time() < debounce_until:
@@ -413,23 +420,27 @@ def daemon_loop(interval_s: int = 300, top_k: int = 10) -> None:
                     except _queue.Empty:
                         break
                 log.info(f"[ingest-daemon] {len(events_batch)} events triggered scan")
-                stats = scan_and_process(top_k=top_k)
-                _beat(f"event:{stats['processed']} processed (batch={len(events_batch)})")
-                if stats["processed"]:
-                    log.info(f"[ingest-daemon] event cycle done: {stats}")
+                try:
+                    stats = scan_and_process(top_k=top_k)
+                    cad.cycle_termine(ok=True, note=f"event:{stats['processed']} processed (batch={len(events_batch)})")
+                    if stats["processed"]:
+                        log.info(f"[ingest-daemon] event cycle done: {stats}")
+                except Exception as e:
+                    cad.cycle_termine(ok=False, note=f"event error:{e}")
+                    log.error(f"[ingest-daemon] event scan err: {e}")
+                cad.battre()
             except _queue.Empty:
-                # Timeout sur wait_s : verifier si coarse periodic backup due
-                if time.time() - last_coarse_ts >= coarse_interval_s:
-                    last_coarse_ts = time.time()
+                # Tranche vide : verifier si coarse periodic backup due via cad.tour()
+                if cad.tour():
                     try:
                         stats = scan_and_process(top_k=top_k)
-                        _beat(f"coarse:{stats['processed']} processed")
+                        cad.cycle_termine(ok=True, note=f"coarse:{stats['processed']} processed")
                         if stats["processed"]:
                             log.info(f"[ingest-daemon] coarse backup scan: {stats}")
                     except Exception as e:
+                        cad.cycle_termine(ok=False, note=f"coarse error:{e}")
                         log.error(f"[ingest-daemon] coarse scan err: {e}")
-                else:
-                    _beat("idle")
+                cad.battre()
     except KeyboardInterrupt:
         log.info("[ingest-daemon] SIGINT — stop observer")
     finally:

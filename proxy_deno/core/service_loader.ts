@@ -207,8 +207,7 @@ export function cmdPortable(
   return absent(sans) ? cmd : sans;
 }
 
-let _cacheEmpreinte = "";
-let _cacheServices: ServiceDef[] | null = null;
+const _cacheParFichier = new Map<string, { empreinte: string; services: ServiceDef[] }>();
 
 export function loadServices(
   tomlPath: string,
@@ -224,8 +223,9 @@ export function loadServices(
       JSON.stringify(runtimeVars),
       _locales.empreinte,
     ].join("|");
-    if (_empreinte === _cacheEmpreinte && _cacheServices) {
-      return _cacheServices;
+    const _hit = _cacheParFichier.get(tomlPath);
+    if (_hit && _empreinte === _hit.empreinte) {
+      return _hit.services;
     }
     const raw = Deno.readTextFileSync(tomlPath);
     // deno-lint-ignore no-explicit-any
@@ -331,8 +331,7 @@ export function loadServices(
           " -- `nokido-doctor --ecrire-vars` ecrit les chemins de cette machine (config/vars.local.toml)",
       );
     }
-    _cacheEmpreinte = _empreinte;
-    _cacheServices = out;
+    _cacheParFichier.set(tomlPath, { empreinte: _empreinte, services: out });
     return out;
   } catch (e) {
     console.error(
@@ -342,9 +341,75 @@ export function loadServices(
   }
 }
 
-/** Default path: services.toml next to this module. */
+export type ProfilSuperviseur = "full" | "light";
+
+/** Default path: services.toml next to this module (organisme complet, defaut inchange). */
 export function defaultTomlPath(): string {
   return fromFileUrl(new URL("./services.toml", import.meta.url));
+}
+
+/** Light profile path: services.light.toml next to this module (coexiste avec services.toml). */
+export function lightTomlPath(): string {
+  return fromFileUrl(new URL("./services.light.toml", import.meta.url));
+}
+
+/**
+ * Resout le profil du superviseur depuis les arguments CLI (`--profile=light` ou `--profile light`)
+ * puis l'environnement (`NOKIDO_PROFILE`, `LAFORGE_PROFILE`). Defaut : `"full"` (organisme complet).
+ * Une valeur inconnue replie sur `"full"` (fail-safe) et le DIT au journal.
+ */
+export function resoudreProfil(
+  args: readonly string[] = Deno.args,
+  envGet: (k: string) => string | undefined = (k) => Deno.env.get(k),
+): ProfilSuperviseur {
+  let brut: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a.startsWith("--profile=")) {
+      brut = a.slice("--profile=".length);
+      break;
+    }
+    if (a === "--profile" && i + 1 < args.length) {
+      brut = args[i + 1];
+      break;
+    }
+  }
+  if (brut === undefined) {
+    brut = envGet("NOKIDO_PROFILE") ?? envGet("LAFORGE_PROFILE");
+  }
+  const norm = (brut ?? "").trim().toLowerCase();
+  if (!norm || norm === "full" || norm === "complet") return "full";
+  if (norm === "light" || norm === "leger") return "light";
+  console.error(`[supervisor] profil inconnu "${brut}" -> repli sur "full"`);
+  return "full";
+}
+
+/** Chemin TOML actif pour le profil donne (surcharge explicite NOKIDO_SERVICES_TOML / LAFORGE_SERVICES_TOML). */
+export function tomlPathPourProfil(
+  profil: ProfilSuperviseur,
+  envGet: (k: string) => string | undefined = (k) => Deno.env.get(k),
+): string {
+  const explicite = (envGet("NOKIDO_SERVICES_TOML") ?? envGet("LAFORGE_SERVICES_TOML") ?? "").trim();
+  if (explicite) return explicite;
+  return profil === "light" ? lightTomlPath() : defaultTomlPath();
+}
+
+/**
+ * Resolution a la demande d'un service par nom : cherche dans le registre actif, puis en profil
+ * allege dans le catalogue complet (`services.toml`) pour que tout le reste reste reveillable
+ * a la demande sans etre charge au boot.
+ */
+export function chercherServiceCatalogue(
+  name: string,
+  actifs: readonly ServiceDef[],
+  profil: ProfilSuperviseur,
+  chargerComplet: () => ServiceDef[] | null,
+): ServiceDef | null {
+  const direct = actifs.find((s) => s.name === name);
+  if (direct) return direct;
+  if (profil !== "light") return null;
+  const complet = chargerComplet();
+  return complet?.find((s) => s.name === name) ?? null;
 }
 
 // ── self-test ──────────────────────────────────────────────────────────

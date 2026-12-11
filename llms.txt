@@ -1,0 +1,15 @@
+# ⚡ Nokido
+
+Nokido : runtime local-first pour modèles locaux/cloud et agents de code, en un seul organisme.
+Mémoire long terme avec provenance, régulation CPU/RAM, portes déterministes AST/secret/RBAC.
+Hub MCP central, routage par cas d'usage, fallback local, suivi de quota.
+
+## Points d'entrée
+
+- [AGENTS.md](AGENTS.md)
+- [RULES_SHARED.md](RULES_SHARED.md)
+- [MIRROR.md](MIRROR.md)
+- [README.md](README.md)
+- [docs/wiki/Home.md](docs/wiki/Home.md)
+- [docs/GLOSSAIRE.md](docs/GLOSSAIRE.md)
+- [docs/INDEX.md](docs/INDEX.md)

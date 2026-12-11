@@ -10,15 +10,30 @@
 import { join, resolve } from "https://deno.land/std/path/mod.ts";
 import { ensureDir } from "https://deno.land/std@0.224.0/fs/mod.ts";
 import {
+  chercherServiceCatalogue,
   defaultTomlPath,
   loadServices,
+  resoudreProfil,
   resoudreVars,
+  tomlPathPourProfil,
+  type ProfilSuperviseur,
   type ServiceDef,
 } from "./service_loader.ts";
 import { memUsagePct, totalRamKo } from "./platform.ts";
 import { doitTirer } from "./circadian_fenetre.ts";
 import { chargerCodesSortie, classerSortie } from "./supervisor_exit.ts";
+import { epargneQuarantaineGpu } from "./supervisor_gpu.ts";
 import { arreterVraiment } from "./supervisor_arret.ts";
+import { DEP_INTENT, INTENTION_TTL_MS, intentionFraiche } from "./supervisor_intention.ts";
+import {
+  dormeursDesDeps,
+  echeancesCycliques,
+  type EtatEcheance,
+  NOYAU_PROFIL_LEGER,
+  planDeBoot,
+} from "./supervisor_repos.ts";
+import { decideRespawn, disabledCourant } from "./supervisor_respawn.ts";
+import { attendreLiberationPort, decisionWake, reverifierPort, type SondesPort } from "./supervisor_port.ts";
 
 const ROOT = resolve(Deno.cwd());
 const LOG_DIR = join(ROOT, "logs", "supervisor");
@@ -54,12 +69,17 @@ function _loadDotEnv(path: string): number {
   }
 }
 const _N_ENV_LOADED = _loadDotEnv(join(ROOT, "Nokido.env"));
+// Profil superviseur (Section D, 2026-11-26) : "full" par defaut (services.toml, organisme complet inchange),
+// "light" via --profile=light / NOKIDO_PROFILE=light / LAFORGE_PROFILE=light (services.light.toml : noyau MCP + SSoT,
+// reste a la demande).
+const PROFIL: ProfilSuperviseur = resoudreProfil();
+const ACTIVE_TOML = tomlPathPourProfil(PROFIL);
 // L'interpreteur des lanceurs runAs, et LAFORGE_PYTHON transmis aux services : la variable PYTHON RESOLUE
 // (services.toml, puis config/vars.local.toml, `%NOM%` developpe). 2e mesure sur VM neuve (08/10) : ce litteral du
 // poste de reference faisait echouer les 10 services runAs partout ailleurs. Sur le poste de reference PYTHON vaut
 // exactement ce litteral (verifie) : comportement inchange. Repli : le litteral, si le TOML est illisible.
 const _MINIFORGE_REPLI = "%USERPROFILE%/miniforge3/python.exe";
-const MINIFORGE = resoudreVars(defaultTomlPath(), { ROOT })?.PYTHON || _MINIFORGE_REPLI;
+const MINIFORGE = resoudreVars(ACTIVE_TOML, { ROOT })?.PYTHON || resoudreVars(defaultTomlPath(), { ROOT })?.PYTHON || _MINIFORGE_REPLI;
 
 // Phase 38 (2026-05-27) — load DPAPI vault tokens into Deno.env so that
 // supervisor + spawned services share the same source of truth (the
@@ -256,6 +276,15 @@ const DRAFT_1B =
 const CTRL_PORT = 8765;
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+// Attente BORNEE de la liberation du port apres kill du detenteur (04/12). 800 ms fixes ne suffisaient pas : le
+// sidecar dense mourant tenait encore :8098, le superviseur le declarait « running » sans pid et n'essayait plus
+// jamais de le relancer. NR tests/nr/test_superviseur_restart_port_tenu_nr.py.
+const LIBERATION_PORT_MS = 10_000;
+// 08/12 : au restart explicite, attente de la fermeture de l'ancien processus AVANT de juger le port ; puis, port
+// toujours tenu, re-verification bornee (60 x 5 s) qui relance des qu'il se libere.
+const LIBERATION_RESTART_MS = 15_000;
+const REVERIF_PORT_MS = 5_000;
+const REVERIF_PORT_ESSAIS = 60;
 // RCA 2026-05-24 BSOD 0x119 — cap absolu sur restart loop.
 // Au-dela de 10 restarts en 1h, le service entre en quarantine 1h
 // (impossible de spawn meme avec backoff fini). Empeche un service qui
@@ -753,11 +782,14 @@ const SERVICES_FALLBACK: ServiceDef[] = [
   },
 ];
 
-// Declarative registry from services.toml; falls back to the in-code array
-// above on any parse/load error -> editing services.toml cannot brick boot.
+// Declarative registry from services.toml (or services.light.toml in light profile);
+// falls back to the in-code array above on any parse/load error -> editing TOML cannot brick boot.
 // `let` (pas const) -> /supervisor/reload peut rebinder apres re-parse toml.
+const _SERVICES_FALLBACK_PROFIL = PROFIL === "light"
+  ? SERVICES_FALLBACK.filter((s) => NOYAU_PROFIL_LEGER.has(s.name))
+  : SERVICES_FALLBACK;
 let SERVICES: ServiceDef[] =
-  loadServices(defaultTomlPath(), { ROOT, PROXY_DIR }) ?? SERVICES_FALLBACK;
+  loadServices(ACTIVE_TOML, { ROOT, PROXY_DIR }) ?? _SERVICES_FALLBACK_PROFIL;
 
 const LLM_POOL_MAX = 1;
 
@@ -801,6 +833,23 @@ interface ServiceState {
   quarantineUntilMs: number;
   // SOMMEIL VOULU (17/10) : echeance d'un POST /supervisor/sleep ; le reveil RAM ne le leve pas avant.
   sommeilVouluJusquaMs?: number;
+  // Dernier demarrage DEMANDE (/service/start, /wake) : une demande explicite vaut intention.
+  demarreSurDemandeMs?: number;
+  // RELANCE EXPLICITE (30/11) : POST /supervisor/restart vient d'envoyer SIGTERM ; le detenteur du port vu par
+  // startService est donc le processus sortant (ou un adopte sans poignee), jamais un service sain a adopter.
+  relanceExplicite?: boolean;
+  // 08/12 : demarrage demande sur un `degraded` sans processus -- un port tenu se DIT, son detenteur n'est pas tue.
+  sansKill?: boolean;
+  motifRefus?: string;
+  // BUDGET DE REPOS (owner 23/11, supervisor_repos.ts) : ne `sleeping` faute d'intention. Le reveil RAM ne le leve
+  // pas ; toute demande (/service/start, wake, restart, dep d'un reveille) le leve.
+  repos?: boolean;
+  // REVEIL A ECHEANCE (owner 07/12, supervisor_repos.ts::echeancesCycliques) : instant (s) du reveil d'un dormeur
+  // cyclique par l'echeance de son cycle (0/absent = non) ; pouls lu du dormeur (`heartbeat` reste null hors
+  // running) ; action en vol (lancee sans await : la boucle n'attend rien).
+  reveilEcheance_s?: number;
+  poulsDormeur?: HeartbeatSnapshot | null;
+  echeanceEnVol?: boolean;
   // Phase 3 autodiagnostic — dernier heartbeat lu (null si pas configure
   // ou pas encore scrute).
   heartbeat: HeartbeatSnapshot | null;
@@ -848,6 +897,7 @@ function construireRegistreServices(): Record<string, Record<string, unknown>> {
       restarts: state.restartCount ?? 0,
       port: state.def.port ?? null,
       essential: !!state.def.essential,
+      repos: !!state.repos,
       uptime_s: state.lastStartMs > 0
         ? Math.round((Date.now() - state.lastStartMs) / 1000)
         : null,
@@ -908,6 +958,7 @@ function publierRegistreSuperviseur() {
       ts: Math.floor(Date.now() / 1000),
       heure: ts(),
       supervisor_pid: Deno.pid,
+      profile: PROFIL,
       hub_healthy: _dernierHubHealthy,
       hub_health_fails: _dernierHubHealthFails,
       degraded_essential: degradedEssential,
@@ -932,7 +983,12 @@ function publierRegistreSuperviseur() {
 // `exigeLlmPool` : la route LLM ne cree d'etat QUE pour un membre du pool -- elle ne doit pas
 // devenir une porte de demarrage generique qui contournerait les regles des autres services.
 function etatALaDemande(name: string, exigeLlmPool: boolean): ServiceState | null {
-  const def = SERVICES.find((s) => s.name === name);
+  const def = chercherServiceCatalogue(
+    name,
+    SERVICES,
+    PROFIL,
+    () => loadServices(defaultTomlPath(), { ROOT, PROXY_DIR }),
+  );
   if (!def || (exigeLlmPool && !def.llmPool)) return null;
   states.set(name, {
     def,
@@ -953,12 +1009,18 @@ function etatALaDemande(name: string, exigeLlmPool: boolean): ServiceState | nul
   return states.get(name)!;
 }
 
+// BUDGET DE REPOS (owner 23/11) : au boot ne demarrent que les essentiels, les porteurs d'intention et ce dont ils
+// ont besoin ; le reste NAIT sleeping (repos) et se reveille a la demande. Decision pure : supervisor_repos.ts.
+const PORTS_A_REVEIL_PROPRE = new Set(Object.keys(DEP_INTENT).map(Number));
+const _planBoot = planDeBoot(SERVICES, (port) => intentionFraiche(port, ROOT), PORTS_A_REVEIL_PROPRE, PROFIL);
 for (const def of SERVICES) {
   if (def.disabled) continue;
-  const initialStatus: ServiceStatus = def.llmPool ? "sleeping" : "stopped";
+  const decision = _planBoot.get(def.name);
+  const initialStatus: ServiceStatus = decision?.statut ?? (def.llmPool ? "sleeping" : "stopped");
   states.set(def.name, {
     def,
     status: initialStatus,
+    repos: decision?.repos ?? false,
     proc: null,
     pid: null,
     restartCount: 0,
@@ -1305,30 +1367,14 @@ async function _killPid(pid: number): Promise<boolean> {
 // l'organisme (docker.wanted / llama.wanted / embed.wanted / rerank.wanted /
 // snn.wanted), lu par forge_resource_manager (épargne) et par
 // forge_llama_keeper._piliers_on_demand (rallumage).
-const DEP_INTENT: Record<number, string> = {
-  8099: "embed.wanted",
-  8100: "rerank.wanted",
-  8091: "llama.wanted",
-  8080: "llama.wanted",
-  1234: "lmstudio.wanted",
-};
+// (DEP_INTENT : voir ./supervisor_intention.ts)
 
 // Intention FRAICHE pour le port d'un service (16/10, mesure : « Sleeping NokidoLlamaEmbed » a 89 % de RAM, en
 // pleine requete, alors que le pack natif de la promotion venait de poser embed.wanted). Meme semantique que
 // forge_llama_keeper._intention_voulue : sandbox/<drapeau> present et modifie depuis moins de 900 s ; illisible =
 // pas d'intention (n'autorise rien, ne bloque rien). Lu par le delestage RAM, qui ne lisait pas ce vocabulaire
 // alors que ce superviseur l'ecrit (declareDepWanted).
-const INTENTION_TTL_MS = 900_000;
-function _intentionFraiche(port: number | undefined): string | null {
-  const flag = port === undefined ? undefined : DEP_INTENT[port];
-  if (!flag) return null;
-  try {
-    const mt = Deno.statSync(join(ROOT, "sandbox", flag)).mtime;
-    return mt && Date.now() - mt.getTime() < INTENTION_TTL_MS ? flag : null;
-  } catch {
-    return null;
-  }
-}
+// (INTENTION_TTL_MS, intentionFraiche : voir ./supervisor_intention.ts)
 
 /**
  * Déclare que le corps VEUT la dépendance fermée qui bloque un service.
@@ -1358,9 +1404,47 @@ async function declareDepWanted(port: number, who: string): Promise<void> {
   }
 }
 
+function _sondesPort(port: number): SondesPort {
+  return {
+    estOuvert: () => isPortOpen(port),
+    detenteur: () => _portHolderPid(port),
+    maintenant: () => Date.now(),
+    dormir: (ms) => delay(ms),
+  };
+}
+
+const _reverifsPort = new Set<string>();
+
+// Port tenu sans guerison possible : `degraded` NON terminal (08/12). Aucun kill ici.
+function differerPortTenu(state: ServiceState, motif: string) {
+  const { name, port } = state.def;
+  _startInflight.delete(name);
+  state.status = "degraded";
+  state.motifRefus = motif;
+  log(`${name}: ${motif} -- pas de lancement, re-verification du port`);
+  if (!port || _reverifsPort.has(name)) return;
+  _reverifsPort.add(name);
+  reverifierPort(_sondesPort(port), () => state.status !== "degraded", REVERIF_PORT_MS, REVERIF_PORT_ESSAIS)
+    .then(async (issue) => {
+      _reverifsPort.delete(name);
+      if (issue === "epuise") log(`${name}: :${port} toujours tenu, re-verification epuisee -- wake pour reessayer`);
+      if (issue !== "libre") return;
+      log(`${name}: :${port} libere -- relance`);
+      state.status = "stopped";
+      await startService(state);
+    })
+    .catch((e) => {
+      _reverifsPort.delete(name);
+      log(`${name}: re-verification du port interrompue (${e})`);
+    });
+}
+
 async function startService(state: ServiceState) {
   const { def } = state;
   if (state.status === "sleeping") return;
+  // Tout demarrage qui passe ce garde vient d'une demande (route, circadien, dep) : le repos est leve, sinon un
+  // drapeau perime soustrairait plus tard ce service au reveil RAM apres un delestage.
+  state.repos = false;
   // DEJA EN COURS (2026-09-24, mesure) : apres la relance de 18:58, 21 services ont ete
   // demarres DEUX fois et 17 avaient leurs DEUX instances vivantes (meme parent deno,
   // RAM comparable). Cause : `auto-reconcile` lance les services encore « stopped »
@@ -1382,6 +1466,42 @@ async function startService(state: ServiceState) {
   _startInflight.set(def.name, Date.now());
 
   if (def.deps?.length) {
+    // Une dep au REPOS (budget de repos, owner 23/11) se reveille avec le service qui la demande : sans cela il
+    // attendrait 90 s un port que rien n'ouvrira. Les ports a reveil propre (*.wanted) passent par declareDepWanted.
+    const etatsDeps = [...states.values()].map((s) => ({
+      name: s.def.name, port: s.def.port, status: s.status, repos: s.repos,
+    }));
+    for (const nom of dormeursDesDeps(def.deps, etatsDeps)) {
+      const dep = states.get(nom);
+      if (!dep) continue;
+      dep.repos = false;
+      dep.status = "stopped";
+      dep.backoffIdx = 0;
+      dep.demarreSurDemandeMs = Date.now();
+      log(`${nom}: reveil au repos leve (dep de ${def.name})`);
+      startService(dep).catch((e) => log(`${nom} start error: ${e}`));
+    }
+    if (PROFIL === "light") {
+      // En profil allege, une dependance hors noyau (hors ports a reveil propre *.wanted) peut ne pas
+      // encore exister dans `states` : on la reveille a la demande depuis le catalogue complet.
+      const portsConnus = new Set([...states.values()].map((s) => s.def.port).filter((p): p is number => p !== undefined));
+      let complet: ServiceDef[] | null | undefined;
+      for (const port of def.deps) {
+        if (portsConnus.has(port) || PORTS_A_REVEIL_PROPRE.has(port)) continue;
+        if (complet === undefined) complet = loadServices(defaultTomlPath(), { ROOT, PROXY_DIR });
+        const fournisseur = complet?.find((s) => !s.disabled && s.port === port);
+        if (!fournisseur) continue;
+        const dep = states.get(fournisseur.name) ?? etatALaDemande(fournisseur.name, false);
+        if (!dep) continue;
+        dep.repos = false;
+        dep.status = "stopped";
+        dep.backoffIdx = 0;
+        dep.demarreSurDemandeMs = Date.now();
+        portsConnus.add(port);
+        log(`${fournisseur.name}: reveil on-demand (profil light, dep :${port} de ${def.name})`);
+        startService(dep).catch((e) => log(`${fournisseur.name} start error: ${e}`));
+      }
+    }
     log(`${def.name}: waiting for deps ${def.deps.join(",")}`);
     for (const port of def.deps) {
       const ok = await waitForPort(port, 90_000);
@@ -1404,8 +1524,14 @@ async function startService(state: ServiceState) {
     }
   }
 
+  const sansKill = state.sansKill === true;
+  state.sansKill = false;
   if (def.port && await isPortOpen(def.port)) {
     const holder = await _portHolderPid(def.port);
+    if (sansKill) {
+      differerPortTenu(state, `:${def.port} tenu par ${holder ? `PID ${holder}` : "un detenteur illisible"}`);
+      return;
+    }
     // SANTE APPLICATIVE AVANT TOUT (2026-09-11). Le port ouvert ne dit que
     // TRANSPORT_UP. On interroge le contrat du service AVANT de decider, et
     // l'etat inconnu reste inconnu : il ne bascule pas vers `running`.
@@ -1422,15 +1548,32 @@ async function startService(state: ServiceState) {
     // zombie deja en place au boot etait alors ADOPTE comme sain. Mesure du
     // jour : superviseur ne a 10:05:19, web_hub fige depuis 15:13:49, repris
     // par personne pendant plus de cinq heures.
-    if (holder && (mort || state.restartCount > 0)) {
+    const relanceExplicite = state.relanceExplicite === true;
+    state.relanceExplicite = false;
+    if (holder && (mort || state.restartCount > 0 || relanceExplicite)) {
       // RESTART + port tenu = détenteur STALE (zombie/orphelin : le service devrait être down).
       // AUTO-GUÉRISON : kill avant respawn (sinon crash-loop "address already in use" éternel).
       log(`${def.name}: :${def.port} tenu par PID ${holder} au restart #${state.restartCount} -> kill stale avant respawn`);
       await _killPid(holder);
-      await delay(800);
-      if (await isPortOpen(def.port)) {
-        log(`${def.name}: :${def.port} toujours tenu après kill — skip`);
-        state.status = "running";
+      const finAttente = Date.now() + LIBERATION_PORT_MS;
+      let tenu = true;
+      while (Date.now() < finAttente) {
+        await delay(500);
+        if (!(await isPortOpen(def.port))) {
+          tenu = false;
+          break;
+        }
+      }
+      if (tenu) {
+        // INCONNU, pas sain (04/12) : l'ancien `status = "running"` + return laissait un service MORT repute
+        // vivant (pid null), et wake/ensure repondaient « already_running ». On differe la relance : au prochain
+        // essai le port sera libre (spawn) ou de nouveau tenu (ce bloc le redira).
+        log(
+          `${def.name}: :${def.port} toujours tenu ${LIBERATION_PORT_MS} ms après kill — relance DIFFEREE ` +
+            `(ni running ni abandon)`,
+        );
+        state.status = "restarting";
+        scheduleDefer(state);
         return;
       }
       // port libéré -> tombe vers le spawn normal (pas de return)
@@ -1443,7 +1586,7 @@ async function startService(state: ServiceState) {
         `${def.name}: :${def.port} APPLICATION_DOWN et detenteur illisible ` +
           `-- ni guerison ni certification possibles`,
       );
-      state.status = "degraded";
+      differerPortTenu(state, `:${def.port} APPLICATION_DOWN, detenteur illisible`);
       return;
     } else {
       log(
@@ -1750,6 +1893,17 @@ async function startService(state: ServiceState) {
         );
         return;
       }
+      // 19/11 : prothese (Docker...) retiree par politique -> l'organe DORT, il n'est pas mort. Ni echec rapide, ni
+      // relance, ni quarantaine ; le reveil appartient a la demande (ensure_service reclame la prothese).
+      if (classification === "prothese_retiree") {
+        state.quickFailCount = 0;
+        state.status = "sleeping";
+        publierRegistreSuperviseur();
+        log(
+          `${def.name}: prothese retiree (code ${CODES_SORTIE.PROTHESE_RETIREE}) -- organe endormi, reveil a la demande, pas de relance`,
+        );
+        return;
+      }
       // Phase 6 reflexe spinal : track exits rapides consecutifs.
       if (classification === "echec_rapide") {
         state.quickFailCount++;
@@ -1757,7 +1911,40 @@ async function startService(state: ServiceState) {
         state.quickFailCount = 0;
       }
       if (state.status !== "sleeping" && state.status !== "stopped") {
-        scheduleRestart(state);
+        // 05/12 (NokidoTaskExecutorAntigravityGcp relance 5 fois malgre `disabled = true` depuis le 01/12) : la sortie
+        // relancait SANS decideRespawn, sur la definition chargee au demarrage. Registre relu, puis decision.
+        let frais: { disabled?: boolean } | null = null;
+        try {
+          const registre = loadServices(ACTIVE_TOML, { ROOT, PROXY_DIR });
+          if (registre) {
+            frais = chercherServiceCatalogue(
+              def.name,
+              registre,
+              PROFIL,
+              () => loadServices(defaultTomlPath(), { ROOT, PROXY_DIR }),
+            ) ?? null;
+          }
+        } catch (e) {
+          log(`${def.name}: registre illisible a la sortie (${e}) -- definition en memoire`);
+        }
+        const dis = disabledCourant(frais, !!state.def.disabled);
+        if (dis !== !!state.def.disabled) {
+          log(`${def.name}: disabled=${dis} relu du registre a la sortie (memoire : ${!!state.def.disabled})`);
+          state.def = { ...state.def, disabled: dis };
+        }
+        const action = decideRespawn(
+          dis,
+          intentionFraiche(state.def.port, ROOT),
+          state.demarreSurDemandeMs ? Date.now() - state.demarreSurDemandeMs : null,
+          INTENTION_TTL_MS,
+        );
+        if (action === "sleep") {
+          state.status = "sleeping";
+          publierRegistreSuperviseur();
+          log(`${def.name}: a la demande sans intention fraiche ni demande recente -- sommeil a la sortie, pas de relance`);
+        } else {
+          scheduleRestart(state);
+        }
       }
     });
   } catch (e) {
@@ -2071,12 +2258,23 @@ async function resourceLoop() {
         if (st.status === "running" && st.pid && !alive.has(st.pid)) {
           log(
             `${nom}: PID ${st.pid} INTROUVABLE alors que status=running — ` +
-              `mort silencieuse detectee, respawn`,
+              `mort silencieuse detectee`,
           );
-          st.status = "stopped";
           st.proc = null;
           st.pid = null;
-          scheduleRestart(st);
+          const action = decideRespawn(
+            !!st.def.disabled,
+            intentionFraiche(st.def.port, ROOT),
+            st.demarreSurDemandeMs ? Date.now() - st.demarreSurDemandeMs : null,
+            INTENTION_TTL_MS,
+          );
+          if (action === "sleep") {
+            st.status = "sleeping";
+            log(`${nom}: a la demande sans intention fraiche ni demande recente — sommeil (pas de respawn)`);
+          } else {
+            st.status = "stopped";
+            scheduleRestart(st);
+          }
         }
       }
     }
@@ -2113,9 +2311,11 @@ async function resourceLoop() {
         if (endormis >= DELESTAGE_MAX_PAR_CYCLE || pct <= RAM_CIBLE_PCT) break;
         // Un job TIENT ce service (intention fraiche) : sous la pression ordinaire on l'epargne ; au-dela du
         // seuil critique la survie de l'organisme passe d'abord.
-        if (!critique && _intentionFraiche(state.def.port)) {
+        // 05/12 soir : + drapeau de SERVICE (SERVICE_INTENT) pour un service sans port (NokidoWatchAgent endormi en
+        // plein lot de rattrapage, 22:25:43)
+        if (!critique && intentionFraiche(state.def.port, ROOT, state.def.name)) {
           log(
-            `Epargne ${state.def.name} : intention ${_intentionFraiche(state.def.port)} fraiche ` +
+            `Epargne ${state.def.name} : intention ${intentionFraiche(state.def.port, ROOT, state.def.name)} fraiche ` +
               `(RAM ${pct.toFixed(1)}% < critique ${RAM_CRITIQUE_PCT}%) -- un consommateur la tient`,
           );
           continue;
@@ -2158,7 +2358,8 @@ async function resourceLoop() {
       // Réveil ÉTALÉ : au plus WAKE_BATCH services par cycle (60s), les MOINS couteux
       // d'abord, et seulement si la RAM estimee apres reveil reste sous RAM_CIBLE_PCT.
       // Réveiller les ~9 non-essentiels d'un coup re-spike la RAM > seuil sleep → flap.
-      const dormeurs = [...states.values()].filter((s) => s.status === "sleeping")
+      // Les organes au repos ne sont pas candidats : leur cout ne doit pas couper le reveil des delestes (break).
+      const dormeurs = [...states.values()].filter((s) => s.status === "sleeping" && !s.repos)
         .sort((a, b) =>
           (_rssKoAuSommeil.get(a.def.name) ?? RSS_INCONNU_KO) -
           (_rssKoAuSommeil.get(b.def.name) ?? RSS_INCONNU_KO)
@@ -2179,8 +2380,9 @@ async function resourceLoop() {
         // Un service gele ne revient que par INTENTION (/service/start).
         // SOMMEIL VOULU (17/10) : mesure 16/10, 21:36:16 POST sleep NokidoDeportEmbed (bail de la CI) puis 21:37:07
         // « Waking » par ce reveil, 51 s apres, en pleine CI. Avant l'echeance, seule une intention (wake) le leve.
+        // REPOS (owner 23/11) : un organe ne sans intention n'a pas ete endormi par la RAM ; la RAM ne le leve pas.
         if (
-          !state.def.essential && !state.def.llmPool && !state.def.disabled &&
+          !state.def.essential && !state.def.llmPool && !state.def.disabled && !state.repos &&
           !((state.sommeilVouluJusquaMs ?? 0) > Date.now()) &&
           state.status === "sleeping"
         ) {
@@ -2215,6 +2417,14 @@ async function resourceLoop() {
             GPU_TOUCHING_SERVICES.has(name) &&
             state.status === "running" && state.proc
           ) {
+            // 19/11 : l'effort n'est pas la detresse (supervisor_gpu.ts) -- sans TDR, l'organe sollicite est epargne.
+            const intention = intentionFraiche(state.def.port, ROOT);
+            if (epargneQuarantaineGpu(tdr, intention)) {
+              log(
+                `GPU epargne ${name} : saturation ${gpu.toFixed(0)}% sans TDR, intention ${intention} fraiche -- effort, pas detresse`,
+              );
+              continue;
+            }
             log(`GPU quarantine sleep ${name}`);
             const ko = state.pid ? _rssKoParPid.get(state.pid) : undefined;
             if (ko) _rssKoAuSommeil.set(name, ko);
@@ -2597,6 +2807,29 @@ async function firePhase(phase: Phase): Promise<{ phase: Phase; results: unknown
         log(`[circadian] capability freshness INJOIGNABLE (panne, pas refus): ${(e as Error).message}`);
       }
     })();
+
+    // SONDE D'INTERFACE (consigne N10, owner 23/11 : « pourquoi Nokido ne se rend pas compte que ca bug ? »).
+    // Les sondes du corps voyaient le TRANSPORT (:7400 rend 200) jamais l'APPLICATIF (/hub 200 avec 40 EvalError,
+    // /ctf/ 200 et navigateur fige). `forge_ui_campaign.py --sonde` visite les pages canoniques en lecture seule,
+    // delai DUR par page, et ecrit sandbox/ui_campaign/sonde_interface.json ; `forge_health_diagnostic.run_cycle`
+    // le lit (perime = STALE) et pousse chaque rouge au canal owner. Au repos (NREM1), job detache sous le compte du
+    // hub, qui lit le jeton au coffre : aucun jeton sur la ligne de commande. Lane dediee : jamais deux passes.
+    (async () => {
+      try {
+        const script = join(ROOT, "tools", "forge_ui_campaign.py");
+        const headers = await _entetesAdminAvecPreuve("POST", "/admin/run_job");
+        const r = await fetch("http://127.0.0.1:8766/admin/run_job", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ script, script_args: "--sonde", lane: "sonde_interface", online: false }),
+          signal: AbortSignal.timeout(30_000), // detache : on n'attend QUE l'accuse
+        });
+        const j = await r.json().catch(() => ({}));
+        log(`[circadian] sonde interface job=${j.job_id ?? "?"} ok=${j.ok}`);
+      } catch (e) {
+        log(`[circadian] sonde interface fail: ${(e as Error).message}`);
+      }
+    })();
   }
 
   // Phase 11 (2026-05-24) — glymphatic GC pendant NREM3 (sommeil profond).
@@ -2880,8 +3113,11 @@ async function handleCtrl(req: Request): Promise<Response> {
     const state = states.get(name) ?? etatALaDemande(name, false);
     if (!state) return jsonResp({ error: "unknown service", name }, 404);
     if (state.status === "running") return jsonResp({ ok: true, already_running: name });
+    if (state.repos) log(`${name}: reveil au repos leve (demande /service/start)`);
+    state.repos = false; // une demande leve le repos (budget de repos, owner 23/11)
     state.status = "stopped";
     state.backoffIdx = 0;
+    state.demarreSurDemandeMs = Date.now();
     startService(state);
     return jsonResp({ ok: true, starting: name });
   }
@@ -2903,7 +3139,12 @@ async function handleCtrl(req: Request): Promise<Response> {
       // memoire etait le seul non couvert, et l'autoregulation restait aveugle
       // sur 36 % de sa propre surface. Un regulateur qui ne peut pas relacher
       // ne regule pas, il accumule.
-      const def = SERVICES.find((s) => s.name === name);
+      const def = chercherServiceCatalogue(
+        name,
+        SERVICES,
+        PROFIL,
+        () => loadServices(defaultTomlPath(), { ROOT, PROXY_DIR }),
+      );
       if (!def) return jsonResp({ error: "unknown service", name }, 404);
       states.set(name, {
         def,
@@ -2969,7 +3210,7 @@ async function handleCtrl(req: Request): Promise<Response> {
 
   if (p === "/supervisor/status") {
     const result = construireRegistreServices();
-    return jsonResp({ ts: ts(), supervisor_pid: Deno.pid, services: result });
+    return jsonResp({ ts: ts(), supervisor_pid: Deno.pid, profile: PROFIL, services: result });
   }
 
   // Phase 2 patch 1+2 (2026-05-29) : re-read services.toml BEFORE every
@@ -2986,10 +3227,15 @@ async function handleCtrl(req: Request): Promise<Response> {
     let defRefreshed = false;
     if (action === "restart" || action === "wake") {
       try {
-        const fresh = loadServices(defaultTomlPath(), { ROOT, PROXY_DIR });
+        const fresh = loadServices(ACTIVE_TOML, { ROOT, PROXY_DIR });
         if (fresh) {
           SERVICES = fresh;
-          const freshDef = fresh.find((d) => d.name === name);
+          const freshDef = chercherServiceCatalogue(
+            name,
+            fresh,
+            PROFIL,
+            () => loadServices(defaultTomlPath(), { ROOT, PROXY_DIR }),
+          );
           if (freshDef) {
             state.def = freshDef;
             defRefreshed = true;
@@ -3002,6 +3248,16 @@ async function handleCtrl(req: Request): Promise<Response> {
     }
 
     if (action === "restart") {
+      // 08/12 : pids de l'ancien processus releves AVANT l'arret (pour runAs, l'ecouteur est un enfant).
+      const port = state.def.port;
+      const tenaitUnProcessus = !!state.proc;
+      const pidsAnciens: number[] = [];
+      if (state.proc && port) {
+        const ecouteur = await _portHolderPid(port);
+        pidsAnciens.push(state.proc.pid);
+        if (ecouteur) pidsAnciens.push(ecouteur);
+      }
+      state.sansKill = state.status === "degraded" && !state.proc && !state.pid;
       if (state.proc) {
         try { state.proc.kill("SIGTERM"); } catch (_) {}
       }
@@ -3012,18 +3268,40 @@ async function handleCtrl(req: Request): Promise<Response> {
       state.quickFailCount = 0;
       state.quarantineUntilMs = 0;
       state.sommeilVouluJusquaMs = 0;
+      state.repos = false; // une demande leve le repos (budget de repos, owner 23/11)
+      // 30/11 (NokidoPairMCP, laforge-master.log 07:47:28) : 35 ms apres le SIGTERM, startService voyait le port
+      // encore tenu par le processus sortant, restartCount 0 -> « already open -- skipping start » : service arrete,
+      // repute running, jamais relance. Un restart explicite fait traiter le detenteur comme STALE.
+      state.relanceExplicite = true;
+      if (tenaitUnProcessus && port) {
+        _startInflight.set(name, Date.now()); // aucun autre demarrage pendant la fermeture
+        const liberation = await attendreLiberationPort(_sondesPort(port), pidsAnciens, LIBERATION_RESTART_MS);
+        _startInflight.delete(name);
+        if (liberation.issue === "etranger" || liberation.issue === "illisible") {
+          const motif = liberation.issue === "etranger"
+            ? `:${port} tenu par un processus etranger PID ${liberation.pid}`
+            : `:${port} encore tenu apres ${LIBERATION_RESTART_MS} ms, detenteur illisible`;
+          state.relanceExplicite = false;
+          differerPortTenu(state, motif);
+          return jsonResp({ ok: false, action: "restart", name, motif, def_refreshed: defRefreshed });
+        }
+      }
       await startService(state);
       return jsonResp({ ok: true, action: "restart", name, def_refreshed: defRefreshed });
     }
     if (action === "sleep") {
       const estLanceur = state.def.runAs === "interactive";
+      // L'intention de sommeil se pose AVANT de tuer (meme correctif que la route stop, 30/10). Mesure 23/11
+      // 12:09:41 : 5 sommeils RESOURCE_MANAGER journalises « exited code=1 (restart #0) » puis « restart in 1000ms
+      // (attempt 1) » -- la sortie lisait encore running, comptait un redemarrage (restarts 0->1, historique de
+      // quarantaine) et armait une relance que seul le statut pose ensuite rendait sans effet.
+      state.status = "sleeping";
       const arretRes = await arreterVraiment(state.proc, state.pid, 5000, estLanceur);
       if (arretRes === "SURVIT") {
         log(`${name}: sommeil REFUSE, pid ${state.pid} survit a l'arret`);
         state.status = "running";
         return jsonResp({ ok: false, action: "sleep", survit: state.pid });
       }
-      state.status = "sleeping";
       // SOMMEIL VOULU (17/10) : le reveil RAM ne le leve pas avant l'echeance (`?ttl_s=`, 60 s a 6 h, defaut 1 h).
       const ttlS = Number(url.searchParams.get("ttl_s") ?? "");
       const ttlMs = Number.isFinite(ttlS) && ttlS >= 60 && ttlS <= 21_600 ? ttlS * 1000 : SOMMEIL_VOULU_TTL_MS;
@@ -3032,13 +3310,32 @@ async function handleCtrl(req: Request): Promise<Response> {
     }
     if (action === "wake") {
       state.sommeilVouluJusquaMs = 0; // une intention leve le sommeil voulu
-      if (state.status === "sleeping" || state.status === "quarantine") {
+      state.demarreSurDemandeMs = Date.now();
+      state.repos = false; // ... et le repos (budget de repos, owner 23/11)
+      const decision = decisionWake(state.status, state.proc?.pid ?? state.pid);
+      let motif = decision.motif;
+      if (decision.demarrer) {
+        const etaitDegraded = state.status === "degraded"; // sleeping/quarantine gardent leur reponse d'avant
+        if (etaitDegraded) {
+          state.sansKill = true;
+          _startInflight.delete(name);
+        }
         state.status = "stopped";
         state.backoffIdx = 0;
         state.quickFailCount = 0;
         state.quarantineUntilMs = 0;
+        state.motifRefus = undefined;
         await delay(600);
         await startService(state);
+        // startService modifie le statut : relu sans le retrecissement de type pose plus haut.
+        const apres = state.status as ServiceStatus;
+        if (etaitDegraded && !state.pid && apres !== "running") {
+          motif = state.motifRefus ?? `pas encore lance (statut ${apres}) -- voir le journal du superviseur`;
+        }
+      }
+      if (motif) {
+        log(`${name}: wake sans lancement -- ${motif}`);
+        return jsonResp({ ok: false, action: "wake", name, motif, def_refreshed: defRefreshed });
       }
       return jsonResp({ ok: true, action: "wake", name, def_refreshed: defRefreshed });
     }
@@ -3073,7 +3370,7 @@ async function handleCtrl(req: Request): Promise<Response> {
   //   - ne stop PAS les services retires de toml (manuel via /supervisor/shutdown
   //     ou edit + restart supervisor) -> evite drop accidentel sur typo
   if (p === "/supervisor/reload" && req.method === "POST") {
-    const fresh = loadServices(defaultTomlPath(), { ROOT, PROXY_DIR });
+    const fresh = loadServices(ACTIVE_TOML, { ROOT, PROXY_DIR });
     if (!fresh) {
       return jsonResp({ ok: false, error: "loadServices returned null (parse error)" }, 500);
     }
@@ -3089,6 +3386,8 @@ async function handleCtrl(req: Request): Promise<Response> {
     const IDLE_STATUSES = new Set<ServiceStatus>([
       "stopped", "sleeping", "quarantine", "disabled",
     ]);
+    // Un ajout a chaud suit la regle du boot (budget de repos, owner 23/11) : sans intention il nait au repos.
+    const planReload = planDeBoot(fresh, (port) => intentionFraiche(port, ROOT), PORTS_A_REVEIL_PROPRE, PROFIL);
     for (const def of fresh) {
       const existing = states.get(def.name);
       if (existing) {
@@ -3108,10 +3407,12 @@ async function handleCtrl(req: Request): Promise<Response> {
         skipped_disabled.push(def.name);
         continue;
       }
-      const initialStatus: ServiceStatus = def.llmPool ? "sleeping" : "stopped";
+      const decision = planReload.get(def.name);
+      const initialStatus: ServiceStatus = decision?.statut ?? (def.llmPool ? "sleeping" : "stopped");
       states.set(def.name, {
         def,
         status: initialStatus,
+        repos: decision?.repos ?? false,
         proc: null,
         pid: null,
         restartCount: 0,
@@ -3274,6 +3575,104 @@ function superviseBoucle(nom: string, fabrique: () => Promise<void>): void {
   void relancer();
 }
 
+// REVEIL A ECHEANCE (choix owner 07/12 ~22 h 50) : un organe cyclique ne au repos (`sans_intention`) se reveille a
+// l'echeance de son cycle, UN cycle, puis retourne au sommeil. Decision pure (echeancesCycliques) ; ici seulement
+// les gestes, lances SANS await (lecon d68661d4d : une supervision periodique qui attend a fige la boucle le 12/09).
+const _cycleManqueVus = new Set<string>();
+const _echeanceIllisibleVus = new Set<string>();
+function appliquerEcheances(): void {
+  const now_ms = Date.now();
+  const now_s = Math.floor(now_ms / 1000);
+  const etats: EtatEcheance[] = [];
+  const parNom = new Map<string, ServiceState>();
+  for (const [, s] of states) {
+    if (!s.def.heartbeat || s.def.disabled || s.def.llmPool) continue;
+    parNom.set(s.def.name, s);
+    // undefined = PAS ENCORE LU (le tier de ce service n'a pas encore tourne) ; null = lu, ILLISIBLE ou absent.
+    // Mesure 22:46:33 (2fbb12932) : confondus, 19 dormeurs pas encore lus sortaient « ILLISIBLE » pour toujours.
+    const snap = s.status === "running" ? (s.heartbeat ?? undefined) : s.poulsDormeur;
+    etats.push({
+      name: s.def.name,
+      status: s.status,
+      repos: !!s.repos,
+      sommeilVoulu: (s.sommeilVouluJusquaMs ?? 0) > now_ms,
+      pouls: snap === undefined ? undefined : snap ? snap.raw : null,
+      poulsTs_s: snap ? snap.ts : null,
+      heartbeat_max_s: s.def.heartbeat_max_s,
+      reveilEcheance_s: s.echeanceEnVol ? 0 : (s.reveilEcheance_s ?? 0),
+      demandeDepuisReveil: (s.demarreSurDemandeMs ?? 0) > (s.reveilEcheance_s ?? 0) * 1000,
+    });
+  }
+  const d = echeancesCycliques(etats, now_s, [...parNom.values()].filter((s) => s.echeanceEnVol).length ? 0 : 1);
+  for (const n of d.cyclesManques) {
+    if (_cycleManqueVus.has(n)) continue;
+    _cycleManqueVus.add(n);
+    log(`${n}: CYCLE MANQUE -- dernier cycle au-dela de son heartbeat_max_s ou reveil a echeance sans progres`);
+  }
+  for (const n of d.illisibles) {
+    if (_echeanceIllisibleVus.has(n)) continue;
+    _echeanceIllisibleVus.add(n);
+    log(`${n}: echeance ILLISIBLE (pouls absent ou sans horodatage) -- abstention, pas de reveil`);
+  }
+  for (const n of d.abandons) {
+    const s = parNom.get(n);
+    if (!s || s.echeanceEnVol) continue;
+    s.reveilEcheance_s = 0;
+    s.poulsDormeur = undefined; // a relire : le pouls d'avant le reveil est perime
+    if (s.status === "sleeping") s.repos = true;
+    log(`${n}: reveil a echeance interrompu (${s.status}) -- rendu au repos`);
+  }
+  for (const n of d.reveiller) {
+    const s = parNom.get(n);
+    if (!s || s.echeanceEnVol) continue;
+    s.echeanceEnVol = true;
+    s.reveilEcheance_s = now_s;
+    s.poulsDormeur = undefined;
+    log(`${n}: reveil a ECHEANCE de cycle (dormeur cyclique au repos) -- un cycle, puis sommeil`);
+    void (async () => {
+      try {
+        s.status = "stopped";
+        await startService(s);
+      } catch (e) {
+        log(`${n}: reveil a echeance ECHOUE: ${e}`);
+        s.reveilEcheance_s = 0;
+        s.status = "sleeping";
+        s.repos = true;
+      } finally {
+        s.echeanceEnVol = false;
+      }
+    })();
+  }
+  for (const n of d.rendormir) {
+    const s = parNom.get(n);
+    if (!s || s.echeanceEnVol) continue;
+    s.echeanceEnVol = true;
+    const manque = d.cyclesManques.includes(n);
+    void (async () => {
+      try {
+        s.status = "sleeping"; // intention posee AVANT l'arret (meme regle que la route sleep)
+        const r = await arreterVraiment(s.proc, s.pid, 5000, s.def.runAs === "interactive");
+        if (r === "SURVIT") {
+          s.status = "running";
+          log(`${n}: retour au sommeil REFUSE, pid ${s.pid} survit a l'arret`);
+          return;
+        }
+        // Pouls d'avant le reveil perime (vieux progres_ts) : sans cette remise, un autre tier relisait l'ancien
+        // et reveillait aussitot le dormeur qu'on vient de rendre.
+        s.poulsDormeur = undefined;
+        s.repos = true;
+        s.reveilEcheance_s = 0;
+        if (!manque) _cycleManqueVus.delete(n);
+        log(`${n}: cycle a echeance ${manque ? "SANS progres (borne)" : "fait"} -- rendu au sommeil (repos)`);
+      } catch (e) {
+        log(`${n}: retour au sommeil ECHOUE: ${e}`);
+      } finally {
+        s.echeanceEnVol = false;
+      }
+    })();
+  }
+}
+
 async function heartbeatLoopForTier(tierName: "fast" | "normal" | "slow") {
   const tier = HEARTBEAT_TIERS[tierName];
   while (true) {
@@ -3285,6 +3684,15 @@ async function heartbeatLoopForTier(tierName: "fast" | "normal" | "slow") {
       // Clear le snapshot existant pour eviter affichage trompeur.
       if (state.status !== "running") {
         state.heartbeat = null;
+        // REVEIL A ECHEANCE (owner 07/12) : le pouls d'un dormeur AU REPOS se lit quand meme (lecture synchrone,
+        // quelques ms) -- il porte cycle_s / progres_ts, seule source de son echeance.
+        if (state.status === "sleeping" && state.repos) {
+          try {
+            state.poulsDormeur = readOneHeartbeat(state, tier);
+          } catch {
+            state.poulsDormeur = null;
+          }
+        }
         continue;
       }
       try {
@@ -3405,6 +3813,11 @@ async function heartbeatLoopForTier(tierName: "fast" | "normal" | "slow") {
           }
         }
       } catch { /* never crash the loop */ }
+    }
+    try {
+      appliquerEcheances();
+    } catch (e) {
+      log(`echeances (tier=${tierName}) error: ${e}`);
     }
     await delay(tier.poll_ms);
   }
@@ -3682,12 +4095,18 @@ async function shutdown() {
 async function main() {
   await ensureDir(LOG_DIR);
   log(
-    `LaForge-Master supervisor starting — ${
+    `LaForge-Master supervisor starting — profile=${PROFIL} toml=${ACTIVE_TOML} (${
       SERVICES.filter((s) => !s.disabled).length
-    } services`,
+    } services)`,
   );
   log(`LOG_DIR=${LOG_DIR}`);
   log(`CTRL=:${CTRL_PORT}`);
+  {
+    const auRepos = [..._planBoot].filter(([, d]) => d.repos).map(([n]) => n);
+    const parDep = [..._planBoot].filter(([, d]) => d.motif.startsWith("dep_de:")).map(([n, d]) => `${n}(${d.motif})`);
+    log(`repos: ${auRepos.length} service(s) naissent sleeping SANS intention, reveil a la demande : ` +
+      `${auRepos.join(", ") || "aucun"}` + (parDep.length ? ` ; eveilles comme dep : ${parDep.join(", ")}` : ""));
+  }
   log(`Nokido.env: ${_N_ENV_LOADED} vars chargees`);
   // Bilan du COFFRE (noms seulement) : apres le retrait des secrets du registre NSSM
   // (etape F), c'est la SEULE source des jetons du superviseur.

@@ -187,9 +187,19 @@ def test_la_dette_vectorielle_est_ventilee_pas_brute():
     meme confusion y a ete corrigee.
     """
     import forge_health_diagnostic as h
+    import nokido_agent.app.forge_memory_availability as ma
 
+    # 17/11 : le test lisait le snapshot VIVANT et le comparait a un brut FIGE du 04/09 -- il cassait des que
+    # l'arriere reel depassait 736 272, sans regression du code. Snapshot fixe aux chiffres mesures le 04/09.
+    import pytest as _pt
+    mp = _pt.MonkeyPatch()
+    mp.setattr(ma, "snapshot", lambda *a, **k: {"vector_pending": 109053, "vector_refused": 626646,
+                                                 "lexical_available": 2032604, "frais": True, "age_s": 12.0})
     resultat = {"non_vectorized": 736272, "pct_vectorized": 63.8}
-    h._ventiler_la_dette(resultat)
+    try:
+        h._ventiler_la_dette(resultat)
+    finally:
+        mp.undo()
     for champ in ("vector_pending", "vector_refused", "lexical_available", "ventilation"):
         assert champ in resultat, "champ de ventilation absent : %s" % champ
     if resultat["vector_pending"] is None:

@@ -159,6 +159,65 @@ def _leiden_communities(G: nx.Graph) -> list[set]:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
+_SPECTRAL_MAX_NOEUDS = 300
+
+
+def _valeurs_propres_symetriques(A, tol: float = 1e-12, max_balayages: int = 100):
+    """Valeurs propres (triees) d'une matrice symetrique par Jacobi cyclique, SANS LAPACK ni BLAS.
+
+    Raison : sous le compte du service graphe, la DLL BLAS de numpy ne se charge pas (0xc06d007f). Les rotations
+    n'emploient que des operations element par element."""
+    import math as _m
+
+    A = np.array(A, dtype=np.float64, copy=True)
+    n = A.shape[0]
+    if n > _SPECTRAL_MAX_NOEUDS:
+        raise ValueError("calcul spectral limite a %d noeuds sans BLAS (graphe : %d)" % (_SPECTRAL_MAX_NOEUDS, n))
+    if n <= 1:
+        return np.sort(np.diagonal(A).copy())
+    for _ in range(max_balayages):
+        hors = float((A * A).sum() - (np.diagonal(A) ** 2).sum())
+        if hors < tol * tol:
+            break
+        for p in range(n - 1):
+            for q in range(p + 1, n):
+                apq = A[p, q]
+                if abs(apq) < 1e-300:
+                    continue
+                theta = (A[q, q] - A[p, p]) / (2.0 * apq)
+                t = (1.0 if theta >= 0 else -1.0) / (abs(theta) + _m.sqrt(theta * theta + 1.0))
+                c = 1.0 / _m.sqrt(t * t + 1.0)
+                s = t * c
+                cp, cq = A[:, p].copy(), A[:, q].copy()
+                A[:, p], A[:, q] = c * cp - s * cq, s * cp + c * cq
+                rp, rq = A[p, :].copy(), A[q, :].copy()
+                A[p, :], A[q, :] = c * rp - s * rq, s * rp + c * rq
+    return np.sort(np.diagonal(A).copy())
+
+
+def _forge_gnn():
+    """Module des couches GNN, a son emplacement reel tools/research/forge_gnn.py (23/11 : l'ancien
+    `app.forge_gnn` n'existe plus -> Embedding/Classify/Link prediction en 500)."""
+    import importlib
+    import importlib.util
+
+    for nom in ("nokido_agent.tools.research.forge_gnn", "tools.research.forge_gnn", "forge_gnn"):
+        try:
+            return importlib.import_module(nom)
+        except ImportError:  # muet-ok : candidat suivant ; l'echec final est leve, nomme, plus bas
+            continue
+    chemin = Path(__file__).resolve().parents[1] / "tools" / "research" / "forge_gnn.py"
+    if not chemin.is_file():
+        raise ImportError("module GNN introuvable (attendu : %s)" % chemin)
+    spec = importlib.util.spec_from_file_location("forge_gnn", chemin)
+    import sys as _sys
+
+    mod = importlib.util.module_from_spec(spec)
+    _sys.modules["forge_gnn"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @dataclass
 class GraphStats:
     n_nodes: int
@@ -567,11 +626,26 @@ class GraphStudio:
         """
         Analyse spectrale du laplacien.
         Retourne les k plus petites valeurs propres.
+
+        SANS LAPACK (23/11) : np.linalg.eigvalsh provoquait une exception fatale Windows 0xc06d007f (chargement
+        differe de la DLL BLAS sous le compte du service ; logs/supervisor/NokidoGraphExplorer.log) et le graphe
+        charge etait perdu au redemarrage. Meme lecon que tools/forge_bench_beir.py:211. Laplacien construit sans
+        scipy, valeurs propres par Jacobi (operations element par element, aucun appel BLAS).
         """
         G = self.G.to_undirected() if self.G.is_directed() else self.G
-        L = nx.laplacian_matrix(G).toarray().astype(np.float64)
-        eigvals = np.linalg.eigvalsh(L)
-        eigvals.sort()
+        noeuds = list(G.nodes())
+        index = {nd: i for i, nd in enumerate(noeuds)}
+        L = np.zeros((len(noeuds), len(noeuds)), dtype=np.float64)
+        for u, v, d in G.edges(data=True):
+            if u == v:
+                continue
+            w = float(d.get("weight", 1.0))
+            i, j = index[u], index[v]
+            L[i, j] -= w
+            L[j, i] -= w
+            L[i, i] += w
+            L[j, j] += w
+        eigvals = _valeurs_propres_symetriques(L)
         fiedler = float(eigvals[1]) if len(eigvals) > 1 else 0.0
         return {
             "eigenvalues": eigvals[:k].tolist(),
@@ -661,9 +735,72 @@ class GraphStudio:
             self._node2vec_emb = emb
             print(f"  [Node2Vec] embeddings: {emb.shape}")
             return emb
-        except ImportError:
-            print("  [Node2Vec] node2vec non installé — skip")
-            return np.zeros((self.n, dim))
+        except ImportError as exc:
+            # Jamais np.zeros (page /graph/ : points tous a [0,0], campagne UI 23/11).
+            # py314 n'a aucune roue gensim moderne (pip ne trouve que 0.10.1, KO avec
+            # scipy 1.18) : on calcule la meme chose sous forme matricielle.
+            print(f"  [Node2Vec] paquet indisponible ({exc}) : voie matricielle PPMI+SVD")
+            return self._node2vec_matriciel(dim, walk_length, num_walks, p, q)
+
+    def _node2vec_matriciel(
+        self,
+        dim: int,
+        walk_length: int,
+        num_walks: int,
+        p: float = 1.0,
+        q: float = 1.0,
+        window: int = 10,
+        seed: int = 42,
+        max_noeuds: int = 3000,
+    ) -> np.ndarray:
+        """Node2Vec sans gensim : marches biaisees (p, q) puis skip-gram sous sa forme
+        matricielle -- PPMI des co-occurrences dans la fenetre, factorisee par SVD
+        tronquee (Levy & Goldberg 2014 ; NetMF). Dense N x N : borne a `max_noeuds`."""
+        import random
+
+        nodes = list(self.G.nodes())
+        n = len(nodes)
+        if n > max_noeuds:
+            raise RuntimeError(
+                f"node2vec matriciel : {n} noeuds > {max_noeuds} (matrice dense N x N)")
+        idx = {nd: i for i, nd in enumerate(nodes)}
+        voisins = {nd: list(self.G.neighbors(nd)) for nd in nodes}
+        rng = random.Random(seed)
+        cooc = np.zeros((n, n))
+        for _ in range(num_walks):
+            for depart in nodes:
+                marche = [depart]
+                while len(marche) < walk_length:
+                    vois = voisins[marche[-1]]
+                    if not vois:
+                        break
+                    if len(marche) == 1:
+                        marche.append(rng.choice(vois))
+                        continue
+                    prec = marche[-2]
+                    poids = [(1.0 / p) if x == prec
+                             else (1.0 if self.G.has_edge(x, prec) else 1.0 / q)
+                             for x in vois]
+                    marche.append(rng.choices(vois, weights=poids)[0])
+                ids = [idx[x] for x in marche]
+                for i, a in enumerate(ids):
+                    for b in ids[max(0, i - window):i] + ids[i + 1:i + 1 + window]:
+                        cooc[a, b] += 1.0
+        total = cooc.sum()
+        if total == 0:
+            raise RuntimeError("node2vec matriciel : aucune marche (graphe sans aretes)")
+        lignes = cooc.sum(axis=1, keepdims=True)
+        colonnes = cooc.sum(axis=0, keepdims=True)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pmi = np.log(cooc * total / (lignes @ colonnes))
+        ppmi = np.nan_to_num(np.maximum(pmi, 0.0), nan=0.0, posinf=0.0, neginf=0.0)
+        u, s, _ = np.linalg.svd(ppmi)
+        k = min(dim, n)
+        emb = u[:, :k] * np.sqrt(s[:k])
+        if k < dim:
+            emb = np.hstack([emb, np.zeros((n, dim - k))])
+        self._node2vec_emb = emb
+        return emb
 
     # ── GNN ───────────────────────────────────────────────────────────────
 
@@ -721,7 +858,7 @@ class GraphStudio:
         Embedding de graphe non-supervisé via autoencodeur GNN.
         Retourne les embeddings de nœuds [N, hidden].
         """
-        from app.forge_gnn import ForgeGNNLayer
+        ForgeGNNLayer = _forge_gnn().ForgeGNNLayer
         import torch.nn as nn
         import torch.nn.functional as F
 
@@ -765,7 +902,8 @@ class GraphStudio:
         """
         if not self._nl:
             raise ValueError("node_labels requis pour la classification de nœuds")
-        from app.forge_gnn import NetworkGNN, GNNTrainer
+        _gnn = _forge_gnn()
+        NetworkGNN, GNNTrainer = _gnn.NetworkGNN, _gnn.GNNTrainer
         import torch.nn.functional as F
 
         data = self.to_pyg()
@@ -793,7 +931,7 @@ class GraphStudio:
         Link prediction — score de probabilité pour chaque paire de nœuds.
         Retourne les top-20 liens manquants les plus probables.
         """
-        from app.forge_gnn import KnowledgeGNN
+        KnowledgeGNN = _forge_gnn().KnowledgeGNN
         import torch.nn.functional as F
 
         data = self.to_pyg()

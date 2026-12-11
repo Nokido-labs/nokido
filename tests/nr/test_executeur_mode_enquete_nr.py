@@ -61,7 +61,7 @@ def test_traiter_enquete_succes(monkeypatch):
             "fournisseur": "test_prov",
         }
 
-    def fake_clore_delegation(task_id, token, ok, detail, intent=None):
+    def fake_clore_delegation(task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None):
         appels_clore.append({
             "task_id": task_id,
             "token": token,
@@ -110,7 +110,7 @@ def test_traiter_enquete_echec(monkeypatch):
             "erreur": "Quota journalier épuisé",
         }
 
-    def fake_clore_delegation(task_id, token, ok, detail, intent=None):
+    def fake_clore_delegation(task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None):
         appels_clore.append({
             "task_id": task_id,
             "token": token,

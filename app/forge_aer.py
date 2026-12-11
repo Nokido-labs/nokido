@@ -60,7 +60,11 @@ TAILLE = struct.calcsize(FORMAT)
 assert TAILLE == 8, "le format AER doit tenir en 8 octets, mesure: %d" % TAILLE
 
 _ROOT = Path(__file__).resolve().parent.parent
-REGISTRE = _ROOT / "sandbox" / "aer_src_registry.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees()
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    from app.forge_db_path import racine_donnees as _racine_donnees
+REGISTRE = _racine_donnees() / "sandbox" / "aer_src_registry.json"
 
 # ── Evenements de CONTROLE (pol = 0) ─────────────────────────────────────────
 CTRL_ILLISIBLE = 1   # le canal ne peut plus etre lu (droit refuse, module absent)

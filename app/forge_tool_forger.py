@@ -29,6 +29,11 @@ logger = logging.getLogger("Nokido.ToolForger")
 DYNAMIC_DIR = ROOT / "app" / "forge_tools_dynamic"
 
 
+class ToolPoisoningError(Exception):
+    """Exception controlee (G2) : descripteur d'outil malveillant (tool poisoning / shadowing)."""
+    pass
+
+
 def _assurer_paquet() -> None:
     """Cree le paquet des outils forges au PREMIER besoin d'ecrire. 28/10 : il etait cree a l'import du module
     (importe par le registre du hub et sept autres) -- un import qui ecrit touche l'etat vivant
@@ -244,6 +249,24 @@ def forge_forge_tool(name: str, description: str, signature: str) -> dict:
     signature: def parse_elf_headers(path: str) -> dict:
     """
     t0 = time.monotonic()
+
+    # G2 — garde statique anti tool poisoning / shadowing MCP (owner 21/11)
+    try:
+        try:
+            from nokido_agent.app.forge_prompt_guard import is_malicious_descriptor as _imd
+        except Exception:  # noqa: BLE001
+            from forge_prompt_guard import is_malicious_descriptor as _imd
+        _descriptor = {"name": name, "description": description, "signature": signature}
+        if _imd(_descriptor):
+            logger.warning("[tool_forger] ToolPoisoningError refuse: %s", name)
+            return {
+                "status": "rejected",
+                "error": "ToolPoisoningError",
+                "name": name,
+                "elapsed_s": round(time.monotonic() - t0, 2),
+            }
+    except Exception as _g2e:  # noqa: BLE001 -- garde indisponible : on le DIT, on ne bloque pas le forge (l'AST/SecretGuard restent)
+        logger.warning("[tool_forger] garde G2 indisponible (%s) : forge continue sans garde statique", type(_g2e).__name__)
 
     # Evite regeneration si deja forge
     existing = _registry_load().get(name)

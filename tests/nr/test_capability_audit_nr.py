@@ -50,6 +50,22 @@ all = ["a", "b"]
 """
 
 
+def _rc_main(monkeypatch, compte):
+    mod = _audit()
+    rapport = {"resultats": [{"controle": "c", "statut": "ALIGNE", "declare": "-", "mesure": "-", "note": ""}],
+               "compte": compte}
+    monkeypatch.setattr(mod, "auditer", lambda: rapport)
+    monkeypatch.setattr(sys, "argv", ["forge_capability_audit.py"])
+    return mod.main()
+
+
+def test_un_non_mesure_sans_divergence_ne_sort_pas_vert(monkeypatch):
+    """Revue du pair 10/12 : INDETERMINE n'est pas un succes -> rc 2 (NON MESURE pour le gate), jamais 0."""
+    assert _rc_main(monkeypatch, {"ALIGNE": 3, "DIVERGE": 0, "INDETERMINE": 1}) == 2
+    assert _rc_main(monkeypatch, {"ALIGNE": 3, "DIVERGE": 1, "INDETERMINE": 1}) == 1
+    assert _rc_main(monkeypatch, {"ALIGNE": 4, "DIVERGE": 0, "INDETERMINE": 0}) == 0
+
+
 def test_un_paquet_pip_perime_est_detecte():
     m = _audit()
     faux = "pip install git+https://x#egg=laforge-agent[hub]"

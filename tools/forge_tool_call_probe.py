@@ -38,7 +38,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-for _p in (ROOT / "app", ROOT / "tools"):
+# 24/11 : la RACINE aussi (comme forge_ingest_github_repo) -- sans elle `nokido_agent` est introuvable en job et
+# en trusted_script, le releve ne se refait plus et la passerelle :7777 refuse tout modele (OUTILS_NON_PROUVES).
+for _p in (ROOT, ROOT / "app", ROOT / "tools"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
@@ -57,6 +59,9 @@ SURFACES = [
     ("ollama", "", "http://127.0.0.1:11434/v1"),
     # Ollama Cloud (free tier, OpenAI-compat) : meme base et meme cle que forge_llm_router (ollama_cloud_*)
     ("ollama_cloud", "OLLAMA_API_KEY", "https://ollama.com/v1"),
+    # NVIDIA NIM (free tier, OpenAI-compat, grand contexte ; cle au coffre, mesure 21/08) : 24/11, nod envoie ~16 400
+    # jetons par requete, hors de portee de Groq gratuit ; sans cette surface NIM n'etait jamais prouve ni servi.
+    ("nvidia", "NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1"),
 ]
 
 # La liste des modeles ecartes vit dans forge_endpoint_commun (socle partage).

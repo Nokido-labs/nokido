@@ -128,6 +128,13 @@ class SovereignFileLock:
         self.release()
 
 
+# Budget client vers le daemon Qdrant (04/12, decision owner option A). 1,0 s etait SOUS le cout reel mesure sur
+# 1,63 M points (job_d43eb082ac03 : exact 0,74 s, HNSW a froid 1,36 s) -> 500 « timed out » depuis le 02/12.
+# Borne haute : le hub attend 6 s par requete (search_remote timeout=6.0) ; rester dessous pour que le sidecar
+# reponde (et DISE timeout) avant que le hub n'abandonne.
+QDRANT_TIMEOUT_S = float(os.environ.get("LAFORGE_QDRANT_TIMEOUT_S", "5.0"))
+
+
 def get_qdrant_client(path: str | Path = QDRANT_STORAGE_PATH, prefer_daemon: bool | None = None) -> QdrantClient:
     """Retourne un client Qdrant. Blueprint SSoT = EMBEDDED EXCLUSIF par défaut ;
     le daemon :6333 est un opt-in explicite (LAFORGE_QDRANT_PREFER_DAEMON=1),
@@ -140,7 +147,7 @@ def get_qdrant_client(path: str | Path = QDRANT_STORAGE_PATH, prefer_daemon: boo
         prefer_daemon = os.environ.get("LAFORGE_QDRANT_PREFER_DAEMON", "0") == "1"
     if prefer_daemon:
         try:
-            client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=1.0)
+            client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=QDRANT_TIMEOUT_S)
             client.get_collections()
             return client
         except Exception:
@@ -452,6 +459,92 @@ def rerank_remote(query: str, results: List[Dict[str, Any]], top_n: int = 5, por
     return results[:top_n]
 
 
+def _extract_ids(points) -> List[Any]:
+    return [pt.payload.get("chunk_id", pt.id) if pt.payload else pt.id for pt in points]
+
+
+def search_hybrid_with_stages(
+    client: QdrantClient,
+    query_dense: Optional[List[float]] = None,
+    query_sparse: Optional[models.SparseVector | Dict[str, List]] = None,
+    query_colbert: Optional[List[List[float]]] = None,
+    top_k: int = 5,
+    domain_filter: Optional[str] = None,
+    limit_prefetch: int = 30,
+    debug_etapes: bool = False,
+) -> tuple[List[Dict[str, Any]], Dict[str, List[Any]]]:
+    """Comme search_hybrid, plus les ids par etage PRESENT (dense / fusion / rerank) si debug_etapes.
+    Un etage absent de la requete est omis de la reponse (jamais une liste vide qui dirait « rien trouve »)."""
+    formatted = search_hybrid(
+        client,
+        query_dense=query_dense,
+        query_sparse=query_sparse,
+        query_colbert=query_colbert,
+        top_k=top_k,
+        domain_filter=domain_filter,
+        limit_prefetch=limit_prefetch,
+    )
+    if not debug_etapes:
+        return formatted, {}
+
+    etapes: Dict[str, List[Any]] = {}
+    query_filter = None
+    if domain_filter:
+        query_filter = models.Filter(
+            must=[models.FieldCondition(key="domain", match=models.MatchValue(value=domain_filter))]
+        )
+    _search_params = models.SearchParams(
+        exact=os.environ.get("LAFORGE_QDRANT_EXACT", "1") != "0",
+        hnsw_ef=256,
+        quantization=models.QuantizationSearchParams(rescore=True, oversampling=2.0),
+    )
+
+    if query_dense is not None:
+        if query_sparse is None and query_colbert is None:
+            etapes["dense"] = [r["id"] for r in formatted]
+        else:
+            dense_res = client.query_points(
+                collection_name=COLLECTION_NAME,
+                query=query_dense,
+                using="dense",
+                query_filter=query_filter,
+                limit=limit_prefetch,
+                with_payload=True,
+                search_params=_search_params,
+            )
+            etapes["dense"] = _extract_ids(dense_res.points)
+
+    if query_dense is not None and query_sparse is not None:
+        if query_colbert is None:
+            etapes["fusion"] = [r["id"] for r in formatted]
+        else:
+            sparse_obj = (
+                models.SparseVector(
+                    indices=query_sparse.get("indices", []),
+                    values=query_sparse.get("values", []),
+                )
+                if isinstance(query_sparse, dict)
+                else query_sparse
+            )
+            prefetches = [
+                models.Prefetch(query=query_dense, using="dense", limit=limit_prefetch, filter=query_filter),
+                models.Prefetch(query=sparse_obj, using="sparse", limit=limit_prefetch, filter=query_filter),
+            ]
+            fusion_res = client.query_points(
+                collection_name=COLLECTION_NAME,
+                prefetch=prefetches,
+                query=models.FusionQuery(fusion=models.Fusion.RRF),
+                limit=limit_prefetch,
+                with_payload=True,
+            )
+            etapes["fusion"] = _extract_ids(fusion_res.points)
+
+    if query_colbert is not None:
+        etapes["rerank"] = [r["id"] for r in formatted]
+
+    return formatted, etapes
+
+
 class SidecarHTTPRequestHandler(BaseHTTPRequestHandler):
     """Gestionnaire HTTP pour le process sidecar Qdrant."""
     server: SidecarHTTPServer
@@ -498,23 +591,30 @@ class SidecarHTTPRequestHandler(BaseHTTPRequestHandler):
                 # réponse [[chunk_id, score]]. Le format riche AGY
                 # (query_dense/query_sparse/query_colbert/top_k) reste intact.
                 hub_compat = "qvec" in payload
+                debug_etapes = bool(payload.get("debug_etapes", False))
                 top_k_req = int(payload.get("top_k") or payload.get("k") or 5)
                 do_rerank = payload.get("rerank", False) and (q_text := (payload.get("query_text") or payload.get("query") or payload.get("q")))
                 fetch_k = top_k_req * 4 if do_rerank else top_k_req
-                res = search_hybrid(
+                res, etapes = search_hybrid_with_stages(
                     self.server.client,
                     query_dense=payload.get("query_dense") or payload.get("qvec"),
                     query_sparse=payload.get("query_sparse"),
                     query_colbert=payload.get("query_colbert"),
                     top_k=fetch_k,
                     domain_filter=payload.get("domain"),
+                    debug_etapes=debug_etapes,
                 )
                 if do_rerank:
                     res = rerank_remote(str(q_text), res, top_n=top_k_req)
+                    if debug_etapes:
+                        etapes["rerank"] = [r["id"] for r in res]
                 if hub_compat:
-                    self._send_json(200, {"results": [[r["id"], r.get("rerank_score", r["score"])] for r in res]})
+                    body: Dict[str, Any] = {"results": [[r["id"], r.get("rerank_score", r["score"])] for r in res]}
                 else:
-                    self._send_json(200, {"results": res})
+                    body = {"results": res}
+                if debug_etapes:
+                    body.update(etapes)
+                self._send_json(200, body)
             except Exception as e:
                 self._send_json(500, {"error": str(e)})
         elif self.path == "/upsert":

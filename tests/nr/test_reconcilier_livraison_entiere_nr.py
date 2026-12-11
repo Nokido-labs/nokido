@@ -43,9 +43,8 @@ def test_le_test_du_commit_red_fait_partie_du_plan(tmp_path):
     assert not r["plan"]["manquants"], r
 
 
-def test_une_livraison_sur_base_perimee_n_ecrase_jamais_alpha(tmp_path):
-    """9/11 : l'extraction est par FICHIER ENTIER ; une livraison partie d'un alpha plus ancien effacerait les commits
-    faits depuis dans ce fichier (cas reel : livraison AGY 236c816c3 sur forge_task_executor.py). Refus + voie dite."""
+def _depot_perime(tmp_path, livre):
+    """alpha avance (L3 = 30) apres le depart de la livraison, qui ecrit `livre` dans a.py."""
     d = tmp_path / "depot"
     d.mkdir()
     _g(d, "init", "-q", "-b", "alpha")
@@ -55,12 +54,58 @@ def test_une_livraison_sur_base_perimee_n_ecrase_jamais_alpha(tmp_path):
     _g(d, "add", "a.py")
     _g(d, "commit", "-q", "-m", "base")
     _g(d, "checkout", "-q", "-b", "tache/x")
-    (d / "a.py").write_text("L1 = 10\nL2 = 2\nL3 = 3\n", encoding="utf-8")
-    _g(d, "commit", "-q", "-am", "fix(X): L1")
+    (d / "a.py").write_text(livre, encoding="utf-8")
+    _g(d, "commit", "-q", "-am", "fix(X): livraison")
     sha = _g(d, "rev-parse", "HEAD")
     _g(d, "checkout", "-q", "alpha")
     (d / "a.py").write_text("L1 = 1\nL2 = 2\nL3 = 30\n", encoding="utf-8")
     _g(d, "commit", "-q", "-am", "alpha avance : L3")
+    return d, sha
+
+
+def test_une_livraison_sur_base_perimee_n_ecrase_jamais_alpha(tmp_path):
+    """9/11 : l'extraction etait par FICHIER ENTIER ; une livraison partie d'un alpha plus ancien effacait les commits
+    faits depuis dans ce fichier (cas reel : livraison AGY 236c816c3). 05/12 : depuis 7ec88f238 (02/12, fusion 3 voies
+    merge-tree), sans conflit la livraison est FUSIONNEE : les deux changements restent, rien n'est ecrase."""
+    d, sha = _depot_perime(tmp_path, "L1 = 10\nL2 = 2\nL3 = 3\n")
     r = G.reconcilier(sha, ["a.py"], apply=True, root=d, tests=[])
-    assert r["applique"] is False and "3 voies" in r["decision"], r
-    assert "L3 = 30" in (d / "a.py").read_text(encoding="utf-8")
+    texte = (d / "a.py").read_text(encoding="utf-8")
+    assert "L3 = 30" in texte and "L1 = 10" in texte, (r, texte)
+    assert r["applique"] is True and r.get("fusion_3_voies"), r
+
+
+def test_une_livraison_en_conflit_n_ecrase_jamais_alpha(tmp_path):
+    """Livraison et alpha changent la MEME ligne : refus, alpha intact (le contrat du 9/11, sous la fusion 3 voies)."""
+    d, sha = _depot_perime(tmp_path, "L1 = 1\nL2 = 2\nL3 = 99\n")
+    avant = _g(d, "rev-parse", "HEAD")
+    r = G.reconcilier(sha, ["a.py"], apply=True, root=d, tests=[])
+    assert r["applique"] is False, r
+    assert "L3 = 30" in (d / "a.py").read_text(encoding="utf-8") and _g(d, "rev-parse", "HEAD") == avant, r
+
+
+def test_une_livraison_fille_d_un_lot_deja_integre_passe(tmp_path):
+    """23/11 : le lot E (ca63f1f86) part du lot B (bac2a9afc) ; B est entre dans alpha par un AUTRE sha (076b65dc6,
+    extraction par fichier). merge-base(alpha, E) remonte avant B : le fichier « avance dans alpha » etait refuse alors
+    que la version d'alpha figure TELLE QUELLE dans l'historique de la livraison -- rien a ecraser, faux ABANDON."""
+    d = tmp_path / "depot"
+    d.mkdir()
+    _g(d, "init", "-q", "-b", "alpha")
+    _g(d, "config", "user.email", "nr@local")
+    _g(d, "config", "user.name", "nr")
+    (d / "a.py").write_text("L1 = 1\nL2 = 2\nL3 = 3\n", encoding="utf-8")
+    _g(d, "add", "a.py")
+    _g(d, "commit", "-q", "-m", "base")
+    _g(d, "checkout", "-q", "-b", "tache/b")
+    (d / "a.py").write_text("L1 = 1\nL2 = 2\nL3 = 30\n", encoding="utf-8")
+    _g(d, "commit", "-q", "-am", "lot B : L3")
+    _g(d, "checkout", "-q", "-b", "tache/e")
+    (d / "a.py").write_text("L1 = 10\nL2 = 2\nL3 = 30\n", encoding="utf-8")
+    _g(d, "commit", "-q", "-am", "lot E : L1")
+    sha = _g(d, "rev-parse", "HEAD")
+    _g(d, "checkout", "-q", "alpha")
+    (d / "a.py").write_text("L1 = 1\nL2 = 2\nL3 = 30\n", encoding="utf-8")
+    _g(d, "commit", "-q", "-am", "integre lot B (autre sha)")
+    r = G.reconcilier(sha, ["a.py"], apply=True, root=d, tests=[])
+    assert "3 voies" not in r.get("decision", ""), r
+    texte = (d / "a.py").read_text(encoding="utf-8")
+    assert "L1 = 10" in texte and "L3 = 30" in texte, (r, texte)

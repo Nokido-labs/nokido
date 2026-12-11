@@ -1,0 +1,41 @@
+{
+  "nom": "soif_ancres_perimetre",
+  "version": 1,
+  "note": "Decision owner 02/12 (soif 3 axes) : axe PERIMETRE = marge contrastive sim(question, ancres_nokido) - sim(question, ancres_hors_domaine), embedder :8099. Ancres hors domaine = negatifs DURS (vocabulaire voisin du corps biomimetique de Nokido : physiologie, hormones, medecine humaine) pour ne pas confondre metaphore et domaine. Seuils a CALIBRER sur le banc, jamais devines.",
+  "ancres_nokido": [
+    "orchestration de plusieurs agents LLM qui se delegent des taches",
+    "routage des requetes vers differents modeles de langage selon le quota et le cout",
+    "recherche augmentee par recuperation : index vectoriel, BM25, reranking, chunks",
+    "serveur MCP, outils exposes a des agents, protocole JSON-RPC",
+    "execution de code dans un bac a sable avec un compte restreint",
+    "file de taches, executeurs, verrous et reprise apres panne",
+    "integration continue, tests de non-regression, merge gate",
+    "base SQLite en WAL, index, requetes et contention d'ecriture",
+    "embeddings, modele d'encodage, NPU ou CPU pour l'inference locale",
+    "supervision de services Windows, redemarrage, battement de coeur",
+    "pare-feu semantique, fuite de secrets, coffre de secrets DPAPI",
+    "veille technologique automatisee : recherche, crawl, ingestion, digestion",
+    "memoire d'agent, ingenierie de contexte, compaction",
+    "auto-amelioration d'un systeme logiciel par experiences mesurees",
+    "regulation de ressources RAM et CPU d'une machine qui heberge des agents",
+    "observabilite : journaux, traces OpenTelemetry, metriques"
+  ],
+  "ancres_hors_domaine": [
+    "regulation hormonale du cortisol chez l'humain et stress chronique",
+    "symptomes et traitement d'une maladie chez un patient",
+    "regime alimentaire et nutrition pour perdre du poids",
+    "physiologie du sommeil humain et rythme circadien",
+    "recette de cuisine et temps de cuisson",
+    "resultats sportifs et classement d'un championnat",
+    "politique electorale et sondages d'opinion",
+    "placement financier, bourse et actions a acheter",
+    "droit du travail, contrat et licenciement",
+    "voyage touristique, hotel et itineraire",
+    "jeu video, scenario et personnages",
+    "jardinage, plantes et arrosage",
+    "histoire d'une guerre ancienne",
+    "musique, paroles de chanson et concert",
+    "mode vestimentaire et tendances",
+    "astrologie et horoscope"
+  ]
+}

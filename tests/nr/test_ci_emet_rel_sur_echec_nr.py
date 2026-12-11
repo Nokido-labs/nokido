@@ -100,4 +100,6 @@ def test_un_rapport_illisible_ne_casse_pas_la_ci(tmp_path, monkeypatch):
 def test_la_branche_echec_confirme_appelle_l_emission():
     src = (_R / "tools" / "ci_local.py").read_text(encoding="utf-8")
     i = src.index("le rapport JUnit CONFIRME l'echec")
-    assert "_emettre_rel(_xml" in src[i:i + 1500]
+    # 10/12 : la variable locale s'appelle `xml` depuis le refactor des blocs ; l'invariant est l'APPEL sur le rapport.
+    import re
+    assert re.search(r"_emettre_rel\(_?xml\b", src[i:i + 1500])

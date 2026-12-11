@@ -100,12 +100,30 @@ def _pytest(cwd, cibles, xml):
     eprouver."""
     env = dict(os.environ)
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    # Frontiere explicite : sans elle, un tmp_path place sous le depot reel remonte a son pyproject.toml.
+    ini = pathlib.Path(cwd) / "pytest.ini"
+    ini.write_text("[pytest]\n", encoding="utf-8")
     cmd = [sys.executable, "-m", "pytest", *cibles, "-q",
+           "-c", str(ini), "--confcutdir", str(cwd),
            "-p", "no:cacheprovider", "-p", "pytest_timeout",
            "--junitxml=%s" % xml, "--timeout=%d" % BORNE_S]
     p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
                        errors="replace", timeout=240, env=env)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def test_le_pytest_interne_reste_dans_le_faux_depot(tmp_path):
+    """En CI, tmp_path est SOUS le depot reel : le pytest interne ne doit pas en heriter la configuration."""
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_configure(config):\n"
+        "    (config.invocation_params.dir / 'diag.txt').write_text(\n"
+        "        '%s\\n%s' % (config.inipath, config.rootpath), encoding='utf-8')\n", encoding="utf-8")
+    (tmp_path / "test_trivial.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    rc, out = _pytest(tmp_path, ["test_trivial.py"], tmp_path / "junit_diag.xml")
+    assert rc == 0, out[-1500:]
+    ini, racine = (tmp_path / "diag.txt").read_text(encoding="utf-8").splitlines()
+    assert ini != "None" and pathlib.Path(ini).resolve() == (tmp_path / "pytest.ini").resolve(), ini
+    assert pathlib.Path(racine).resolve() == tmp_path.resolve(), racine
 
 
 def test_le_plugin_timeout_est_CHARGE_pas_seulement_installe(tmp_path):

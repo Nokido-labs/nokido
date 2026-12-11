@@ -145,11 +145,7 @@ def indexer(depot: str, fichiers: list, applique: bool) -> dict:
             con.commit()
     if applique:
         con.commit()
-        try:
-            cur.execute("INSERT INTO rag_fts(rag_fts) VALUES('rebuild')")
-            con.commit()
-        except sqlite3.Error as exc:
-            print("[blindspot] rebuild FTS refuse : %s" % exc)
+        # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
     con.close()
     return {"fichiers_lus": lus, "chunks": inseres, "ignores": ignores,
             "secondes": round(time.time() - t0, 1)}

@@ -41,7 +41,11 @@ if _RACINE_AMORCE not in _sys_amorce.path:
 __FORGE_COLOR__ = "GREEN"
 
 ROOT = Path(__file__).resolve().parent.parent
-CACHE_PATH = ROOT / "data" / "artificialanalysis_cache.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees()
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    from app.forge_db_path import racine_donnees as _racine_donnees
+CACHE_PATH = _racine_donnees() / "data" / "artificialanalysis_cache.json"
 API_BASE = "https://artificialanalysis.ai/api/v2"
 CACHE_TTL_HOURS = 24
 

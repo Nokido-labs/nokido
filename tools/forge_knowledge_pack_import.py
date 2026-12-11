@@ -193,11 +193,8 @@ def _ecrire_lignes(conn, lignes, overwrite_existing: bool, stats: dict, verbose:
     commit rendu par l'appelant).
     """
     cur = conn.cursor()
-    # Regle d'or (CLAUDE.md) : toute insertion dans rag_chunks se synchronise dans rag_fts. Les triggers du schema
-    # alimentent rag_chunks_fts, PAS rag_fts -- que lit la route /api/rag/stream du hub. 3e passe du test
-    # d'installation (07/10) : pack importe, rag_fts vide, la recherche du hub n'aurait rien trouve.
-    a_fts = conn.execute("SELECT 1 FROM sqlite_master WHERE name='rag_fts'").fetchone() is not None
-    stats["rag_fts"] = "synchronise" if a_fts else "ABSENT (schema sans rag_fts : recherche lexicale du hub vide)"
+    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+    stats["rag_fts"] = "indexe par les triggers rag_fts_*"
     n = stats.get("total_in_pack") or 0
     for i, (chunk_id, text, source, domain, embedding) in enumerate(lignes):
         chunk_id = str(chunk_id)
@@ -221,9 +218,6 @@ def _ecrire_lignes(conn, lignes, overwrite_existing: bool, stats: dict, verbose:
                     "VALUES (?, ?, ?, ?, ?)",
                     (chunk_id, text, source, domain, embedding),
                 )
-                if a_fts:
-                    cur.execute("INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?, ?, ?, ?)",
-                                (chunk_id, text, source, domain))
                 stats["inserted"] += 1
             elif existing[0] is None:
                 cur.execute(
@@ -236,15 +230,6 @@ def _ecrire_lignes(conn, lignes, overwrite_existing: bool, stats: dict, verbose:
                     "UPDATE rag_chunks SET text=?, source=?, domain=?, embedding=? WHERE id=?",
                     (text, source, domain, embedding, chunk_id),
                 )
-                if a_fts:
-                    # Le texte change : l'entree lexicale aussi. Jamais une purge par colonne UNINDEXED (balayage
-                    # complet de l'index sous verrou d'ecriture -- hub fige le 27/09) : purger_fts restreint par
-                    # une phrase de l'ANCIEN texte, lu par cle primaire ci-dessus. Une ligne qu'il laisse est DITE.
-                    _, laissees = _purger_fts()(conn, [(chunk_id, existing[1] or "")])
-                    if laissees:
-                        stats.setdefault("rag_fts_laissees", []).extend(laissees)
-                    cur.execute("INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?, ?, ?, ?)",
-                                (chunk_id, text, source, domain))
                 stats["updated_embedding"] += 1
             else:
                 stats["skipped_overwrite_forbidden"] += 1

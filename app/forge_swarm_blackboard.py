@@ -67,8 +67,26 @@ _ZONE_WRITE_RING: dict[str, int] = {
     # Registre des demandes owner (tools/forge_intent_verifier.py --registre) : meme ACL que les bugs suivis.
     "demandes_owner": 2,
     "scratch": 3,
+    # R0-b : GO de l'owner. Ecriture interdite a TOUT appelant du write-funnel (-1 : aucun ring ne passe) ;
+    # seule `ecrire_go_owner`, appelee par le decideur du tray apres le Oui, ecrit cette zone.
+    "go_owner": -1,
 }
 _DEFAULT_WRITE_RING = 2  # zone inconnue → trusted-only
+ZONE_GO_OWNER = "go_owner"
+
+
+def ecrire_go_owner(cle: str, ordre_id: str) -> dict:
+    """UNIQUE chemin d'ecriture de `go_owner` : GO de l'owner accorde au tray (ordre `go-accorder`).
+
+    Synchrone, hors write-funnel (qui refuse la zone). Provenance = ordre + horodatage. Cle hors motif -> refus."""
+    import re as _re
+    if not _re.fullmatch(r"[\w\-.]+", str(cle or "")):
+        return {"error": "cle go_owner hors motif [\\w\\-.]+"}
+    valeur = json.dumps({"ordre": str(ordre_id), "horodatage": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                         "source": "tray"}, ensure_ascii=False)
+    init_db()  # IF NOT EXISTS : la premiere ecriture peut preceder toute autre
+    _write_fact(ZONE_GO_OWNER, str(cle), valeur, "go_owner", 1.0, "tray")
+    return {"ok": True, "zone": ZONE_GO_OWNER, "key": str(cle)}
 
 # GC/TTL — le blackboard est une MÉMOIRE DE TRAVAIL, pas une archive. Auto-prune
 # à chaque écriture : borne par âge (TTL) + cap des N plus récents par zone.
@@ -215,18 +233,109 @@ def _keeper():
     return _k
 
 
-def _garde_clos(zone: str, key: str, fact: str, category: str) -> Optional[str]:
-    """Quality gate CLOS sur l'ecriture d'un item `roadmap`. OBSERVATION par defaut : le refus est
-    journalise (roadmap_clos_refus.log) et l'ecriture a lieu. NOKIDO_CLOS_GATE=enforce -> motif de refus."""
-    if category != "roadmap":
-        return None
+def _read_zone_safe(zone: str, key: Optional[str] = None) -> list:
+    """Lecture tolérante d'une zone (liste de faits), compatible avec un monkeypatch
+    de `read_zone` (module) OU de `_conn().read_zone` (connexion factice)."""
+    # 0) attribut sur la fonction `_conn` elle-meme (monkeypatch `_conn.read_zone`)
+    try:
+        rz = getattr(_conn, "read_zone", None)
+        if callable(rz):
+            try:
+                raw = rz(zone, key=key) if key is not None else rz(zone)
+            except TypeError:
+                raw = rz(zone)
+            if isinstance(raw, dict):
+                raw = raw.get("facts", raw.get("items", []))
+            return list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug("garde CLOS : lecteur injecte illisible", exc_info=True)
+    # 1) connexion factice éventuelle (tests qui patchent `_conn`)
     try:
         c = _conn()
+        rz = getattr(c, "read_zone", None)
+        if callable(rz):
+            try:
+                raw = rz(zone, key=key) if key is not None else rz(zone)
+            except TypeError:
+                raw = rz(zone)
+            if isinstance(raw, dict):
+                raw = raw.get("facts", raw.get("items", []))
+            return list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug("garde CLOS : connexion de lecture illisible", exc_info=True)
+    # 2) module-level read_zone (peut être monkeypatché)
+    try:
+        raw = read_zone(zone, key=key) if key is not None else read_zone(zone)
+    except TypeError:
+        raw = read_zone(zone)
+    if isinstance(raw, dict):
+        raw = raw.get("facts", raw.get("items", []))
+    return list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+
+
+def _garde_clos(zone: str, key: str, fact: str, category: str) -> Optional[str]:
+    """Quality gate CLOS sur l'ecriture d'un item de roadmap. OBSERVATION par defaut : le refus est
+    journalise (roadmap_clos_refus.log) et l'ecriture a lieu. NOKIDO_CLOS_GATE=enforce -> motif de refus.
+
+    Perimetre = celui de `forge_ssot_maintainer.iter_roadmap_items` (zone + motif), et non plus
+    seulement `category == "roadmap"` : les ROADMAP_ITEM (category `roadmap_item`) de la zone
+    `roadmap` et les items roadmap des zones architecture_rules/active_bugs d'une autre categorie
+    entrent aussi dans la garde. L'etat d'un ROADMAP_ITEM JSON est son champ "etat".
+    """
+    import re as _re
+    in_perimetre = (category == "roadmap")
+    if not in_perimetre and zone in ("architecture_rules", "roadmap", "active_bugs"):
         try:
-            row = c.execute("SELECT value FROM swarm_blackboard WHERE zone=? AND key=?", (zone, key)).fetchone()
-        finally:
-            c.close()
-        ok, motif = _keeper().exiger_preuve_cloture(row[0] if row else "", fact)
+            try:
+                from nokido_agent.app import forge_ssot_maintainer as _ssm
+            except ImportError:
+                import forge_ssot_maintainer as _ssm
+            alias = {}
+            try:
+                alias, _ = _ssm._alias_roadmap()
+            except Exception:  # noqa: BLE001
+                alias = {}
+            permanent = False
+            try:
+                permanent = str(_ssm._marqueur_roadmap(fact) or "").startswith("PERMANENT")
+            except Exception:  # noqa: BLE001
+                permanent = False
+            motif = (bool(_re.match(_ssm._RM_CLE, key or "", _re.I))
+                     or bool(_re.match(r"^\s*P[0-3]\s*[:\-]", fact or ""))
+                     or (key in (alias or {})))
+            retenu = (not permanent) and (zone != "architecture_rules" or motif)
+            in_perimetre = bool(retenu)
+        except Exception:  # noqa: BLE001 -- perimetre illisible => pas de garde (observation)
+            in_perimetre = False
+    if not in_perimetre:
+        return None
+    try:
+        try:
+            from nokido_agent.app import forge_ssot_maintainer as _ssm
+        except ImportError:
+            import forge_ssot_maintainer as _ssm
+        etat = _ssm.etat_roadmap_fin(fact)
+    except Exception:  # noqa: BLE001
+        etat = None
+    if etat != "CLOS":
+        return None
+    # ancien etat (lecture par read_zone, jamais de sqlite brut)
+    old = ""
+    try:
+        for it in _read_zone_safe(zone, key=key):
+            if isinstance(it, dict) and (not key or str(it.get("key", "")) == str(key)):
+                old = it.get("value") or it.get("fact") or ""
+                break
+        if not old:
+            # repli : premier fait de la zone de meme cle
+            for it in _read_zone_safe(zone):
+                if isinstance(it, dict) and str(it.get("key", "")) == str(key):
+                    old = it.get("value") or it.get("fact") or ""
+                    break
+    except Exception:  # noqa: BLE001
+        old = ""
+    try:
+        ok, motif = _keeper().exiger_preuve_cloture(old if isinstance(old, str) else str(old), fact)
     except Exception:  # noqa: BLE001 -- l'observation ne casse jamais l'ecriture
         __import__("logging").getLogger(__name__).debug("garde CLOS illisible", exc_info=True)
         return None
@@ -277,6 +386,8 @@ async def apply_fact(zone: str, fact: str, *, category: str = "", trust: float =
         return {"error": "zone requise"}
     if not fact:
         return {"error": "fact requis"}
+    if zone == ZONE_GO_OWNER:
+        return {"error": "ACL: zone 'go_owner' reservee a l'owner (ordre go-accorder, tray) ; aucun agent n'y ecrit"}
     need = _ZONE_WRITE_RING.get(zone, _DEFAULT_WRITE_RING)
     if int(ring) > need:
         return {"error": f"ACL: zone '{zone}' exige ring<={need}, appelant ring={ring}"}
@@ -459,6 +570,229 @@ def gc(zone: str | None = None, max_age_days: float | None = None,
     finally:
         c.close()
     return {"deleted": before - after}
+
+
+# ── Board des DIRECTIONS de recherche (décision owner 26/11, construit 29/11) ─────────────────────────────────────
+# NR tests/nr/test_board_directions_cycle_de_vie_nr.py. Décidé le 26/11 (fiche_evolution_agentique_colonies) et jamais
+# construit : la colonie n'avait aucun organe pour dire quelle direction est ouverte, prise, stagnante ou morte.
+# Zone du tableau noir (PAS une 2e mémoire) ; seule la PUBLICATION est privée (filtre au point de publication).
+# Chaque mise à jour est un compare-and-set ATOMIQUE entre processus (BEGIN IMMEDIATE) : le verrou asyncio
+# d'apply_fact est local à un processus et ne suffit pas à un claim exclusif entre exécuteurs.
+ZONE_DIRECTIONS = "directions"
+DIRECTION_PATIENCE = 5          # évaluations sans amélioration avant la mort (owner 26/11)
+DIRECTION_SEUIL_STAGNE = 3      # à partir de 3 : `stagne` (signal au pilote, la direction vit encore)
+_RING_DIRECTIONS = 2
+_ZONE_WRITE_RING.setdefault(ZONE_DIRECTIONS, _RING_DIRECTIONS)
+
+
+def _resultat_verifie(res: dict) -> bool:
+    """Seule une mesure du JUGE, admissible, chiffrée, compte. Refusé / erreur / non jugé = jamais une découverte."""
+    return (isinstance(res, dict) and res.get("statut") == "VALEUR" and res.get("admissible") is True
+            and isinstance(res.get("cycles"), (int, float)))
+
+
+def _direction_cas(did: str, ring: int, source: str, transform) -> dict:
+    """Lecture-modification-écriture atomique d'une direction. `transform(d)` rend (d_nouveau | None, extra)."""
+    if int(ring) > _RING_DIRECTIONS:
+        return {"error": f"ACL: zone '{ZONE_DIRECTIONS}' exige ring<={_RING_DIRECTIONS}, appelant ring={ring}"}
+    c = _conn()
+    nouveau, d = None, None
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT value FROM swarm_blackboard WHERE zone=? AND key=?", (ZONE_DIRECTIONS, did)).fetchone()
+        d = json.loads(row[0]) if row else None
+        nouveau, extra = transform(d)
+        if nouveau is not None:
+            c.execute(
+                "INSERT INTO swarm_blackboard(zone,key,value,category,trust,worker_id,updated_at) VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(zone,key) DO UPDATE SET value=excluded.value, category=excluded.category, "
+                "trust=excluded.trust, worker_id=excluded.worker_id, updated_at=excluded.updated_at",
+                (ZONE_DIRECTIONS, did, json.dumps(nouveau, ensure_ascii=False), "direction", 0.9, source, time.time()))
+        c.execute("COMMIT")
+    except Exception:
+        try:
+            c.execute("ROLLBACK")
+        except Exception:  # noqa: BLE001 - transaction déjà close
+            __import__("logging").getLogger(__name__).debug("rollback sans transaction", exc_info=True)
+        raise
+    finally:
+        c.close()
+    out = dict(nouveau if nouveau is not None else (d or {}))
+    out.update(extra or {})
+    return out
+
+
+def _transition(d: dict, vers: str, raison: str) -> None:
+    if d.get("etat") != vers:
+        d.setdefault("historique", []).append({"ts": time.time(), "de": d.get("etat"), "vers": vers, "raison": raison})
+        d["etat"] = vers
+
+
+def direction_lire(did: str) -> Optional[dict]:
+    rows = read_zone(ZONE_DIRECTIONS, key=did, limit=1)
+    return json.loads(rows[0]["value"]) if rows else None
+
+
+def direction_ouvrir(did: str, titre: str, hypothese: str, *, provenance: str, identite: str,
+                     mission: str = "takehome", ring: int = 4) -> dict:
+    """Ouvre une direction (état `ouverte`). Une direction existante n'est jamais écrasée."""
+    def t(d):
+        if d is not None:
+            return None, {"error": f"direction '{did}' existe deja (etat {d.get('etat')})"}
+        n = {"id": did, "mission": mission, "titre": titre, "hypothese": hypothese, "provenance": provenance,
+             "identite_auteur": identite, "etat": None, "claim": None, "sans_amelioration": 0, "meilleur": None,
+             "historique": [], "tentatives": []}
+        _transition(n, "ouverte", "ouverture")
+        return n, {}
+    return _direction_cas(did, ring, identite, t)
+
+
+def direction_claim(did: str, agent: str, *, ring: int = 4) -> dict:
+    """Claim EXCLUSIF : une seule identité travaille une direction ; une direction morte ne se reprend pas."""
+    def t(d):
+        if d is None:
+            return None, {"refus": "DIRECTION_INCONNUE"}
+        if d["etat"] == "morte":
+            return None, {"refus": "DIRECTION_MORTE"}
+        if d.get("claim") and d["claim"] != agent:
+            return None, {"refus": "CLAIM_EXCLUSIF"}
+        d["claim"] = agent
+        if d["etat"] == "ouverte":
+            _transition(d, "en_cours", f"claim {agent}")
+        return d, {}
+    return _direction_cas(did, ring, agent, t)
+
+
+def direction_liberer(did: str, agent: str, *, raison: str = "liberation", ring: int = 4) -> dict:
+    """Le détenteur libère son claim. 29/11 (owner, NR test_direction_liberer_nr) : le PILOTE (ring <= 1) libère aussi
+    le claim d'AUTRUI — vague LAT job_6dd16b81365c, 3 directions tenues par des fournisseurs en échec sans tentative
+    jugée — avec un motif obligatoire, l'historique nommant qui libère le claim de qui (CONTROL ≠ OWNERSHIP : dit)."""
+    def t(d):
+        if d is None or not d.get("claim"):
+            return None, {"refus": "SANS_CLAIM"}
+        detenteur = d.get("claim")
+        motif = raison
+        if detenteur != agent:
+            if int(ring) > 1:
+                return None, {"refus": "SANS_CLAIM"}
+            if not str(raison or "").strip():
+                return None, {"refus": "MOTIF_REQUIS"}
+            motif = "claim %s libere par %s (pilote) : %s" % (detenteur, agent, str(raison).strip())
+        d["claim"] = None
+        if d["etat"] == "en_cours":
+            _transition(d, "ouverte", motif)
+        return d, {}
+    return _direction_cas(did, ring, agent, t)
+
+
+def direction_evaluer(did: str, agent: str, resultat: dict, *, preuve: str = "", ring: int = 4) -> dict:
+    """Enregistre une évaluation. Amélioration = mesure VÉRIFIÉE strictement meilleure (cycles plus bas) ; sinon la
+    patience se consomme : `stagne` à DIRECTION_SEUIL_STAGNE, `morte` à DIRECTION_PATIENCE (claim libéré)."""
+    def t(d):
+        if d is None:
+            return None, {"refus": "DIRECTION_INCONNUE"}
+        if d.get("claim") != agent:
+            return None, {"refus": "SANS_CLAIM"}
+        if d["etat"] == "morte":
+            return None, {"refus": "DIRECTION_MORTE"}
+        verifie = _resultat_verifie(resultat)
+        best = (d.get("meilleur") or {}).get("cycles")
+        ameliore = verifie and (best is None or resultat["cycles"] < best)
+        d.setdefault("tentatives", []).append({"ts": time.time(), "agent": agent, "verifie": verifie,
+                                               "ameliore": ameliore, "preuve": preuve,
+                                               "resultat": {k: resultat.get(k) for k in ("statut", "cycles", "admissible")}})
+        if ameliore:
+            d["meilleur"] = {"cycles": resultat["cycles"], "preuve": preuve, "ts": time.time()}
+            d["sans_amelioration"] = 0
+            _transition(d, "en_cours", f"amelioration {resultat['cycles']}")
+        else:
+            d["sans_amelioration"] = int(d.get("sans_amelioration", 0)) + 1
+            n = d["sans_amelioration"]
+            if n >= DIRECTION_PATIENCE:
+                d["claim"] = None
+                _transition(d, "morte", f"patience epuisee ({n} sans amelioration)")
+            elif n >= DIRECTION_SEUIL_STAGNE:
+                _transition(d, "stagne", f"{n} sans amelioration")
+        return d, {}
+    return _direction_cas(did, ring, agent, t)
+
+
+def decider_relance(
+    direction: dict,
+    historique: list,
+    *,
+    patience: int = DIRECTION_PATIENCE,
+    seuil_stagne: int = DIRECTION_SEUIL_STAGNE,
+) -> dict:
+    """Fonction pure de décision de relance à partir de l'état du tableau noir.
+
+    Ne produit aucun effet de bord et ne modifie jamais `direction` ni `historique`.
+    Seuils par défaut = constantes du tableau noir (consigne exp P1 lot 2, point 3) ; pivot à
+    min(patience, seuil_stagne). Direction NEUVE (`ouverte`, ou `en_cours` sans compteur) -> continuer, pas ILLISIBLE.
+    """
+    if not isinstance(direction, dict) or not isinstance(historique, (list, tuple)):
+        return {"action": "continuer", "raison": "ILLISIBLE: direction ou historique invalide", "axe_suivant": None}
+    etat = direction.get("etat")
+    if not isinstance(etat, str) or not etat.strip():
+        return {"action": "continuer", "raison": "ILLISIBLE: etat absent ou invalide", "axe_suivant": None}
+    if etat not in {"ouverte", "en_cours", "stagne", "morte"}:
+        return {"action": "continuer", "raison": f"ILLISIBLE: etat inconnu ({etat})", "axe_suivant": None}
+
+    if isinstance(patience, bool) or isinstance(seuil_stagne, bool):
+        return {"action": "continuer", "raison": "ILLISIBLE: seuil non entier", "axe_suivant": None}
+    try:
+        patience_int = int(patience)
+        seuil_stagne_int = int(seuil_stagne)
+    except (TypeError, ValueError):
+        return {"action": "continuer", "raison": "ILLISIBLE: seuil non entier", "axe_suivant": None}
+    if patience_int <= 0 or seuil_stagne_int <= 0:
+        return {"action": "continuer", "raison": "ILLISIBLE: patience ou seuil invalide", "axe_suivant": None}
+
+    brut_compteur = direction.get("sans_amelioration")
+    if brut_compteur is None:
+        if etat in {"ouverte", "en_cours"}:
+            return {"action": "continuer", "raison": f"direction neuve ({etat})", "axe_suivant": None}
+        sans_amelioration = 0
+    else:
+        if isinstance(brut_compteur, bool):
+            return {"action": "continuer", "raison": "ILLISIBLE: compteur non entier", "axe_suivant": None}
+        try:
+            sans_amelioration = int(brut_compteur)
+        except (TypeError, ValueError):
+            return {"action": "continuer", "raison": "ILLISIBLE: compteur non entier", "axe_suivant": None}
+        if sans_amelioration < 0:
+            return {"action": "continuer", "raison": "ILLISIBLE: compteur negatif", "axe_suivant": None}
+
+    axe_suivant = direction.get("axe_suivant")
+    if not isinstance(axe_suivant, str) or not axe_suivant.strip():
+        axe_suivant = None
+
+    if etat == "morte":
+        return {"action": "pivoter", "raison": "direction morte", "axe_suivant": axe_suivant}
+    if etat == "ouverte":
+        return {"action": "continuer", "raison": "direction ouverte", "axe_suivant": None}
+
+    seuil_pivot = min(patience_int, seuil_stagne_int)
+    if etat == "stagne" or sans_amelioration >= seuil_pivot:
+        return {
+            "action": "pivoter",
+            "raison": f"stagnation ({sans_amelioration}/{seuil_pivot} sans amelioration)",
+            "axe_suivant": axe_suivant,
+        }
+    if sans_amelioration == 0:
+        return {"action": "continuer", "raison": "progression recente", "axe_suivant": None}
+    seuil_consolider = max(1, min(seuil_pivot - 1, max(2, patience_int // 2)))
+    if sans_amelioration >= seuil_consolider:
+        return {
+            "action": "consolider",
+            "raison": f"palier intermediaire ({sans_amelioration}/{seuil_pivot} sans amelioration)",
+            "axe_suivant": None,
+        }
+    return {
+        "action": "reflechir",
+        "raison": f"ralentissement ({sans_amelioration}/{seuil_pivot} sans amelioration)",
+        "axe_suivant": None,
+    }
 
 
 def _selftest() -> int:

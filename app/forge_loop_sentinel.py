@@ -21,6 +21,7 @@ CLI: python forge_loop_sentinel.py --selftest
 from __future__ import annotations
 
 import asyncio
+import collections
 import faulthandler
 import logging
 import os
@@ -83,12 +84,25 @@ logger = logging.getLogger("Nokido.LoopSentinel")
 _last_dump = 0.0
 _events = 0
 _max_lag_ms = 0.0
+_LAG_WINDOW_S = 60.0
+_LAG_PIC_MS = 1000.0
+_lag_pics_ts: collections.deque[float] = collections.deque()
+
+
+def _prune_lag_pics(now: float) -> None:
+    cutoff = now - _LAG_WINDOW_S
+    while _lag_pics_ts and _lag_pics_ts[0] < cutoff:
+        _lag_pics_ts.popleft()
 
 
 def _record_lag(lag_ms: float) -> None:
     global _events, _max_lag_ms
     _events += 1
     _max_lag_ms = max(_max_lag_ms, lag_ms)
+    if lag_ms >= _LAG_PIC_MS:
+        now = time.monotonic()
+        _lag_pics_ts.append(now)
+        _prune_lag_pics(now)
     logger.warning("[loop-lag] event loop bloqué %.0fms (stack coupable -> %s)", lag_ms, _LOG.name)
     _mark_dump(lag_ms)
 
@@ -273,7 +287,9 @@ def start_kill_watchdog(kill_after_s: float = 60.0, check_every: float = 2.0):
 
 
 def stats() -> dict:
-    return {"lag_events": _events, "max_lag_ms": round(_max_lag_ms, 1), "log": str(_LOG),
+    _prune_lag_pics(time.monotonic())
+    return {"lag_events": _events, "max_lag_ms": round(_max_lag_ms, 1),
+            "lag_pics_60s": len(_lag_pics_ts), "log": str(_LOG),
             "pool": {k: v for k, v in _POOL.items() if k not in ("file_fenetre", "journal_ts")}}
 
 

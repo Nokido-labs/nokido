@@ -84,6 +84,20 @@ EXCLUDE = "Nokido.py,legacy,_attic,sandbox,inspirations,_mcp_repos,tmp_*.py"
 # L'ecart est sans effet tant que ci.yml reste manuel, mais la phrase, elle, envoyait
 # chercher la liste au mauvais endroit. Un commentaire perime coute une enquete.
 PURE_TESTS = [
+    # 11/12 lot ui-acceptance mesurable : /reports borne, tokenize incomplet, gate budget vs injoignable.
+    "tests/nr/test_ui_acceptance_mesurable_nr.py",
+    # 08/12 embolie :7400 (lag 24 s) : ui_generate_route n'appelle la cascade LLM que hors boucle.
+    "tests/nr/test_ui_generate_hors_boucle_nr.py",
+    "tests/nr/test_capacites_providers_aligne_nr.py",  # 08/12 CI 48078755048 : famille cloudflare, faux DIVERGE
+    # 26/11 (T3 Lot 4, 23e0721fa) : parite ConsolePolicy / codex-rs (SandboxMode x ApprovalPolicy).
+    "tests/nr/test_console_policy_parite_codex_nr.py",
+    # 23/11 (section B) : style :8766 sur toutes les pages + 0 debordement horizontal des cellules.
+    "tests/nr/test_style_8766_pages_execute_nr.py",
+    # 21/11 consigne P : un profil OAuth par slot headless (Mammouth) + debug MCP par tache (Claude), hors ligne.
+    "tests/nr/test_headless_mammouth_profil_par_slot_nr.py",
+    "tests/nr/test_claude_headless_debug_par_tache_nr.py",
+    # 21/11 (consigne P) : profil headless AGY isole par slot (sandbox/profils_headless/agy_<slot>/), zero repli owner.
+    "tests/nr/test_headless_agy_profil_par_slot_nr.py",
     # 11/11 : 3 defauts de portabilite vus par la SEULE CI GitHub (requests, tasklist, relpath) -- run 42930679070.
     "tests/nr/test_portabilite_ci_github_nr.py",
     # 11/11 : gate anatomie rouge sur le runner, vert en local (classe par imports seuls) -- run 42929942758.
@@ -256,6 +270,9 @@ PURE_TESTS = [
     "tests/nr/test_prechargement_corps_consigne_nr.py",
     # 7/11 : boucle du reconciliateur, coupee par defaut ; agent a plusieurs mots et capteur expire. Pur : git jetable.
     "tests/nr/test_reconciliateur_boucle_nr.py",
+    "tests/nr/test_reconciliateur_cadence_partagee_nr.py",
+    "tests/nr/test_oo_lire_serie_etiquettes_nr.py",
+    "tests/nr/test_sonde_ui_navigateur_perdu_illisible_nr.py",
     "tests/nr/test_reconciliateur_nom_et_capteur_nr.py",
     # 7/11 : census en Mesure typee, point d'entree script et sortie JSON prouves. Pur.
     "tests/nr/test_savoir_census_primitive_mesure_nr.py",
@@ -298,6 +315,8 @@ PURE_TESTS = [
     "tests/nr/test_coagulation_alerte_lisible_nr.py",
     # 6/11 : route gouvernee de lancement CI (demande par agent, validation tray, hub declenche). Pur : simule.
     "tests/nr/test_ordre_ci_lancer_nr.py",
+    "tests/nr/test_ordre_release_chaine_nr.py",
+    "tests/nr/test_promotion_transmet_cache_pack_nr.py",
     # 6/11 : un port absent de netstat n'est pas DOWN ; l'inspecteur relancait nssm sur un hub vivant.
     "tests/nr/test_inspector_sonde_port_nr.py",
     # 6/11 : une consigne qui nomme son fichier ne sort pas SUCCESS sans effet. Pur : fonction seule.
@@ -314,6 +333,16 @@ PURE_TESTS = [
     "tests/nr/test_mots_de_passe_en_clair_nr.py",
     # 6/11 : le prive ne sort pas vers les agents exposes, par la membrane. Pur : sujets fictifs, base tmp.
     "tests/nr/test_membrane_sujets_prives_nr.py",
+    # 18/11 : lire_vivant (ring 2) ne sert ni la liste des sujets prives ni un contenu prive ; journal = chemin + issue.
+    "tests/nr/test_pair_vivant_sujets_prives_nr.py",
+    # 18/11 : le ring 2 decouvre l'architecture (carte_organes, chercher_code) sans rien de prive.
+    "tests/nr/test_pair_decouverte_carte_code_nr.py",
+    # 18/11 (B1a) : releve endocrinien en lecture seule, emis-non-declare visible, servi au pair par etat_corps.
+    "tests/nr/test_endocrine_releve_lecture_seule_nr.py",
+    # 18/11 (B1b) : le recepteur du palier de pression RAM declare lectures et transductions au capteur de couplage.
+    "tests/nr/test_pression_ram_recepteur_declare_nr.py",
+    # 21/11 : consommateur distinct de reward_salience (forge_motivation.reward), chaine complete et couplage.
+    "tests/nr/test_reward_salience_consommateur_distinct_nr.py",
     # 6/11 : une perte du hub par un agent se voit (alerte a la revocation, marque [HUB ABSENT]). Pur : magasin OAuth tmp.
     "tests/nr/test_hub_absent_signale_nr.py",
     # 6/11 : faux succes de livraison (artefact ABSENT, recopie de la consigne, vrai succes inchange). Pur : depot git tmp.
@@ -401,6 +430,7 @@ PURE_TESTS = [
     "tests/nr/test_colonnes_tasks_trace_nr.py",
     # Census : dimensions specialite/force/effort distinctes, OBSERVE|DECLARE|UNKNOWN (23/10). Pur : aucun reseau.
     "tests/nr/test_census_dimensions_nr.py",
+    "tests/nr/test_bench_takehome_juge_nr.py",
     # Quality gate CLOS cote serveur : pas de CLOS sans sha existant + NR/livrable (24/10). Pur : depot git tmp.
     "tests/nr/test_roadmap_clos_exige_preuve_nr.py",
     "tests/nr/test_blackboard_roadmap_clos_observation_nr.py",
@@ -438,6 +468,10 @@ PURE_TESTS = [
     "tests/nr/test_scope_defaut_preserve_deep_explore_nr.py",
     "tests/nr/test_fast_test_runner_interpreteur_nr.py",
     "tests/nr/test_skill_curator_pidfile_recycle_nr.py",
+    "tests/nr/test_searxng_keeper_prothese_retiree_nr.py",
+    "tests/nr/test_embed_router_tient_intention_au_travail_nr.py",
+    "tests/nr/test_kaggle_import_porte_souveraine_nr.py",
+    "tests/nr/test_contrat_fichier_worktree_de_tache_nr.py",
     "tests/nr/test_executeur_requalifie_orphelines_running_nr.py",
     "tests/nr/test_reaffectation_charge_des_files_nr.py",
     "tests/nr/test_ci_local_basetemp_verrou_nr.py",
@@ -629,6 +663,8 @@ PURE_TESTS = [
     "tests/nr/test_dependabot_verdict_nr.py",
     "tests/nr/test_reprise_preuve_suite_pure_nr.py",
     "tests/nr/test_reprise_preuve_par_arbre_nr.py",
+    "tests/nr/test_reprise_runner_env_racine_nr.py",   # 11/12 lot 2 bis : racine de l'env du lock declaree au runner
+    "tests/nr/test_reprise_runner_env_lock_nr.py",   # 11/12 voie a : le runner reprend sous le lock de la suite
     "tests/nr/test_gordon_conseiller_lecture_nr.py",
     "tests/nr/test_gordon_operateur_lecture_nr.py",
     "tests/nr/test_docker_desktop_reglages_nr.py",
@@ -926,6 +962,7 @@ PURE_TESTS = [
     "tests/nr/test_provision_source_retiree_nr.py",
     "tests/nr/test_mcp_json_sync_clients_http_nr.py",
     "tests/nr/test_oauth_par_passerelle_nr.py",
+    "tests/nr/test_oauth_authorize_journalise_refus_nr.py",
     "tests/nr/test_pair_mcp_nr.py",
     "tests/nr/test_pair_liste_blanche_huggingchat_nr.py",
     "tests/nr/test_pair_quarantaine_nr.py",
@@ -1475,11 +1512,12 @@ PURE_TESTS = [
     # decisions de chemin sur scope["path"] (CVE-2026-48710) — veilles B_15/B_20/B_33.
     "tests/nr/test_mcp_protocole_nr.py",
     "tests/nr/test_mcp_elicitation_nr.py",
-    "tests/nr/test_patch_hub_elicitation_nr.py",
+    # 09/12 (option 1 owner) : remplace les NR des migrations du 26/09 (test_patch_hub_elicitation_nr,
+    # test_patch_hub_ordres_bureau_nr), devenus inapplicables depuis ad3608cbd ; garantie comportementale + preuve negative.
+    "tests/nr/test_cablage_hub_accord_owner_et_ordres_nr.py",
     "tests/nr/test_hook_instructions_loaded_nr.py",
     "tests/nr/test_ci_rouges_couverts_nr.py",
     "tests/nr/test_ordres_bureau_nr.py",
-    "tests/nr/test_patch_hub_ordres_bureau_nr.py",
     "tests/nr/test_tray_calque_sur_le_panneau_nr.py",
     "tests/nr/test_hub_sse_jsonrpc_conforme_nr.py",
     "tests/nr/test_restart_garde_le_hub_nr.py",
@@ -1557,6 +1595,12 @@ PURE_TESTS = [
     # pas : une classification juste sur un mecanisme absent ne protege rien.
     "tests/nr/test_ci_preuve_par_bloc_nr.py",
     "tests/nr/test_ci_bloc_isole_chemin_reel_nr.py",
+    # Le decoupage de la suite pure en blocs (14/11) : un bloc tue n'emporte plus la
+    # preuve des autres, et le JUnit unique est reconstitue par fusion. Attention : ce
+    # NR lance deux vrais sous-processus pytest (dont un tue a 2 s) -- il est lent.
+    "tests/nr/test_suite_pure_par_blocs_nr.py",
+    # 09/12 lot CI-3 : cliquet d'hermetisme des tests (AST pur, aucun etat vivant lu hors tests/).
+    "tests/nr/test_hermetisme_tests_cliquet_nr.py",
     # Ce qui n'est pas dans le commit et entre pourtant dans le verdict : deux
     # runs du sha 714f2694a ont rendu 2 echecs puis 0, pour un `MEMORY.md`
     # reecrit entre les deux. L'empreinte rend la divergence lisible en une diff.
@@ -1642,6 +1686,7 @@ PURE_TESTS = [
     "tests/nr/test_readme_pip_nr.py",
     "tests/nr/test_readme_conformite_nr.py",   # owner 1/11 : README conformes en tous points (bloquant)
     "tests/nr/test_miroirs_propagation_pypi_nr.py",   # 1/11 : propagation PyPI, sonde SSH SF, jeton HF
+    "tests/nr/test_takehome_variantes_nr.py",         # owner 2/11 : banc hors corpus lot 2 (variantes mutees)
     "tests/nr/test_acceptance_luks_junit_nr.py",      # owner 2/11 : motif LUKS lisible + rapport JUnit de l'acceptation
     "tests/nr/test_keeper_vidage_cache_wsl_nr.py",    # owner 2/11 : levier 1, vidage du cache de la VM Docker
     "tests/nr/test_veille_par_urls_nr.py",            # owner 2/11 : veille sur URL connues par le workflow officiel
@@ -1653,10 +1698,12 @@ PURE_TESTS = [
     "tests/nr/test_rappel_sans_contenu_tiers_nr.py",     # owner 5/11 : garde commun, rappel en liste blanche, marquage de la recherche
     "tests/nr/test_voies_ingestion_gardees_nr.py",       # owner 5/11 : toute voie d'ecriture vers le RAG est classee
     "tests/nr/test_sujets_prives_publication_nr.py",     # owner 4/11 : sujets prives bloques sur toutes les sorties publiques
+    "tests/nr/test_sujets_publication_seule_nr.py",      # owner 24/11 : sujets_prives = publication seule, exposition explicite
     # 5/11 : 78 NR orphelins depuis le 31/10, chacun vert seul et sans reseau (alerte algedonique : CI rouge depuis 88190d11f).
     "tests/nr/test_admission_critere_disque_nr.py",
     "tests/nr/test_agy_relais_session_nr.py",
     "tests/nr/test_alertes_owner_nr.py",
+    "tests/nr/test_alerte_se_clot_au_retablissement_nr.py",   # owner 23/11 §A : alertes 996/997 closes au retablissement
     "tests/nr/test_autoregulation_effecteur_substrat_nr.py",
     "tests/nr/test_cause_echec_et_faux_vert_nr.py",
     "tests/nr/test_crawl_ponctuel_sans_docker_nr.py",
@@ -1736,15 +1783,20 @@ PURE_TESTS = [
     "tests/nr/test_signature_hub_es256_nr.py",        # 2/11 : E9 jetons JWS ES256 (TPM ou coffre), alg strict
     "tests/nr/test_oauth_e3_validateurs_nr.py",       # 3/11 : E3 inscription/autorisation/PKCE (RFC 7591/8252/6749/7636/8707)
     "tests/nr/test_oauth_e3_autorite_nr.py",          # 3/11 : E3 autorite clients (code unique, rotation, RFC 7009/9207)
-    "tests/nr/test_oauth_e3_http_nr.py",              # 3/11 : E3 routes OAuth (interrupteur, consentement, no-store)
+    "tests/nr/test_oauth_identite_deux_surfaces_nr.py",  # 21/11 : S1 meme identite, deux surfaces (signal, pas auth)
+    "tests/nr/test_oauth_e3_http_nr.py",             # 3/11 : E3 routes OAuth (interrupteur, consentement, no-store)
     "tests/nr/test_oauth_routes_montees_dans_le_hub_nr.py",  # 3/11 : montage avant l'attrape-tout /.well-known
     "tests/nr/test_ordre_consentement_oauth_nr.py",   # 3/11 : E4 consentement decide par le tray seul
     "tests/nr/test_tray_consentement_oauth_nr.py",    # 3/11 : E4 fenetre du tray, decision renvoyee au hub
     "tests/nr/test_oauth_e5_jeton_sur_mcp_nr.py",     # 3/11 : E5 jeton RFC 9068 sur /mcp, ring plafonne registre
     "tests/nr/test_oauth_e5_defi_401_nr.py",          # 3/11 : E5 defi WWW-Authenticate RFC 9728 du 401 /mcp
+    "tests/nr/test_oauth_dpop_jeton_lie_nr.py",       # 21/11 : S2 DPoP RFC 9449 (rebase alpha : S1+S3 conserves)
     "tests/nr/test_tpm_magasin_machine_explicite_nr.py",  # 3/11 : magasin TPM machine par appel (sign_as fige)
     "tests/nr/test_ring_client_oauth_au_registre_nr.py",  # 3/11 : ring OAuth choisi au tray, inscrit au registre
     "tests/nr/test_oauth_revoquer_client_nr.py",  # 3/11 : revocation d'un client OAuth (familles + registre)
+    "tests/nr/test_oauth_famille_duree_absolue_nr.py",  # 21/11 : famille de renouvellement a duree absolue (RFC 9700 §4.14.2)
+    "tests/nr/test_oauth_s1_chemin_reel_nr.py",        # 21/11 : S1 sur le chemin reel (initialize + lot JSON) + audit /oauth/authorize WARNING
+    "tests/nr/test_oauth_identite_par_surface_nr.py",  # 21/11 : identite OAuth par surface (App vs IDE), pre-inscrits HTTPS et surface_attendue
     "tests/nr/test_pack_cache_paresseux_nr.py",   # owner 1/11 : le pack reprend ses vecteurs, embedder si neuf
     "tests/nr/test_release_sdist_propagation_nr.py",   # 1/11 : preuve sdist attend la propagation TestPyPI
     "tests/nr/test_pack_sans_traductions_nr.py",   # 1/11 : docs/i18n hors du Knowledge Pack (rag_direct)
@@ -2245,6 +2297,7 @@ PURE_TESTS = [
     "tests/nr/test_orphan_reaper_refractaire_nr.py",
     "tests/nr/test_forge_patch_lane_auto_nr.py",
     "tests/nr/test_forge_tui_textual_nr.py",
+    "tests/nr/test_tui_vitrine_nr.py",
     "tests/nr/test_forge_patch_vitals_sse_nr.py",
     "tests/nr/test_forge_outils_dynamiques_nr.py",
     "tests/nr/test_forge_patch_socle_nr.py",
@@ -2430,6 +2483,7 @@ PURE_TESTS = [
     "tests/nr/test_chemin_erreur_nom_non_lie_nr.py",
     "tests/nr/test_acl_observabilite_nr.py",
     "tests/nr/test_daemon_demarrage_diag_nr.py",
+    "tests/nr/test_diag_dead_dit_pourquoi_nr.py",  # 23/11 lot E : chaque DEAD dit sa cause
     "tests/nr/test_patterns_non_bloquants_nr.py",
     "tests/nr/test_crawl_profondeur_nr.py",
     "tests/nr/test_veille_capacite_nr.py",
@@ -2523,6 +2577,46 @@ PURE_TESTS = [
     "tests/nr/test_impacte_liste_relative_racine_nr.py",
     "tests/nr/test_sampler_muet_sous_pytest_nr.py",
     "tests/nr/test_merge_gate_abandon_atomique_nr.py",
+    # 13/11 : lot des audits externes v0.21.0 (Gemini web, Z.ai). Purs : gabarits lus sur disque,
+    # clients HTTP et adb substitues, bases et fichiers sous tmp_path ; aucun reseau, aucun service.
+    "tests/nr/test_audit_externe_messages_liens_nr.py",
+    "tests/nr/test_audit_externe_pages_nr.py",
+    "tests/nr/test_webhub_origine_ecriture_nr.py",
+    "tests/nr/test_webhub_origine_retouches_nr.py",
+    "tests/nr/test_webhub_surface_publique_nr.py",
+    "tests/nr/test_ui_generate_assainissement_nr.py",
+    "tests/nr/test_ui_generate_htmx_eval_nr.py",
+    "tests/nr/test_dispatch_cout_constant_nr.py",
+    "tests/nr/test_secrets_dotenv_ferme_nr.py",
+    "tests/nr/test_breakglass_pas_depuis_le_env_nr.py",
+    "tests/nr/test_edge_adb_cible_nr.py",
+    "tests/nr/test_edge_ota_chemin_defaut_nr.py",
+    "tests/nr/test_swarm_page_webhub_nr.py",
+    "tests/nr/test_tray_notification_apostrophe_nr.py",
+    "tests/nr/test_router_census_cache_nr.py",
+    "tests/nr/test_webhub_cout_borne_nr.py",
+    "tests/nr/test_roadmap_verif_alias_tri_nr.py",
+    "tests/nr/test_roadmap_verif_owner_mandat_nr.py",
+    "tests/nr/test_pages_web_hub_echappees_nr.py",
+    "tests/nr/test_roadmap_arbre_etat_json_nr.py",
+    "tests/nr/test_sync_sans_cible_gemini_cli_morte_nr.py",
+    "tests/nr/test_plan_puct_respecte_dependances_nr.py",
+    "tests/nr/test_proposer_repropose_triplet_existant_nr.py",
+    "tests/nr/test_kpi_methode_lit_le_vocabulaire_reel_nr.py",
+    "tests/nr/test_garde_red_post_commit_nr.py",
+    "tests/nr/test_launcher_restart_hub_diagnostic_nr.py",
+    # 13/11 soir : garde du prechauffage RAG (cause des pre-vols tues), repli de /api/rag/stats, regle TLS unique.
+    "tests/nr/test_suite_sans_prechauffage_rag_nr.py",
+    "tests/nr/test_rag_stats_repli_sans_mesure_nr.py",
+    "tests/nr/test_webhub_schema_ecriture_tls_nr.py",
+    "tests/nr/test_opsec_set_session_verifiee_nr.py",
+    "tests/nr/test_secrets_diagnostic_observe_nr.py",
+    "tests/nr/test_tui_session_webhub_nr.py",
+    "tests/nr/test_llm_debate_window_prompt_nr.py",
+    "tests/nr/test_ui_generate_assainisseur_revue_nr.py",
+    "tests/nr/test_intent_risk_course_cache_nr.py",
+    "tests/nr/test_intent_risk_static_embedder_nr.py",
+    "tests/nr/test_hub_rag_stats_sans_balayage_nr.py",
     "tests/nr/test_preflight_verbose_dit_ses_pannes_nr.py",
     "tests/nr/test_merge_gate_depuis_sauvegarde_nr.py",
     "tests/nr/test_routage_servi_persiste_nr.py",
@@ -2737,6 +2831,70 @@ PURE_TESTS = [
     "tests/nr/test_stats_publiques_nr.py",
     # Lock du runtime certifiant re-fige (2026-10-13) : fausses distributions dans tmp. Aucun service.
     "tests/nr/test_ci_lock_runtime_nr.py",
+    # CI-ENV-LOCK-001 : env isole construit depuis le lock, reutilise, divergence nommee. Lanceur factice.
+    "tests/nr/test_ci_env_lock_nr.py",
+    # Rejeu 4d898603f : clone interne de la publication dist.
+    "tests/nr/test_clones_intra_fichier_rejeu_4d89_nr.py",
+    # Rejeu 7f0fca394 : verrou d'integration jamais dans l'arbre juge (sous-module, worktree). Aucun service.
+    "tests/nr/test_merge_gate_verrou_hors_arbre_nr.py",
+    # 10/12 : 55 NR du socle d'attente, jamais joues par la preuve 0b0398f09 (garde-pure du push). Verts ensemble
+    # sous l'env isole (job_80c8e775297b).
+    "tests/nr/test_accord_cree_par_owner_seul_nr.py",
+    "tests/nr/test_accord_lie_au_patch_nr.py",
+    "tests/nr/test_agent_pymdp_A_appris_nr.py",
+    "tests/nr/test_api_contexte_allege_nr.py",
+    "tests/nr/test_bilan_rendu_nr.py",
+    "tests/nr/test_budget_api_claude_count_tokens_spend_limit_nr.py",
+    "tests/nr/test_chemins_mutes_journalises_nr.py",
+    "tests/nr/test_ci_proof_dir_isole_pytest_nr.py",
+    "tests/nr/test_ci_proof_test_absent_arbre_nr.py",
+    "tests/nr/test_ci_ram_reservation_nr.py",
+    "tests/nr/test_cle_hmac_longueur_minimale_nr.py",
+    "tests/nr/test_cloture_preuve_commit_pas_une_date_nr.py",
+    "tests/nr/test_cloture_propre_delegations_nr.py",
+    "tests/nr/test_coffre_obsidian_p1_nr.py",
+    "tests/nr/test_coffre_preuve_blob_nr.py",
+    "tests/nr/test_coffre_shas_git_safe_directory_nr.py",
+    "tests/nr/test_coffre_table_cibles_nr.py",
+    "tests/nr/test_contexte_servi_consigne_codex_nr.py",
+    "tests/nr/test_cout_reel_otel_claude_code_nr.py",
+    "tests/nr/test_deliberation_pair_grand_modele_nr.py",
+    "tests/nr/test_docker_keeper_sonde_faux_mort_nr.py",
+    "tests/nr/test_embed_intention_bail_nr.py",
+    "tests/nr/test_file_owner_ombre_arbitrage_nr.py",
+    "tests/nr/test_gardes_tokens_headless_nr.py",
+    "tests/nr/test_hook_integrity_tache_voie_officielle_nr.py",
+    "tests/nr/test_ingest_github_balise_nr.py",
+    "tests/nr/test_ingest_github_notebook_nr.py",
+    "tests/nr/test_jeton_maitre_liste_blanche_nr.py",
+    "tests/nr/test_keeper_sommeil_non_defait_nr.py",
+    "tests/nr/test_livraison_vide_faux_positif_nr.py",
+    "tests/nr/test_lmstudio_oauth_preinscrit_nr.py",
+    "tests/nr/test_lock_manager_fencing_nr.py",
+    "tests/nr/test_log_retention_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_lot_cache_proxy_headless_nr.py",
+    "tests/nr/test_m2m_sorties_structurees_nr.py",
+    "tests/nr/test_mcp_listen_compteur_flux_nr.py",
+    "tests/nr/test_modeles_claude_fin_de_vie_nr.py",
+    "tests/nr/test_prepush_gate_cable_nr.py",
+    "tests/nr/test_previol_delegation_nr.py",
+    "tests/nr/test_promotion_intermediaire_incrementale_nr.py",
+    "tests/nr/test_promotion_refuse_chemin_prive_ou_secret_nr.py",
+    "tests/nr/test_reaffectation_tache_liee_nr.py",
+    "tests/nr/test_refus_contexte_a_l_assignation_nr.py",
+    "tests/nr/test_refus_contexte_cable_assignation_nr.py",
+    "tests/nr/test_remplacement_arrete_en_vol_nr.py",
+    "tests/nr/test_security_lab_adapter_sans_ctf_prompts_nr.py",
+    "tests/nr/test_skills_servies_par_hub_nr.py",
+    "tests/nr/test_tache_remplacee_ne_livre_pas_nr.py",
+    "tests/nr/test_veille_jobs_tests_sans_pollution_nr.py",
+    "tests/nr/test_verdict_bloc_isole_du_texte_nr.py",
+    "tests/nr/test_verificateur_intentions_jsonl_nr.py",
+    "tests/nr/test_videur_cle_dpapi_illisible_nr.py",
+    "tests/nr/test_volume_session_deleguee_nr.py",
+    "tests/nr/test_workflows_pull_request_target_nr.py",
+    # C2 (10/12) : --env-lock certifie avec le lock runtime py314, roles des locks. Lanceur factice.
+    "tests/nr/test_env_lock_lock_runtime_nr.py",
     # Matiere de veille non tronquee (owner 2026-10-13) : API GitHub simulee. Aucun service.
     "tests/nr/test_veille_matiere_non_tronquee_nr.py",
     # Cause d'un job en echec rendue par job_status et le guet (owner 2026-10-13). Faux dossier de jobs. Aucun service.
@@ -2825,10 +2983,14 @@ PURE_TESTS = [
     "tests/nr/test_veille_pypi_texte_enrichi_nr.py",
     # audit RAM : une entree absente de la derniere passe du capteur de derive est PERIMEE (18/10).
     "tests/nr/test_rss_watch_entree_perimee_nr.py",
+    # juge : contrat de metrique {nom, valeur, bruit, sens MIN|MAX}, correction eliminatoire (takehome, chantier 1).
     "tests/nr/test_juge_metrique_contrat_nr.py",
+    # L1 : orientation MIN/MAX par dimension (cycles, duree, RAM), inconnue = ecart (takehome, chantier 1 pas 2).
     "tests/nr/test_l1_orientation_min_nr.py",
+    # juge : capsule d'autopsie tracable et bornee + extrait des echecs garde par mesurer (takehome, chantier 2).
     "tests/nr/test_capsule_autopsie_nr.py",
     "tests/nr/test_capsule_reinjectee_nr.py",
+    # merge gate : oracle gele (worktree isole au SHA, tests proteges, PASS/FAIL/INVALID/UNKNOWN), takehome chantier 5.
     "tests/nr/test_oracle_gele_nr.py",
     # executeur : le travail d'une session en echec est preserve (commit INACHEVE, pas de reaffectation) -- 2
     # livraisons NEMOTRON perdues le 18/10.
@@ -2914,6 +3076,55 @@ PURE_TESTS = [
     # Registre de veille : fail-closed, identite stable, lots deterministes,
     # etats de dump. Purs (tmp_path uniquement, ni reseau ni base).
     "tests/nr/test_veille_registre_nr.py",
+    # 15/11 : ajout de cibles au registre (DEFAUT2, dece39e85) ; C4 runner ollama
+    # orphelin rendu + C5 Hamilton somme les enfants (CLAUDE_HEADLESS, e44fa9239).
+    # Etats factices, monkeypatch ; RED/GREEN rejoues job_5a5559c37a2b.
+    "tests/nr/test_veille_registre_ajout_cibles_nr.py",
+    "tests/nr/test_runner_ollama_orphelin_rendu_nr.py",
+    "tests/nr/test_hamilton_somme_les_enfants_nr.py",
+    # 15/11 soif epistemique : axes de banc -> sujets, jamais la consigne brute du generateur
+    # (CLAUDE_HEADLESS job_0f192b7d + NR chemin reel collecter_bancs). Config lue, monkeypatch.
+    "tests/nr/test_veille_bancs_sujets_pas_consignes_nr.py",
+    # 15/11 echeance ISO du journal OpenCode retenue (DEFAUT3 banni 6 h au lieu de 17:12). Temps injecte.
+    "tests/nr/test_echeance_quota_iso_nr.py",
+    # 15/11 limite gratuite Zen PAR MODELE : marque le modele, gratuit suivant, surface seulement si tout epuise
+    # (CLAUDE_HEADLESS job_46db0ab4). Registre factice, ACP simule.
+    "tests/nr/test_opencode_free_limite_par_modele_nr.py",
+    "tests/nr/test_opencode_pool_gratuits_catalogue_nr.py",
+    "tests/nr/test_opencode_rotation_sans_boucle_repli_nr.py",
+    # 15/11 ajoutes sans inscription, refuses par la garde-pure au push ; verts hors ligne 13/13 (job_5e6e58ff8f7d).
+    "tests/nr/test_claude_headless_profil_max_dedie_nr.py",
+    # 21/11 consigne P : un profil et un client OAuth par slot Codex headless (CODEX_HOME dedie, jamais l'owner).
+    "tests/nr/test_headless_codex_profil_par_slot_nr.py",
+    "tests/nr/test_harness_journal_auth_nr.py",
+    "tests/nr/test_openrouter_repli_local_nr.py",
+    # 15/11 noyau d'orchestration (choix owner tasks.db = noyau) + regulation + publication :
+    # verrou agy par lignee (a47ce7db6), dependance en echec / remise en file (afeeb73c0),
+    # garde-pack avant PyPI (0766ccadd), executeurs oisifs / tache pending (170ba7ca1).
+    "tests/nr/test_agy_verrou_workdir_propre_session_nr.py",
+    "tests/nr/test_agy_verrou_rendu_sur_tout_retour_nr.py",
+    "tests/nr/test_reaffectation_cible_fiable_et_rapport_invente_nr.py",
+    "tests/nr/test_verdict_rapport_creux_nr.py",
+    "tests/nr/test_resultat_echec_jamais_reecrit_done_nr.py",
+    "tests/nr/test_ssot_roadmap_p0_complet_nr.py",
+    "tests/nr/test_garde_clos_perimetre_et_doublon_nr.py",
+    "tests/nr/test_delestage_differable_sous_90_nr.py",
+    "tests/nr/test_spec_prd_lit_roadmap_commitee_nr.py",
+    "tests/nr/test_documents_cites_jamais_prives_nr.py",
+    "tests/nr/test_liberer_ram_zone_morte_admission_nr.py",
+    "tests/nr/test_searxng_redemarrage_sans_ecouteur_orphelin_nr.py",
+    "tests/nr/test_file_sans_monopole_tache_en_attente_nr.py",
+    "tests/nr/test_verdict_intent_final_echec_nr.py",
+    "tests/nr/test_delestage_epargne_executeur_a_tache_pending_nr.py",
+    "tests/nr/test_jobs_state_suit_l_echec_nr.py",
+    "tests/nr/test_flap_ignore_sommeil_de_regulation_nr.py",
+    "tests/nr/test_noyau_dependance_echec_et_remise_en_file_nr.py",
+    "tests/nr/test_publication_refusee_sans_pack_nr.py",
+    "tests/nr/test_executeur_endormi_reveille_a_l_assign_nr.py",
+    "tests/nr/test_liberer_ram_endort_executeur_inactif_nr.py",
+    # 15/11 owner « mets en dur ce qui ne vit que dans les fiches » : murs du garde + regle muette non routee.
+    "tests/nr/test_gate_regles_owner_cablees_nr.py",
+    "tests/nr/test_hook_integrity_outils_vises_routes_nr.py",
     "tests/nr/test_vector_structure_jaccard_nr.py",
     # Etape 1 du plan « index structurel » : l attribution des appelants
     # declare son incertitude (RESOLU / AMBIGU / ILLISIBLE). Banc hermetique.
@@ -3289,6 +3500,33 @@ PURE_TESTS = [
     "tests/nr/test_portee_cle_armement_nr.py",
     # Ouie de la membrane : depot de pair en quarantaine entendu, trie, memorise, signale ; jamais approuve (15/10).
     "tests/nr/test_pair_quarantaine_ecoute_nr.py",
+    # 08/12 : audit du partage owner -- RBAC PTY et secret utilisateur fail-closed (F2, F5).
+    "tests/nr/test_failles_partage_fail_closed_nr.py",
+    # 08/12 : le docteur ne range plus un organe ENDORMI par le superviseur parmi les morts (31/38).
+    "tests/nr/test_doctor_endormi_superviseur_nr.py",
+    # 08/12 : /forge/doc-organes rend la doc de chaque organe (docstrings + statut superviseur), plus un tally.
+    "tests/nr/test_doc_organes_vivante_nr.py",
+    "tests/nr/test_postal_session_et_pairs_nr.py",
+    "tests/nr/test_ui_campagne_contrats_alignes_nr.py",
+    "tests/nr/test_prepush_audit_registre_nr.py",
+    "tests/nr/test_admission_refuse_pendant_ci_nr.py",
+    "tests/nr/test_ci_local_plafond_silence_nr.py",
+    "tests/nr/test_ci_local_arbre_mortel_nr.py",
+    "tests/nr/test_gate_run_python_chemin_nr.py",
+    "tests/nr/test_hub_run_routes_origine_etrangere_nr.py",
+    "tests/nr/test_admin_jwt_portee_obligatoire_nr.py",
+    "tests/nr/test_jetons_agents_rafraichis_nr.py",
+    "tests/nr/test_takehome_registre_ancre_et_modele_inconnu_nr.py",
+    "tests/nr/test_import_sdk_hors_boucle_nr.py",
+    "tests/nr/test_job_watch_battement_nr.py",
+    "tests/nr/test_pytest_jamais_le_vrai_coffre_identite_nr.py",
+    "tests/nr/test_migrer_coffre_machine_vers_wcm_nr.py",
+    "tests/nr/test_coffre_utilisateur_windows_nr.py",
+    "tests/nr/test_bash_guard_message_commit_nr.py",
+    "tests/nr/test_otel_desarme_sous_suite_nr.py",
+    "tests/nr/test_trusted_profil_charge_nr.py",
+    "tests/nr/test_pdh_sous_verrou_nr.py",
+    "tests/nr/test_vectorisation_kaggle_tier_chaud_nr.py",
     # Cliquet de mutation : une surface inchangee reprend son resultat (accelerer la CI, 15/10).
     "tests/nr/test_mutation_ratchet_reprise_nr.py",
     # CI de reference en UN etage par defaut (tools/forge_ci_reference.py, 15/10).
@@ -3363,6 +3601,8 @@ PURE_TESTS = [
     "tests/nr/test_postal_registre_seed_dit_nr.py",
     # Fait keeper_arrete_embedder_en_usage_sans_intention_20261015 (2) : ordres au superviseur attribuables.
     "tests/nr/test_ordres_superviseur_attribuables_nr.py",
+    # Attribution complete via nokido_ensure_service : origine>agent + traceparent W3C jusqu'au superviseur.
+    "tests/nr/test_ensure_service_ordre_attribue_nr.py",
     # Decision owner 16/10 « la mesure decide » : KPI premier passage de la CI de reference + RED cites.
     "tests/nr/test_kpi_methode_nr.py",
     # bb:active_bugs/tray_jamais_recharge_et_mode_dev_illisible_20261016 : mode DEV lisible, tray recharge.
@@ -3462,6 +3702,12 @@ PURE_TESTS = [
     "tests/nr/test_lora_citations_ask_nr.py",
     "tests/nr/test_roadmap_portes_groupees_nr.py",
     "tests/nr/test_trace_import_nr.py",
+    "tests/nr/test_faux_succes_livraison_sans_pollution_nr.py",
+    "tests/nr/test_garde_threads_fuyants_nr.py",
+    "tests/nr/test_dist_promotion_sans_pollution_nr.py",
+    "tests/nr/test_budget_interne_couvert_nr.py",
+    "tests/nr/test_port_reconcile_signal_traite_nr.py",
+    "tests/nr/test_docker_agent_conteneurs_projet_laforge_nr.py",
     "tests/nr/test_post_commit_etapes_survivent_nr.py",
     "tests/nr/test_cliquet_cartes_derivees_nr.py",
     "tests/nr/test_lora_palier2_registre_nr.py",
@@ -3502,6 +3748,7 @@ PURE_TESTS = [
     "tests/nr/test_harness_delai_depuis_le_demarrage_nr.py",
     "tests/nr/test_vibe_mode_programmatique_nr.py",
     "tests/nr/test_executeur_opencode_instances_nr.py",
+    "tests/nr/test_executeur_quota_fournisseur_nr.py",
     "tests/nr/test_acp_opencode_instance_nr.py",
     "tests/nr/test_veille_changelogs_flux_natifs_nr.py",
     "tests/nr/test_capsule_annexe_par_pointeur_nr.py",
@@ -3645,6 +3892,10 @@ PURE_TESTS = [
     "tests/nr/test_soif_choisit_son_traitement_nr.py",
     "tests/nr/test_soif_examen_a_la_demande_nr.py",
     "tests/nr/test_soif_veto_sommeil_examen_nr.py",
+    # 02/12 (soif, banc de pertinence) : NR du banc soif_pertinence — observation seule,
+    # UNKNOWN jamais sain, matrice de confusion (faux positifs / faux negatifs / abstentions),
+    # jeu de calibration versionne (>= 40 questions).
+    "tests/nr/test_soif_banc_pertinence_nr.py",
     # Soif lot B (2026-10-02) : AVEUGLE_PARTIEL, cycle de vie des lacunes (fermeture par remesure
     # du meme instrument, IRRESOLUE owner seulement), plafond algedonique par fenetre, etalonnage gele.
     "tests/nr/test_soif_lot_b_nr.py",
@@ -3861,6 +4112,8 @@ PURE_TESTS = [
     "tests/nr/test_repetition_audite_les_manifestes_livres_nr.py",
     # La CI de reference refuse de partir sans audit pip FRAIS des manifestes livres, au meme contenu qu'au sha (22/10).
     "tests/nr/test_ci_reference_exige_audit_manifestes_nr.py",
+    # 11/12 : garde-pure et CHANGELOG du push joues AVANT la certification. Pur : executeur et garde simules.
+    "tests/nr/test_ci_reference_garde_pure_preflight_nr.py",
     # Integres le 22/10 soir sans declaration (cliquet test_suite_pure_ratchet rouge) : tous purs (tmp, ASGI en
     # memoire, transcript synthetique), zero service externe.
     "tests/nr/test_governed_edit_worktree_par_provenance_nr.py",
@@ -3934,6 +4187,8 @@ PURE_TESTS = [
     "tests/nr/test_agy_sortie_brute_conservee_nr.py",
     "tests/nr/test_arene_dossier_vu_apres_succes_nr.py",
     "tests/nr/test_assign_agent_sans_executeur_nr.py",
+    "tests/nr/test_bench_takehome_bornes_nr.py",
+    "tests/nr/test_bench_takehome_registre_nr.py",
     "tests/nr/test_bench_traduction_corpus_borne_nr.py",
     "tests/nr/test_bench_traduction_decodage_borne_nr.py",
     "tests/nr/test_bench_traduction_nr.py",
@@ -3984,6 +4239,7 @@ PURE_TESTS = [
     "tests/nr/test_hamilton_epargne_travail_en_vol_nr.py",
     "tests/nr/test_hamilton_reprise_utile_dans_le_budget_nr.py",
     "tests/nr/test_handoff_cloud_firewall_ferme_nr.py",
+    "tests/nr/test_handoff_garde_sortie_bornee_nr.py",
     "tests/nr/test_handoff_outils_cloud_nr.py",
     "tests/nr/test_handoff_passation_compacte_nr.py",
     "tests/nr/test_harness_worker_pouls_et_chien_nr.py",
@@ -4044,7 +4300,10 @@ PURE_TESTS = [
     "tests/nr/test_secours_texte_complet_nr.py",
     "tests/nr/test_service_jeton_injecte_sans_coffre_nr.py",
     "tests/nr/test_skill_enricher_bat_pendant_le_sommeil_nr.py",
+    "tests/nr/test_soif_instruments_takehome_nr.py",
     "tests/nr/test_spec_extractor_verifier_nr.py",
+    # 08/12 : chaque pointeur de REVIEW.md (/code-review) mene a une section existante.
+    "tests/nr/test_review_md_pointeurs_nr.py",
     "tests/nr/test_suites_pointeur_pool_nr.py",
     "tests/nr/test_supervisor_ctl_status_un_service_nr.py",
     "tests/nr/test_supervisor_stop_sans_relance_nr.py",
@@ -4064,6 +4323,7 @@ PURE_TESTS = [
     "tests/nr/test_swarm_synthese_cascade_nr.py",
     "tests/nr/test_swarm_synthese_garde_nr.py",
     "tests/nr/test_swarm_synthese_substance_nr.py",
+    "tests/nr/test_takehome_evolution_nr.py",
     "tests/nr/test_task_status_reel_nr.py",
     "tests/nr/test_token_cache_nr.py",
     "tests/nr/test_tray_panneau_se_ferme_nr.py",
@@ -4093,6 +4353,684 @@ PURE_TESTS = [
     "tests/nr/test_litellm_proxy_boucle_locale_nr.py",   # 1/11 : proxy litellm sur 127.0.0.1 (CVE-2026-114612)
     "tests/nr/test_bump_superrepo_pathspec_top_nr.py",   # 1/11 : le bump ne commite que ses gitlinks
     "tests/nr/test_reveil_embedder_dit_nr.py",   # 1/11 : contention :8099 au journal, pack refuse avant le 1er lot
+    "tests/nr/test_ci_bloc_fige_apres_junit_nr.py",   # 15/11 : bloc fige apres son JUnit complet juge sur JUnit et tue
+    "tests/nr/test_merge_gate_voie_hub_owner_nr.py",
+    # 23/11 : NR des correctifs du jour (Claude + delegues), verts sur tmp_path / doublures, sans service.
+    "tests/nr/test_chat_postal_trames_m2m_nr.py",
+    "tests/nr/test_homeostasie_budget_repos_nr.py",
+    "tests/nr/test_humeur_vivante_hub_nr.py",
+    "tests/nr/test_integrer_meta_pont_oauth_nr.py",
+    "tests/nr/test_libelle_agent_oauth_nr.py",
+    "tests/nr/test_postal_ring_registre_nr.py",
+    "tests/nr/test_vues_vivantes_organisme_postal_nr.py",   # 23/11 : voie hub run action=integrer sous compte owner (forge_merge_gate)
+    # 23/11 : 195 orphelins du cliquet suite pure (196 livres ; test_ci_pollution_bisect_et_mutmut_gardes_nr ROUGE au
+    # rejeu Claude job_5049e8d462bc -> socle avec motif), sans marqueur d'impurete (forge_suite_pure_triage + RAGEngine,
+    # V:, nokido_hub, pile ML) et VERTS en lots de <= 20 sur un worktree frais (-p no:cacheprovider -o addopts=).
+    "tests/nr/test_absolutiser_garde_contrat_nr.py",
+    "tests/nr/test_acp_flux_ferme_dit_la_cause_nr.py",
+    "tests/nr/test_acp_rendu_vide_dit_sa_cause_nr.py",
+    "tests/nr/test_agy_L_hydrogen_preuve_famille_nr.py",
+    "tests/nr/test_agy_attente_L_sonde_nr.py",
+    "tests/nr/test_agy_config_profils_reels_nr.py",
+    "tests/nr/test_agy_magasin_cli_pas_desktop_nr.py",
+    "tests/nr/test_agy_sante_modele_independante_livraison_nr.py",
+    "tests/nr/test_agy_settings_invalide_jamais_ecrase_nr.py",
+    "tests/nr/test_agy_slot_permission_mcp_nokido_nr.py",
+    "tests/nr/test_alertes_high_masquage_et_rejeu_nr.py",
+    "tests/nr/test_alignment_trace_delai_effectif_nr.py",
+    "tests/nr/test_amygdale_habituation_consequences_nr.py",
+    "tests/nr/test_amygdale_plancher_gravite_nr.py",
+    "tests/nr/test_amygdale_raccordee_nr.py",
+    "tests/nr/test_api_claude_interdite_nr.py",
+    "tests/nr/test_artefact_absent_hors_contexte_servi_nr.py",
+    "tests/nr/test_ask_erreur_fournisseur_centralisee_nr.py",
+    "tests/nr/test_ask_gemini_cli_erreur_nr.py",
+    "tests/nr/test_ask_mcp_parametre_model_nr.py",
+    "tests/nr/test_attribution_ram_job_hors_hub_nr.py",
+    "tests/nr/test_boucles_ppr3_nr.py",
+    "tests/nr/test_boucles_saillance_nr.py",
+    "tests/nr/test_bridge_oauth_url_retour_nr.py",
+    "tests/nr/test_carte_attention_fichiers_cites_seuls_nr.py",
+    "tests/nr/test_cause_echec_marques_connues_nr.py",
+    "tests/nr/test_cause_echec_verdict_du_juge_nr.py",
+    # (test_ci_pollution_bisect_et_mutmut_gardes_nr.py : ROUGE au rejeu 23/11, au socle avec motif)
+    "tests/nr/test_claude_headless_oauth_nr.py",
+    "tests/nr/test_coagulation_digestion_nr.py",
+    "tests/nr/test_coagulation_escalade_porte_la_cause_nr.py",
+    "tests/nr/test_codex_mcp_run_approuve_nr.py",
+    "tests/nr/test_coffre_obsidian_nr.py",
+    "tests/nr/test_comm_watch_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_compaction_par_sous_but_nr.py",
+    "tests/nr/test_compaction_traces_bornees_nr.py",
+    "tests/nr/test_conseil_note_planification_pas_echec_nr.py",
+    "tests/nr/test_consentement_garde_la_surface_nr.py",
+    "tests/nr/test_consigne_codex_worktree_nr.py",
+    "tests/nr/test_consigne_empreinte_recette_nr.py",
+    "tests/nr/test_contexte_allege_sans_contradiction_nr.py",
+    "tests/nr/test_contexte_allege_shell_par_le_hub_nr.py",
+    "tests/nr/test_contexte_par_pointeur_nr.py",
+    "tests/nr/test_contexte_servi_selon_ring_nr.py",
+    "tests/nr/test_contrat_aucun_reponse_livrable_nr.py",
+    "tests/nr/test_contrat_commit_rendu_texte_non_livre_nr.py",
+    "tests/nr/test_contrat_explicite_prime_nr.py",
+    "tests/nr/test_conv_exports_created_at_nr.py",
+    "tests/nr/test_conv_indexer_opencode_nr.py",
+    "tests/nr/test_count_tokens_hors_boucle_nr.py",
+    "tests/nr/test_decision_executant_observe_nr.py",
+    "tests/nr/test_defauts_executeur_revue_20261121_nr.py",
+    "tests/nr/test_echantillon_ram_dossier_absent_nr.py",
+    "tests/nr/test_embed_cache_stats_nr.py",
+    "tests/nr/test_embed_cloud_sans_sujet_prive_nr.py",
+    "tests/nr/test_embed_router_cloudflare_sous_lots_nr.py",
+    "tests/nr/test_embed_router_modal_tei_nr.py",
+    "tests/nr/test_encodeur_sans_barre_tqdm_nr.py",
+    "tests/nr/test_epistemic_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_executant_observe_nr.py",
+    "tests/nr/test_executeur_drain_a_l_arret_nr.py",
+    "tests/nr/test_executeur_occupe_unique_nr.py",
+    "tests/nr/test_executeur_pouls_boucle_refile_nr.py",
+    "tests/nr/test_executeur_recharge_a_vide_nr.py",
+    "tests/nr/test_fantome_recyclage_volontaire_nr.py",
+    "tests/nr/test_faux_contexte_non_servi_noms_nus_nr.py",
+    "tests/nr/test_firehose_tests_exemptes_nr.py",
+    "tests/nr/test_flap_journal_sommeil_ordonne_nr.py",
+    "tests/nr/test_flux_reseau_page_affiche_nr.py",
+    "tests/nr/test_fournisseur_mammouth_declare_nr.py",
+    "tests/nr/test_garde_contexte_consigne_resolue_nr.py",
+    "tests/nr/test_garde_contexte_livrable_nr.py",
+    "tests/nr/test_garde_red_negation_nr.py",
+    "tests/nr/test_garde_solde_cle_au_coffre_nr.py",
+    "tests/nr/test_garde_solde_mammouth_nr.py",
+    "tests/nr/test_garde_solde_seuil_sans_prix_nr.py",
+    "tests/nr/test_gate_help_sans_argparse_nr.py",
+    "tests/nr/test_graph_linker_ppr_delegue_nr.py",
+    "tests/nr/test_graph_ppr_invariants_nr.py",
+    "tests/nr/test_graph_ppr_marche_unique_nr.py",
+    "tests/nr/test_graph_ppr_module_nr.py",
+    "tests/nr/test_graph_ppr_moteurs_delegues_nr.py",
+    "tests/nr/test_guet_barriere_a_revoir_nr.py",
+    "tests/nr/test_guet_exports_multi_membres_nr.py",
+    "tests/nr/test_handlers_hub_hors_boucle_nr.py",
+    "tests/nr/test_harness_env_job_liste_blanche_nr.py",
+    "tests/nr/test_health_diagnostic_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_hub_boucle_non_bloquee_par_audit_videur_nr.py",
+    "tests/nr/test_hub_health_expose_compteurs_npu_nr.py",
+    "tests/nr/test_illisible_jamais_compte_reussi_nr.py",
+    "tests/nr/test_impacte_testmon_cacheprovider_nr.py",
+    "tests/nr/test_inbox_tick_poll_event_nr.py",
+    "tests/nr/test_index_manifest_modele_declare_nr.py",
+    "tests/nr/test_inference_active_prior_lisse_nr.py",
+    "tests/nr/test_ingestion_pipeline_reflexe_sur_le_coeur_nr.py",
+    "tests/nr/test_insuline_lot_pluripotent_nr.py",
+    "tests/nr/test_intent_verifier_collage_instructions_nr.py",
+    "tests/nr/test_job_watch_tache_bloquee_par_dependance_nr.py",
+    "tests/nr/test_journal_arene_horodate_nr.py",
+    "tests/nr/test_journal_executeur_par_agent_nr.py",
+    "tests/nr/test_journal_gateway_horodate_nr.py",
+    "tests/nr/test_juge_pointer_ref_ancre_nr.py",
+    "tests/nr/test_keeper_dette_absente_illisible_nr.py",
+    "tests/nr/test_keeper_perception_corps_nr.py",
+    "tests/nr/test_kpi_frontieres_nr.py",
+    "tests/nr/test_lacune_certaine_ressentie_nr.py",
+    "tests/nr/test_lag_declenche_delestage_differable_nr.py",
+    "tests/nr/test_liberer_ram_endort_non_demande_nr.py",
+    "tests/nr/test_livrable_chemin_absolu_nr.py",
+    "tests/nr/test_livraison_nom_nu_et_tests_illisibles_nr.py",
+    "tests/nr/test_livraison_rejoue_ses_nr_nr.py",
+    "tests/nr/test_llms_txt_sous_index_nr.py",
+    "tests/nr/test_lot2a_borne_ecriture_par_tache_nr.py",
+    "tests/nr/test_lot2b_run_job_contournements_nr.py",
+    "tests/nr/test_m2m_phase_cardiaque_nr.py",
+    "tests/nr/test_m2m_phase_ecrivains_nr.py",
+    "tests/nr/test_mammouth_choix_modele_nr.py",
+    "tests/nr/test_mammouth_cle_fournisseur_illisible_nr.py",
+    "tests/nr/test_mammouth_slot_sans_claude_owner_nr.py",
+    "tests/nr/test_mcp_tool_poisoning_scan_nr.py",
+    "tests/nr/test_membrane_codex_sans_filtre_nr.py",
+    "tests/nr/test_membrane_ring1_sans_filtre_nr.py",
+    "tests/nr/test_merge_gate_refus_droits_dit_nr.py",
+    "tests/nr/test_morceaux_ref_chemin_absolu_espaces_nr.py",
+    "tests/nr/test_motivation_hormones_emises_nr.py",
+    "tests/nr/test_no_silent_green_verdict_nr.py",
+    "tests/nr/test_oauth_mcp_identite_propre_nr.py",
+    "tests/nr/test_oracle_repl_hors_boucle_nr.py",
+    "tests/nr/test_orchestrateur_cancelled_pas_done_nr.py",
+    "tests/nr/test_ordre_go_accorder_nr.py",
+    "tests/nr/test_organ_afferent_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_organ_pulse_escalade_apres_traitement_nr.py",
+    "tests/nr/test_pair_iss_rfc9207_nr.py",
+    "tests/nr/test_pair_sha_non_caviarde_nr.py",
+    "tests/nr/test_pair_url_publique_coffre_nr.py",
+    "tests/nr/test_phenom_buffer_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_pipelines_incontournables_nr.py",
+    "tests/nr/test_plan_puct_bonus_epistemique_nr.py",
+    "tests/nr/test_pointer_ref_liste_virgules_nr.py",
+    "tests/nr/test_pointer_ref_prose_nr.py",
+    "tests/nr/test_pointeur_consigne_toutes_voies_nr.py",
+    "tests/nr/test_port_reconcile_tiers_nr.py",
+    "tests/nr/test_pouls_porte_le_coeur_nr.py",
+    "tests/nr/test_preparer_slot_avant_autorisation_nr.py",
+    "tests/nr/test_process_inventory_echantillons_nr.py",
+    "tests/nr/test_proprioception_faux_echecs_nr.py",
+    "tests/nr/test_proprioception_mesure_taches_nr.py",
+    "tests/nr/test_provenance_libelle_agy_canonique_nr.py",
+    "tests/nr/test_provenance_run_job_nr.py",
+    "tests/nr/test_provenance_trusted_script_nr.py",
+    "tests/nr/test_provision_agy_serverurl_nr.py",
+    "tests/nr/test_puct_allocation_limitee_nr.py",
+    "tests/nr/test_pulse_pont_public_nr.py",
+    "tests/nr/test_quota_colonne_absente_pas_de_zero_nr.py",
+    "tests/nr/test_ranx_retrieval_eval_nr.py",
+    "tests/nr/test_read_function_body_hors_boucle_nr.py",
+    "tests/nr/test_reconciliateur_commande_fusion_valide_nr.py",
+    "tests/nr/test_recyclage_declare_au_journal_des_flaps_nr.py",
+    "tests/nr/test_recyclage_mesure_memoire_privee_nr.py",
+    "tests/nr/test_referenced_test_files_exist_nr.py",
+    "tests/nr/test_refus_anonyme_jamais_ring_maitre_nr.py",
+    "tests/nr/test_registre_extraction_durcie_nr.py",
+    "tests/nr/test_regulation_lag_observe_par_defaut_nr.py",
+    "tests/nr/test_regulation_tache_perimee_hors_vol_nr.py",
+    "tests/nr/test_rejeu_contrat_message_echec_nr.py",
+    "tests/nr/test_rejeu_pytest_erreur_interne_nr.py",
+    "tests/nr/test_rendu_delegue_preserve_nr.py",
+    "tests/nr/test_rendus_preserves_sans_collision_nr.py",
+    "tests/nr/test_replay_source_illisible_nr.py",
+    "tests/nr/test_reussites_consignees_nr.py",
+    "tests/nr/test_reveil_enfant_parent_livre_nr.py",
+    "tests/nr/test_roadmap_proposition_dependances_nr.py",
+    "tests/nr/test_roadmap_unification_proposition_nr.py",
+    "tests/nr/test_run_job_worktree_de_l_appelant_nr.py",
+    "tests/nr/test_saillance_orphelins_declares_nr.py",
+    "tests/nr/test_session_start_relance_veille_doc_nr.py",
+    "tests/nr/test_slots_headless_preinscrits_nr.py",
+    "tests/nr/test_ssot_maintainer_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_ssot_rafraichir_sans_droit_nr.py",
+    "tests/nr/test_surface_oauth_worktree_nr.py",
+    "tests/nr/test_tache_differee_sans_pouls_nr.py",
+    "tests/nr/test_task_result_statut_rendu_nr.py",
+    "tests/nr/test_task_status_executant_reel_nr.py",
+    "tests/nr/test_tests_autorises_chemins_absolus_nr.py",
+    "tests/nr/test_threat_salience_declaree_nr.py",
+    "tests/nr/test_tokenizer_hors_boucle_nr.py",
+    "tests/nr/test_usage_absent_pas_de_cache_nr.py",
+    "tests/nr/test_veille_cli_reingere_sur_version_nr.py",
+    "tests/nr/test_veille_clone_ingest_help_nr.py",
+    "tests/nr/test_veille_delegations_barriere_annonce_nr.py",
+    "tests/nr/test_veille_depots_refuses_nr.py",
+    "tests/nr/test_veille_doc_nouvelle_nr.py",
+    "tests/nr/test_worktree_muets_journalises_nr.py",
+    "tests/nr/test_worktree_slots_oauth_mammouth_nr.py",
+    "tests/nr/test_worktree_tache_moindre_exposition_nr.py",
+    "tests/nr/test_write_retry_nomme_la_base_nr.py",
+    "tests/nr/test_wt_codex_ecriture_bac_nr.py",
+    # 26/11 : gate de digestion des veilles (8e noeud digest, verdict, dette executeurs, gate SSoT).
+    "tests/nr/test_gate_digestion_veille_nr.py",
+    # 08/12 (owner « Solder la garde ») : NR ajoutes depuis 33cf96517, verts SEULS (forge_suite_pure_triage.valider,
+    # --timeout=30), verdict sandbox/workspace/garde_pure_742.json.
+    "tests/nr/test_access_switches_cache_nr.py",
+    "tests/nr/test_acp_depot_reveille_worker_nr.py",
+    "tests/nr/test_acp_sessions_orphelines_nr.py",
+    "tests/nr/test_admission_cpu_contre_mesure_nr.py",
+    "tests/nr/test_admission_cpu_fenetre_nr.py",
+    "tests/nr/test_admission_pagination_calibrage_nr.py",
+    "tests/nr/test_admission_par_lourdeur_nr.py",
+    "tests/nr/test_agy_effort_orchestrator_nr.py",
+    "tests/nr/test_agy_gcp_client_propre_nr.py",
+    "tests/nr/test_agy_gcp_modele_par_consigne_nr.py",
+    "tests/nr/test_agy_modele_dynamique_abonnement_nr.py",
+    "tests/nr/test_agy_print_timeout_effort_modele_nr.py",
+    "tests/nr/test_agy_print_timeout_reprise_nr.py",
+    "tests/nr/test_agy_profil_lecture_meme_ring_nr.py",
+    "tests/nr/test_agy_prompt_par_pointeur_nr.py",
+    "tests/nr/test_agy_replis_coherents_nr.py",
+    "tests/nr/test_agy_reprise_conversation_nr.py",
+    "tests/nr/test_agy_slot_permissions_gouvernees_nr.py",
+    "tests/nr/test_anatomie_trafic_forme_reelle_nr.py",
+    "tests/nr/test_anatomie_trafic_reel_nr.py",
+    "tests/nr/test_anti_oubli_fraicheur_nr.py",
+    "tests/nr/test_appui_acp_form_nr.py",
+    "tests/nr/test_appui_acp_harness_nr.py",
+    "tests/nr/test_appui_agy_add_dir_form_nr.py",
+    "tests/nr/test_appui_agy_config_form_nr.py",
+    "tests/nr/test_appui_agy_run_form_nr.py",
+    "tests/nr/test_appui_audit_gardes_tokens_nr.py",
+    "tests/nr/test_appui_backfill_intent_nr.py",
+    "tests/nr/test_appui_banc_snn_shadow_nr.py",
+    "tests/nr/test_appui_banc_snn_shadow_probe_nr.py",
+    "tests/nr/test_appui_bench_chain_nr.py",
+    "tests/nr/test_appui_dyn_metier_dispatch_form_nr.py",
+    "tests/nr/test_appui_forge_agent_hardware_nr.py",
+    "tests/nr/test_appui_forge_agent_keys_nr.py",
+    "tests/nr/test_appui_forge_audit_perimetre_nr.py",
+    "tests/nr/test_appui_forge_authz_http_nr.py",
+    "tests/nr/test_appui_forge_ci_pin_actions_nr.py",
+    "tests/nr/test_appui_forge_coffre_reserve_provision_nr.py",
+    "tests/nr/test_appui_forge_critical_gate_nr.py",
+    "tests/nr/test_appui_forge_dep_manager_auto_nr.py",
+    "tests/nr/test_appui_forge_dist_install_probe_nr.py",
+    "tests/nr/test_appui_forge_enquetes_publier_nr.py",
+    "tests/nr/test_appui_forge_git_shell_guard_nr.py",
+    "tests/nr/test_appui_forge_go_service_deploy_nr.py",
+    "tests/nr/test_appui_forge_hotpath_probe_nr.py",
+    "tests/nr/test_appui_forge_intent_risk_nr.py",
+    "tests/nr/test_appui_forge_inventaire_docs_rag_nr.py",
+    "tests/nr/test_appui_forge_jeton_lanceur_nr.py",
+    "tests/nr/test_appui_forge_llama_cpu_banc_nr.py",
+    "tests/nr/test_appui_forge_logboot_nr.py",
+    "tests/nr/test_appui_forge_mcp_securite_reseau_nr.py",
+    "tests/nr/test_appui_forge_mesure_nr.py",
+    "tests/nr/test_appui_forge_mixin_ai_nr.py",
+    "tests/nr/test_appui_forge_oauth_clients_nr.py",
+    "tests/nr/test_appui_forge_oauth_http_nr.py",
+    "tests/nr/test_appui_forge_passerelle_hub_nr.py",
+    "tests/nr/test_appui_forge_passerelle_pair_nr.py",
+    "tests/nr/test_appui_forge_portail_cle_nr.py",
+    "tests/nr/test_appui_forge_pypi_freshvenv_nr.py",
+    "tests/nr/test_appui_forge_pypi_prototype_layout_nr.py",
+    "tests/nr/test_appui_forge_pypi_prototype_nr.py",
+    "tests/nr/test_appui_forge_rag_usage_signal_nr.py",
+    "tests/nr/test_appui_forge_rag_via_hub_nr.py",
+    "tests/nr/test_appui_forge_release_chaine_nr.py",
+    "tests/nr/test_appui_forge_rotation_proof_nr.py",
+    "tests/nr/test_appui_forge_run_sortie_nr.py",
+    "tests/nr/test_appui_forge_runtime_observer_nr.py",
+    "tests/nr/test_appui_forge_runtime_smoke_nr.py",
+    "tests/nr/test_appui_forge_signature_hub_nr.py",
+    "tests/nr/test_appui_forge_swebench_strategy_debate_nr.py",
+    "tests/nr/test_appui_forge_transient_executor_nr.py",
+    "tests/nr/test_appui_github_form_nr.py",
+    "tests/nr/test_appui_introspect_form_nr.py",
+    "tests/nr/test_appui_memory_form_nr.py",
+    "tests/nr/test_appui_provider_views_nr.py",
+    "tests/nr/test_appui_redaction_middleware_nr.py",
+    "tests/nr/test_appui_services_views_nr.py",
+    "tests/nr/test_appui_session_webhub_nr.py",
+    "tests/nr/test_appui_taille_corps_middleware_nr.py",
+    "tests/nr/test_appui_tool_constantes_du_corps_nr.py",
+    "tests/nr/test_appui_tool_scope_form_nr.py",
+    "tests/nr/test_appui_ws_origine_nr.py",
+    "tests/nr/test_archiver_calibration_nr.py",
+    "tests/nr/test_arene_ring_par_provenance_nr.py",
+    "tests/nr/test_ask_cite_fiches_h_nr.py",
+    "tests/nr/test_atlas_sans_doublon_v1_nr.py",
+    "tests/nr/test_audit_hors_depot_contexte_python_nr.py",
+    "tests/nr/test_auto_boot_hors_app_nr.py",
+    "tests/nr/test_besoin_ref_durable_nr.py",
+    "tests/nr/test_biblio_en_attente_reveille_worker_nr.py",
+    "tests/nr/test_biblio_rejet_readmis_nr.py",
+    "tests/nr/test_biblio_searching_perimes_nr.py",
+    "tests/nr/test_biblio_url_explicite_admise_nr.py",
+    "tests/nr/test_board_directions_cycle_de_vie_nr.py",
+    "tests/nr/test_brouillon_matiere_complete_nr.py",
+    "tests/nr/test_budget_volume_relance_stop_nr.py",
+    "tests/nr/test_calibration_instrument_nr.py",
+    "tests/nr/test_calibration_tri_nr.py",
+    "tests/nr/test_candidat_cite_ses_preuves_nr.py",
+    "tests/nr/test_candidat_rejete_garde_sa_sortie_nr.py",
+    "tests/nr/test_candidat_une_veille_cli_nr.py",
+    "tests/nr/test_capacite_minimale_jamais_reaffectee_plus_faible_nr.py",
+    "tests/nr/test_capture_surrogates_nr.py",
+    "tests/nr/test_catalogue_providers_politique_nr.py",
+    "tests/nr/test_causes_echec_fournisseurs_nr.py",
+    "tests/nr/test_census_classe_motif_nr.py",
+    "tests/nr/test_ci_local_gate_workflows_nr.py",
+    "tests/nr/test_citation_ligne_niveau_module_nr.py",
+    "tests/nr/test_cla_publique_nr.py",
+    "tests/nr/test_docs_index_suivis_nr.py",  # 10/12 : git local seul (depot jetable), zero service externe
+    "tests/nr/test_rejeu_red_confine_nr.py",
+    "tests/nr/test_pair_rag_ring_nr.py",
+    "tests/nr/test_ci_preflight_nr.py",  # 10/12 : git + pytest imbrique locaux, zero service externe
+    "tests/nr/test_ci_reference_preflight_nr.py",  # 10/12 : ci_local factice, zero service externe
+    # P0-3a (10/12) : NR du jour hors plan, cables (preuve : test_nr_du_10_12_dans_le_plan_certifiant).
+    "tests/nr/test_ci_lock_hashes_nr.py",
+    "tests/nr/test_claude_headless_advisor_trace_nr.py",
+    "tests/nr/test_audit_paquet_saute_nr.py",  # lot trous avant GO : paquet saute = ILLISIBLE, faux executeur
+    "tests/nr/test_changelog_voie_officielle_nr.py",  # forme de la CI de reference, depot git temporaire
+    "tests/nr/test_claude_headless_outil_agent_nr.py",
+    "tests/nr/test_claude_clean_identifiants_suit_le_login_nr.py",
+    "tests/nr/test_claude_cli_auth_expiree_dite_nr.py",
+    "tests/nr/test_claude_headless_conseiller_nr.py",
+    "tests/nr/test_codex_slot_gratuit_nr.py",
+    "tests/nr/test_coffre_genres_interrupteur_nr.py",
+    "tests/nr/test_coffre_maitre_genre_identite_nr.py",
+    "tests/nr/test_colonie_f1f2_e2e_nr.py",
+    "tests/nr/test_commande_tray_pure_nr.py",
+    "tests/nr/test_tray_commandes_presse_papier_nr.py",
+    "tests/nr/test_compaction_sure_admission_profil_nr.py",
+    "tests/nr/test_compte_rendu_ordre_releve_par_poll_nr.py",
+    "tests/nr/test_compteurs_npu_lisibles_nr.py",
+    "tests/nr/test_compteurs_npu_lit_le_module_charge_nr.py",
+    "tests/nr/test_config_vibe_3_1_5_nr.py",
+    "tests/nr/test_confrontation_par_symbole_nr.py",
+    "tests/nr/test_conseil_en_cours_nr.py",
+    "tests/nr/test_consigne_analyse_coherente_nr.py",
+    "tests/nr/test_contexte_cite_introuvable_refuse_nr.py",
+    "tests/nr/test_contexte_vivant_repli_fichiers_nr.py",
+    "tests/nr/test_controles_promotion_stricts_nr.py",
+    "tests/nr/test_controleur_relance_nr.py",
+    "tests/nr/test_conv_indexer_temoin_passage_nr.py",
+    "tests/nr/test_conv_indexer_web_dates_nr.py",
+    "tests/nr/test_cortisol_quota_pression_globale_nr.py",
+    "tests/nr/test_coupure_gcp_nr.py",
+    "tests/nr/test_couture_essai_rsi_dispatcher_nr.py",
+    "tests/nr/test_couverture_format_tolerant_nr.py",
+    "tests/nr/test_couverture_juges_schema_propre_nr.py",
+    "tests/nr/test_couverture_matiere_nr.py",
+    "tests/nr/test_couverture_questions_nr.py",
+    "tests/nr/test_couverture_relance_omises_nr.py",
+    "tests/nr/test_couverture_statut_global_nr.py",
+    "tests/nr/test_debat_combinaisons_cout_nr.py",
+    "tests/nr/test_decision_coherente_nr.py",
+    "tests/nr/test_declaration_ts_cablage_non_prouve_nr.py",
+    "tests/nr/test_delivery_integrity_remesure_par_rescan_nr.py",
+    "tests/nr/test_deno_check_mode_test_nr.py",
+    "tests/nr/test_dependabot_cooldown_nr.py",
+    "tests/nr/test_dette_veille_illisible_n_est_pas_zero_nr.py",
+    "tests/nr/test_diag_statut_par_cause_nr.py",
+    "tests/nr/test_digest_budget_jetons_raisonnement_nr.py",
+    "tests/nr/test_digest_rappel_json_apres_documents_nr.py",
+    "tests/nr/test_digest_rotation_fournisseur_quota_nr.py",
+    "tests/nr/test_digestion_deterministe_nr.py",
+    "tests/nr/test_digestion_ne_bloque_pas_la_veille_nr.py",
+    "tests/nr/test_digestion_nocturne_worker_nr.py",
+    "tests/nr/test_digestion_organe_proprietaire_nr.py",
+    "tests/nr/test_direction_liberer_nr.py",
+    "tests/nr/test_disjoncteur_acces_fournisseur_nr.py",
+    "tests/nr/test_disposition_terminale_veille_nr.py",
+    "tests/nr/test_disque_par_service_publie_nr.py",
+    "tests/nr/test_docker_vmm_pas_wsl_nr.py",
+    "tests/nr/test_docs_chemins_morts_ellipse_nr.py",
+    "tests/nr/test_dossier_code_reel_nr.py",
+    "tests/nr/test_econome_inconnu_pas_calme_nr.py",
+    "tests/nr/test_econome_surfaces_reelles_nr.py",
+    "tests/nr/test_endocrine_recepteur_declare_reel_nr.py",
+    "tests/nr/test_exclusion_datee_fournisseur_nr.py",
+    "tests/nr/test_exclusion_surface_respectee_reaffectation_nr.py",
+    "tests/nr/test_executeur_antigravity_gcp_nr.py",
+    "tests/nr/test_executeur_sans_cales_de_doublure_nr.py",
+    "tests/nr/test_exp_p1_mesure_nr.py",
+    "tests/nr/test_explorer_page_autonome_nr.py",
+    "tests/nr/test_extraction_etagee_gros_corpus_nr.py",
+    "tests/nr/test_fausse_reponse_surcharge_francais_nr.py",
+    "tests/nr/test_fiche_sans_manifeste_legacy_nr.py",
+    "tests/nr/test_fiche_versionnee_autre_veille_nr.py",
+    "tests/nr/test_fiches_legacy_unverified_nr.py",
+    "tests/nr/test_filtre_critere_titre_resume_reels_nr.py",
+    "tests/nr/test_forge_moltbook_nr.py",
+    "tests/nr/test_forge_wolfram_nr.py",
+    "tests/nr/test_garde_intent_endormi_sans_alerte_nr.py",
+    "tests/nr/test_garde_recopie_cible_consigne_nr.py",
+    "tests/nr/test_garde_tool_call_relais_mammouth_nr.py",
+    "tests/nr/test_gate_cognitif_consultation_vue_nr.py",
+    "tests/nr/test_gate_cognitif_creation_absence_prouvee_nr.py",
+    "tests/nr/test_gate_cognitif_rognage_budget_nr.py",
+    "tests/nr/test_gate_digestion_admet_la_soif_nr.py",
+    "tests/nr/test_gemini_modele_existant_nr.py",
+    "tests/nr/test_goap_capteur_obligatoire_nr.py",
+    "tests/nr/test_goap_conseiller_trois_points_nr.py",
+    "tests/nr/test_goap_en_attente_nr.py",
+    "tests/nr/test_goap_json_tronque_nr.py",
+    "tests/nr/test_goap_plan_symbolique_lot_c_nr.py",
+    "tests/nr/test_goap_sussman_nr.py",
+    "tests/nr/test_goap_symbolique_solide_nr.py",
+    "tests/nr/test_goap_workflow_nr.py",
+    "tests/nr/test_golden_rappel_canaux_nr.py",
+    "tests/nr/test_graph_page_erreurs_visibles_nr.py",
+    "tests/nr/test_graph_studio_gnn_et_spectral_nr.py",
+    "tests/nr/test_graph_studio_node2vec_sans_zeros_nr.py",
+    "tests/nr/test_harness_reveille_par_demande_oauth_nr.py",
+    "tests/nr/test_hook_integrity_perimetre_owner_nr.py",
+    "tests/nr/test_hub_boucle_sans_appel_bloquant_nr.py",
+    "tests/nr/test_hub_client_repli_portee_journal_nr.py",
+    "tests/nr/test_hub_kaggle_writeups_nr.py",
+    "tests/nr/test_hub_outil_conseiller_nr.py",
+    "tests/nr/test_hub_ressources_cablage_nr.py",
+    "tests/nr/test_identite_nod_ring1_nr.py",
+    "tests/nr/test_incomplet_raison_absente_nr.py",
+    "tests/nr/test_inconnu_dit_quota_cout_nr.py",
+    "tests/nr/test_ingest_ecarts_persistes_nr.py",
+    "tests/nr/test_ingest_github_garde_doc_et_c_nr.py",
+    "tests/nr/test_integrer_critique_elicitation_nr.py",
+    "tests/nr/test_integrer_critique_repli_tray_nr.py",
+    "tests/nr/test_intent_echos_inter_modeles_nr.py",
+    "tests/nr/test_intent_miner_tour_humain_nr.py",
+    "tests/nr/test_intent_verifier_provenance_par_occurrence_nr.py",
+    "tests/nr/test_intention_modeles_et_mesure_fraiche_nr.py",
+    "tests/nr/test_introspect_base_malformee_nr.py",
+    "tests/nr/test_job_watch_bilan_reactives_nr.py",
+    "tests/nr/test_journal_promotion_durable_nr.py",
+    "tests/nr/test_juge_sortie_tronquee_nr.py",
+    "tests/nr/test_jure2_troisieme_famille_nr.py",
+    "tests/nr/test_jures_payants_reveillent_relais_nr.py",
+    "tests/nr/test_jury_affirmations_code_nr.py",
+    "tests/nr/test_jury_code_pertinence_nr.py",
+    "tests/nr/test_jury_grands_modeles_nr.py",
+    "tests/nr/test_jury_par_lots_nr.py",
+    "tests/nr/test_jury_trace_et_recherche_probante_nr.py",
+    "tests/nr/test_kaggle_pont_hub_unique_nr.py",
+    "tests/nr/test_kaggle_writeups_nr.py",
+    "tests/nr/test_lacune_motif_gabarit_nr.py",
+    "tests/nr/test_lacunes_manifeste_recherche_nr.py",
+    "tests/nr/test_lane_admission_except_muets_nr.py",
+    "tests/nr/test_lean_verify_hors_arbre_partage_nr.py",
+    "tests/nr/test_ledger_contrat_evidence_nr.py",
+    "tests/nr/test_ligne_preuve_ponctuation_nr.py",
+    "tests/nr/test_lignes_preuve_normalisees_nr.py",
+    "tests/nr/test_livrable_ignore_jamais_reaffecte_nr.py",
+    "tests/nr/test_livraison_chemin_absolu_espaces_nr.py",
+    "tests/nr/test_livraison_manifestee_ledger_nr.py",
+    "tests/nr/test_lourdeur_en_vol_recalculee_nr.py",
+    "tests/nr/test_lourdeur_par_nature_nr.py",
+    "tests/nr/test_mammouth_catalogue_et_cout_nr.py",
+    "tests/nr/test_mammouth_plafond_appel_nr.py",
+    "tests/nr/test_mammouth_plafond_modele_fort_nr.py",
+    "tests/nr/test_manifeste_compact_fiche_nr.py",
+    "tests/nr/test_marqueur_brouillon_prose_nr.py",
+    "tests/nr/test_matiere_entiere_grand_modele_nr.py",
+    "tests/nr/test_matiere_veille_multi_sources_nr.py",
+    "tests/nr/test_mcp_config_claude_desktop_absent_nr.py",
+    "tests/nr/test_mcp_ressources_listen_nr.py",
+    "tests/nr/test_mcp_tools_call_resulttype_nr.py",
+    "tests/nr/test_mcptox_descripteurs_nr.py",
+    "tests/nr/test_merge_gate_dit_les_rouges_nr.py",
+    "tests/nr/test_moltbook_battement_ressource_nr.py",
+    "tests/nr/test_moltbook_bouton_tray_nr.py",
+    "tests/nr/test_moltbook_capter_reponses_nr.py",
+    "tests/nr/test_moltbook_defi_auto_nr.py",
+    "tests/nr/test_moltbook_ecritures_gouvernees_nr.py",
+    "tests/nr/test_moltbook_fil_tronque_nr.py",
+    "tests/nr/test_moltbook_hub_reponse_dans_le_fil_nr.py",
+    "tests/nr/test_moltbook_jury_reponses_nr.py",
+    "tests/nr/test_moltbook_lecture_pointeur_nr.py",
+    "tests/nr/test_moltbook_mesurer_apports_nr.py",
+    "tests/nr/test_moltbook_post_flight_tiers_nr.py",
+    "tests/nr/test_moltbook_publier_hub_nr.py",
+    "tests/nr/test_moltbook_publier_tray_nr.py",
+    "tests/nr/test_moltbook_reponse_repondue_nr.py",
+    "tests/nr/test_moteur_durable_unique_nr.py",
+    "tests/nr/test_motivation_decroissance_nr.py",
+    "tests/nr/test_mrtr_confirmation_owner_nr.py",
+    "tests/nr/test_nokido_stop_drapeau_fts_consomme_nr.py",
+    "tests/nr/test_noyau_rsi_archive_elites_nr.py",
+    "tests/nr/test_noyau_rsi_budget_campagne_nr.py",
+    "tests/nr/test_noyau_rsi_campagne_fermee_nr.py",
+    "tests/nr/test_noyau_rsi_contrat_candidat_nr.py",
+    "tests/nr/test_noyau_rsi_controleur_ab_nr.py",
+    "tests/nr/test_noyau_rsi_ood_reproduction_nr.py",
+    "tests/nr/test_oauth_atrophie_sonde_gemini_perimee_nr.py",
+    "tests/nr/test_oauth_mutex_corps_sans_attente_nr.py",
+    "tests/nr/test_obsidian_lit_l_index_vivant_nr.py",
+    "tests/nr/test_oo_windows_jauges_nr.py",
+    "tests/nr/test_opencode_illisible_ne_plante_pas_nr.py",
+    "tests/nr/test_opencode_instance_passerelle_nokido_nr.py",
+    "tests/nr/test_ordonnancement_file_taches_nr.py",
+    "tests/nr/test_ordres_superviseur_nommes_nr.py",
+    "tests/nr/test_organ_pulse_sonde_nerf_ttl_nr.py",
+    "tests/nr/test_organes_vitaux_ont_intention_nr.py",
+    "tests/nr/test_otel_metriques_nr.py",
+    "tests/nr/test_otel_sdk_disabled_respecte_nr.py",
+    "tests/nr/test_pair_fichier_nomme_hors_arbre_nr.py",
+    "tests/nr/test_pair_lire_reponse_par_id_nr.py",
+    "tests/nr/test_pair_local_provenance_executeur_nr.py",
+    "tests/nr/test_pair_ordre_repli_tray_nr.py",
+    "tests/nr/test_pair_ouverture_par_fichier_nr.py",
+    "tests/nr/test_pair_ouverture_sujet_prive_nr.py",
+    "tests/nr/test_pair_reponse_casse_du_nom_nr.py",
+    "tests/nr/test_paradigm_soumission_nr.py",
+    "tests/nr/test_passerelle_identifiant_prefixe_nr.py",
+    "tests/nr/test_passerelle_reasoning_tokens_nr.py",
+    "tests/nr/test_pertinence_theme_ou_reutilisee_nr.py",
+    "tests/nr/test_pistes_dedup_entre_lacunes_nr.py",
+    "tests/nr/test_plafond_api_claude_nr.py",
+    "tests/nr/test_pouls_identite_du_code_nr.py",
+    "tests/nr/test_preuve_code_hors_python_nr.py",
+    "tests/nr/test_preuves_citations_verifiees_nr.py",
+    "tests/nr/test_promotion_chemin_candidat_nr.py",
+    "tests/nr/test_promotion_fiche_creuse_nr.py",
+    "tests/nr/test_promotion_juge_candidat_delegue_nr.py",
+    "tests/nr/test_promotion_mise_en_scene_nr.py",
+    "tests/nr/test_promotion_refuse_mecanique_nr.py",
+    "tests/nr/test_promotion_sans_matiere_nr.py",
+    "tests/nr/test_promotion_saute_candidats_mecaniques_nr.py",
+    "tests/nr/test_promouvoir_cli_nr.py",
+    "tests/nr/test_prompt_guard_doc_claude_code_nr.py",
+    "tests/nr/test_prompt_guard_doc_github_nr.py",
+    "tests/nr/test_providers_census_nr.py",
+    "tests/nr/test_providers_politique_badge_nr.py",
+    "tests/nr/test_quota_get_zero_token_nr.py",
+    "tests/nr/test_quota_hook_n_ecrit_pas_gemini_md_nr.py",
+    "tests/nr/test_rag_regroupe_meme_classe_confiance_nr.py",
+    "tests/nr/test_rag_regroupe_textes_identiques_nr.py",
+    "tests/nr/test_ram_zones_ombre_windows_nr.py",
+    "tests/nr/test_rappel_etages_nr.py",
+    "tests/nr/test_ratchet_forme_tronquee_nr.py",
+    "tests/nr/test_rattrapage_cycle_de_vie_nr.py",
+    "tests/nr/test_rattrapage_tient_intention_veille_nr.py",
+    "tests/nr/test_rattrapage_veilles_depuis_nr.py",
+    "tests/nr/test_rbac_tous_les_agents_nr.py",
+    "tests/nr/test_ref_veille_posee_par_organe_nr.py",
+    "tests/nr/test_refile_modele_agy_reste_gcp_nr.py",
+    "tests/nr/test_refile_quota_agy_par_modele_nr.py",
+    "tests/nr/test_refus_contenu_relance_analyse_nr.py",
+    "tests/nr/test_refus_dit_sa_cause_nr.py",
+    "tests/nr/test_refus_gratuit_opencode_pas_borne_nr.py",
+    "tests/nr/test_refus_redacteur_passe_au_suivant_nr.py",
+    "tests/nr/test_rejeu_jury_legacy_nr.py",
+    "tests/nr/test_rejeu_publie_tel_que_montre_nr.py",
+    "tests/nr/test_relais_owner_jures_payants_nr.py",
+    "tests/nr/test_relance_branchement_nr.py",
+    "tests/nr/test_reparation_bornee_nr.py",
+    "tests/nr/test_replay_bench_evalset_nr.py",
+    "tests/nr/test_repli_claude_dernier_recours_nr.py",
+    "tests/nr/test_repli_jamais_vers_claude_headless_nr.py",
+    "tests/nr/test_repli_raisonnement_fort_nr.py",
+    "tests/nr/test_reponse_tache_organe_non_tronquee_nr.py",
+    "tests/nr/test_reports_lister_sans_relecture_nr.py",
+    "tests/nr/test_rerank_stats_nr.py",
+    "tests/nr/test_retention_veille_lsh_nr.py",
+    "tests/nr/test_retirer_fiche_veille_nr.py",
+    "tests/nr/test_routeur_cooldown_par_modele_nr.py",
+    "tests/nr/test_rsi_adaptateur_routage_nr.py",
+    "tests/nr/test_rsi_essai_amendement_nr.py",
+    "tests/nr/test_rsi_essai_prospectif_tirage_nr.py",
+    "tests/nr/test_rsi_pilote_routage_nr.py",
+    "tests/nr/test_sampler_cpu_reference_privee_nr.py",
+    "tests/nr/test_sampler_latence_tick_nr.py",
+    "tests/nr/test_searxng_bloc_api_migration_nr.py",
+    "tests/nr/test_sense_alertes_owner_au_tour_nr.py",
+    "tests/nr/test_service_endormi_par_superviseur_nr.py",
+    "tests/nr/test_serving_audit_sans_balayage_fts_nr.py",
+    "tests/nr/test_session_context_shim_filename_nr.py",
+    "tests/nr/test_soif_enquete_integree_nr.py",
+    "tests/nr/test_soif_frontiere_soin_soif_nr.py",
+    "tests/nr/test_soif_instrument_wolfram_nr.py",
+    "tests/nr/test_soif_journal_isole_des_tests_nr.py",
+    "tests/nr/test_soif_juges_adaptateur_borne_nr.py",
+    "tests/nr/test_soif_lacunes_isolees_des_tests_nr.py",
+    "tests/nr/test_soif_nuit_productive_nr.py",
+    "tests/nr/test_soif_trois_axes_nr.py",
+    "tests/nr/test_soif_veille_porte_critere_lacune_nr.py",
+    "tests/nr/test_soin_banc_escalade_une_fois_nr.py",
+    "tests/nr/test_sonde_identite_jamais_reaffectee_nr.py",
+    "tests/nr/test_sonde_interface_nr.py",
+    "tests/nr/test_spawn_bac_emet_jeton_de_job_nr.py",
+    "tests/nr/test_startup_erreur_fatale_rc_temp_nr.py",
+    "tests/nr/test_statusline_causes_regroupees_nr.py",
+    "tests/nr/test_stop_absence_sans_consultation_nr.py",
+    "tests/nr/test_stop_commande_hors_tray_nr.py",
+    "tests/nr/test_superviseur_restart_explicite_relance_nr.py",
+    "tests/nr/test_superviseur_restart_port_tenu_nr.py",
+    "tests/nr/test_symbiose_epargne_la_matiere_de_digestion_nr.py",
+    "tests/nr/test_symbiose_epargne_le_jury_nr.py",
+    "tests/nr/test_symbiose_epargne_tache_organe_nr.py",
+    "tests/nr/test_tach_canonique_nr.py",
+    "tests/nr/test_task_duo_waves_bloque_pas_force_nr.py",
+    "tests/nr/test_trace_decision_contrat_nr.py",
+    "tests/nr/test_trace_sidecar_abstention_dite_nr.py",
+    "tests/nr/test_trace_spine_afferences_atlas_nr.py",
+    "tests/nr/test_trace_spine_rotation_nr.py",
+    "tests/nr/test_trace_writer_endormi_par_politique_nr.py",
+    "tests/nr/test_transitoire_dit_une_fois_nr.py",
+    "tests/nr/test_tray_rappel_montre_la_commande_nr.py",
+    "tests/nr/test_tri_incertain_monte_au_grand_modele_nr.py",
+    "tests/nr/test_trusted_pythonpath_racine_nr.py",
+    "tests/nr/test_tui_sert_nr.py",
+    "tests/nr/test_ui_campagne_live_nr.py",
+    "tests/nr/test_ui_campagne_live_sans_repli_nr.py",
+    "tests/nr/test_ui_campaign_clic_par_effet_nr.py",
+    "tests/nr/test_ui_clics_budget_nr.py",  # lot 3 : attentes sur condition, rechargement conditionnel, menu dedoublonne
+    "tests/nr/test_reveil_diagnostic_echantillon_nr.py",  # 11/12 : reveil journalise, --routes diagnostic, echantillon /docs
+    "tests/nr/test_graph_bail_rechargement_nr.py",  # 11/12 : recharger une page n'eteint plus le service a la demande
+    "tests/nr/test_ui_campaign_page_figee_bornee_nr.py",  # 10/12 : navigateur, reseau et coffre factices
+    "tests/nr/test_un_seul_lecteur_capacite_nr.py",
+    "tests/nr/test_vague_candidats_idempotente_nr.py",
+    "tests/nr/test_vague_candidats_nr.py",
+    "tests/nr/test_vague_escalade_llm_nr.py",
+    "tests/nr/test_vague_regenere_brouillon_perime_nr.py",
+    "tests/nr/test_veille_anti_captcha_nr.py",
+    "tests/nr/test_veille_hub_restart_ordre_courant_nr.py",
+    "tests/nr/test_veille_index_sur_h_nr.py",
+    "tests/nr/test_veille_ingestion_v_suspendue_nr.py",
+    "tests/nr/test_veille_redigerer_promouvoir_nr.py",
+    "tests/nr/test_veille_redigerer_rouvrir_cli_nr.py",
+    "tests/nr/test_veille_repli_tavily_nr.py",
+    "tests/nr/test_veille_store_sans_content_nr.py",
+    "tests/nr/test_veille_verdict_ingere_store_zero_nr.py",
+    "tests/nr/test_veilleur_tache_en_file_nr.py",
+    "tests/nr/test_veilleur_tache_illisible_dit_nr.py",
+    "tests/nr/test_veilleur_tache_journal_executeur_nr.py",
+    "tests/nr/test_vitals_d3dkmt_igpu_nr.py",
+    "tests/nr/test_vitals_vm_memoire_nr.py",
+    "tests/nr/test_vitals_volume_libre_min_nr.py",
+    "tests/nr/test_voie1_contexte_du_vivant_nr.py",
+    "tests/nr/test_watch_worker_pouls_rythme_nr.py",
+    "tests/nr/test_windows_sandbox_temp_nettoye_nr.py",
+    "tests/nr/test_wj_avec_fiche_preuve_canonique_nr.py",
+    "tests/nr/test_workflows_zizmor_nr.py",
+    # 08/12 : rouges SEULS corriges (import nu de tools/, etat vivant des quotas, docs/INDEX.md regenere).
+    "tests/nr/test_organ_pulse_cortisol_auto_entretenu_nr.py",
+    "tests/nr/test_consigne_tache_sous_persona_nr.py",
+    "tests/nr/test_orientation_depot_nr.py",
+    "tests/nr/test_formel_racine_publiable_nr.py",
+    # 08/12 : NR take-home verts (push au depot PRIVE, choix owner ; bloques au public par config/sujets_prives.txt).
+    "tests/nr/test_bench_takehome_juge_durci_nr.py",
+    "tests/nr/test_digestion_takehome_reportee_nr.py",
+    "tests/nr/test_juger_takehome_court_nr.py",
+    "tests/nr/test_lean_takehome_identites_nr.py",
+    "tests/nr/test_lean_takehome_round_nr.py",
+    "tests/nr/test_rsi_adaptateur_vliw_nr.py",
+    "tests/nr/test_soif_banc_takehome_zero_admissible_nr.py",
+    "tests/nr/test_takehome_colonie_raccordee_nr.py",
+    "tests/nr/test_takehome_contrat_unique_nr.py",
+    "tests/nr/test_takehome_evolution_cause_refus_nr.py",
+    "tests/nr/test_takehome_evolution_panel_nr.py",
+    "tests/nr/test_takehome_filtre_panel_nr.py",
+    "tests/nr/test_takehome_juge_conforme_paradigm_nr.py",
+    "tests/nr/test_takehome_map_elites_nr.py",
+    "tests/nr/test_takehome_modele_monde_nr.py",
+    "tests/nr/test_takehome_negatifs_archives_nr.py",
+    "tests/nr/test_takehome_panel_motif_nr.py",
+    "tests/nr/test_takehome_reference_officielle_nr.py",
 ]
 
 # ── tests d'APPUI generes ────────────────────────────────────────────────────
@@ -4135,7 +5073,7 @@ def _has(mod: str) -> bool:
         return False
 
 
-def _args_selection_impacte(a, has) -> tuple:
+def _args_selection_impacte(a, has, modifies=None) -> tuple:
     """(args pytest, env, moteur) de la selection ``--impacte`` -- testmon en est le MOTEUR (choix owner 10/11 ;
     livrable OPENCODE_GPTOSS 8d6f77dfa). 1) ``--impacte`` + testmon -> ``-p testmon.pytest_testmon --testmon`` +
     TESTMON_DATAFILE=<racine>/sandbox/ci/.testmondata ; 2) sans testmon -> heuristique par fichiers actuelle ;
@@ -4147,10 +5085,31 @@ def _args_selection_impacte(a, has) -> tuple:
 
     if not bool(_get("impacte", False)):
         return [], {}, None
+    # 09/12 : testmon ne suit que le code Python execute, pas un fichier LU par un test (requirements.txt lu par
+    # test_manifeste_distribution_nr : modifie par c78c286a7, le NR n'a pas tourne). Fichier global touche -> pas
+    # de --testmon, suite complete : meme prudence que forge_ci_selection._est_global (NR cas4/cas5).
+    try:
+        from forge_ci_selection import _est_global
+        _globaux = sorted({m for m in (modifies or []) if m and _est_global(m)})
+    except ImportError:
+        _globaux = []
+    if _globaux:
+        return [], {}, "complet (fichier global touche : %s ; testmon ne suit pas les fichiers lus)" % (
+            ", ".join(_globaux[:3]))
     if callable(has) and bool(has("testmon")):
         datafile = ROOT / "sandbox" / "ci" / ".testmondata"
         return ["-p", "testmon.pytest_testmon", "--testmon"], {"TESTMON_DATAFILE": str(datafile)}, "testmon"
     return [], {}, "fichiers (testmon absent)"
+
+
+def _options_cache_pytest(impacte_args) -> list:
+    """Options de cache de la commande pytest de la suite pure. Par defaut `-p no:cacheprovider` (aucune ecriture
+    de .pytest_cache dans le depot). Avec testmon, le cacheprovider est REQUIS : testmon lit `options["lf"]`, que
+    seul ce plugin declare -- sans lui, INTERNALERROR KeyError: 'lf' et aucune iteration --impacte ne tourne
+    (mesure 23/11, NR tests/nr/test_impacte_testmon_cacheprovider_nr.py). Son cache va alors sous sandbox/ci."""
+    if "--testmon" in (impacte_args or []):
+        return ["-o", "cache_dir=%s" % (ROOT / "sandbox" / "ci" / ".pytest_cache")]
+    return ["-p", "no:cacheprovider"]
 
 
 # ── TROIS ETATS, PAS DEUX ────────────────────────────────────────────────────
@@ -4375,6 +5334,47 @@ def _magasin_playwright(home=None, magasins=None) -> tuple:
     return None, "aucun magasin de navigateurs — essayes : " + " ; ".join(essais)
 
 
+def nature_indisponibilite_ui(rapport) -> tuple:
+    """('BUDGET_OU_PAGE_FIGEE', detail nomme) ou ('SERVICE_INJOIGNABLE', '').
+
+    Pure. Budget epuise / page figee laisse `interruption` (phase + route) et/ou
+    `pages_figees` dans report.json, avec des pages DEJA mesurees : annoncer alors
+    « interface injoignable, aucune page chargee » est faux (run 48772431316 : 52 pages
+    mesurees, interruption phase=clics route=/reports/). Les deux cas restent
+    BLOQUANTS (NON LIVRABLE) ; seule la cause affichee change.
+    """
+    rep = rapport if isinstance(rapport, dict) else {}
+    itr = rep.get("interruption") or {}
+    figees = rep.get("pages_figees") or []
+    if not itr and not figees:
+        return "SERVICE_INJOIGNABLE", ""
+    if itr:
+        detail = "phase=%s route=%s : %s" % (itr.get("phase", "?"), itr.get("route", "?"),
+                                              itr.get("motif", "motif non precise"))
+    else:
+        detail = "page figee : %s" % ", ".join(
+            str(f.get("route", "?")) if isinstance(f, dict) else str(f) for f in figees)
+    return "BUDGET_OU_PAGE_FIGEE", "%s ; %d page(s) mesuree(s), %d route(s) non jugee(s)" % (
+        detail, len(rep.get("pages") or []), len(rep.get("routes_non_jugees") or []))
+
+
+def _lire_rapport_ui() -> dict:
+    try:
+        return json.loads((ROOT / "sandbox" / "ui_campaign" / "report.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - rapport absent/illisible : cause « injoignable » conservee
+        return {}
+
+
+def _message_unknown_ui(rapport) -> str:
+    nat, det = nature_indisponibilite_ui(rapport)
+    if nat == "BUDGET_OU_PAGE_FIGEE":
+        return ("→ UNKNOWN — budget epuise ou page figee (%s), contrat NON JUGE (rc=2). "
+                "Des pages ont ete servies avant l'arret ; l'etat du service a l'arret n'est pas mesure. "
+                "Ce n'est pas un succes et le gate reste bloquant." % det)
+    return ("→ UNKNOWN — interface injoignable, contrat NON JUGE (rc=2). "
+            "Ce n'est pas un succes : aucune page n'a ete chargee.")
+
+
 def _emettre_temoin_ui(rc, t0, only, ui_demande) -> dict:
     """Ecrit UI_ACCEPTANCE_WITNESS a cote du rapport de campagne.
 
@@ -4414,6 +5414,13 @@ def _emettre_temoin_ui(rc, t0, only, ui_demande) -> dict:
             "timing": {"duration_s_mesure_ci": round(time.time() - t0, 1)},
         })
         temoin["exit_code"] = rc
+        if temoin.get("application", {}).get("verdict") == "INDISPONIBLE":
+            _nat, _det = nature_indisponibilite_ui(rapport)
+            if _nat == "BUDGET_OU_PAGE_FIGEE":
+                temoin["application"]["reason"] = (
+                    "budget epuise ou page figee (%s) : des pages ont ete servies avant l'arret, "
+                    "l'etat du service a l'arret n'est pas mesure ; les routes "
+                    "restantes sont NON JUGEES -- ni tenues ni violees" % _det)
         (base).mkdir(parents=True, exist_ok=True)
         (base / "witness.json").write_text(
             json.dumps(temoin, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -4934,11 +5941,32 @@ def basetemp_precontrole(diff_fichiers: list[str] | None = None,
     return racine / "sandbox" / ("ci_%s" % compte) / "bt"
 
 
+def _injecter_jeton_sujet_ci(env: dict | None = None, ttl: float = 3600.0) -> None:
+    """Lanceur hote (lot 2b) : injecte NOKIDO_JOB_SUBJECT_TOKEN pour CI_REFERENCE avant demande de bail."""
+    cible = os.environ if env is None else env
+    if cible.get("NOKIDO_JOB_SUBJECT_TOKEN"):
+        return
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        try:
+            from nokido_agent.app.forge_oauth_route import preparer_env_jeton_sujet
+        except ImportError:
+            from app.forge_oauth_route import preparer_env_jeton_sujet
+        preparer_env_jeton_sujet("CI_REFERENCE", portees=["resource:request"], ttl=ttl, env=cible)
+    except Exception as exc:  # noqa: BLE001 - contexte sans secret HMAC (ex. bac) : dit sur stderr sans casser
+        print(
+            f"[ci_local] jeton sujet CI_REFERENCE non emis ({type(exc).__name__}): {exc}",
+            file=sys.stderr,
+        )
+
+
 def _bail_precontrole(motif: str = "Pre-controle turbo (profil reference)"):
     """Bail de priorite au hub sous l'identite CI_REFERENCE (ring 2), TTL court (cf. TTL_BAIL_PRECONTROLE_S).
 
     Ne leve jamais : une regulation injoignable se DIT et le pre-controle continue.
     """
+    _injecter_jeton_sujet_ci(ttl=float(TTL_BAIL_PRECONTROLE_S) + 30.0)
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     try:
@@ -5061,6 +6089,452 @@ def _args_suite_pure(tests, fichier, turbo: bool) -> tuple:
     return ["tests"], {"NOKIDO_CI_LISTE": str(Path(fichier))}
 
 
+# ── SUITE PURE PAR BLOCS (2026-11-14) ────────────────────────────────────────
+# Mesure : pre-vols job_78cd46c44b2d et job_adbe5d3af6e2 (14/11) -- un seul test lent
+# (pytest-timeout, methode thread sous Windows = os._exit) tuait TOUTE la session de
+# ~2 300 fichiers et le JUnit etait ABSENT. La suite pure etait UN seul processus.
+# Desormais la liste ordonnee est decoupee en blocs de N fichiers (defaut 200,
+# NOKIDO_CI_TAILLE_BLOC) : chaque bloc a son propre pytest et son propre JUnit, et le
+# verdict du gate est `verdict_suite` -- un bloc tue n'emporte plus la preuve des autres.
+
+_TAILLE_BLOC_DEFAUT = 200
+
+
+def _taille_bloc() -> int:
+    """Taille d'un bloc de la suite pure : NOKIDO_CI_TAILLE_BLOC, defaut 200.
+
+    Une valeur illisible ou <= 0 ne reduit pas la suite : elle retombe sur le defaut
+    et le DIT. Un bloc de 0 ou negatif ferait tourner une boucle vide ou ecourtee.
+    """
+    # Variable ABSENTE ou vide = defaut, en silence. Posee mais blanche (" ") = valeur
+    # illisible, DITE : une variable posee n'est pas une variable absente.
+    brut = os.environ.get("NOKIDO_CI_TAILLE_BLOC")
+    if brut is None or brut == "":
+        return _TAILLE_BLOC_DEFAUT
+    brut = brut.strip()
+    try:
+        n = int(brut)
+    except ValueError:
+        print("  [pytest] NOKIDO_CI_TAILLE_BLOC illisible (%r) -- bloc de %d"
+              % (brut, _TAILLE_BLOC_DEFAUT), flush=True)
+        return _TAILLE_BLOC_DEFAUT
+    if n <= 0:
+        print("  [pytest] NOKIDO_CI_TAILLE_BLOC invalide (%r) -- bloc de %d"
+              % (brut, _TAILLE_BLOC_DEFAUT), flush=True)
+        return _TAILLE_BLOC_DEFAUT
+    return n
+
+
+def _decouper_blocs(liste, taille=None) -> list:
+    """Decoupe la liste ordonnee en blocs de `taille` fichiers, ordre conserve.
+
+    Aucun fichier n'est retire ni ajoute : la concatenation des blocs rend la liste
+    d'origine. C'est l'invariant qui garantit qu'un decoupage ne reduit pas la suite.
+    """
+    liste = list(liste or [])
+    n = _taille_bloc() if taille is None else int(taille)
+    if n <= 0:
+        n = _TAILLE_BLOC_DEFAUT
+    return [liste[i:i + n] for i in range(0, len(liste), n)]
+
+
+def _fusionner_junits(chemins, cible) -> int:
+    """Reconstitue le JUnit unique (ancien chemin) par fusion des rapports de blocs.
+
+    Rend le nombre de rapports fusionnes. Un rapport illisible est ECARTE et DIT :
+    la fusion n'invente pas une preuve et ne fait pas disparaitre un bloc. `_lire_junit`
+    somme les <testsuite> quelle que soit la racine (--junitxml de pytest tantot
+    <testsuite>, tantot <testsuites>).
+    """
+    import xml.etree.ElementTree as _ET  # noqa: PLC0415
+    racine = _ET.Element("testsuites")
+    n = 0
+    for c in chemins or []:
+        try:
+            r = _ET.parse(c).getroot()
+        except Exception as ex:  # noqa: BLE001 - un rapport illisible n'est pas une preuve
+            print("  [junit] bloc illisible, non fusionne (%s: %s)" % (c, type(ex).__name__),
+                  flush=True)
+            continue
+        if r.tag == "testsuite":
+            racine.append(r)
+        else:
+            for s in r.iter("testsuite"):
+                racine.append(s)
+        n += 1
+    cible = Path(cible)
+    try:
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        _ET.ElementTree(racine).write(cible, encoding="utf-8", xml_declaration=True)
+    except OSError as ex:  # noqa: BLE001 - une preuve non ecrite se DIT
+        print("  [junit] fusion non ecrite (%s: %s)" % (type(ex).__name__, ex), flush=True)
+        return 0
+    return n
+
+
+_CAUSE_FIGE_APRES_JUNIT = "pytest fige apres son bilan, juge sur JUnit, processus tue"
+_SEUIL_FIGE_APRES_JUNIT_DEFAUT_S = 300.0
+_PYSPY_INSTALLATION = Path(r"%NOKIDO_ROOT%\sandbox\workspace\outils\py-spy.exe")
+
+
+def _seuil_fige_apres_junit(seuil_s=None, env=None) -> float:
+    """Seuil (s) au-dela duquel un bloc dont le JUnit est complet est juge fige."""
+    if seuil_s is not None:
+        try:
+            v = float(seuil_s)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):  # muet-ok : retombe sur l'environnement ou le defaut
+            pass
+    source_env = env if isinstance(env, dict) and "NOKIDO_CI_FIGE_APRES_JUNIT_S" in env else os.environ
+    brut = (source_env.get("NOKIDO_CI_FIGE_APRES_JUNIT_S") or "").strip()
+    if brut:
+        try:
+            v = float(brut)
+            if v > 0:
+                return v
+        except ValueError:  # muet-ok : annonce ci-dessous et retour au defaut
+            pass
+        print("  [ci] NOKIDO_CI_FIGE_APRES_JUNIT_S=%r invalide -> defaut %g"
+              % (brut, _SEUIL_FIGE_APRES_JUNIT_DEFAUT_S), flush=True)
+    return _SEUIL_FIGE_APRES_JUNIT_DEFAUT_S
+
+
+def _junit_complet(chemin) -> bool:
+    """Vrai SSI le fichier JUnit existe, se termine par sa balise fermante et porte un bilan complet."""
+    try:
+        p = Path(chemin)
+        if not p.is_file():
+            return False
+        texte = p.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return False
+    if not texte or not (texte.endswith("</testsuite>") or texte.endswith("</testsuites>")):
+        return False
+    try:
+        import xml.etree.ElementTree as _ET  # noqa: PLC0415
+        racine = _ET.fromstring(texte)
+    except Exception:  # noqa: BLE001
+        return False
+    suites = [racine] if racine.tag == "testsuite" else list(racine.iter("testsuite"))
+    if not suites:
+        return False
+    total_tests = 0
+    for s in suites:
+        for clef in ("tests", "failures", "errors", "skipped"):
+            try:
+                val = int(s.get(clef, 0) or 0)
+            except ValueError:
+                return False
+            if clef == "tests":
+                total_tests += val
+    nb_cas = sum(1 for _ in racine.iter("testcase"))
+    return total_tests > 0 and nb_cas >= total_tests
+
+
+def _chemin_pyspy() -> Path:
+    """Localise py-spy.exe dans l'arbre courant, le depot principal du worktree ou le chemin canonique."""
+    local = ROOT / "sandbox" / "workspace" / "outils" / "py-spy.exe"
+    if local.is_file():
+        return local
+    g = ROOT / ".git"
+    try:
+        if g.is_file():
+            brut = g.read_text(encoding="utf-8", errors="replace").strip()
+            if brut.startswith("gitdir:"):
+                p = Path(brut.split(":", 1)[1].strip())
+                for parent in p.parents:
+                    if parent.name == ".git":
+                        cand = parent.parent / "sandbox" / "workspace" / "outils" / "py-spy.exe"
+                        if cand.is_file():
+                            return cand
+                        break
+    except OSError:  # muet-ok : repli sur le chemin d'installation
+        pass
+    return _PYSPY_INSTALLATION
+
+
+def _capturer_pile_pyspy(pid, xml) -> Path:
+    """Prend la pile py-spy du processus fige a cote du JUnit ; absence ou echec dit ILLISIBLE sans bloquer."""
+    xml_p = Path(xml)
+    sortie = xml_p.with_name(xml_p.stem + "_pyspy.txt")
+    pyspy = _chemin_pyspy()
+    texte_pile = None
+    raison = "py-spy absent (%s)" % pyspy
+    if pid is not None and pyspy.is_file():
+        try:
+            r = subprocess.run(
+                [str(pyspy), "dump", "--pid", str(int(pid))],
+                capture_output=True, text=True, errors="replace", timeout=15,
+            )
+            brut = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+            if r.returncode == 0 and brut:
+                texte_pile = brut
+            else:
+                raison = "rc=%s %s" % (r.returncode, brut[:160])
+        except Exception as ex:  # noqa: BLE001
+            raison = "%s: %s" % (type(ex).__name__, ex)
+    try:
+        sortie.parent.mkdir(parents=True, exist_ok=True)
+        if texte_pile:
+            sortie.write_text(texte_pile + "\n", encoding="utf-8")
+            print("  [py-spy] pile du pid %s ecrite dans %s" % (pid, sortie.name), flush=True)
+        else:
+            sortie.write_text("ILLISIBLE (%s)\n" % raison, encoding="utf-8")
+            print("  [py-spy] pile ILLISIBLE pour pid=%s (%s) -- non bloquant" % (pid, raison), flush=True)
+    except OSError as ex:
+        print("  [py-spy] pile ILLISIBLE et trace non ecrite (%s: %s)" % (type(ex).__name__, ex), flush=True)
+    return sortie
+
+
+def _tuer_arbre_processus(proc_ou_pid) -> None:
+    """Tue l'arbre du processus (enfants puis parent) sans lever d'exception."""
+    pid = getattr(proc_ou_pid, "pid", proc_ou_pid)
+    if pid is not None:
+        try:
+            import psutil  # noqa: PLC0415
+            parent = psutil.Process(int(pid))
+            enfants = parent.children(recursive=True)
+            for enf in enfants:
+                try:
+                    enf.kill()
+                except Exception:  # noqa: BLE001 — muet-ok : enfant deja mort
+                    pass
+            try:
+                parent.kill()
+            except Exception:  # noqa: BLE001 — muet-ok : parent deja mort
+                pass
+        except Exception:  # noqa: BLE001 — muet-ok : repli sur proc.kill()
+            pass
+    if hasattr(proc_ou_pid, "kill"):
+        try:
+            proc_ou_pid.kill()
+        except Exception:  # noqa: BLE001 — muet-ok : processus deja mort
+            pass
+
+
+def _veilleur_bloc_junit(xml, seuil_s=None, env=None, veilleur_amont=None) -> tuple:
+    """Construit un couple `veilleur=(seuil, fn)` qui coupe un bloc fige APRES un JUnit complet."""
+    seuil = _seuil_fige_apres_junit(seuil_s, env=env)
+    xml_p = Path(xml)
+    etat = {"t_complet": None, "declenche": False, "t_debut": time.time()}
+    seuil_amont, diag_amont = (None, None)
+    if veilleur_amont and len(veilleur_amont) >= 2:
+        seuil_amont, diag_amont = float(veilleur_amont[0]), veilleur_amont[1]
+
+    def _diag(proc=None):
+        maintenant = time.time()
+        if _junit_complet(xml_p):
+            try:
+                mtime = xml_p.stat().st_mtime
+            except OSError:
+                mtime = maintenant
+            if etat["t_complet"] is None:
+                etat["t_complet"] = min(maintenant, mtime)
+            if maintenant - etat["t_complet"] >= seuil:
+                if proc is not None and getattr(proc, "poll", lambda: None)() is not None:
+                    return None
+                if not etat["declenche"]:
+                    etat["declenche"] = True
+                    _capturer_pile_pyspy(getattr(proc, "pid", None), xml_p)
+                    if proc is not None:
+                        _tuer_arbre_processus(proc)
+                return _CAUSE_FIGE_APRES_JUNIT
+        else:
+            etat["t_complet"] = None
+        if callable(diag_amont) and seuil_amont is not None and (maintenant - etat["t_debut"]) >= seuil_amont:
+            try:
+                return diag_amont(proc)
+            except TypeError:
+                return diag_amont()
+        return None
+
+    seuil_effectif = min(seuil, seuil_amont) if seuil_amont is not None else seuil
+    return (seuil_effectif, _diag)
+
+
+_PREUVE_TESTS: dict = {}   # P0-B2 : dernier rendu de la suite pure en blocs (attendus/executes par bloc)
+
+
+def _collecter_attendus(racine, bloc, args, env, timeout=600) -> "set | None":
+    """Attendus d'un bloc = collecte REELLE du lanceur (`pytest --collect-only -q`), normalisee
+    classname::name. None si la collecte echoue (l'absence de mesure n'est pas un vert)."""
+    from forge_ci_proof import normalize_id  # noqa: PLC0415
+    cmd = [PY, "-m", "pytest", *args, "--collect-only", "-q", "-p", "no:cacheprovider"]
+    try:
+        r = subprocess.run(cmd, cwd=str(racine), capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, **(env or {})}, errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode not in (0, 5):
+        return None
+    return {i for i in (normalize_id(ln) for ln in r.stdout.splitlines()) if i}
+
+
+def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
+                              nom="pytest (suite pure)", timeout=30, run=None,
+                              args_extra=None, veilleur=None, fusion=None,
+                              seuil_fige_junit_s=None, paralleles: int = 1,
+                              collecter=None) -> dict:
+    """Execute les blocs de la suite pure : chacun son pytest, son JUnit.
+
+    `paralleles` > 1 (09/12, decision owner « shards isoles ») : jusqu'a N blocs EN MEME TEMPS, chacun dans son
+    processus pytest et son basetemp (`<btmp>_b<i>` : pytest vide son basetemp au demarrage). Contrairement au
+    controleur xdist unique, la mort d'un processus ne coute que SON bloc : les JUnit des autres restent des preuves.
+    Le depot de `run` est relu par nom (`par_nom`), jamais par le `dernier` global qu'un voisin ecraserait.
+
+    Rend {"blocs", "bilans", "chemins", "verdict"}. `blocs` et `bilans` sont clefs au
+    nom du bloc (`bloc 1/N`) ; `chemins` sont les JUnit de chaque bloc. `verdict` vaut
+    True si TOUS les blocs sont PASS -- c'est l'agregat que `verdict_suite` confirme.
+    Le JUnit ancien chemin (`fusion`) est reconstitue par fusion pour ne casser aucun
+    lecteur existant.
+    """
+    run = _run if run is None else run
+    racine = Path(racine)
+    artefacts = Path(artefacts)
+    blocs = [list(b) for b in (blocs or [])]
+    blocs_v, bilans, chemins = {}, {}, []
+    memoire_pics: dict = {}
+    paralleles = max(1, int(paralleles or 1))
+    import threading  # noqa: PLC0415
+
+    tues: list = []
+
+    def _un_bloc(i, bloc, suffixe=""):
+        etiquette = "bloc %d/%d" % (i, len(blocs))
+        btmp_bloc = btmp if paralleles == 1 else "%s_b%d" % (btmp, i)
+        if suffixe:
+            btmp_bloc = "%s%s" % (btmp_bloc, suffixe)
+        xml = artefacts / ("pytest_pur_junit_bloc_%d%s.xml" % (i, suffixe))
+        try:
+            xml.unlink()        # jamais juger sur le rapport du run precedent
+        except OSError:  # muet-ok : absent = l'etat voulu est deja atteint
+            pass
+        liste = artefacts / ("pytest_pur_tests_bloc_%d.txt" % i)
+        args, env_liste = _args_suite_pure(bloc, liste, False)
+        # B2 (10/12) : `_run` part de `os.environ`, et la coupe de l'auto-chargement ne neutralise ni
+        # `PYTEST_ADDOPTS` (un `-k` herite vide le bloc) ni `PYTEST_PLUGINS` (un greffon absent le tue en
+        # collecte). VIDES et non retirees : `_run` fait un `update`, qui ne sait pas supprimer.
+        env_hermetique = {"PYTEST_ADDOPTS": "", "PYTEST_PLUGINS": ""}
+        attendus_bloc = None
+        if collecter is not None:
+            attendus_bloc = collecter(racine, bloc, [*args, *(args_extra or [])],
+                                      {**(env_base or {}), **env_liste, **env_hermetique})
+        cmd = [PY, "-m", "pytest", *args, *(args_extra or []), "-q", "--tb=short",
+               "-p", "no:cacheprovider", "--basetemp=%s" % btmp_bloc,
+               "--junitxml=%s" % xml, *plug, "--capture=no"]
+        # Garde de l'ancien gate : sans le plugin, `--timeout` est une option INCONNUE et pytest
+        # sort en erreur d'usage sans rapport (NR test_sans_plugin_timeout_l_option_n_est_pas_passee).
+        if timeout and _has("pytest_timeout"):
+            cmd += ["--timeout=%s" % timeout]
+        # CI-PROOF-BASETEMP (10/12) : le basetemp PROPRE au bloc est dit a l'enfant. Hors de gettempdir(), le garde de
+        # `_ecrire_ci_proof` prenait le tmp_path d'un test pour le vrai repertoire de preuve (9 rouges ci_proof_cable).
+        env_bloc = {**(env_base or {}), **env_liste, **env_hermetique,
+                    "NOKIDO_PYTEST_BASETEMP": str(btmp_bloc)}
+        veilleur_bloc = _veilleur_bloc_junit(
+            xml, seuil_s=seuil_fige_junit_s, env=env_bloc, veilleur_amont=veilleur,
+        )
+        _telemetrie("avant: %s" % etiquette)
+        nom_run = "%s [%s]" % (nom, etiquette)
+        pic = {"prive_go": None}
+        arret = threading.Event()
+        if paralleles > 1:
+            threading.Thread(target=_echantillonner_pic_shard, args=(str(xml), pic, arret), daemon=True,
+                             name="pic-%s" % etiquette).start()
+        try:
+            _n, _ok = run(nom_run, cmd, blocking=True,
+                          env=env_bloc, cwd=str(racine), veilleur=veilleur_bloc)
+        finally:
+            arret.set()
+        if pic["prive_go"] is not None:
+            print("  [shards] %s : pic memoire privee %.2f Go" % (etiquette, pic["prive_go"]), flush=True)
+        memoire_pics[etiquette] = pic["prive_go"]
+        _telemetrie("apres: %s" % etiquette)
+        der = (run.__dict__.get("par_nom") or {}).get(nom_run)
+        if der is None:
+            # Un `run` qui ne range pas par nom (doublure de NR) : le global n'est sur qu'en sequentiel.
+            der = (run.__dict__.get("dernier") or {}) if paralleles == 1 else {}
+        bilan = _lire_junit(xml)
+        verdict = verdict_bloc(der.get("rc"), der.get("sortie"), bilan,
+                               bool(der.get("delai_depasse")))
+        if _CAUSE_FIGE_APRES_JUNIT in str(der.get("suite_figee") or ""):
+            print("  [junit] %s : %s -> verdict %s"
+                  % (etiquette, _CAUSE_FIGE_APRES_JUNIT, verdict), flush=True)
+        if bilan is None:
+            # Un bloc sans preuve le DIT, avec son verdict : hors turbo, l'ancien message du gate
+            # n'est plus joue (NR test_un_bloc_sans_rapport_le_dit).
+            print("  ⚠ %s : aucun rapport JUnit lisible (rc=%s) -> verdict %s, %d fichier(s) sans preuve"
+                  % (etiquette, der.get("rc"), verdict, len(bloc)), flush=True)
+        fige = bool(der.get("delai_depasse")) or _CAUSE_SILENCE in str(der.get("suite_figee") or "")
+        if not suffixe and verdict != "PASS" and not fige and _bloc_tue(der.get("rc"), bilan):
+            tues.append((i, bloc, etiquette))
+        return etiquette, bilan, verdict, xml, attendus_bloc
+
+    if paralleles == 1:
+        rendus = [_un_bloc(i, b) for i, b in enumerate(blocs, 1)]
+    else:
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+        with ThreadPoolExecutor(max_workers=paralleles, thread_name_prefix="shard") as pool:
+            rendus = list(pool.map(lambda ib: _un_bloc(*ib), list(enumerate(blocs, 1))))
+    # CI-RAM-REPRISE-003 : le bloc TUE est relance SEUL (les autres ont fini), UNE fois, si la RAM le permet. Son
+    # premier verdict reste celui du gate : la reprise informe (transitoire ou reproductible), elle ne rachete pas.
+    reprises: dict = {}
+    for i, bloc, etiquette in sorted(tues):
+        if _libre_suffit_un_shard():
+            print("  ↻ [reprise] %s tue : relance seul (premier echec CONSERVE)" % etiquette, flush=True)
+            reprises[etiquette] = _un_bloc(i, bloc, "_reprise")[2]
+            print("  [reprise] %s -> %s" % (etiquette, reprises[etiquette]), flush=True)
+        else:
+            reprises[etiquette] = "NON_MESURE"
+            print("  ⚠ [reprise] %s NON relance : RAM insuffisante pour un shard" % etiquette, flush=True)
+    attendus, executes = {}, {}
+    for etiquette, bilan, verdict, xml, att in rendus:   # ordre des blocs, quel que soit l'ordre de fin
+        bilans[etiquette] = bilan
+        blocs_v[etiquette] = verdict
+        chemins.append(xml)
+        if att is not None:
+            # JUnit PAR BLOC, jamais le fusionne ; skipped INCLUS (execute-ignore != absent).
+            from forge_ci_proof import tests_executes  # noqa: PLC0415
+            attendus[etiquette] = sorted(att)
+            executes[etiquette] = sorted(tests_executes([xml]))
+    if fusion is not None:
+        _fusionner_junits(chemins, fusion)
+    rendu = {"blocs": blocs_v, "bilans": bilans, "chemins": chemins, "memoire_pics_go": memoire_pics,
+             "reprises": reprises,
+             "verdict": all(v == "PASS" for v in blocs_v.values())}
+    if collecter is not None:
+        rendu["attendus"], rendu["executes"] = attendus, executes
+        if len(attendus) < len(blocs):
+            rendu["collecte_incomplete"] = True   # un bloc non collecte : pas de preuve d'arbre exact
+    return rendu
+
+
+def _echantillonner_pic_shard(marque, pic, arret, periode_s=5.0):
+    """Pic de memoire PRIVEE de l'arbre du shard (processus dont la ligne de commande porte `marque`, le JUnit du
+    bloc, et leurs descendants). Mesure seulement : illisible -> le pic reste None, jamais 0."""
+    try:
+        import psutil  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 — muet-ok : sans psutil, pas de mesure (None le dit)
+        return
+    while not arret.wait(periode_s):
+        total, vu = 0, False
+        for p in psutil.process_iter(["cmdline"]):
+            try:
+                if marque not in " ".join(p.info["cmdline"] or []):
+                    continue
+                arbre = [p] + p.children(recursive=True)
+                for q in arbre:
+                    mi = q.memory_info()
+                    total += getattr(mi, "private", None) or mi.rss
+                vu = True
+            except Exception:  # noqa: BLE001 — muet-ok : processus fini ou refuse pendant la lecture
+                continue
+        if vu:
+            go = total / 2 ** 30
+            pic["prive_go"] = go if pic["prive_go"] is None else max(pic["prive_go"], go)
+
+
 # Paliers de RAM LIBRE (Go) -> workers xdist. Mesure du 2026-10-14 (calibration, suite pure entiere) : le pic de
 # l'arbre vaut 3 809 Mo a -n 3 et 4 250 a 4 347 Mo a -n 4 (borne d'un job : 6 000 Mo), la RAM libre descendant de
 # 2,3 a 2,7 Go pendant le run. L'ancien defaut -- la moitie des coeurs, 8 ici -- aurait depasse la borne.
@@ -5088,6 +6562,25 @@ def _ranger_vols_precedents(dossier) -> int:
         return n
     except Exception:  # noqa: BLE001 — muet-ok : un rangement ne casse jamais la CI
         return 0
+
+
+_CAUSE_SILENCE = "SILENCE PROLONGE"
+
+
+def _plafond_silence_s(env=None) -> float:
+    """Plafond ABSOLU de silence d'une suite veillee, en secondes (0 = desarme). Lu a chaque appel.
+
+    08/12 (run 48102930618, owner « inadmissible ») : pytest-pur a 99 % a 16:53:49, puis 44 min sans une
+    ligne jusqu'a l'annulation au plafond GitHub de 60 min. Le veilleur ne coupait que si un diagnostic
+    NOMMAIT un worker mort ; un controleur xdist fige sans worker mort (fin de session, thread survivant)
+    attendait a vie. Au-dela de ce plafond, la suite est tuee et le silence NOMME (FAIL mesure).
+    `LAFORGE_CI_SILENCE_MAX_S` ; illisible = defaut 900 (la collecte la plus lente mesuree : 9 min 19)."""
+    brut = (env if env is not None else os.environ).get("LAFORGE_CI_SILENCE_MAX_S", "900")
+    try:
+        return max(0.0, float(brut))
+    except (TypeError, ValueError):
+        print("  ⚠ LAFORGE_CI_SILENCE_MAX_S illisible (%r) : plafond de silence 900 s" % (brut,), flush=True)
+        return 900.0
 
 
 def _suite_avec_reprise(lancer, cmd, lire_dernier, avant=None, max_reprises: int = 3,
@@ -5118,7 +6611,24 @@ def _suite_avec_reprise(lancer, cmd, lire_dernier, avant=None, max_reprises: int
                 fige = diag_mort()
             except Exception:  # noqa: BLE001 — muet-ok : diagnostic illisible = pas de reprise
                 fige = None
+        if fige and _CAUSE_SILENCE in str(fige) and diag_mort is not None:
+            # 09/12 (CI 48259154760) : silence de 904 s puis « PAS DE REPRISE », alors que les journaux de vol
+            # du MEME run nommaient gw1 (os._exit pendant test_crawl_profondeur_nr). `--dist=loadfile` fige le
+            # controleur a chaque mort de worker (11/11) : le silence en est la consequence. On demande donc la
+            # preuve aux journaux de vol ; seule une attribution os._exit remplace le silence.
+            try:
+                _prouve = diag_mort()
+            except Exception:  # noqa: BLE001 — muet-ok : diagnostic illisible = le silence reste sans coupable
+                _prouve = None
+            if _prouve and _CAUSE_SILENCE not in str(_prouve):
+                print("  ↳ silence ATTRIBUE par les journaux de vol : %s" % str(_prouve)[:200], flush=True)
+                fige = _prouve
         if not fige:
+            break
+        if _CAUSE_SILENCE in str(fige):
+            # Aucun worker mort nomme : le fichier de la derniere ligne n'est PAS un coupable prouve.
+            print("  ⚠ PAS DE REPRISE (silence sans coupable prouve) : %s" % str(fige)[:240], flush=True)
+            ok = False
             break
         m = _re.search(r"(tests[\\/][^\s:]+\.py)", str(fige))
         fichier = m.group(1).replace("\\", "/") if m else None
@@ -5216,6 +6726,167 @@ def _workers_turbo(demande=None) -> int:
     n = next((w for seuil, w in _PALIERS_TURBO if libre >= seuil), 2)
     print("  [turbo] RAM libre %.1f Go -> %d workers (paliers %s, sinon 2)" % (libre, n, _PALIERS_TURBO), flush=True)
     return n
+
+
+# Shards isoles (09/12, decision owner apres mesure job_f1105c85553a) : 4 pytest COMPLETS ont mene la machine a
+# 98,1 % de RAM (10,8 -> 0,6 Go libres, ~2,5 Go par shard). Les paliers xdist (un controleur, imports partages)
+# ne valent pas pour eux. Budget par shard et marge mesures ; plafond 2 par defaut.
+def _turbo_xdist(env=None) -> bool:
+    """Le turbo passe-t-il par l'ancien controleur xdist unique (un seul JUnit) ? Seul ce chemin autorise a lire le
+    JUnit FUSIONNE comme bloc « suite pure » et a y fonder un rachat : en shards, ce rapport est la SOMME des blocs
+    deja comptes (double compte mesure job_f1105c85553a : 51 681 pour 25 733) et il ignore un shard mort sans
+    rapport (un rachat y rendrait vert un run incomplet)."""
+    return (os.environ if env is None else env).get("NOKIDO_CI_TURBO_XDIST") == "1"
+
+
+def _controleur_xdist(turbo, env=None) -> bool:
+    """Decision UNIQUE (09/12, exigence owner : NR comportemental, plus de sous-chaines) : la suite pure passe-t-elle
+    par l'ancien controleur xdist, seul chemin qui lit le JUnit FUSIONNE et peut y fonder un rachat ?"""
+    return bool(turbo) and _turbo_xdist(env)
+
+
+def _shards_suite_pure(turbo, env=None, libre_go=None) -> int:
+    """Nombre de processus pytest isoles pour les blocs : 1 hors turbo ou sous controleur xdist, sinon _nb_shards
+    (2 au plus, 1 si la RAM libre ne couvre pas deux budgets + marge ou est illisible)."""
+    if not turbo or _controleur_xdist(turbo, env):
+        return 1
+    return _nb_shards(libre_go=libre_go, env=env)
+
+
+def _issue_suite_fusionnee(turbo, verdict, xml, dernier, env=None) -> tuple:
+    """(verdict, blocs, bilans) tires du JUnit FUSIONNE : rachat puis bloc « suite pure ». Reserve au controleur
+    xdist ; en shards rien n'est lu (ce rapport double les blocs et ignore un shard mort sans rapport)."""
+    if not _controleur_xdist(turbo, env):
+        return verdict, {}, {}
+    if not verdict:
+        _bilan = _lire_junit(xml)
+        if _bilan is None:
+            print("  ⚠ aucun rapport JUnit lisible : le gate reste en ECHEC "
+                  "(on ne rachete pas un rc non nul sans preuve ecrite).",
+                  flush=True)
+        elif _bilan["problemes"] == 0 and _bilan["tests"] > 0:
+            print("  ✅ RACHAT SUR PREUVE ECRITE : %d tests, 0 echec, 0 erreur "
+                  "dans %s. Le processus est mort APRES la session (flux ferme "
+                  "au shutdown) — le travail est fait et mesure, le rc non nul "
+                  "ne dit rien du depot." % (_bilan["tests"], xml.name),
+                  flush=True)
+            verdict = True
+        else:
+            print("  ❌ le rapport JUnit CONFIRME l'echec : %d test(s) en echec, "
+                  "%d erreur(s) sur %d." % (_bilan["failures"], _bilan["errors"],
+                                            _bilan["tests"]), flush=True)
+            for _cas, _genre, _msg in _bilan.get("rates") or []:
+                print("     [%s] %s" % (_genre.upper(), _cas), flush=True)
+                if _msg:
+                    print("        %s" % _msg, flush=True)
+            if not _bilan.get("rates"):
+                print("     (rapport sans <testcase> nomme : compte sans nom, "
+                      "a instruire — pas un rachat)", flush=True)
+            _emettre_rel(xml)  # le self-patcher recoit l'echec LOCALISE (jamais bloquant)
+    bilan = _lire_junit(xml)
+    etat = verdict_bloc(dernier.get("rc"), dernier.get("sortie"), bilan, bool(dernier.get("delai_depasse")))
+    return verdict, {"suite pure": etat}, {"suite pure": bilan}
+
+
+_SHARD_BUDGET_GO = 2.6
+_SHARD_MARGE_GO = 1.5
+_SHARDS_MAX_DEFAUT = 2
+
+
+def _nb_shards(libre_go=None, maximum=None, env=None) -> int:
+    """Nombre de shards de la suite pure : le plus grand n <= maximum tel que n budgets + marge tiennent dans la RAM
+    libre AU LANCEMENT ; sinon 1. RAM illisible -> 1 (on ne sature pas une machine qu'on ne sait pas lire). DIT.
+    `NOKIDO_CI_SHARDS_MAX` releve le plafond, explicitement."""
+    env = os.environ if env is None else env
+    if maximum is None:
+        try:
+            maximum = int(env.get("NOKIDO_CI_SHARDS_MAX") or _SHARDS_MAX_DEFAUT)
+        except ValueError:
+            maximum = _SHARDS_MAX_DEFAUT
+    maximum = max(1, maximum)
+    if libre_go is None:
+        try:
+            import psutil  # noqa: PLC0415
+            libre_go = psutil.virtual_memory().available / 2 ** 30
+        except Exception as e:  # noqa: BLE001
+            print("  [shards] RAM libre ILLISIBLE (%s) -> 1 shard" % type(e).__name__, flush=True)
+            return 1
+    n = 1
+    for k in range(maximum, 1, -1):
+        if libre_go >= k * _SHARD_BUDGET_GO + _SHARD_MARGE_GO:
+            n = k
+            break
+    print("  [shards] RAM libre %.1f Go -> %d shard(s) (budget %.1f Go/shard + marge %.1f Go, plafond %d)"
+          % (libre_go, n, _SHARD_BUDGET_GO, _SHARD_MARGE_GO, maximum), flush=True)
+    return n
+
+
+def _reserver_ram_suite(shards: int, reserver=None) -> tuple:
+    """CI-RAM-RESERVE-001 / SHARD-002 : demande `shards x pic + marge` AVANT de lancer, en UN appel ; sinon 1 shard ;
+    meme 1 refuse -> 0 (NON_MESURE, on ne lance pas pour se faire tuer). Rend (shards_accordes, reservation).
+
+    Le pic est le budget mesure le 09/12 (`_SHARD_BUDGET_GO`), pas une mesure du run courant."""
+    shards = max(1, shards)
+    besoin = shards * _SHARD_BUDGET_GO + _SHARD_MARGE_GO
+    mini = _SHARD_BUDGET_GO + _SHARD_MARGE_GO
+    res = (reserver or _demander_reservation_hub)(besoin, mini)
+    libre = res.get("libre_go")
+    n = 0 if not res.get("ok") else (shards if libre is not None and libre >= besoin else 1)
+    print("  [ram] reservation %.1f Go (mini %.1f) : %d shard(s) accorde(s), libre %s Go %s"
+          % (besoin, mini, n, libre, ", ".join(res.get("actions") or [])), flush=True)
+    return n, res
+
+
+def _demander_reservation_hub(besoin: float, mini: float) -> dict:
+    """La reservation s'execute DANS LE HUB. Hub injoignable ou refus : aucun levier, mais la RAM libre se mesure
+    quand meme (et c'est DIT) ; illisible -> pas ok."""
+    try:
+        _injecter_jeton_sujet_ci(ttl=300.0)
+        from nokido_agent.app.forge_resource_manager import demander_reservation_ci  # noqa: PLC0415
+
+        res = demander_reservation_ci("reserver", besoin_go=besoin, besoin_min_go=mini)
+    except Exception as e:  # noqa: BLE001
+        res = {"error": type(e).__name__}
+    if "libre_go" in res:
+        return res
+    print("  [ram] REGULATION INDISPONIBLE (%s) : mesure seule, aucun levier" % res.get("error"), flush=True)
+    try:
+        import psutil  # noqa: PLC0415
+
+        libre = psutil.virtual_memory().available / 2 ** 30
+    except Exception:  # noqa: BLE001 — muet-ok : dit par le refus qui suit
+        return {"ok": False, "libre_go": None, "etat": "REGULATION_INDISPONIBLE"}
+    return {"ok": libre >= mini, "libre_go": round(libre, 2), "etat": "REGULATION_INDISPONIBLE"}
+
+
+def _rendre_ram_suite(res) -> None:
+    if not (res or {}).get("tient"):
+        return
+    try:
+        _injecter_jeton_sujet_ci(ttl=300.0)
+        from nokido_agent.app.forge_resource_manager import demander_reservation_ci  # noqa: PLC0415
+
+        rendu = demander_reservation_ci("rendre")
+        print("  [ram] rendu : %s ; non rendu : %s" % (rendu.get("reveilles"), rendu.get("echecs")
+                                                       or rendu.get("error") or "rien"), flush=True)
+    except Exception as e:  # noqa: BLE001 — rendre ne decide pas du verdict, mais un echec se DIT
+        print("  ⚠ [ram] reservation NON RENDUE (%s) : expirera a son TTL" % type(e).__name__, flush=True)
+
+
+def _libre_suffit_un_shard() -> bool:
+    """Budget d'une reprise : un shard + marge LIBRES maintenant ; RAM illisible -> False."""
+    try:
+        import psutil  # noqa: PLC0415
+
+        return psutil.virtual_memory().available / 2 ** 30 >= _SHARD_BUDGET_GO + _SHARD_MARGE_GO
+    except Exception:  # noqa: BLE001 — muet-ok : l'appelant dit « non relance »
+        return False
+
+
+def _bloc_tue(rc, bilan) -> bool:
+    """CI-RAM-REPRISE-003 : le processus du bloc a-t-il ete TUE (OOM, os._exit) ? Un rouge ordinaire laisse un
+    JUnit ; rc 2/4/5 = interruption, erreur d'usage, rien collecte."""
+    return rc in (137, -9) or (bilan is None and rc not in (None, 0, 2, 4, 5))
 
 # DEUX AXES ORTHOGONAUX, et les confondre est le piege (2026-09-07).
 #   etat de lecture : "LU" · "ABSENT" · "ILLISIBLE"
@@ -5453,7 +7124,7 @@ def resume_ruff(sortie: str) -> str | None:
 def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
          rc_non_mesure: tuple = (), motifs_non_mesure: tuple = (),
          timeout_s: float | None = None, veilleur: tuple | None = None,
-         veille_periode_s: float = 30.0) -> tuple[str, bool]:
+         veille_periode_s: float = 30.0, cwd: str | None = None) -> tuple[str, bool]:
     """`rc_non_mesure` : codes par lesquels CE gate dit « je n'ai pas pu lire ».
 
     `motifs_non_mesure` : marqueurs de SORTIE disant la meme chose, pour les outils
@@ -5574,7 +7245,7 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
     _derniere = {"t": time.time()}
     _stop_veille = None
     try:
-        proc = subprocess.Popen(cmd, cwd=str(ROOT), env=e, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(cmd, cwd=str(ROOT if cwd is None else cwd), env=e, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, errors="replace",
                                 bufsize=1)
         if timeout_s:
@@ -5594,22 +7265,29 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
 
             _stop_veille = threading.Event()
             _immobile_s, _diagnostic = float(veilleur[0]), veilleur[1]
+            _periode_veille = min(float(veille_periode_s), max(0.2, _immobile_s / 3.0))
 
             def _veiller() -> None:
-                while not _stop_veille.wait(float(veille_periode_s)):
+                while not _stop_veille.wait(_periode_veille):
                     _calme = time.time() - _derniere["t"]
                     if _calme < _immobile_s:
                         continue
                     try:
-                        _d = _diagnostic()
+                        try:
+                            _d = _diagnostic(proc)
+                        except TypeError:
+                            _d = _diagnostic()
                     except Exception:  # noqa: BLE001 — muet-ok : diagnostic illisible = on attend
                         _d = None
+                    if not _d:
+                        _plafond = _plafond_silence_s()
+                        if _plafond and _calme >= _plafond:
+                            _d = ("%s : %.0f s sans sortie et sans worker mort nomme -- controleur fige "
+                                  "(derniere sortie : %s)" % (_CAUSE_SILENCE, _calme,
+                                                              (queue[-1] if queue else "aucune")[:160]))
                     if _d:
                         _fige["diag"], _fige["immobile"] = str(_d), _calme
-                        try:
-                            proc.kill()
-                        except Exception:  # noqa: BLE001 — muet-ok : deja mort
-                            pass  # muet-ok
+                        _tuer_arbre_processus(proc)
                         return
             threading.Thread(target=_veiller, daemon=True, name="veilleur-suite").start()
         for ligne in proc.stdout or ():
@@ -5636,10 +7314,20 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
     _dt = time.time() - _t0
     _CHRONO.append((name, _dt))
     if _fige["diag"]:
-        _run.__dict__["dernier"] = {"rc": rc, "sortie": "\n".join(queue), "motif_non_mesure": None,
-                                    "suite_figee": _fige["diag"]}
-        print("  ⚠ SUITE FIGEE : worker mort pendant %s -- run arrete apres %.0f s d'immobilite"
-              % (_fige["diag"], _fige["immobile"]), flush=True)
+        _depot = {"rc": rc, "sortie": "\n".join(queue), "motif_non_mesure": None, "suite_figee": _fige["diag"]}
+        _run.__dict__["dernier"] = _depot
+        # 09/12 (shards paralleles) : `dernier` est GLOBAL ; deux blocs simultanes s'ecraseraient. Le meme depot
+        # est range par nom, relu sans course par l'appelant qui connait son nom.
+        _run.__dict__.setdefault("par_nom", {})[name] = _depot
+        if _CAUSE_FIGE_APRES_JUNIT in _fige["diag"]:
+            print("  [junit] %s (apres %.1f s d'immobilite, %.1f s)"
+                  % (_fige["diag"], _fige["immobile"], _dt), flush=True)
+            return name, True
+        if _CAUSE_SILENCE in _fige["diag"]:
+            print("  ⚠ SUITE FIGEE SANS WORKER MORT : %s" % _fige["diag"], flush=True)
+        else:
+            print("  ⚠ SUITE FIGEE : worker mort pendant %s -- run arrete apres %.0f s d'immobilite"
+                  % (_fige["diag"], _fige["immobile"]), flush=True)
         print(f"  → {'FAIL' if blocking else 'WARN'} (suite figee, {_dt:.1f} s)", flush=True)
         return name, not blocking
     _motif_nm = next((m for m in motifs_non_mesure if m in "\n".join(queue)), None)
@@ -5651,8 +7339,10 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
     # exactement ce qu'il faut pour distinguer un bloc TUE d'un bloc en echec.
     # On les depose plutot que d'elargir la signature : `_run` a des dizaines
     # d'appelants, et aucun d'eux n'a besoin de changer.
-    _run.__dict__["dernier"] = {"rc": rc, "sortie": "\n".join(queue),
-                                "motif_non_mesure": _motif_nm}
+    _depot = {"rc": rc, "sortie": "\n".join(queue), "motif_non_mesure": _motif_nm,
+              "delai_depasse": bool(_borne_atteinte["v"])}
+    _run.__dict__["dernier"] = _depot
+    _run.__dict__.setdefault("par_nom", {})[name] = _depot
     if rc is None or rc in _RC_OUTIL_ABSENT or rc in rc_non_mesure or _motif_nm:
         suppleant = _SUPPLEANTS.get(name.split()[0].lower())
         _INCONCLUS.append((name, _critique(name) and not suppleant, suppleant))
@@ -5770,6 +7460,10 @@ BLOCS_ISOLES = (
     # pyarrow_crash_2e_occurrence_20261018).
     ("tests/nr/test_router_dt_dimension_modele_nr.py",
      "import pyarrow tardif dans un processus charge = access violation (18/10) ; seul, il passe"),
+    # Rejeu 8 (11/12) : une passe imbriquee a rendu un JUnit lisible SANS l'un de ses deux tests ; vert 3/3 seul et non
+    # reproduit dans son bloc. Cause d'origine INCONNUE. Il reste dans PURE_TESTS : joue et bloquant, sans voisin.
+    ("tests/nr/test_nr_instables_nr.py",
+     "lance deux vraies sessions pytest imbriquees ; passe partielle non expliquee au rejeu 8 (11/12)"),
     ("tests/test_rbac_views.py", _MOTIF_PORTAIL),
     ("tests/nr/test_proprietes_generatives_nr.py",
      "Hypothesis reparcourt sys.modules et parse l'AST de chaque module local a "
@@ -5896,7 +7590,7 @@ def _telemetrie(etiquette: str) -> dict:
     return snap
 
 
-def verdict_bloc(rc, sortie, bilan):
+def verdict_bloc(rc, sortie, bilan, delai_depasse=False):
     """PASS | FAIL | ERROR | TIMEOUT | UNKNOWN pour UN bloc pytest.
 
     CINQ etats, et chacun a coute quelque chose :
@@ -5927,7 +7621,9 @@ def verdict_bloc(rc, sortie, bilan):
         # Rapport lisible mais VIDE de cas executes (tout ignore) : rien n'a ete
         # prouve. `_lire_junit` retire deja les `skipped` du compte.
         return "UNKNOWN"
-    if any(m in texte for m in _MARQUEURS_TIMEOUT):
+    # Signal du LANCEUR (delai mesure par le parent), jamais une sous-chaine de
+    # la sortie : un test peut imprimer n'importe quoi.
+    if delai_depasse:
         return "TIMEOUT"
     return "UNKNOWN"
 
@@ -5975,12 +7671,21 @@ def bilan_preuve(blocs, bilans, absents, sha):
     Fonction PURE : aucun acces disque, aucun appel git. Ce qui la rend eprouvable
     est exactement ce qui manquait a la chaine qu'elle resume."""
     agg = verdict_suite(blocs)
-    lisibles = [b for b in (bilans or {}).values() if b]
+    bilans = dict(bilans or {})
+    incoherence = None
+    if "suite pure" in bilans and any(str(k).startswith("bloc ") for k in bilans):
+        # 09/12 (job_f1105c85553a : 51 681 annonces pour 25 733 executes) : le JUnit FUSIONNE est la somme des
+        # blocs ; l'additionner aux blocs compte chaque resultat deux fois. Il est ecarte des sommes, et la preuve
+        # devient BLOQUANTE : un bilan incoherent ne certifie rien, meme si ses chiffres sont ensuite justes.
+        bilans.pop("suite pure")
+        incoherence = "JUnit fusionne « suite pure » present avec des blocs : ecarte des sommes (double compte)"
+    lisibles = [b for b in bilans.values() if b]
 
     def _somme(clef):
         return sum((b.get(clef) or 0) for b in lisibles)
 
     return {
+        "incoherence": incoherence,
         "sha": sha or "INCONNU",
         "executes": _somme("tests"),
         "skipped": _somme("skipped"),
@@ -5990,7 +7695,7 @@ def bilan_preuve(blocs, bilans, absents, sha):
         "sans_preuve": agg["sans_preuve"],
         "declares_absents": list(absents or []),
         "etat": agg["etat"],
-        "bloquant": agg["bloquant"],
+        "bloquant": agg["bloquant"] or incoherence is not None,
         "blocs": agg["blocs"],
     }
 
@@ -6579,7 +8284,142 @@ def preparer_reference(sha: str = None, git=None, wt=None, execution_id=None) ->
             "statut_worktree": res.get("status")}
 
 
-def _reprendre_preuve_suite_pure():
+LOCK_ENV_DEFAUT = "requirements.nokido_py314.lock"   # `--env-lock` nu : le lock runtime (owner 10/12)
+_LOCK_JUGE: Path | None = None   # lock de l'env juge ET construit (pose par main) ; None = requirements-ci.lock
+
+
+def _chemin_lock_env(valeur) -> Path:
+    """Fichier de lock de `--env-lock[=FICHIER]` : None (option absente) -> lock CI, sinon le fichier donne."""
+    return ROOT / (valeur or "requirements-ci.lock")
+
+
+def _lock_juge() -> Path:
+    return _LOCK_JUGE or (ROOT / "requirements-ci.lock")
+
+
+def _refus_lock_certifiant(fichier) -> str:
+    """"" si le lock peut certifier la suite ; sinon le motif ENV_INSUFFISANT (CI-LOCK-ROLE-001).
+    Absent, illisible, sans role ou de role outillage-qualite : refus -- jamais un repli sur l'env vivant."""
+    from forge_ci_lock import ROLE_SUITE, lire_lock
+    lock, motif = lire_lock(fichier)
+    if lock is None:
+        return "ENV_INSUFFISANT: lock %s (%s)" % (Path(fichier).name, motif)
+    if lock.get("role") != ROLE_SUITE:
+        return "ENV_INSUFFISANT: lock %s role=%s, requis %s" % (
+            Path(fichier).name, lock.get("role") or "AUCUN", ROLE_SUITE)
+    return ""
+
+
+def _attendu_reprise(ref: str = "HEAD") -> tuple:
+    """(sha, attendu, details_env) : les criteres qu'une preuve doit porter pour etre reprise. Source unique de la
+    reprise (--reprendre-preuve) et du preflight (--preflight, lecture seule). L'env juge est celui QUI SERVIRA : l'env
+    lock pose (_ENV_LOCK) s'il a abouti, sinon l'interpreteur courant -- meme regle que la preuve (CI-ENV-PREUVE-003) ;
+    avant le 10/12 la reprise jugeait toujours l'interpreteur de l'orchestrateur. sha illisible -> ("", None, motif)."""
+    rc, out, err = _git_reference(["rev-parse", ref])
+    sha = out.split()[0] if rc == 0 and out else ""
+    if not sha:
+        return "", None, "sha %s illisible (rc=%s %s)" % (ref, rc, (err or "")[:80])
+    from forge_ci_proof import empreinte_substrat, hash_contrat, hash_plan
+    attendu = {"plan": hash_plan(PURE_TESTS, BLOCS_ISOLES),
+               "contrat": hash_contrat([ROOT / c for c in _CONTRAT_CI], racine=ROOT)[0],
+               "substrat": empreinte_substrat(), "lock": None, "match": "ILLISIBLE"}
+    # Verdict PAR ARBRE (owner 2026-11-10) : la CI locale certifie souvent un AUTRE sha au contenu identique
+    # (mesure : job_pytest_pur_42547794727.log l.152). Arbre illisible -> None : reprise par le sha seul.
+    _rc_t, _out_t, _err_t = _git_reference(["rev-parse", ref + "^{tree}"])
+    attendu["tree"] = _out_t.split()[0] if _rc_t == 0 and _out_t else None
+    details = None
+    try:
+        from forge_ci_lock import fermeture, hash_lock, lire_lock, reconcilier
+        _lock, _motif = lire_lock(_lock_juge())
+        if _lock is None:
+            details = _motif
+        else:
+            attendu["lock"] = hash_lock(_lock)
+            if _ENV_LOCK is not None and _ENV_LOCK.get("etat") != "ECHEC":
+                attendu["match"], details = _ENV_LOCK["match"], _ENV_LOCK.get("details")
+            else:
+                attendu["match"], details = reconcilier(_lock, fermeture()["paquets"])
+    except ImportError as e:
+        details = "forge_ci_lock indisponible (%s)" % type(e).__name__
+    return sha, attendu, details
+
+
+def _preflight_certification(ref: str = "HEAD", env_lock: bool = False) -> dict:
+    """--preflight (deliberation pair_381f483e566826e8, retenue par l'owner le 10/12) : ce qu'une certification
+    exigerait pour `ref`, LU sans lancer un seul test, sans construire d'env ni de worktree. Rend et imprime : sha,
+    arbre, racines de preuves partagees, criteres attendus, conformite env/lock (ecarts nommes), reprise possible ou
+    motifs de refus de chercher_reprise, verdict REPRISE_POSSIBLE | REJEU_CERTIFIABLE | REJEU_NON_CERTIFIABLE |
+    ILLISIBLE. N'assouplit rien : il appelle les memes juges que la reprise."""
+    racines = [r for r in (os.environ.get("NOKIDO_PREUVES_PARTAGEES") or "").split(os.pathsep) if r.strip()]
+    sha, attendu, details = _attendu_reprise(ref)
+    r = {"ref": ref, "sha": sha, "attendu": attendu, "racines": racines, "reprise": None, "motifs": []}
+    if not sha:
+        r["verdict"], r["motifs"] = "ILLISIBLE", [str(details)]
+        print("[preflight] ILLISIBLE : %s" % details, flush=True)
+        return r
+    print("[preflight] sha=%s arbre=%s" % (sha[:12], (attendu.get("tree") or "ILLISIBLE")[:12]), flush=True)
+    import hashlib as _hashlib
+    _sub = attendu.get("substrat")
+    _sub = _hashlib.sha256(json.dumps(_sub, sort_keys=True, default=str).encode()).hexdigest() if _sub else None
+    print("[preflight] plan=%s contrat=%s substrat=%s lock=%s" % tuple(
+        str(v)[:12] for v in (attendu.get("plan"), attendu.get("contrat"), _sub, attendu.get("lock"))), flush=True)
+    print("[preflight] env juge=%s match=%s" % ("lock isole" if _ENV_LOCK is not None else "interpreteur courant",
+                                                attendu["match"]), flush=True)
+    if env_lock:
+        _refus_role = _refus_lock_certifiant(_lock_juge())
+        if _refus_role:
+            r["verdict"], r["motifs"] = "REJEU_NON_CERTIFIABLE", [_refus_role]
+            print("[preflight] %s" % _refus_role, flush=True)
+            print("[preflight] VERDICT REJEU_NON_CERTIFIABLE : %s" % _refus_role, flush=True)
+            return r
+    if isinstance(details, dict):
+        for n, d in sorted((details.get("ecarts") or {}).items())[:12]:
+            print("[preflight]   ECART %s lock=%s installe=%s" % (n, d.get("lock"), d.get("installe")), flush=True)
+        for n in sorted(details.get("manquants") or [])[:12]:
+            print("[preflight]   MANQUANT %s" % n, flush=True)
+    elif details:
+        print("[preflight]   %s" % details, flush=True)
+    if not racines:
+        r["motifs"] = ["NOKIDO_PREUVES_PARTAGEES absent : aucune preuve ne peut etre cherchee"]
+    else:
+        from forge_ci_proof import chercher_reprise
+        chemin, m, refus = chercher_reprise(sha, racines, attendu)
+        r["reprise"], r["motifs"] = (str(chemin) if chemin else None), list(refus or [])
+        if not chemin and not r["motifs"]:
+            r["motifs"] = ["aucune preuve capturee pour ce sha ni pour son arbre"]
+        if chemin:
+            r["execution_id"] = (m or {}).get("execution_id")
+    for mt in r["motifs"][:8]:
+        print("[preflight] refus de reprise : %s" % mt, flush=True)
+    if r["reprise"]:
+        r["verdict"] = "REPRISE_POSSIBLE"
+    elif attendu["match"] == "CONFORME":
+        r["verdict"] = "REJEU_CERTIFIABLE"
+    elif env_lock and _ENV_LOCK is None:
+        # Lecture seule : l'env isole n'est PAS construit ici. Le rejeu le jugera a sa construction (CI-ENV-PREUVE-003) ;
+        # conclure CONFORME ou DIVERGENT sur l'env vivant serait une affirmation sans mesure.
+        r["verdict"] = "REJEU_CERTIFIABLE_SI_ENV_LOCK_CONFORME"
+        print("[preflight] --env-lock : conformite de l'env isole INCONNUE ici (mesuree a sa construction)",
+              flush=True)
+    else:
+        r["verdict"] = "REJEU_NON_CERTIFIABLE"
+    print("[preflight] VERDICT %s%s" % (r["verdict"], " (reprise : %s)" % r["reprise"] if r["reprise"] else
+          " : env %s -- relancer avec --env-lock ou reconcilier le lock" % attendu["match"]
+          if r["verdict"] == "REJEU_NON_CERTIFIABLE" else ""), flush=True)
+    return r
+
+
+_VERDICTS_CERTIFIABLES = ("REPRISE_POSSIBLE", "REJEU_CERTIFIABLE", "REJEU_CERTIFIABLE_SI_ENV_LOCK_CONFORME")
+
+
+def _rc_preflight(verdict: str) -> int:
+    """Code de sortie de --preflight : 0 certifiable, 2 REJEU_NON_CERTIFIABLE, 3 ILLISIBLE (et tout verdict inconnu)."""
+    if verdict in _VERDICTS_CERTIFIABLES:
+        return 0
+    return 2 if verdict == "REJEU_NON_CERTIFIABLE" else 3
+
+
+def _reprendre_preuve_suite_pure(ref: str = "HEAD"):
     """0 si la suite pure de CE sha est deja certifiee par un AUTRE observateur (option A, owner 14/10) : elle n'est
     pas rejouee, et on le DIT avec les axes non re-mesures. None sinon : la suite pure est rejouee normalement.
 
@@ -6590,30 +8430,15 @@ def _reprendre_preuve_suite_pure():
     if not racines:
         print("\033[33m[reprise] NOKIDO_PREUVES_PARTAGEES absent : rien a reprendre, suite pure REJOUEE\033[0m")
         return None
-    rc, out, err = _git_reference(["rev-parse", "HEAD"])
-    sha = out.split()[0] if rc == 0 and out else ""
+    sha, attendu, details = _attendu_reprise(ref)
     if not sha:
-        print("\033[33m[reprise] sha HEAD illisible (rc=%s %s) : suite pure REJOUEE\033[0m" % (rc, (err or "")[:80]))
+        print("\033[33m[reprise] %s : suite pure REJOUEE\033[0m" % details)
         return None
-    from forge_ci_proof import (AXES_NON_REMESURES, chercher_reprise, empreinte_substrat, hash_contrat,
-                                hash_plan)
-    attendu = {"plan": hash_plan(PURE_TESTS, BLOCS_ISOLES),
-               "contrat": hash_contrat([ROOT / c for c in _CONTRAT_CI], racine=ROOT)[0],
-               "substrat": empreinte_substrat(), "lock": None, "match": "ILLISIBLE"}
-    # Verdict PAR ARBRE (owner 2026-11-10) : la CI locale certifie souvent un AUTRE sha au contenu identique
-    # (mesure : job_pytest_pur_42547794727.log l.152). Arbre illisible -> None : reprise par le sha seul.
-    _rc_t, _out_t, _err_t = _git_reference(["rev-parse", "HEAD^{tree}"])
-    attendu["tree"] = _out_t.split()[0] if _rc_t == 0 and _out_t else None
+    from forge_ci_proof import AXES_NON_REMESURES, chercher_reprise
     if not attendu["tree"]:
-        print("\033[33m[reprise] arbre HEAD illisible (rc=%s) : reprise par le sha seul\033[0m" % _rc_t)
-    try:
-        from forge_ci_lock import fermeture, hash_lock, lire_lock, reconcilier
-        _lock, _motif = lire_lock(ROOT / "requirements-ci.lock")
-        if _lock is not None:
-            attendu["lock"] = hash_lock(_lock)
-            attendu["match"] = reconcilier(_lock, fermeture()["paquets"])[0]
-    except ImportError as e:
-        print("\033[33m[reprise] forge_ci_lock indisponible (%s) : rien ne peut etre repris\033[0m" % type(e).__name__)
+        print("\033[33m[reprise] arbre HEAD illisible : reprise par le sha seul\033[0m")
+    if isinstance(details, str) and "indisponible" in details:
+        print("\033[33m[reprise] %s : rien ne peut etre repris\033[0m" % details)
     chemin, m, refus = chercher_reprise(sha, racines, attendu)
     if chemin is None:
         print("\033[33m[reprise] AUCUNE preuve reprenable pour %s -- suite pure REJOUEE. Motifs : %s\033[0m"
@@ -6629,15 +8454,239 @@ def _reprendre_preuve_suite_pure():
     return 0
 
 
+_JOB_ARBRE = None  # handle du Job Object : DOIT vivre autant que ce processus (sa fermeture tue l'arbre)
+
+
+def armer_arbre_mortel(env=None, noms_runner: tuple = ("runner.worker",)) -> dict:
+    """Lie la vie de TOUT l'arbre de ci_local a la sienne : Job Object KILL_ON_JOB_CLOSE + veilleur du runner.
+
+    08/12 (owner « fais le job object pour ui-acceptance ») : l'annulation GitHub du job ui-acceptance (run
+    48102930618) a tue Runner.Worker mais PAS ci_local.py (pid 21056) ni son Playwright (python -> node -> chrome) :
+    149 min d'orphelin qui chargeait le poste pendant pytest-pur, fige 44 min puis annule au plafond.
+    1. Job Object sur CE processus (ses enfants en heritent) : quand ci_local meurt, l'arbre meurt.
+    2. Veilleur : si un ancetre Runner.Worker existe au depart et DISPARAIT, ci_local se termine (os._exit) -- la
+       fermeture du handle emporte l'arbre. Sans Runner.Worker parmi les ancetres (lancement local) : pas de veilleur.
+    `LAFORGE_CI_JOB_OBJECT=0` desarme les deux (lu a chaque appel). Rend {job, veilleur, motif} ; un echec est DIT."""
+    global _JOB_ARBRE
+    e = env if env is not None else os.environ
+    if str(e.get("LAFORGE_CI_JOB_OBJECT", "1")).strip() == "0":
+        return {"job": False, "veilleur": None, "motif": "desarme (LAFORGE_CI_JOB_OBJECT=0)"}
+    res = {"job": False, "veilleur": None, "motif": ""}
+    if os.name == "nt":
+        try:
+            from nokido_agent.app.forge_soif_juges import _attacher_job_win32_ctypes  # noqa: PLC0415
+
+            _JOB_ARBRE = _attacher_job_win32_ctypes(os.getpid(), None)
+            res["job"] = bool(_JOB_ARBRE)
+            if not _JOB_ARBRE:
+                res["motif"] = "Job Object NON arme (CreateJobObject/Assign refuse)"
+        except Exception as ex:  # noqa: BLE001 -- dit, jamais un faux arme
+            res["motif"] = "Job Object NON arme (%s)" % type(ex).__name__
+    try:
+        import psutil  # noqa: PLC0415
+
+        runner = next((p for p in psutil.Process().parents()
+                       if str(p.name() or "").lower().startswith(tuple(noms_runner))), None)
+    except Exception as ex:  # noqa: BLE001 -- ascendance illisible : pas de veilleur, c'est dit
+        runner = None
+        res["motif"] = (res["motif"] + " ; " if res["motif"] else "") + "ascendance illisible (%s)" % type(ex).__name__
+    if runner is not None:
+        import threading  # noqa: PLC0415
+
+        _pid, _ct = runner.pid, runner.create_time()
+        res["veilleur"] = _pid
+
+        def _veiller_runner() -> None:
+            while True:
+                time.sleep(5)
+                try:
+                    vivant = psutil.pid_exists(_pid) and psutil.Process(_pid).create_time() == _ct
+                except Exception:  # noqa: BLE001 -- muet-ok : processus disparu entre les deux appels = mort
+                    vivant = False
+                if not vivant:
+                    print("\n  ⚠ RUNNER DISPARU (Runner.Worker pid %s) : job annule -- ci_local et tout son arbre "
+                          "s'arretent (Job Object)" % _pid, flush=True)
+                    os._exit(143)
+
+        threading.Thread(target=_veiller_runner, daemon=True, name="veilleur-runner").start()
+    print("  [arbre] job object %s ; veilleur runner %s%s" % (
+        "ARME" if res["job"] else "absent", res["veilleur"] or "aucun (lancement local)",
+        (" -- " + res["motif"]) if res["motif"] else ""), flush=True)
+    return res
+
+
+_ENV_LOCK: dict | None = None   # env isole construit depuis le lock (CI-ENV-LOCK-001) ; None = env courant
+
+
+_VAR_ENV_LOCK_RACINE = "NOKIDO_ENV_LOCK_RACINE"           # parent --reference -> enfant : ou vivent les envs isoles
+_VAR_ENV_LOCK_CERTIFIANT = "NOKIDO_ENV_LOCK_CERTIFIANT"   # parent --reference -> enfant : mode certifiant
+
+
+def _env_lock_pour_enfant(env: dict) -> dict:
+    """Contexte env-lock du run de reference, ecrit dans l'env de l'enfant. Son ROOT est le worktree detache : sans la
+    racine du parent il n'y trouve aucun env et lance pip (hors ligne : ECHEC, rejeu 4d898603f) ; et `--reference`
+    retire de son argv lui faisait perdre le mode certifiant."""
+    env[_VAR_ENV_LOCK_RACINE] = str(ROOT / "sandbox" / "env_lock")
+    env[_VAR_ENV_LOCK_CERTIFIANT] = "1"
+    return env
+
+
+def _options_env_lock(a, env) -> dict:
+    """Arguments de `_poser_env_lock`. Les variables du parent sont CONSOMMEES : les sous-processus de la suite ne
+    doivent pas en heriter (un NR appelant _poser_env_lock deviendrait certifiant a son insu)."""
+    racine = env.pop(_VAR_ENV_LOCK_RACINE, None)
+    transmis = env.pop(_VAR_ENV_LOCK_CERTIFIANT, None) == "1"
+    return {"racine": Path(racine) if racine else None,
+            "certifiant": transmis or bool(getattr(a, "reference", None))}
+
+
+def _poser_env_lock(racine=None, assurer=None, fichier=None, certifiant=False) -> dict | None:
+    """Construit/reutilise l'env isole et y rebinde PY. L'env vivant n'est jamais modifie.
+    `certifiant` (--reference) : lock absent/sans role/outillage -> ENV_INSUFFISANT, sortie 2, aucun repli."""
+    global PY, _ENV_LOCK
+    from forge_ci_lock import assurer_env, lire_lock
+    fichier = Path(fichier) if fichier else _lock_juge()
+    if certifiant:
+        refus = _refus_lock_certifiant(fichier)
+        if refus:
+            print("\033[31m[env-lock] %s\033[0m" % refus, flush=True)
+            sys.exit(2)
+    lock, motif = lire_lock(fichier)
+    if lock is None:
+        print("\033[33m[env-lock] %s : env courant conserve\033[0m" % motif)
+        return None
+    _racine_env = racine or (ROOT / "sandbox" / "env_lock")
+    # 10/12 (revue C3) : le mode certifiant atteint assurer_env -- lock sans hash = ECHEC, --require-hashes sinon.
+    # Sans ce passage, --reference installait un lock sans empreintes en silence (CI-LOCK-HASH-001).
+    r = assurer(lock, fichier, _racine_env) if assurer else \
+        assurer_env(lock, fichier, _racine_env, certifiant=bool(certifiant))
+    # Revue du pair (10/12) : la ligne doit etre ATTRIBUABLE -- parent ou enfant `--reference` (racine transmise),
+    # racine effective et mode certifiant ; une occurrence agregee ne distingue pas l'un de l'autre.
+    print("[env-lock] %s cle=%s match=%s duree=%.1fs role=%s certifiant=%s racine=%s" % (
+        r["etat"], r["cle"], r["match"], r["duree"], "enfant-reference" if racine else "appelant",
+        "oui" if certifiant else "non", _racine_env), flush=True)
+    if r["etat"] == "ECHEC":   # le journal doit dire POURQUOI : motif, etape, sortie bornee et masquee
+        _d = r.get("details") or {}
+        print("[env-lock] ECHEC motif=%s etape=%s\n%s" % (_d.get("motif"), _d.get("etape"), _d.get("sortie") or ""),
+              flush=True)
+    _ENV_LOCK = r
+    if r["etat"] != "ECHEC":
+        PY = r["python"]
+    return r
+
+
 def main() -> int:
     """Point d'entree : la pile `_PILE_BAIL` garantit la restitution du bail (try/finally via with)."""
     global _PILE_BAIL
+    armer_arbre_mortel()
     with contextlib.ExitStack() as _pile:
         _PILE_BAIL = _pile
         try:
             return _main_impl()
         finally:
             _PILE_BAIL = None
+
+
+RC_ILLISIBLE = 255
+_ZIZMOR_SEVERITIES_BLOQUANTES = {"medium", "high", "critical"}
+
+
+def _trouver_binaire(nom: str, env_map: dict[str, str]) -> str | None:
+    """Cherche `nom` dans NOKIDO_BIN puis dans PATH."""
+    nokido_bin = env_map.get("NOKIDO_BIN", "").strip()
+    if nokido_bin:
+        trouve = which(nom, path=nokido_bin)
+        if trouve:
+            return trouve
+    return which(nom, path=env_map.get("PATH"))
+
+
+def run_workflows_gate(root: Path | None = None, env: dict[str, str] | None = None) -> int:
+    """Gate workflows : actionlint + zizmor --offline sur .github/workflows."""
+    base = Path(root) if root is not None else ROOT
+    env_map = dict(os.environ)
+    if env is not None:
+        env_map.update(env)
+
+    try:
+        actionlint_bin = _trouver_binaire("actionlint", env_map)
+        zizmor_bin = _trouver_binaire("zizmor", env_map)
+    except FileNotFoundError as exc:
+        print(f"ILLISIBLE : binaire absent ({exc})", flush=True)
+        return RC_ILLISIBLE
+    if not actionlint_bin or not zizmor_bin:
+        manquants = [n for n, b in (("actionlint", actionlint_bin), ("zizmor", zizmor_bin)) if not b]
+        print(f"ILLISIBLE : binaire(s) absent(s) (NOKIDO_BIN/PATH) : {', '.join(manquants)}", flush=True)
+        return RC_ILLISIBLE
+
+    wf_dir = base / ".github" / "workflows"
+    yml_files = sorted(str(p) for p in wf_dir.glob("*.yml")) + sorted(str(p) for p in wf_dir.glob("*.yaml"))
+    if not yml_files:
+        print("ILLISIBLE : aucun workflow dans .github/workflows", flush=True)
+        return RC_ILLISIBLE
+
+    al_proc = subprocess.run(
+        [actionlint_bin, *yml_files],
+        cwd=str(base),
+        env=env_map,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=60,
+    )
+    al_lines = [ln for ln in (al_proc.stdout or "").splitlines() if ln.strip()]
+    if al_proc.returncode != 0 or al_lines:
+        print(f"actionlint : {len(al_lines)} constat(s) (rc={al_proc.returncode})", flush=True)
+        if al_proc.stdout:
+            print(al_proc.stdout.strip(), flush=True)
+        if al_proc.stderr:
+            print(al_proc.stderr.strip(), flush=True)
+
+    zm_cmd = [zizmor_bin, "--offline", "--format=json"]
+    zm_conf = base / ".github" / "zizmor.yml"
+    if zm_conf.exists():
+        zm_cmd += ["--config", str(zm_conf)]
+    zm_proc = subprocess.run(
+        [*zm_cmd, str(wf_dir)],
+        cwd=str(base),
+        env=env_map,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=60,
+    )
+    zm_bloquants = 0
+    raw_json = (zm_proc.stdout or "").strip()
+    if raw_json:
+        try:
+            findings = json.loads(raw_json)
+            if isinstance(findings, list):
+                for item in findings:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("suppressed"):
+                        continue
+                    # Format reel zizmor 1.33.1 : determinations.severity (mesure 02/12). Liste BLANCHE :
+                    # une severite illisible n'est jamais comptee saine.
+                    sev = str((item.get("determinations") or {}).get("severity") or "").strip().lower()
+                    if not sev:
+                        print(f"ILLISIBLE : severite zizmor absente ({item.get('ident')})", flush=True)
+                        return RC_ILLISIBLE
+                    if sev in _ZIZMOR_SEVERITIES_BLOQUANTES:
+                        zm_bloquants += 1
+        except json.JSONDecodeError:
+            print("ILLISIBLE : sortie JSON zizmor invalide", flush=True)
+            return RC_ILLISIBLE
+    elif zm_proc.returncode != 0:
+        print(f"ILLISIBLE : zizmor rc={zm_proc.returncode} sans sortie JSON", flush=True)
+        return RC_ILLISIBLE
+
+    if zm_bloquants > 0:
+        print(f"zizmor : {zm_bloquants} constat(s) >= medium", flush=True)
+
+    if al_proc.returncode != 0 or al_lines or zm_bloquants > 0:
+        return 1
+    return 0
 
 
 def _main_impl() -> int:
@@ -6683,6 +8732,14 @@ def _main_impl() -> int:
                     help="liste des fichiers modifies (une par ligne), FOURNIE par "
                          "un appelant qui a acces a git. Sous le compte du hub, git "
                          "est refuse : sans cette liste, --impacte joue TOUT.")
+    ap.add_argument("--preflight", action="store_true", dest="preflight",
+                    help="LECTURE SEULE : criteres de certification du sha (--reference SHA, defaut HEAD), conformite "
+                         "env/lock et reprise possible ou motifs de refus ; aucun test lance, aucun env construit")
+    ap.add_argument("--env-lock", nargs="?", const=LOCK_ENV_DEFAUT, default=None, metavar="FICHIER", dest="env_lock",
+                    help="CI-ENV-LOCK-001 : la suite tourne dans un environnement ISOLE construit depuis un lock "
+                         "(une fois par hash de lock, reutilise ensuite). Sans FICHIER : %s (role "
+                         "certification-suite). Avec --reference, un lock sans ce role est refuse (ENV_INSUFFISANT). "
+                         "L'env vivant n'est jamais modifie." % LOCK_ENV_DEFAUT)
     ap.add_argument("--all", action="store_true", help="active tous les gates opt-in")
     ap.add_argument("--commit-si-vert", metavar="SUJET", default=None,
                     help="ferme un run VERT par un commit portant ce sujet "
@@ -6693,6 +8750,18 @@ def _main_impl() -> int:
     ap.add_argument("--commit-corps", metavar="TEXTE", default=None,
                     help="corps optionnel du message de commit")
     a = ap.parse_args()
+    global _LOCK_JUGE
+    if getattr(a, "env_lock", None):
+        _LOCK_JUGE = _chemin_lock_env(a.env_lock)   # UN seul lock : celui qui construit l'env est celui qu'on juge
+    if getattr(a, "preflight", False):
+        # Avant _poser_env_lock : le preflight ne construit RIEN (pair_381f483e566826e8, owner 10/12).
+        _verdict = _preflight_certification(getattr(a, "reference", None) or "HEAD",
+                                            env_lock=bool(getattr(a, "env_lock", False)))["verdict"]
+        # Ligne machine UNIQUE, lue par les appelants (forge_ci_reference) : jamais le rc seul.
+        print("PREFLIGHT_VERDICT=%s" % _verdict, flush=True)
+        sys.exit(_rc_preflight(_verdict))
+    if getattr(a, "env_lock", None):
+        _poser_env_lock(**_options_env_lock(a, os.environ))
     if getattr(a, "trace_import", None):
         # 19/10 (owner : traceur a la prochaine CI) : herite par les sous-processus pytest et leurs workers xdist ;
         # le conftest des NR arme tools/forge_trace_import -> sandbox/trace_import.jsonl.
@@ -6717,7 +8786,8 @@ def _main_impl() -> int:
     # `reprenable` exige CAPTURED/SUITE_COMPLETE, meme contrat (ce fichier compris) et meme machine.
     _gates_seuls = bool(getattr(a, "no_tests", False)) and not _ONLY and not getattr(a, "fast", False)
     if getattr(a, "reprendre_preuve", False) and (_gates_seuls or (_ONLY and set(_ONLY) == {"pytest"})):
-        if _reprendre_preuve_suite_pure() == 0:
+        # Meme objet que le preflight : le sha demande (--reference), HEAD par defaut.
+        if _reprendre_preuve_suite_pure(getattr(a, "reference", None) or "HEAD") == 0:
             if _gates_seuls:
                 print("\033[1;32m[reprise] gates CERTIFIES par cette preuve (CAPTURED = tous gates verts) : NON "
                       "rejoues.\033[0m")
@@ -6770,6 +8840,9 @@ def _main_impl() -> int:
         # porte pas. On transmet celle de l'arbre partage ; le registre d'outils reste lu au sha juge (9/11).
         _env["NOKIDO_REGMATRIX"] = str(_os.environ.get("NOKIDO_REGMATRIX")
                                        or (ROOT / "sandbox" / "regression_matrix.json"))
+        _injecter_jeton_sujet_ci(env=_env, ttl=3600.0)
+        if getattr(a, "env_lock", None):
+            _env_lock_pour_enfant(_env)
 
         print("\033[1;36m[reference] worktree detache %s @ %s (%s) — l'arbre partage "
               "n'entre plus dans le verdict\033[0m"
@@ -6878,6 +8951,16 @@ def _main_impl() -> int:
                             [PY, "tools/forge_license_guard.py", "--declarees"], blocking=False))
     else:
         print("\n\033[90m[skip] forge_license_guard.py absent\033[0m")
+
+    # ── workflows (BLOQUANT) : actionlint + zizmor --offline ────────────────
+    results.append(_run(
+        "workflows (actionlint + zizmor)",
+        [PY, "-c",
+         "import sys; sys.path.insert(0, 'tools'); import ci_local; sys.exit(ci_local.run_workflows_gate())"],
+        blocking=True,
+        rc_non_mesure=(RC_ILLISIBLE,),
+        timeout_s=120,
+    ))
 
     # ── archi-lint Golden Rules (WARN) : ci.yml archi-lint
     if (ROOT / "tools" / "forge_archi_lint.py").exists():
@@ -7281,7 +9364,7 @@ def _main_impl() -> int:
                         present = _selection["retenus"]
             else:
                 print("  [selection] moteur=testmon — heuristique par fichiers non appliquee", flush=True)
-            _impacte_args, _impacte_env, _moteur_impacte = _args_selection_impacte(a, _has)
+            _impacte_args, _impacte_env, _moteur_impacte = _args_selection_impacte(a, _has, _mods)
             try:  # dossier du TESTMON_DATAFILE ; sans droit, testmon le dira lui-meme
                 Path(_impacte_env["TESTMON_DATAFILE"]).parent.mkdir(parents=True, exist_ok=True)
             except (KeyError, OSError):  # muet-ok : pas de testmon (KeyError) ou erreur dite par testmon
@@ -7439,33 +9522,44 @@ def _main_impl() -> int:
             # pytest vide au demarrage ; a cote du JUnit, dans le dossier d'artefacts du compte.
             _liste_pur = _btmp.parent / "pytest_pur_tests.txt"
             _env_liste = {}
-            try:
-                _liste_pur.parent.mkdir(parents=True, exist_ok=True)
-                _args_tests, _env_liste = _args_suite_pure(_paralleles, _liste_pur, _turbo)
-            except OSError as _eliste:
-                # Non inscriptible : l'aptitude ci-dessous le dira (meme dossier que le JUnit). Repli sur la
-                # forme en ligne, que le lanceur NOMME (WinError 206) si elle depasse le plafond.
-                print("  [pytest] liste @ non inscriptible (%s) -- arguments en ligne"
-                      % type(_eliste).__name__, flush=True)
-                _args_tests = list(_paralleles)
-            _cmd = [PY, "-m", "pytest", *_args_tests, *_impacte_args, "-q", "--tb=short",
-                    "-p", "no:cacheprovider", "--basetemp=%s" % _btmp,
-                    "--junitxml=%s" % _xml, *plug]
+            _args_tests = []
+            _cmd = []
             if _turbo:
+                # TURBO INCHANGE : un seul processus xdist, une seule liste. Le decoupage par blocs
+                # est sequentiel (lot 2026-11-14) ; le parallelisme reste le mode turbo.
+                try:
+                    _liste_pur.parent.mkdir(parents=True, exist_ok=True)
+                    _args_tests, _env_liste = _args_suite_pure(_paralleles, _liste_pur, _turbo)
+                except OSError as _eliste:
+                    # Non inscriptible : l'aptitude ci-dessous le dira (meme dossier que le JUnit). Repli sur la
+                    # forme en ligne, que le lanceur NOMME (WinError 206) si elle depasse le plafond.
+                    print("  [pytest] liste @ non inscriptible (%s) -- arguments en ligne"
+                          % type(_eliste).__name__, flush=True)
+                    _args_tests = list(_paralleles)
+                _cmd = [PY, "-m", "pytest", *_args_tests, *_impacte_args, "-q", "--tb=short",
+                        *_options_cache_pytest(_impacte_args), "--basetemp=%s" % _btmp,
+                        "--junitxml=%s" % _xml, *plug]
                 # `--capture=no` est INCOMPATIBLE avec xdist : ne pas le passer ici. Le
                 # verdict continue de se lire sur le JUnit, ecrit par pytest AVANT la
                 # fermeture des flux — c'est deja la parade retenue le 2026-08-26, elle
                 # couvre donc le besoin que `--capture=no` couvrait.
                 _cmd += ["-p", "xdist", "-n", str(_workers_turbo(getattr(a, "turbo_workers", None))),
                          "--dist=loadfile"]
+                if _has("pytest_timeout"):
+                    _cmd += ["--timeout=30"]
+                try:
+                    _xml.unlink()        # jamais juger sur le rapport du run precedent
+                except OSError:  # muet-ok : absent = l'etat voulu est deja atteint
+                    pass
             else:
-                _cmd += ["--capture=no"]
-            if _has("pytest_timeout"):
-                _cmd += ["--timeout=30"]
-            try:
-                _xml.unlink()        # jamais juger sur le rapport du run precedent
-            except OSError:  # muet-ok : absent = l'etat voulu est deja atteint
-                pass
+                # HORS TURBO : la suite pure est DECOUPEE en blocs (lot 2026-11-14). Chaque bloc a
+                # son propre pytest et son propre JUnit ; un bloc tue n'emporte plus la preuve des
+                # autres. Le lanceur de blocs ecrit la liste de chaque bloc lui-meme.
+                try:
+                    _liste_pur.parent.mkdir(parents=True, exist_ok=True)
+                except OSError as _eliste:
+                    print("  [pytest] dossier d'artefacts non inscriptible (%s) -- l'aptitude "
+                          "ci-dessous le dira" % type(_eliste).__name__, flush=True)
             # APTITUDE AVANT VERDICT. Mesure 2026-09-03 : lance par le hub (compte
             # de service), pytest a rendu 7 731 « failed on setup » et 30 929 refus
             # d'acces — la suite n'a RIEN execute, et le resume affichait pourtant
@@ -7482,6 +9576,8 @@ def _main_impl() -> int:
                         else ", ".join(_profil_infra["fichiers_infra_touches"]))))
                 print("  [pre-controle] bail de priorite : %s" % _dire_bail(_pris), flush=True)
             _bt = _btmp
+            _blocs = {}
+            _bilans = {}
             _inapte = ""
             try:
                 _bt.mkdir(parents=True, exist_ok=True)
@@ -7504,21 +9600,70 @@ def _main_impl() -> int:
                 if _n_vieux:
                     print("  [vol] %d journal(aux) de runs precedents ranges dans %s"
                           % (_n_vieux, _fh_dir / "precedents"), flush=True)
-                _nom, _verdict, _coupables_figes = _suite_avec_reprise(lambda _c: _run(
-                    "pytest (suite pure)%s" % (" [turbo]" if _turbo else ""),
-                    _c, blocking=True,
-                    env={"PYTHONPATH": str(ROOT / "app"),
-                         "LAFORGE_SQLITE_BUSY_MS": "9000",
-                         "NOKIDO_FAULTHANDLER_DIR": str(_fh_dir),
-                         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **_env_liste, **_impacte_env},
-                    # 10/11 : un worker mort fige le controleur xdist A VIE -> arreter et NOMMER.
-                    veilleur=(300, lambda _d=_fh_dir: _diag_worker_mort(_d))),
-                    _cmd, lambda: _run.__dict__.get("dernier"),
-                    avant=lambda: _ranger_vols_precedents(_fh_dir),
-                    # seul un os._exit PROUVE compte ici : quand xdist plante, il arrete ses autres workers en
-                    # plein test (« sans os._exit ») -- les accuser fabriquerait de faux coupables.
-                    diag_mort=lambda: (lambda _d: _d if _d and "(os._exit)" in _d else None)(
-                        _diag_worker_mort(_fh_dir)))
+                # 09/12 (decision owner, 3 CI aveugles en 24 h) : le turbo passe par les SHARDS isoles (blocs
+                # paralleles, un pytest + un JUnit + un basetemp chacun) ; un worker mort ne fige plus toute la
+                # suite. L'ancien controleur xdist unique reste joignable : NOKIDO_CI_TURBO_XDIST=1.
+                if _controleur_xdist(_turbo):
+                    _nom, _verdict, _coupables_figes = _suite_avec_reprise(lambda _c: _run(
+                        "pytest (suite pure)%s" % (" [turbo]" if _turbo else ""),
+                        _c, blocking=True,
+                        env={"PYTHONPATH": str(ROOT / "app"),
+                             "LAFORGE_SQLITE_BUSY_MS": "9000",
+                             "NOKIDO_FAULTHANDLER_DIR": str(_fh_dir),
+                             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **_env_liste, **_impacte_env},
+                        # 10/11 : un worker mort fige le controleur xdist A VIE -> arreter et NOMMER.
+                        veilleur=(300, lambda _d=_fh_dir: _diag_worker_mort(_d))),
+                        _cmd, lambda: _run.__dict__.get("dernier"),
+                        avant=lambda: _ranger_vols_precedents(_fh_dir),
+                        # seul un os._exit PROUVE compte ici : quand xdist plante, il arrete ses autres workers en
+                        # plein test (« sans os._exit ») -- les accuser fabriquerait de faux coupables.
+                        diag_mort=lambda: (lambda _d: _d if _d and "(os._exit)" in _d else None)(
+                            _diag_worker_mort(_fh_dir)))
+                    # Pre-vol 4 (R1) : depuis l'integration des blocs ce _run est seul dans sa
+                    # branche ; l'echantillon commun plus bas n'est pas un VOISIN direct.
+                    _telemetrie("apres: suite pure [turbo]")
+                else:
+                    # HORS TURBO : un bloc = un pytest = un JUnit. Le verdict du gate est
+                    # l'agregat `verdict_suite` ; un bloc tue vaut TIMEOUT/UNKNOWN, jamais PASS.
+                    _nom = "pytest (suite pure)"
+                    _verdict = True
+                    if _demande(_nom):
+                        _blocs_purs = _decouper_blocs(_paralleles)
+                        print("  [pytest] %d fichier(s) -> %d bloc(s) de <= %d "
+                              "(NOKIDO_CI_TAILLE_BLOC)"
+                              % (len(_paralleles), len(_blocs_purs), _taille_bloc()),
+                              flush=True)
+                        _shards, _resa = _reserver_ram_suite(_shards_suite_pure(_turbo))
+                        if not _shards:
+                            # Meme 1 shard ne tient pas : on ne lance pas. Ni vert ni rouge, et BLOQUANT.
+                            print("  ⚠ NON_MESURE : RAM insuffisante meme pour 1 shard, suite NON lancee", flush=True)
+                            _INCONCLUS.append(("pytest (suite pure)", True, None))
+                            results.append(("pytest (suite pure) [NON_MESURE — RAM]", False))
+                            _verdict, _nom = True, ""
+                        else:
+                            if _shards > 1:
+                                print("  [shards] %d bloc(s) en %d processus pytest isoles (JUnit et basetemp par bloc)"
+                                      % (len(_blocs_purs), _shards), flush=True)
+                            try:
+                                _res_blocs = _lancer_blocs_suite_pure(
+                                    ROOT, _blocs_purs, _btmp.parent, _btmp, plug,
+                                    {"PYTHONPATH": str(ROOT / "app"),
+                                     "LAFORGE_SQLITE_BUSY_MS": "9000",
+                                     "NOKIDO_FAULTHANDLER_DIR": str(_fh_dir),
+                                     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **_impacte_env},
+                                    nom=_nom, timeout=30, args_extra=_impacte_args,
+                                    veilleur=(300, lambda _d=_fh_dir: _diag_worker_mort(_d)),
+                                    fusion=_xml, paralleles=_shards,
+                                    collecter=_collecter_attendus)
+                            finally:
+                                _rendre_ram_suite(_resa)
+                            _PREUVE_TESTS.clear()
+                            _PREUVE_TESTS.update(_res_blocs)
+                            _blocs = dict(_res_blocs["blocs"])
+                            _bilans = dict(_res_blocs["bilans"])
+                            _verdict = _res_blocs["verdict"]
+                    else:
+                        _nom = _NON_DEMANDE
                 _telemetrie("apres: suite pure")
                 _rapporter_faulthandler(_fh_dir)
                 try:
@@ -7549,43 +9694,16 @@ def _main_impl() -> int:
                                          "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
                     _telemetrie("apres: fichiers hors parallele")
                     _verdict = _verdict and _v2
-            if _nom and not _verdict:
-                _bilan = _lire_junit(_xml)
-                if _bilan is None:
-                    print("  ⚠ aucun rapport JUnit lisible : le gate reste en ECHEC "
-                          "(on ne rachete pas un rc non nul sans preuve ecrite).",
-                          flush=True)
-                elif _bilan["problemes"] == 0 and _bilan["tests"] > 0:
-                    print("  ✅ RACHAT SUR PREUVE ECRITE : %d tests, 0 echec, 0 erreur "
-                          "dans %s. Le processus est mort APRES la session (flux ferme "
-                          "au shutdown) — le travail est fait et mesure, le rc non nul "
-                          "ne dit rien du depot." % (_bilan["tests"], _xml.name),
-                          flush=True)
-                    _verdict = True
-                else:
-                    print("  ❌ le rapport JUnit CONFIRME l'echec : %d test(s) en echec, "
-                          "%d erreur(s) sur %d." % (_bilan["failures"], _bilan["errors"],
-                                                    _bilan["tests"]), flush=True)
-                    for _cas, _genre, _msg in _bilan.get("rates") or []:
-                        print("     [%s] %s" % (_genre.upper(), _cas), flush=True)
-                        if _msg:
-                            print("        %s" % _msg, flush=True)
-                    if not _bilan.get("rates"):
-                        print("     (rapport sans <testcase> nomme : compte sans nom, "
-                              "a instruire — pas un rachat)", flush=True)
-                    _emettre_rel(_xml)  # le self-patcher recoit l'echec LOCALISE (jamais bloquant)
             # ---- LA PREUVE EST PAR BLOC ---------------------------------------
             # Chaque bloc isole tourne dans SON processus avec SON rapport. Le gate
             # reste aussi exigeant : ces fichiers sont joues INTEGRALEMENT et leur
             # verdict compte autant que celui de la suite. Ce qui change, c'est
             # qu'un fichier coupe n'emporte plus que le sien.
-            _blocs = {}
-            _bilans = {}
             if _nom and _nom != _NON_DEMANDE:
-                _bilans["suite pure"] = _lire_junit(_xml)
-                _blocs["suite pure"] = verdict_bloc(
-                    _dernier_principal.get("rc"), _dernier_principal.get("sortie"),
-                    _bilans["suite pure"])
+                _verdict, _blocs_f, _bilans_f = _issue_suite_fusionnee(
+                    _turbo, _verdict, _xml, _dernier_principal)
+                _blocs.update(_blocs_f)
+                _bilans.update(_bilans_f)
                 for _i, _chemin in enumerate(_isoles_presents, 1):
                     _xmli = _btmp.parent / ("pytest_isole_%d_junit.xml" % _i)
                     try:
@@ -7612,7 +9730,8 @@ def _main_impl() -> int:
                     _di = _run.__dict__.get("dernier") or {}
                     _bilans[_chemin] = _lire_junit(_xmli)
                     _blocs[_chemin] = verdict_bloc(_di.get("rc"), _di.get("sortie"),
-                                                   _bilans[_chemin])
+                                                   _bilans[_chemin],
+                                                   bool(_di.get("delai_depasse")))
                     _verdict = _verdict and _vi
             if _blocs:
                 _agg = verdict_suite(_blocs)
@@ -7628,6 +9747,9 @@ def _main_impl() -> int:
                 # LE VERDICT SE CHIFFRE. Sans ces nombres, « pytest OK » ne dit ni
                 # sur quel arbre, ni combien de cas ont reellement tourne.
                 _bp = bilan_preuve(_blocs, _bilans, _absents, _sha_courant())
+                if _bp.get("incoherence"):
+                    print("  ❌ PREUVE INCOHERENTE : %s -- gate BLOQUANT" % _bp["incoherence"], flush=True)
+                    _verdict = False
                 if _selection is not None and _selection["mode"] != "TOUT":
                     # Une partielle ne peut pas rendre SUITE_COMPLETE : ce serait le
                     # faux vert parfait — vert sur ce qu'on a choisi de jouer. Elle
@@ -7870,8 +9992,7 @@ def _main_impl() -> int:
                 # UI cassee pendant que ce gate affichait vert : il n'avait rien juge.
                 # Le mecanisme d'inconclusion existait deja quelques lignes plus haut,
                 # dans `_run` ; ce chemin-ci ne l'empruntait simplement pas.
-                print("  → UNKNOWN — interface injoignable, contrat NON JUGE (rc=2). "
-                      "Ce n'est pas un succes : aucune page n'a ete chargee.")
+                print("  " + _message_unknown_ui(_lire_rapport_ui()))
                 _INCONCLUS.append(
                     (name, _gravite_inconclusion(name, a.ui_gate or _ui_demande), None))
                 results.append((f"{name} [NON JUGE]", True))
@@ -8085,6 +10206,28 @@ def _summary(results: list[tuple[str, bool]], partiel: bool = False, args=None) 
         age = "jamais" if ecart < 0 else f"{ecart} j"
         print(f"\n\033[1;33m  💤 {cle} : ANERGIQUE — aucun verdict réel depuis {age}"
               f"{' (domaine CRITIQUE)' if crit else ''}{_anergie_detail(cle)}\033[0m")
+    # Vitalite des pipelines officiels (config/pipelines_officiels.json, owner 23/11) :
+    # meme principe d'anergie / etat CASSE que les gates de ci_local. Signale, ne bloque pas.
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import (  # noqa: PLC0415
+                enregistrer_invocation_si_reel as _enreg_pipe,
+                ligne_anergie_pipelines as _ligne_pipe,
+            )
+        except ImportError:
+            from app.forge_pipelines_gate import (  # noqa: PLC0415
+                enregistrer_invocation_si_reel as _enreg_pipe,
+                ligne_anergie_pipelines as _ligne_pipe,
+            )
+        if args is not None and bool(getattr(args, "impacte", False)) and not os.environ.get("CI"):
+            _ok_imp = (not failed) and (not bloquants_inconclus)
+            _enreg_pipe("ci_impacte", _ok_imp,
+                        erreur="" if _ok_imp else f"failed={len(failed)} inconclus={len(bloquants_inconclus)}")
+        _lp = _ligne_pipe(jour=jour)
+        if _lp:
+            print(f"\n\033[1;33m  💤 {_lp}\033[0m")
+    except Exception as _e_pipe:  # noqa: BLE001 - jamais bloquant, mais NOMME
+        print(f"\n\033[1;33m  ⚠ [pipelines] vitalite non evaluee ({type(_e_pipe).__name__})\033[0m")
     # Un run partiel (--fast) annonce deja qu'il ne mesure qu'une fraction :
     # il NOMME l'anergie mais ne bloque pas dessus.
     _vit_sur = (_VITALITE_ETAT == "LU" and _VITALITE_FRAICHEUR == "FRESH"
@@ -8394,6 +10537,32 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         print("\033[33m  [ci-proof] NON ECRIT : aucun repertoire de preuve "
               "(NOKIDO_PROOF_DIR absent) — on ne replie PAS sur l'arbre juge\033[0m")
         return
+    if _os.environ.get("PYTEST_CURRENT_TEST"):
+        # P0-A3 : sous pytest, jamais le VRAI repertoire (defaut ou lanceur parent) ; pas de repli.
+        def _res(p):
+            try:
+                return str(Path(p).resolve())
+            except (OSError, ValueError):
+                return str(p)
+        _session = _os.environ.get("NOKIDO_PROOF_DIR_SESSION")
+        _interdits = {_res(p) for p in (_PROOF_DIR, _os.environ.get("NOKIDO_PROOF_DIR_LANCEUR")) if p}
+        if _session:
+            _interdits.discard(_res(_session))
+        import tempfile as _tf
+        _tmp = _res(_tf.gettempdir())
+        _cible = _res(dossier)
+        # un dossier temporaire (tmp_path des tests, session conftest) n'est jamais le vrai repertoire
+        _sous_tmp = _cible == _tmp or _cible.startswith(_tmp + _os.sep)
+        # CI-PROOF-BASETEMP : un bloc de suite pure tourne avec SON --basetemp, souvent hors de gettempdir() ;
+        # le tmp_path d'un test y vit, ce n'est pas le vrai repertoire de preuve.
+        _bt = _os.environ.get("NOKIDO_PYTEST_BASETEMP")
+        if _bt and not _sous_tmp:
+            _bt = _res(_bt)
+            _sous_tmp = _cible == _bt or _cible.startswith(_bt + _os.sep)
+        if _cible in _interdits and not (_sous_tmp and _cible != _res(_os.environ.get("NOKIDO_PROOF_DIR_LANCEUR") or "")):
+            print("\033[33m  [ci-proof] NON ECRIT : sous pytest, la cible %s est le "
+                  "repertoire de preuve reel — jamais de repli\033[0m" % dossier)
+            return
     contrat, illisibles = hash_contrat([ROOT / c for c in _CONTRAT_CI], racine=ROOT)
     # B2 : le lock dit ce qui est REQUIS, la reconciliation dit si l'environnement
     # y correspond. Sans elle, `dependency_lock_hash` affirmerait quelque chose
@@ -8406,14 +10575,20 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
     _dependances = None
     try:
         from forge_ci_lock import fermeture, hash_lock, lire_lock, reconcilier
-        _lock, _motif_lock = lire_lock(ROOT / "requirements-ci.lock")
+        _lock, _motif_lock = lire_lock(_lock_juge())
         if _lock is None:
             _match = "ILLISIBLE"
             print("\033[33m  [ci-lock] %s — environnement NON reconcilie\033[0m"
                   % _motif_lock)
         else:
             _lock_hash = hash_lock(_lock)
-            _match, _det = reconcilier(_lock, fermeture()["paquets"])
+            if _ENV_LOCK is not None:
+                # CI-ENV-PREUVE-003 : on reconcilie l'env QUI A SERVI, pas celui du process.
+                _match, _det = _ENV_LOCK["match"], _ENV_LOCK["details"]
+                _det = {"attendus": len(_lock["paquets"]), "ecarts": {}, "manquants": [],
+                        "hors_lock": [], **(_det if isinstance(_det, dict) else {})}
+            else:
+                _match, _det = reconcilier(_lock, fermeture()["paquets"])
             print("\033[90m  [ci-lock] %s — %d attendu(s), %d ecart(s), %d "
                   "manquant(s), %d hors lock\033[0m"
                   % (_match, _det["attendus"], len(_det["ecarts"]),
@@ -8442,6 +10617,10 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         # Une suite « complete » sans capture ne certifie rien : l'etat de preuve
         # prime sur l'etat de test, et la contradiction serait declaree sinon.
         _cert_state = "NON_CERTIFIANT" if _cert_state == "SUITE_COMPLETE" else _cert_state
+    _extra_tests = {}
+    if _PREUVE_TESTS.get("attendus") is not None:
+        from forge_ci_proof import etat_arbre as _etat_arbre, extra_test_absent as _extra_ta
+        _extra_tests = _extra_ta(_PREUVE_TESTS, _etat_arbre(str(ROOT)))
     m = manifeste(
         target_sha=target_sha,
         observed_head=ctx.get("head"),
@@ -8462,7 +10641,10 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         # ne permet pas de comparer deux runs du meme sha — c'est exactement ce
         # qui manquait pour attribuer les 3 timeouts sur 4 runs.
         extra=({"telemetrie": list(_TELEMETRIE)} if _TELEMETRIE else {})
-              | ({"dependances": _dependances} if _dependances else {}) or None)
+              | ({"dependances": _dependances} if _dependances else {})
+              | ({"env_lock": {k: _ENV_LOCK.get(k) for k in ("cle", "etat", "empreinte", "lock_hash", "duree")}}
+                 if _ENV_LOCK else {})
+              | _extra_tests or None)
     cible = Path(dossier) / "ci_proof.json"
     ok, motif = ecrire(cible, m)
     if not ok:

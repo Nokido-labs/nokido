@@ -94,7 +94,8 @@ def test_outil_de_crawl_reclame_crawl4ai_injoignable(monkeypatch):
 def test_agent_pose_le_drapeau_et_ne_lance_que_sur_demande(monkeypatch, tmp_path):
     lances = []
     monkeypatch.setattr(agent, "CRAWL4AI_FLAG", tmp_path / "crawl4ai.wanted")
-    monkeypatch.setattr(agent, "ensure_daemon", lambda: lances.append(1) or {"ok": True})
+    # 10/12 : ensure_daemon recoit motif= (forge_docker_agent.demander_crawl4ai) ; le faux suit la signature reelle
+    monkeypatch.setattr(agent, "ensure_daemon", lambda **_k: lances.append(1) or {"ok": True})
     assert agent.demander_crawl4ai("test", lancer=False) is True
     assert (tmp_path / "crawl4ai.wanted").exists() and lances == []
     agent.demander_crawl4ai("test", lancer=True)

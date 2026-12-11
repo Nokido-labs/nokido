@@ -71,18 +71,18 @@ def compute_cluster_centroids(domain_filter: str = None, max_chunks: int = 2000)
 
     Returns: {domain: centroid_vector}
     """
+    # Incident 04/12 (regle du 24/10) : ORDER BY RANDOM() sur les chunks vectorises triait des millions de lignes
+    # avec leur vecteur. Echantillon borne par graines rowid (forge_curiosity_driver.echantillon_borne) : au plus
+    # max_chunks lignes LUES. Domaine en valeur liee. NR : tests/nr/test_curiosite_sans_balayage_rag_nr.py.
+    from nokido_agent.app.forge_curiosity_driver import ECH_PAS, echantillon_borne
+
     con = sqlite3.connect(str(DB))
-    cur = con.cursor()
-    where = f"AND domain='{domain_filter}'" if domain_filter else ""
-    rows = cur.execute(
-        f"""
-    SELECT domain, embedding FROM rag_chunks
-    WHERE embedding IS NOT NULL {where}
-    ORDER BY RANDOM() LIMIT ?
-    """,
-        (max_chunks,),
-    ).fetchall()
-    con.close()
+    try:
+        cond = "AND embedding IS NOT NULL" + (" AND domain = ?" if domain_filter else "")
+        rows, _ = echantillon_borne(con, "domain, embedding", cond, (domain_filter,) if domain_filter else (),
+                                    graines=max(1, int(max_chunks) // ECH_PAS), pas=ECH_PAS)
+    finally:
+        con.close()
 
     sums = defaultdict(lambda: None)
     counts = defaultdict(int)

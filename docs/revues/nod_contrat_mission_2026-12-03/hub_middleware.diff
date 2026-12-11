@@ -1,0 +1,17 @@
+--- a/tools/hub_middleware.py
++++ b/tools/hub_middleware.py
+@@ -271,8 +271,12 @@
+     if not isinstance(value, str):
+         return True, str(value)
+     if len(value) > MAX_STRING_LEN:
+-        logger.warning("STRING_TRUNCATED field=%s len=%d", field, len(value))
+-        value = value[:MAX_STRING_LEN]
++        # 03/12 (incident governed_edit) : JAMAIS muter un argument. Avant : coupe silencieuse a MAX_STRING_LEN,
++        # avertissement au journal seul -> un fichier ecrit tronque (« relecture disque identique » : l'outil relisait
++        # ce qu'il avait RECU), un `run code` aurait execute du code coupe. Refus NOMME, rien n'est tronque.
++        logger.warning("STRING_TROP_LONG field=%s len=%d max=%d", field, len(value), MAX_STRING_LEN)
++        return False, (f"STRING_TROP_LONG: champ '{field}' = {len(value)} caracteres > {MAX_STRING_LEN} ; rien "
++                       f"n'est tronque : decouper (governed_edit en blocs SEARCH/REPLACE) ou passer par un fichier")
+     patterns = _INJECTION_PATTERNS if research_mode else (_INJECTION_PATTERNS + _HEURISTIC_PATTERNS)
+     for pat in patterns:
+         if pat.search(value):

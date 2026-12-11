@@ -281,29 +281,24 @@ def main(argv: list[str]) -> int:
             if a.startswith("--interval="):
                 interval = int(a.split("=", 1)[1])
         log.info("comm_watch daemon : interval=%ds, %d briques", interval, len(WATCHED))
+        if str(ROOT / "app") not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from nokido_agent.app import forge_heartbeat as _hb
+
+        cad = _hb.Cadence("comm_watch", cycle_s=interval)
         while True:
+            if not cad.tour():
+                cad.dormir()
+                continue
             try:
                 ch = run_once()
                 if ch:
                     log.warning("%d changement(s) detecte(s)", len(ch))
-                # Pouls APRES un passage reussi (recense SUPERVISE le 2026-07-28 :
-                # sans heartbeat ni port, sa mort ne se voyait nulle part).
-                try:
-                    # Amorce LOCALE : l'import vit dans un `except` qui AVALE, donc
-                    # une amorce manquante ferait disparaitre le pouls en silence —
-                    # exactement la panne muette payee le 2026-09-05 sur deux autres
-                    # daemons. Ne pas dependre d'un appel anterieur.
-                    if str(ROOT / "app") not in sys.path:
-                        sys.path.insert(0, str(ROOT))
-                    from nokido_agent.app.forge_heartbeat import beat_daemon
-
-                    beat_daemon("comm_watch", changements=len(ch or []),
-                                interval_s=interval)
-                except Exception:  # noqa: BLE001
-                    __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_comm_watch.py', 256, exc_info=True)
+                cad.cycle_termine(ok=True, note=f"{len(ch or [])} changement(s)")
             except Exception as e:  # noqa: BLE001
                 log.error("passage KO: %s", e)
-            time.sleep(interval)
+                cad.cycle_termine(ok=False, note=f"{type(e).__name__}: {e}")
+            cad.dormir()
     changes = run_once()
     if "--json" in argv:
         print(json.dumps({"changes": changes, "n_bricks": len(WATCHED)}, ensure_ascii=False, indent=2))

@@ -413,14 +413,20 @@ def _scan_stale_queue() -> list[dict]:
     return out
 
 
-def _scan_unpushed() -> list[dict]:
-    """Un commit local n'est pas un travail sauvegarde."""
+def _scan_unpushed(strict: bool = False) -> list[dict]:
+    """Un commit local n'est pas un travail sauvegarde.
+    strict (re-mesure, 07/12) : git muet LEVE au lieu de rendre [] -- une liste vide y valait « constat absent » ->
+    RESOLU -> acquitte sans mesure ; le rescan convertit la levee en INCONNU."""
     out: list[dict] = []
     branch = _git(ROOT, "rev-parse", "--abbrev-ref", "HEAD")
     if not branch:
+        if strict:
+            raise RuntimeError("git muet : branche illisible")
         return out
     upstream = _git(ROOT, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
     if not upstream:
+        if strict:
+            raise RuntimeError("amont illisible ou absent : non-poussage non mesurable")
         out.append({
             "kind": "branche_sans_upstream", "target": branch, "severity": "med",
             "detail": f"la branche {branch} ne suit aucun remote — rien ne partira jamais",
@@ -430,6 +436,8 @@ def _scan_unpushed() -> list[dict]:
     try:
         n = int(count)
     except (TypeError, ValueError):
+        if strict:
+            raise RuntimeError("git muet : compte rev-list illisible (%r)" % (count,)) from None
         return out
     if n >= UNPUSHED_WARN:
         out.append({
@@ -889,6 +897,27 @@ _REMESURES = {
     "submodule_non_bumpe": _remesurer_submodule,
     "ci_en_echec": _remesurer_ci,
 }
+
+
+def _remesurer_par_rescan(nom_scan: str, kind: str, **opts):
+    """Re-mesure d'un constat par RESCAN du scanner qui l'a produit (28/11 : 4 types sans re-mesure = 18 constats
+    jamais refermables). Liaison tardive par nom : le scanner courant fait foi. Constat reproduit -> PERSISTE,
+    disparu -> RESOLU ; un scan qui casse remonte et `remesurer` le rend INCONNU (jamais RESOLU).
+    NR tests/nr/test_delivery_integrity_remesure_par_rescan_nr.py."""
+    def _remesure(target: str) -> dict:
+        res = globals()[nom_scan](**opts) or []
+        present = any(f.get("kind") == kind and str(f.get("target")) == str(target) for f in res)
+        return _etat("PERSISTE" if present else "RESOLU", "rescan %s : constat %s" % (
+            nom_scan, "reproduit" if present else "absent"))
+    return _remesure
+
+
+_REMESURES.update({
+    "attestation_contredite": _remesurer_par_rescan("_scan_attestation_contredite", "attestation_contredite"),
+    "pointeur_spec_recopie": _remesurer_par_rescan("_scan_false_attestations", "pointeur_spec_recopie"),
+    "commits_non_pousses": _remesurer_par_rescan("_scan_unpushed", "commits_non_pousses", strict=True),
+    "ci_non_observable": _remesurer_par_rescan("_scan_ci_failures", "ci_non_observable"),
+})
 
 
 def remesurer(kind: str, target: str) -> dict:

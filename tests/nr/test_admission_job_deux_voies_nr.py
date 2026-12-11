@@ -38,6 +38,8 @@ def _admettre(monkeypatch, ressources=None, occupee=None, **kw):
     jr, la = _modules()
     monkeypatch.setattr(la, "check_ressources", lambda heavy=True: ressources or {"ok": True})
     monkeypatch.setattr(la, "current", lambda lane: occupee)
+    # 09/12 : hermetique -- une CI reelle sur le poste (ci_local.py vivant) refusait ici tout lancement.
+    monkeypatch.setattr(la, "ci_en_cours", lambda *a, **k: None, raising=False)
     return jr.admettre_lancement(**kw)
 
 
@@ -100,8 +102,14 @@ def test_la_route_rest_passe_par_l_admission_hors_de_la_boucle():
         "l'admission doit tourner hors de la boucle (asyncio.to_thread)"
     assert "acquire" in corps and "veiller_liberation" in corps, \
         "la route REST doit prendre le bail de lane ET le rendre a la fin du job"
+    # CI-RAM-ADMISSION-004 (owner 10/12) : le poids declare du job (rss_cap_mb) atteint l'admission.
+    i = corps.index("to_thread(admettre_lancement")
+    assert "rss_cap_mb" in corps[i:i + 300], "POST /admin/run_job admet sans le poids declare (rss_cap_mb)"
 
 
 def test_la_voie_mcp_appelle_la_meme_admission():
     src = REGISTRE.read_text(encoding="utf-8", errors="replace")
     assert "admettre_lancement" in src, "la voie MCP garde sa propre copie du controle : deux admissions divergeront"
+    # CI-RAM-ADMISSION-004 (owner 10/12) : meme poids declare sur la voie MCP que sur la voie REST.
+    i = src.index("to_thread(_admettre")
+    assert "rss_cap_mb" in src[i:i + 300], "la voie MCP run_job admet sans le poids declare (rss_cap_mb)"

@@ -147,6 +147,155 @@ def _gs_to_cyto(gs: GraphStudio) -> dict:
     return {"nodes": nodes, "edges": edges}
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# PAGE AUTONOME (07/12, Atlas vivant lot 4). L'explorateur ne savait que SERVIR sa page (FastAPI + /static + /api).
+# page_autonome(ir) rend une page qui s'ouvre seule : cytoscape VENDORISE embarque (jamais de CDN), IR embarque
+# tel quel (aucune fusion de niveaux : l'agregat compte par (groupe source, groupe cible, NIVEAU)), filtres
+# niveau / organe / protocole / resolution, vue principale agregee par organe, clic = detail et preuves.
+# Les balises sont assemblees par concatenation (le middleware du hub refuse leur forme litterale).
+# ---------------------------------------------------------------------------------------------------------------
+_PAGE_AUTONOME = """<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>@@TITRE@@</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{margin:0;font:13px system-ui,sans-serif;color:#1d232a;background:#f6f7f9;display:flex;height:100vh}
+#cote{width:330px;overflow:auto;padding:10px;border-right:1px solid #d5d9de;background:#fff}
+#cote h1{font-size:15px;margin:0 0 6px} #cote h2{font-size:12px;margin:12px 0 4px;text-transform:uppercase;color:#5b6570}
+#cote label{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#centre{flex:1;display:flex;flex-direction:column} #cy{flex:1} #barre{padding:6px 10px;border-bottom:1px solid #d5d9de}
+#preuve{height:30%;overflow:auto;margin:0;padding:8px;background:#fff;border-top:1px solid #d5d9de;font:11px ui-monospace,monospace}
+.lim{color:#8a5a00;font-size:11px} .leg span{display:inline-block;width:10px;height:10px;margin:0 4px 0 8px}
+</style></head><body>
+<div id="cote"><h1>@@TITRE@@</h1><div id="meta"></div>
+<p class="lim">Une absence d'arete OBSERVED n'est pas une preuve d'absence d'usage. DYNAMIC / UNKNOWN /
+AMBIGUOUS / UNREADABLE sont conserves, jamais ranges du cote sain.</p>
+<input id="recherche" placeholder="filtrer (module, outil, fichier...)" style="width:100%">
+<h2>Niveau de preuve</h2><div data-filtre="niveau"></div>
+<h2>Resolution</h2><div data-filtre="resolution"></div>
+<h2>Protocole</h2><div data-filtre="protocol"></div>
+<h2>Organe</h2><div data-filtre="organe"></div>
+<h2>Constats</h2><div id="constats"></div></div>
+<div id="centre"><div id="barre"><button id="retour">vue par organe</button> <span id="compte"></span>
+<span class="leg"><span style="background:#8a939c"></span>DECLARED<span style="background:#2f6fb5"></span>STATIC_AST
+<span style="background:#2e9a4f"></span>OBSERVED<span style="background:#8b4fc4"></span>TEST_VERIFIED</span></div>
+<div id="cy"></div><pre id="preuve">Cliquer un organe pour l'ouvrir, un lien pour ses preuves.</pre></div>
+@@S@@ id="ir" type="application/json">@@IR@@@@FS@@
+@@S@@>@@CYTO@@@@FS@@
+@@S@@>
+const IR = JSON.parse(document.getElementById('ir').textContent);
+const NOEUDS = new Map(IR.nodes.map(n => [n.id, n]));
+const ARETES = new Map(IR.edges.map(e => [e.id, e]));
+const FILTRES = ['niveau', 'resolution', 'protocol', 'organe'];
+const COULEUR = {DECLARED: '#8a939c', STATIC_AST: '#2f6fb5', OBSERVED: '#2e9a4f', TEST_VERIFIED: '#8b4fc4'};
+function groupe(id) {
+  const n = NOEUDS.get(id) || {kind: '?'};
+  return n.kind === 'module' ? 'organe:' + (n.organe || 'sans organe declare') : 'genre:' + n.kind;
+}
+function organeDe(e) {
+  for (const x of [e.src, e.dst]) { const g = groupe(x); if (g.startsWith('organe:')) return g.slice(7); }
+  return '(hors module)';
+}
+function val(e, k) { return k === 'organe' ? organeDe(e) : String(e[k]); }
+const sel = {};
+FILTRES.forEach(k => {
+  const compte = new Map();
+  IR.edges.forEach(e => compte.set(val(e, k), (compte.get(val(e, k)) || 0) + 1));
+  sel[k] = new Set(compte.keys());
+  const boite = document.querySelector('[data-filtre="' + k + '"]');
+  [...compte.keys()].sort().forEach(v => {
+    const l = document.createElement('label'), c = document.createElement('input');
+    c.type = 'checkbox'; c.checked = true;
+    c.addEventListener('change', () => { c.checked ? sel[k].add(v) : sel[k].delete(v); dessiner(); });
+    l.appendChild(c); l.appendChild(document.createTextNode(' ' + v + ' (' + compte.get(v) + ')'));
+    boite.appendChild(l);
+  });
+});
+document.getElementById('meta').textContent = 'genere ' + IR.genere_utc + ' - ' + IR.nodes.length + ' noeuds, '
+  + IR.edges.length + ' aretes';
+(IR.findings || []).slice(0, 300).forEach(f => {
+  const d = document.createElement('div'); d.textContent = f.verdict + ' : ' + f.sujet;
+  d.title = f.raison || ''; document.getElementById('constats').appendChild(d);
+});
+let focus = null, cy = null, minuterie = null;
+function cle(id) { const g = groupe(id); return (focus && g === focus) ? id : g; }
+function retenue(e) {
+  const q = document.getElementById('recherche').value.toLowerCase();
+  return FILTRES.every(k => sel[k].has(val(e, k)))
+    && (!q || (e.src + ' ' + e.dst + ' ' + JSON.stringify(e.preuve)).toLowerCase().includes(q));
+}
+function vueOrganes() {
+  const noeuds = new Map(), liens = new Map();
+  IR.edges.filter(retenue).forEach(e => {
+    const a = cle(e.src), b = cle(e.dst);
+    [a, b].forEach(x => {
+      if (!noeuds.has(x)) {
+        const n = NOEUDS.get(x);
+        noeuds.set(x, {data: {id: x, label: n ? n.label : x.split(':').slice(1).join(':'), n: 0,
+                              groupe: !n}});
+      }
+      noeuds.get(x).data.n++;
+    });
+    const k = a + '|' + b + '|' + e.niveau;
+    if (!liens.has(k)) liens.set(k, {data: {id: 'a' + liens.size, source: a, target: b, niveau: e.niveau,
+                                            couleur: COULEUR[e.niveau] || '#444', n: 0, ids: []}});
+    const d = liens.get(k).data; d.n++; if (d.ids.length < 40) d.ids.push(e.id);
+  });
+  return [...noeuds.values(), ...liens.values()];
+}
+function montrer(o) { document.getElementById('preuve').textContent = JSON.stringify(o, null, 1); }
+function dessiner() {
+  const els = vueOrganes(), nn = els.filter(x => !x.data.source).length;
+  document.getElementById('compte').textContent = nn + ' noeuds, ' + (els.length - nn) + ' liens agreges'
+    + (focus ? ' - organe ouvert : ' + focus.slice(focus.indexOf(':') + 1) : '');
+  if (cy) cy.destroy();
+  cy = cytoscape({container: document.getElementById('cy'), elements: els, wheelSensitivity: 0.2,
+    style: [
+      {selector: 'node', style: {label: 'data(label)', 'font-size': 9, 'background-color': '#5b7083',
+        width: 'mapData(n,1,3000,10,70)', height: 'mapData(n,1,3000,10,70)'}},
+      {selector: 'node[?groupe]', style: {'background-color': '#c47f2c'}},
+      {selector: 'edge', style: {'line-color': 'data(couleur)', 'target-arrow-color': 'data(couleur)',
+        'target-arrow-shape': 'triangle', 'curve-style': 'bezier', opacity: 0.75,
+        width: 'mapData(n,1,800,1,9)'}}],
+    layout: {name: nn > 600 ? 'grid' : 'cose', animate: false}});
+  cy.on('tap', 'node', ev => {
+    const id = ev.target.id();
+    if (ev.target.data('groupe')) { focus = (focus === id ? null : id); dessiner(); }
+    else montrer({noeud: NOEUDS.get(id)});
+  });
+  cy.on('tap', 'edge', ev => {
+    const d = ev.target.data();
+    montrer({de: d.source, vers: d.target, niveau: d.niveau, liens: d.n,
+             preuves: d.ids.map(i => ARETES.get(i))});
+  });
+}
+document.getElementById('retour').addEventListener('click', () => { focus = null; dessiner(); });
+document.getElementById('recherche').addEventListener('input', () => {
+  clearTimeout(minuterie); minuterie = setTimeout(dessiner, 300);
+});
+dessiner();
+@@FS@@
+</body></html>
+"""
+
+
+def page_autonome(ir: dict, titre: str = "Nokido - Atlas vivant des communications") -> str:
+    """Page HTML qui s'ouvre SANS serveur : cytoscape vendorise embarque, IR embarque sans fusion d'aretes.
+    cytoscape absent de app/web_hub/static = FileNotFoundError dite (jamais de repli sur un CDN)."""
+    import html as _html
+    import re as _re
+
+    cyto = Path(_LAFORGE_STATIC) / "cytoscape.min.js"
+    if not cyto.is_file():
+        raise FileNotFoundError(
+            "cytoscape.min.js absent de %s : la page autonome ne charge rien du reseau" % _LAFORGE_STATIC)
+    js_cyto = _re.sub(r"</(script)", r"<\\/\1", cyto.read_text(encoding="utf-8", errors="replace"), flags=_re.I)
+    donnees = json.dumps(ir, ensure_ascii=False, separators=(",", ":"))
+    donnees = donnees.replace("</", "<\\/").replace("<!--", "<\\u0021--")
+    page = (_PAGE_AUTONOME.replace("@@TITRE@@", _html.escape(titre))
+            .replace("@@S@@", "<" + "script").replace("@@FS@@", "</" + "script>"))
+    return page.replace("@@IR@@", donnees, 1).replace("@@CYTO@@", js_cyto, 1)
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # API ROUTES
 # ══════════════════════════════════════════════════════════════════════════════
@@ -400,7 +549,10 @@ async def run_spectral():
     gs = _state["gs"]
     if gs is None:
         raise HTTPException(404, "Aucun graphe")
-    result = gs.spectral(k=15)
+    try:
+        result = gs.spectral(k=15)
+    except ValueError as exc:  # graphe au-dela de la borne du calcul sans BLAS : le DIRE, jamais un 500 muet
+        raise HTTPException(400, str(exc))
     _state["analysis"]["spectral"] = result
     return {"ok": True, **result}
 
@@ -1032,9 +1184,18 @@ async function api(method, endpoint, body={}) {
   console.log(`[API] ${method} ${url}`);
   const r = await fetch(url, opts);
   if(!r.ok) {
+    // Statut HTTP TOUJOURS visible ; corps lu selon sa forme : FastAPI {detail},
+    // relais web hub {status, service, detail} (503 « eteint »), sinon texte brut.
     let msg = r.statusText;
-    try { const e = await r.json(); msg = e.detail || msg; } catch(err) {}
-    throw new Error(msg);
+    try {
+      const txt = await r.text();
+      try {
+        const e = JSON.parse(txt);
+        const d = typeof e.detail === 'string' ? e.detail : (e.detail ? JSON.stringify(e.detail) : '');
+        msg = [e.status && e.service ? `${e.service} ${e.status}` : '', d].filter(Boolean).join(' — ') || msg;
+      } catch(err) { if(txt) msg = txt.slice(0, 200); }
+    } catch(err) { /* corps illisible : statusText garde */ }
+    throw new Error(`HTTP ${r.status} — ${msg}`);
   }
   return r.json();
 }
@@ -1059,7 +1220,7 @@ async function refreshStats() {
     document.getElementById('s-deg').textContent  = s.avg_degree;
     document.getElementById('s-comp').textContent = s.components;
     document.getElementById('toolbar-label').textContent = `⬡ ${s.name}  (n=${s.n_nodes}, m=${s.n_edges})`;
-  } catch(e) {}
+  } catch(e) { log(`⚠ statut du graphe illisible : ${e.message}`,'#d29922'); }
 }
 
 // ── Render graph ──────────────────────────────────────────────────────────────

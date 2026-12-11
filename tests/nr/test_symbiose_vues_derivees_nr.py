@@ -161,11 +161,11 @@ def test_executeur_prefixe_la_consigne_et_respecte_l_interrupteur(monkeypatch):
     from tools import forge_task_executor as TE
     # le module que l'executeur importe REELLEMENT (espace de noms du hub), pas l'alias du test
     reel = importlib.import_module("nokido_agent.app.forge_network_logger")
-    monkeypatch.setattr(reel, "consigne_attention", lambda *a, **k: "[CARTE]\n\n")
+    monkeypatch.setattr(reel, "consigne_attention", lambda *a, **k: "[CARTE]\n- app/x.py | 1 lecture\n(etag: abc)\n\n")
     monkeypatch.delenv("LAFORGE_CARTE_DELEGATION", raising=False)
-    assert TE._avec_carte_attention("travail") == "[CARTE]\n\ntravail"
+    assert TE._avec_carte_attention("travail sur app/x.py") == "[CARTE]\n- app/x.py | 1 lecture\n(etag: abc)\n\ntravail sur app/x.py"
     monkeypatch.setenv("LAFORGE_CARTE_DELEGATION", "0")
-    assert TE._avec_carte_attention("travail") == "travail"           # interrupteur : cout zero
+    assert TE._avec_carte_attention("travail sur app/x.py") == "travail sur app/x.py"           # interrupteur : cout zero
     monkeypatch.delenv("LAFORGE_CARTE_DELEGATION")
     assert TE._avec_carte_attention("") == ""
 

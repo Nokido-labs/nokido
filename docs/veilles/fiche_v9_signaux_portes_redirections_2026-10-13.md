@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille V9 « Signaux réactifs, portes logiques temporelles & redirections de flux (MARI / Kaonomi) » (2026-10-13)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Rédigée par AGY (branche `agent/antigravity`, commit `fc983da9a`) ; revue et corrigée par Claude le 2026-10-13
 (existant Nokido complété : causalité de la moelle, modes ombre, quorums ; niveaux de preuve rectifiés).
 

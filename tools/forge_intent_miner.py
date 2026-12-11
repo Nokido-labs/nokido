@@ -64,11 +64,13 @@ except Exception as _e:  # noqa: BLE001
 #   conv_claude_desktop        -> `[human]`
 #   conv_agy (Antigravity)     -> `[USER_EXPLICIT]`   (ses autres roles : MODEL, SYSTEM)
 #   conv_gemini_web            -> `## [user]`         (MarkdownChunker prefixe d'un H2)
+#   conv_chatgpt               -> `[humain]`          (reponse : `[assistant]`) -- ajoute le 06/12 :
+#     1 180 fils ChatGPT rendaient ZERO intention (NR tests/nr/test_intent_miner_tour_humain_nr.py)
 # Le premier jet ne connaissait que user|human en debut de ligne : les 150 sessions AGY
 # et les 17 Gemini web ressortaient a ZERO intention, sans que rien ne le signale.
 # Une famille absente du decompte est le symptome a surveiller ici.
 _RE_TOUR_OWNER = re.compile(
-    r"^(?:#{1,6}\s*)?\[(user|human|user_explicit)\]\s*(.*)$", re.IGNORECASE)
+    r"^(?:#{1,6}\s*)?\[(user|human|humain|user_explicit)\]\s*(.*)$", re.IGNORECASE)
 # Tout autre marqueur de role ferme le bloc owner en cours.
 _RE_AUTRE_ROLE = re.compile(
     r"^(?:#{1,6}\s*)?\[(assistant|model|system|gemini|agy|tool)\]", re.IGNORECASE)
@@ -175,32 +177,87 @@ def _commits_git() -> list[set[str]]:
     et c'etaient deux messages d'agacement). Ce qui compte, c'est la CO-OCCURRENCE
     des mots d'une intention dans UN MEME commit -- c'est ca, « le sujet a ete traite ».
     """
+    return [c for _ts, c in _commits_git_dates()]
+
+
+def _commits_git_dates() -> list[tuple[float, set[str]]]:
+    """(date du commit en epoch, mots du message) par commit -- la date permet la fenetre [T, T+7 j] (G6)."""
     try:
         p = subprocess.run(
             ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT),
-             "log", "--pretty=%s %b%x00", "--no-merges"],
+             "log", "--pretty=%ct %s %b%x00", "--no-merges"],
             capture_output=True, text=True, errors="replace", timeout=180,
         )
     except Exception as e:  # noqa: BLE001
         _log(f"historique git illisible ({type(e).__name__}) -- recoupement DESACTIVE")
         return []
-    return [set(re.findall(r"[a-zA-Z_][\w_]{3,}", m.lower()))
-            for m in (p.stdout or "").split("\x00") if m.strip()]
+    out = []
+    for m in (p.stdout or "").split("\x00"):
+        m = m.strip()
+        if not m:
+            continue
+        ts, _, reste = m.partition(" ")
+        try:
+            out.append((float(ts), set(re.findall(r"[a-zA-Z_][\w_]{3,}", reste.lower()))))
+        except ValueError:  # muet-ok : ligne de git log sans horodatage numerique (en-tete, ligne vide) -- sautee
+            continue
+    return out
+
+
+FENETRE_S = 7 * 86400
+
+
+def _couverture_fenetre(cles: set, vu_le, commits: list, fenetre_s: float = FENETRE_S):
+    """G6 : meilleure fraction des mots de l'intention reunis dans UN commit de [T, T+fenetre] ; None si T inconnu."""
+    if vu_le is None or not cles:
+        return None
+    vals = [len(cles & c) / len(cles) for ts, c in commits if vu_le <= ts <= vu_le + fenetre_s]
+    return round(max(vals, default=0.0), 2)
+
+
+def _epoch(valeur):
+    """ISO (UTC si sans fuseau) ou nombre -> epoch ; illisible -> None, jamais une date inventee."""
+    from datetime import datetime, timezone
+    if valeur is None:
+        return None
+    try:
+        return float(valeur)
+    except (TypeError, ValueError):  # muet-ok : pas un nombre -> lecture ISO juste apres, None si illisible
+        pass
+    try:
+        d = datetime.fromisoformat(str(valeur).replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+    except ValueError:
+        return None
+
+
+# G6 (NR test_archeologie_fenetre_git_nr) : lecture par PLAGES de idx_rag_source, plan verifie AVANT execution --
+# l'ancien `WHERE domain = 'conv'` pouvait balayer rag_chunks (regle owner 24/10). Memes plages que intent_verifier.
+_PLAGES_CONV = (("conv_", "conv`"), ("agy", "agz"))
+_SQL_CONV = ("SELECT source, text, created_at FROM rag_chunks WHERE source >= ? AND source < ? "
+             "AND domain = 'conv' AND text IS NOT NULL AND source NOT LIKE 'agy_veille:%'")
 
 
 def extraire() -> dict:
     if not RAG_DB.exists():
         return {"ok": False, "raison": f"base absente ({RAG_DB})"}
     con = sqlite3.connect(f"file:{RAG_DB}?mode=ro", uri=True, timeout=60)
-    lignes = con.execute(
-        "SELECT source, text FROM rag_chunks WHERE domain = 'conv' AND text IS NOT NULL"
-    ).fetchall()
-    con.close()
+    lignes: list = []
+    try:
+        for lo, hi in _PLAGES_CONV:
+            plan = " | ".join(str(r[-1]) for r in con.execute("EXPLAIN QUERY PLAN " + _SQL_CONV, (lo, hi)))
+            if "SCAN rag_chunks" in plan or "USING INDEX" not in plan:
+                return {"ok": False, "raison": "lecture des conversations REFUSEE : plan non indexe (%s) -- balayage "
+                                               "de rag_chunks interdit" % plan}
+            lignes.extend(con.execute(_SQL_CONV, (lo, hi)).fetchall())
+    finally:
+        con.close()
 
     groupes: dict[str, dict] = defaultdict(
         lambda: {"phrases": [], "sources": set(), "n": 0})
     n_tours = 0
-    for source, texte in lignes:
+    for source, texte, cree in lignes:
+        quand = _epoch(cree)
         # Lecture par BLOC, pas par ligne. `## [user]` est un titre markdown SEUL sur
         # sa ligne (chunker Gemini web) : scanner la ligne du marqueur ne voyait alors
         # qu'une etiquette vide, et le contenu qui suit etait perdu. Mesure du
@@ -246,6 +303,8 @@ def extraire() -> dict:
                 g["n"] += 1
                 g["portee"] = "courte"
                 g["sources"].add(str(source).split("/")[0])
+                if quand is not None:
+                    g["vu_le"] = quand if g.get("vu_le") is None else min(g["vu_le"], quand)
                 if len(g["phrases"]) < 3:
                     g["phrases"].append(phrase[:220])
 
@@ -262,10 +321,13 @@ def extraire() -> dict:
                 g["n"] += 1
                 g["portee"] = "longue"
                 g["sources"].add(str(source).split("/")[0])
+                if quand is not None:
+                    g["vu_le"] = quand if g.get("vu_le") is None else min(g["vu_le"], quand)
                 if len(g["phrases"]) < 3:
                     g["phrases"].append(corps[:220])
 
-    commits = _commits_git()
+    commits_d = _commits_git_dates()
+    commits = [c for _ts, c in commits_d]
     items = []
     for sig, g in groupes.items():
         cles = set(g.get("mots") or [])
@@ -280,6 +342,8 @@ def extraire() -> dict:
             "familles": sorted(g["sources"]),
             "exemples": g["phrases"],
             "couverture_git": round(meilleure, 2),
+            "vu_le": g.get("vu_le"),
+            "couverture_fenetre": _couverture_fenetre(cles, g.get("vu_le"), commits_d),
             "portee": g.get("portee", "courte"),
             "jamais_dans_git": bool(commits) and meilleure < 0.5,
         })

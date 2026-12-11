@@ -31,9 +31,54 @@ def test_une_passe_illisible_est_comptee_pas_ignoree():
     assert r["passes_illisibles"] == 1 and not r["instables"]
 
 
-def test_un_test_absent_d_une_passe_est_instable():
-    r = fni.comparer([{"a": "passed"}, {}])
-    assert "a" in r["instables"], "un test qui disparait d'une passe ne peut pas etre lu STABLE"
+def test_un_test_absent_d_une_passe_est_non_concluant():
+    # 11/12 (rejeu 8) : « passed/absent » accusait un test stable. Invariant garde : il n'est pas lu STABLE non plus.
+    r = fni.comparer([{"a": "passed", "b": "passed"}, {"b": "failed"}])
+    assert list(r["instables"]) == ["b"] and list(r["non_concluants"]) == ["a"]
+
+
+def test_une_seule_passe_exploitable_ne_prouve_aucune_stabilite():
+    r = fni.comparer([{"a": "passed", "b": "failed"}, None])
+    assert set(r["non_concluants"]) == {"a", "b"} and not r["stables_rouges"] and not r["instables"]
+
+
+def _faux_pytest(monkeypatch, passes):
+    """Doublure du sous-processus : collecte de t.py::a et t.py::b, puis une passe par (rc, {test: etat})."""
+    import types
+    file = iter(passes)
+
+    def run(cmd, **_k):
+        if "--collect-only" in cmd:
+            return types.SimpleNamespace(returncode=0, stdout="d/t.py::a\nd/t.py::b[x]\n\n2 tests collected\n", stderr="")
+        rc, etats = next(file)
+        cas = "".join('<testcase classname="d.t" name="%s">%s</testcase>' % (n, "<failure/>" if e == "failed" else "")
+                      for n, e in etats.items())
+        Path(cmd[cmd.index("--junitxml") + 1]).write_text("<testsuites><testsuite>%s</testsuite></testsuites>" % cas,
+                                                          encoding="utf-8")
+        return types.SimpleNamespace(returncode=rc, stdout="FIN DE SORTIE rc=%s" % rc, stderr="")
+
+    monkeypatch.setattr(fni.subprocess, "run", run)
+
+
+@pytest.mark.parametrize("rc, etats, cause", [
+    (2, {"a": "passed"}, "rc=2"),
+    (2, {"a": "passed", "b[x]": "passed"}, "rc=2"),
+    (1, {"a": "failed"}, "perimetre different : 1 manquant(s) ['d.t::b[x]']"),
+    (0, {"a": "passed", "b[x]": "passed", "c": "passed"}, "1 en trop ['d.t::c']"),
+])
+def test_passe_interrompue_ou_partielle_est_ecartee_et_dit_sa_cause(monkeypatch, capsys, rc, etats, cause):
+    _faux_pytest(monkeypatch, [(0, {"a": "passed", "b[x]": "passed"}), (rc, etats)])
+    assert fni.main(["--passes", "2", "d/t.py"]) == 2
+    sortie = capsys.readouterr().out
+    assert "passe 2/2 ECARTEE" in sortie and cause in sortie and "FIN DE SORTIE rc=%s" % rc in sortie
+    assert "  INSTABLE  " not in sortie and "NON_CONCLUANT  d.t::b[x]" in sortie
+
+
+def test_alternance_sur_passes_exactes_reste_instable(monkeypatch, capsys):
+    _faux_pytest(monkeypatch, [(0, {"a": "passed", "b[x]": "passed"}), (1, {"a": "failed", "b[x]": "passed"})])
+    assert fni.main(["--passes", "2", "d/t.py"]) == 1
+    sortie = capsys.readouterr().out
+    assert "INSTABLE  d.t::a  (passed/failed)" in sortie and "b[x]" not in sortie
 
 
 def test_une_passe_pendue_est_bornee_et_comptee_illisible(monkeypatch, capsys):

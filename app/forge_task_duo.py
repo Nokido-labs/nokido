@@ -122,7 +122,9 @@ def waves(tasks: list | None = None) -> dict:
     while pool:
         ready = [t for t in pool if all(d in done for d in t.get("deps", []))]
         if not ready:
-            ready = pool[:]  # cycle/garde : on débloque tout
+            # 29/11 (NR test_task_duo_waves_bloque_pas_force_nr) : plus de « on débloque tout ». Une tâche dont une
+            # dépendance est inconnue, en cycle ou gated est BLOQUE_PAR_DEPENDANCE, jamais lancée.
+            break
         ready.sort(key=lambda t: (not t["warm"], _EFFORT[t["effort"]]))
         wave = [t["id"] for t in ready]
         result.append({"parallel": wave,
@@ -130,14 +132,24 @@ def waves(tasks: list | None = None) -> dict:
                                    "lane": _lane(t)} for t in ready]})
         done |= set(wave)
         pool = [t for t in pool if t["id"] not in done]
+    bloquees = []
+    for t in pool:
+        manq = [d for d in t.get("deps", []) if d not in done]
+        if any(d not in by_id for d in manq):
+            cause = "DEP_INCONNUE"
+        elif any(by_id[d].get("gate") for d in manq):
+            cause = "DEP_GATED"
+        else:
+            cause = "CYCLE_OU_DEP_BLOQUEE"
+        bloquees.append({"id": t["id"], "etat": "BLOQUE_PAR_DEPENDANCE", "cause": cause, "deps_manquantes": manq})
     # Vagues gated (hors-code : reboot/auth/offline), groupées par type de gate.
     gates = {}
     for t in gated:
         gates.setdefault(t["gate"], []).append(t["id"])
-    return {"code_waves": result, "gated": gates,
+    return {"code_waves": result, "gated": gates, "bloquees": bloquees,
             "summary": {"total": len(tasks), "warm": sum(t["warm"] for t in tasks),
                         "code_parallelizable": sum(len(w["parallel"]) for w in result),
-                        "gated": len(gated)}}
+                        "gated": len(gated), "bloquees": len(bloquees)}}
 
 
 def organize() -> dict:

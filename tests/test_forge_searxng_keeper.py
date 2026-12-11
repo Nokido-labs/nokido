@@ -58,6 +58,7 @@ def _run_call(calls):
 def test_exited_starts_no_run(monkeypatch, sandbox_settings):
     calls = []
     install_docker(monkeypatch, calls, inspect_status="exited", start_rc=0)
+    monkeypatch.setattr(k, "_settings_mounted", lambda: True)  # conteneur deja sur le dossier
     k._ensure_running()
     assert "start" in _verbs(calls)
     assert "run" not in _verbs(calls)  # le bug d'origine faisait un run → Conflict
@@ -66,6 +67,7 @@ def test_exited_starts_no_run(monkeypatch, sandbox_settings):
 def test_exited_start_fails_recreates(monkeypatch, sandbox_settings):
     calls = []
     install_docker(monkeypatch, calls, inspect_status="exited", start_rc=1)
+    monkeypatch.setattr(k, "_settings_mounted", lambda: True)  # conteneur deja sur le dossier
     k._ensure_running()
     assert "start" in _verbs(calls)
     assert ("rm", "-f", k.CONTAINER) in calls
@@ -77,6 +79,8 @@ def test_running_json_ok_leaves(monkeypatch, sandbox_settings):
     calls = []
     install_docker(monkeypatch, calls, inspect_status="running")
     monkeypatch.setattr(k, "_probe_http", lambda: (True, ""))
+    # La config se juge sur .Mounts (dossier monté), pas sur la probe HTTP : le faux docker ne simule pas .Mounts.
+    monkeypatch.setattr(k, "_settings_mounted", lambda: True)
     k._ensure_running()
     assert "run" not in _verbs(calls)
     assert "start" not in _verbs(calls)
@@ -100,7 +104,7 @@ def test_absent_runs_with_settings_mount(monkeypatch, sandbox_settings):
     run = _run_call(calls)
     assert run is not None
     assert "-v" in run
-    assert any("/etc/searxng/settings.yml" in str(x) for x in run)
+    assert any(str(x).endswith(":/etc/searxng") for x in run)  # 03/12 : le DOSSIER, plus le fichier seul
     assert sandbox_settings.exists()  # _write_settings a écrit le fichier avant le run
 
 

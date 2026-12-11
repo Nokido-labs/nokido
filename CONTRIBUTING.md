@@ -3,7 +3,11 @@
 Welcome. Nokido is an **alpha-stage**, AGPLv3, sovereignty-first AI Operating
 System. Contributions are very welcome — but they follow a few non-negotiable
 rules that come straight from the project's philosophy (see `MANIFESTO.md`
-and `CLAUDE.md`).
+and `AGENTS.md`).
+
+> **On a mirror (GitLab, Codeberg…)?** Mirrors carry only `main`, flattened. Issues, PRs and the `alpha`/`beta`
+> branches live on the source: <https://github.com/Nokido-labs/nokido>. See [`MIRROR.md`](MIRROR.md).
+> Commit message convention: [`docs/COMMIT_MESSAGES.md`](docs/COMMIT_MESSAGES.md) (this file prevails on everything else).
 
 ---
 
@@ -12,7 +16,7 @@ and `CLAUDE.md`).
 ```bash
 # Clone + branch from alpha (active dev) or beta (release-prep)
 git clone https://github.com/Nokido-labs/nokido.git
-cd Nokido
+cd nokido
 git checkout -b feat/my-thing alpha
 
 # Install dev extras

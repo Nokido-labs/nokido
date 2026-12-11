@@ -228,7 +228,9 @@ def _encode_384(text: str) -> np.ndarray:
     """Path 384d historique : MiniLM -> nomic(ollama) -> hash. Cognition actuelle."""
     model = _load_model()
     if model is not None:
-        return model.encode(text, normalize_embeddings=True).astype("float32")
+        # 16/11 : sans show_progress_bar=False, une barre tqdm par appel remplissait le journal du TraceSidecar
+        # (TQDM_DISABLE est ecrase par le disable= explicite de sentence-transformers). NR test_encodeur_sans_barre_tqdm_nr.
+        return model.encode(text, normalize_embeddings=True, show_progress_bar=False).astype("float32")
     try:
         import urllib.request
 

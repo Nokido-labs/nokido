@@ -39,7 +39,10 @@ def _env(h) -> dict:
 
 # --- harness : la cle API vient du coffre, pour le seul agent claude_api ---------------------------------------------
 
-def test_claude_api_recoit_la_cle_api_du_coffre(monkeypatch):
+def test_claude_api_recoit_la_cle_api_du_coffre(monkeypatch, tmp_path):
+    # 20/11 : la mecanique de la cle se teste sous une politique owner qui l'AUTORISE (api_claude_interdite false) ;
+    # l'interdiction est couverte par tests/nr/test_api_claude_interdite_nr.py.
+    _politique(monkeypatch, tmp_path, False)
     _coffre(monkeypatch, {"ANTHROPIC_API_KEY_ORG": "cle-de-test"})
     env = _env(H.harness_for("claude_api", args=["-p"]))
     assert env.get(CLE) == "cle-de-test"
@@ -55,7 +58,7 @@ def _politique(monkeypatch, tmp_path, repli):
     """Interrupteur OWNER versionne (config/, jamais sandbox/ que l'executeur peut ecrire) : reversible par un commit."""
     chemin = tmp_path / "claude_headless.json"
     if repli is not None:
-        chemin.write_text(json.dumps({"repli_connexion_max": repli}), encoding="utf-8")
+        chemin.write_text(json.dumps({"api_claude_interdite": False, "repli_connexion_max": repli}), encoding="utf-8")
     monkeypatch.setattr(H, "_CONFIG_CLAUDE_HEADLESS", chemin)
     return chemin
 
@@ -70,7 +73,10 @@ def test_sans_cle_api_claude_api_refuse_de_demarrer(monkeypatch, tmp_path, repli
     with pytest.raises(H.SecretObligatoireAbsent) as e:
         H.harness_for("claude_api", args=["-p"])
     msg = str(e.value)
-    assert "repli_connexion_max" in msg and chemin.name in msg and "owner" in msg.lower()
+    # 20/11 : fichier absent -> l'interrupteur api_claude_interdite (fail-closed) refuse le premier ; dans les deux cas
+    # le refus nomme SON interrupteur et le fichier ou le basculer.
+    interrupteur = "repli_connexion_max" if repli is not None else "api_claude_interdite"
+    assert interrupteur in msg and chemin.name in msg and "owner" in msg.lower()
 
 
 def test_repli_max_autorise_par_l_owner_lance_sans_cle(monkeypatch, tmp_path):
@@ -184,7 +190,10 @@ def test_plafond_journalier_refuse_le_lancement(monkeypatch, tmp_path):
     chemin = tmp_path / "budget.json"
     monkeypatch.setattr(T, "_CLAUDE_BUDGET", chemin)
     monkeypatch.setattr(T, "_CLAUDE_PLAFOND_JOUR_USD", 1.0)
-    monkeypatch.setattr(T, "_workdir_claude", lambda: tmp_path)
+    # 10/12 : la surcharge datee du jour (sandbox/claude_plafond_jour.json, geste owner) relevait le plafond a 15 $ et
+    # le test passait ou cassait selon l'etat du poste -- elle est neutralisee, le test ne lit que ses propres valeurs.
+    monkeypatch.setattr(T, "_CLAUDE_PLAFOND_SURCHARGE", tmp_path / "surcharge_absente.json")
+    monkeypatch.setattr(T, "_workdir_claude", lambda **_k: tmp_path)
     (tmp_path / ".git").write_text("gitdir: x", encoding="utf-8")
     T._consommer_budget_claude(1.2, chemin=chemin)
     ok, raison = T._peut_lancer_claude()
@@ -204,6 +213,34 @@ def test_args_claude_settings_existe_et_autorise_write():
     allow = _reglages_claude()["permissions"]["allow"]
     assert "Write" in allow
     assert "Bash" not in allow and "Bash(*)" not in allow
+
+
+def _permis(cmd: str, regles: str) -> bool:
+    """Modele de la regle de Claude Code pour `Bash(prefixe:*)` : une commande composee (|, ;, &&, ||) n'est
+    permise que si CHAQUE sous-commande commence par un prefixe autorise ; les redirections 2>&1 sont neutres."""
+    import re
+    prefixes = re.findall(r"Bash\(([^):]+):\*\)", regles)
+    morceaux = [m.strip() for m in re.split(r"\|\||&&|\||;", re.sub(r"\d?>&\d", "", cmd)) if m.strip()]
+    return bool(morceaux) and all(any(m == p or m.startswith(p + " ") for p in prefixes) for m in morceaux)
+
+
+def test_les_commandes_refusees_le_0912_passent_desormais():
+    """09/12 (transcript claude-headless-b15484739659) : 3 lots en ERR_INTERNAL, Bash refuse sur des commandes
+    composees de LECTURE -- `pytest ... 2>&1 | tail -5`, `ls; git status | head`, `grep -n`, `sed -n`. Le delegue ne
+    pouvait ni voir ses tests ni lire : il rendait ERR_INTERNAL sans commit."""
+    for cmd in ("python -m pytest tests/nr/test_x_nr.py -x -q 2>&1 | tail -5",
+                "ls; git status | head",
+                "grep -n _code_head app/forge_watch_agent.py",
+                "git log --oneline -5", "git show --stat HEAD"):
+        assert _permis(cmd, T._OUTILS_CLAUDE), cmd
+
+
+def test_le_shell_libre_reste_refuse():
+    """Preuve negative : code arbitraire, ecriture shell, git qui ecrit, reseau : toujours hors liste."""
+    for cmd in ("python - <<'E'\nprint(1)\nE", "python -c 'print(1)'", "find . -name x",
+                "sed -i s/a/b/ app/x.py", "sed -n -i s/a/b/ app/x.py", "git commit -m x", "git add -A", "curl http://x",
+                "python -m pytest x; touch y", "ls | xargs cat"):
+        assert not _permis(cmd, T._OUTILS_CLAUDE), cmd
 
 
 def test_args_claude_settings_egal_outils_claude():

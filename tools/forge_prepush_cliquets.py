@@ -23,6 +23,7 @@ from __future__ import annotations
 
 __FORGE_COLOR__ = "immunitaire/guard : cliquets de la CI joues au pre-push sur le sha pousse"
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -91,10 +92,85 @@ def _lancer(cmd: list):
         return None, "lancement impossible : %s" % type(exc).__name__
 
 
+# ── CLIQUET D'AUDIT SECURITE (owner 2026-12-09) ─────────────────────────────────────────────────
+# Choix owner : harness de vulnerabilites (blog Cloudflare 18/06/2026) = cliquet DETERMINISTE au pre-push
+# (secondes, sans LLM) + hunt asynchrone apres le push. Ce cliquet dit seulement si le diff pousse touche
+# un fichier qui porte un finding OUVERT de docs/AUDIT_SECURITE_REGISTRE.md : la preuve d'exploitation
+# ou de correction de ce finding est peut-etre a rejouer. NON BLOQUANT le temps de mesurer son bruit
+# (RULES : gate neuf non bloquant) ; registre ou diff illisible = DIT, jamais « rien a signaler ».
+REGISTRE_AUDIT = ROOT / "docs" / "AUDIT_SECURITE_REGISTRE.md"
+_SHA_NUL = "0" * 40
+_RE_LIGNE_FINDING = re.compile(r"^\|\s*([A-Z][\w.-]*)\s*\|")
+_RE_FICHIER_CITE = re.compile(r"`(?:[^`]*?[\s(→])?([\w./\\-]+\.(?:py|js|ts|tsx|html|json|toml|ps1|cjs|mjs))(?::\d+)?")
+
+
+def findings_ouverts(texte_registre: str) -> dict:
+    """{nom de fichier -> [ids des findings OUVERT qui le citent]}. Une ligne OUVERT sans fichier cite
+    (piste, mesure a faire) ne vise aucun fichier : elle n'est pas comptee."""
+    out: dict = {}
+    for ligne in texte_registre.splitlines():
+        m = _RE_LIGNE_FINDING.match(ligne)
+        if not m or "OUVERT" not in ligne:
+            continue
+        for f in _RE_FICHIER_CITE.findall(ligne):
+            if f.replace("\\", "/").startswith("sandbox/"):
+                continue  # artefact de preuve (run-*/findings.json), pas du code audite
+            ids = out.setdefault(Path(f.replace("\\", "/")).name, [])
+            if m.group(1) not in ids:
+                ids.append(m.group(1))
+    return out
+
+
+def _git_noms(a: str, b: str) -> list:
+    r = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(ROOT), "diff", "--name-only", a, b],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "").strip()[:200] or "git diff rc=%s" % r.returncode)
+    return [l.strip() for l in r.stdout.splitlines() if l.strip()]
+
+
+def fichiers_pousses(stdin_text: str, git_noms=None) -> list:
+    """Fichiers touches par le push : diff distant..local par ref. Branche neuve (distant nul) : borne au
+    dernier commit (local~1..local), et c'est DIT par le marqueur « (borne) » rendu en tete."""
+    git_noms = git_noms or _git_noms
+    out, borne = [], False
+    for ligne in (stdin_text or "").splitlines():
+        p = ligne.split()
+        if len(p) < 4 or p[1] == _SHA_NUL:
+            continue
+        a, b = (p[3], p[1]) if p[3] != _SHA_NUL else (p[1] + "~1", p[1])
+        borne = borne or p[3] == _SHA_NUL
+        for f in git_noms(a, b):
+            if f not in out:
+                out.append(f)
+    return (["(borne)"] if borne else []) + out
+
+
+def audit_du_diff(stdin_text: str, git_noms=None, registre: Path | None = None) -> list:
+    """Avertissements du cliquet d'audit, une ligne chacun. Jamais de code de retour : non bloquant."""
+    try:
+        ouverts = findings_ouverts(Path(registre or REGISTRE_AUDIT).read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 -- registre illisible = NON MESURE, dit
+        return ["audit NON MESURE : registre illisible (%s)" % type(exc).__name__]
+    try:
+        fichiers = fichiers_pousses(stdin_text, git_noms)
+    except Exception as exc:  # noqa: BLE001 -- diff illisible = NON MESURE, dit
+        return ["audit NON MESURE : diff du push illisible (%s: %s)" % (type(exc).__name__, exc)]
+    avert = []
+    for f in fichiers:
+        ids = ouverts.get(Path(f).name)
+        if ids:
+            avert.append("audit : %s porte le(s) finding(s) OUVERT %s (docs/AUDIT_SECURITE_REGISTRE.md) -- le "
+                         "diff y touche : preuve a rejouer" % (f, ", ".join(ids)))
+    return avert
+
+
 def main(stdin_text: str | None = None, lancer=None) -> int:
     texte = sys.stdin.read() if stdin_text is None else stdin_text
     lancer = lancer or _lancer
     code = 0
+    for _a in audit_du_diff(texte):
+        print("[pre-push] %s (non bloquant)" % _a, file=sys.stderr, flush=True)
     for sha in shas_a_verifier(texte):
         rc, sortie = lancer(commande(sha))
         etat = classer(sortie)

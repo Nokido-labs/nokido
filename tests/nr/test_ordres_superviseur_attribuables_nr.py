@@ -35,6 +35,8 @@ class _Reponse:
 def test_le_client_du_superviseur_declare_l_agent_de_son_environnement(monkeypatch):
     vues = []
     monkeypatch.setenv("NOKIDO_CTL_AGENT", "LLAMA_KEEPER")
+    # 02/12 : _token bouchonne (sinon son propre urlopen(str) passe en premier dans `vues` -> 'str'.get_header).
+    monkeypatch.setattr(C, "_token", lambda: "jeton-nr")
     monkeypatch.setattr(C.urllib.request, "urlopen", lambda req, timeout=0: vues.append(req) or _Reponse())
     C._call("/supervisor/service/stop/NokidoLlamaEmbed", "POST")
     assert vues[0].get_header("Laforge-agent-name") == "LLAMA_KEEPER"

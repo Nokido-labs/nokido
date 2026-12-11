@@ -146,6 +146,7 @@ _GROUPES_VIVANT = (
     ("INCERTAIN", "INCERTAIN (pouls frais, porteur non attribuable)"),
     ("NON", "NE BAT PLUS (pouls perime ou orphelin)"),
     ("COUPE", "COUPE PAR POLITIQUE (disabled : un choix, pas une panne)"),
+    ("ENDORMI", "ENDORMI PAR LE SUPERVISEUR (aucune intention : sommeil voulu, pas une panne)"),
     ("INCONNU", "ILLISIBLE (aucun pouls lisible)"),
 )
 
@@ -163,7 +164,13 @@ def _groupe(fiche: dict) -> str:
     # 2026-10-01 : NokidoIngestDaemon). La politique ne range que ce qui ne bat pas.
     if vivant in ("OUI", "INCERTAIN"):
         return vivant
-    return "COUPE" if _coupe_par_politique(fiche) else vivant
+    if _coupe_par_politique(fiche):
+        return "COUPE"
+    # 08/12 : 31 des 38 « NE BAT PLUS » etaient `sleeping` au superviseur (budget de repos « intention ou
+    # sommeil », 23/11) -- STALE != DEAD. Le statut se DEMANDE a l'organe ; illisible = pas d'excuse.
+    if fiche.get("statut_superviseur") == "sleeping":
+        return "ENDORMI"
+    return vivant
 
 
 def rendre_vivant(a: dict) -> str:

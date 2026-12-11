@@ -35,6 +35,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WT_ROOT = ROOT.parent / "nokido_worktrees"          # hors du repo (pas de nesting tracké)
 
+
+def commande_fusion(fichiers, agent: str, sha: str | None = None, sauvegarde: str | None = None) -> str:
+    """Commande d'integration SUGGEREE par le reconciliateur, conforme a l'argparse REEL de forge_merge_gate
+    (--commit / --sauvegarde / --fichiers / --agent). 22/11 (NR test_reconciliateur_commande_fusion_valide_nr) :
+    l'ancienne forme « reconcilier <sha> <fichiers> » etait refusee. forge_merge_gate est OWNER-RUN (git) :
+    LaForgeTrusted n'a que RX sur le depot par conception -- ne pas la lancer en trusted_script."""
+    import shlex
+
+    cible = ["--commit", str(sha)] if sha else ["--sauvegarde", str(sauvegarde).replace("\\", "/")]
+    argv = ["python", "tools/forge_merge_gate.py", "--agent", str(agent), *cible,
+            "--fichiers", *[str(f) for f in fichiers], "--apply"]
+    return " ".join(shlex.quote(a) for a in argv) + "   # compte owner (git), jamais trusted_script"
+
 # Racine du JUGEMENT — DISJOINTE de WT_ROOT, et c'est structurel, pas cosmétique :
 # sous WT_ROOT, un agent nommé « proof » entrerait en collision avec le juge, et
 # l'invariant « worktree d'agent != worktree de preuve » ne serait plus qu'une
@@ -347,7 +360,10 @@ def status() -> dict:
 
 # Etape 2 de P1_worktree_par_provenance_et_reconciliation_20261018 (decision owner 22/10) : la provenance EXECUTEUR
 # (identite ou en-tete LaForge-Provenance TASK_EXECUTOR) ecrit dans SON worktree, jamais dans l'arbre partage.
-_EXECUTEURS_WT_EXACTS = frozenset({"CLAUDE_HEADLESS", "ANTIGRAVITY", "MISTRAL"})
+# 21/11 (accord owner) : CLAUDE_HEADLESS_OAUTH et MAMMOUTH_HEADLESS ont leur worktree (nokido_worktrees/<nom>) mais
+# n'etaient pas declares : governed_edit refusait leurs ecritures (`worktree_introuvable`, job_2143cd7f).
+_EXECUTEURS_WT_EXACTS = frozenset({"CLAUDE_HEADLESS", "CLAUDE_HEADLESS_OAUTH", "MAMMOUTH_HEADLESS", "ANTIGRAVITY",
+                                   "MISTRAL"})
 _EXECUTEURS_WT_PREFIXES = ("OPENCODE_",)
 _PROVENANCE_EXECUTEUR = "TASK_EXECUTOR"
 # 31/10 (choix owner « alias + refus ») : le 27/10 02:24 VIBE_HEADLESS a ecrase app/forge_byte_router.py (« ... »)
@@ -357,6 +373,28 @@ _PROVENANCE_EXECUTEUR = "TASK_EXECUTOR"
 _ALIAS_WT_HEADLESS = {"VIBE_HEADLESS": "mistral", "CODEX_HEADLESS": "codex",
                       "AGY_HEADLESS": "antigravity", "ANTIGRAVITY_HEADLESS": "antigravity"}
 _SUFFIXE_HEADLESS = "_HEADLESS"
+# 18/11 (decision owner « relier, via une table de config ») : un executeur delegue qui parle au hub par OAuth (Codex :
+# client mesure job_a1bb4295) n'a pas de nom d'executeur. Table client OAuth -> identite d'executeur, HORS depot
+# (le depot est public : jamais un identifiant client en dur), lue SEULEMENT sous l'en-tete TASK_EXECUTOR (la session
+# interactive de l'owner est inchangee). Absente/illisible/cible non declaree -> identite inchangee -> REFUS.
+# NR tests/nr/test_surface_oauth_worktree_nr.py
+SURFACES_OAUTH = ROOT / "sandbox" / "surfaces_oauth.json"
+
+
+def _surface_oauth(nom: str) -> str:
+    """Identite d'executeur rattachee a ce client OAuth, ou `nom` inchange (liste blanche : seuls les executeurs
+    declares ci-dessus sont des cibles admises)."""
+    import json as _json
+    try:
+        table = _json.loads(Path(SURFACES_OAUTH).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - absente ou illisible : rien n'est rattache
+        return nom
+    if not isinstance(table, dict):
+        return nom
+    cible = str({str(k).strip().upper(): v for k, v in table.items()}.get(nom, "") or "").strip().upper()
+    if cible in _ALIAS_WT_HEADLESS or cible in _EXECUTEURS_WT_EXACTS or cible.startswith(_EXECUTEURS_WT_PREFIXES):
+        return cible
+    return nom
 
 
 def court_tache(task_id) -> str:
@@ -451,6 +489,8 @@ def cible_ecriture(agent, provenance="", wt_root=None, tasks_db=None, tache="", 
     """
     nom = str(agent or "").strip().upper()
     entete = str(provenance or "").strip().upper()
+    if entete == _PROVENANCE_EXECUTEUR:
+        nom = _surface_oauth(nom)
     alias = _ALIAS_WT_HEADLESS.get(nom)
     est_executeur = alias is not None or nom in _EXECUTEURS_WT_EXACTS or nom.startswith(_EXECUTEURS_WT_PREFIXES)
     if not est_executeur and nom.endswith(_SUFFIXE_HEADLESS):
@@ -497,11 +537,13 @@ def cible_ecriture(agent, provenance="", wt_root=None, tasks_db=None, tache="", 
                 return {"cible": "REFUS", "racine": None,
                         "raison": "tentative perimee : le jeton porte la tentative %s, la tache est a la %s "
                                   "(worker zombie apres reprise) : refus" % (tentative, actuelle)}
-    dossiers = [racine_wt / "taches" / ("%s_%s" % (re.sub(r"[^a-z0-9_]", "_", ag), court_tache(t)))
-                for t in en_cours]
-    dossiers = [d for d in dossiers if d.is_dir() and (d / ".git").exists()]
+    paires = [(t, racine_wt / "taches" / ("%s_%s" % (re.sub(r"[^a-z0-9_]", "_", ag), court_tache(t))))
+              for t in en_cours]
+    paires = [(t, d) for t, d in paires if d.is_dir() and (d / ".git").exists()]
+    dossiers = [d for _, d in paires]
     if len(dossiers) == 1:
-        return {"cible": "WORKTREE", "racine": dossiers[0], "raison": ""}
+        # `tache` : id de la tache dont ce worktree porte le contrat de livrable (lot 2a, borne_ecriture).
+        return {"cible": "WORKTREE", "racine": dossiers[0], "raison": "", "tache": paires[0][0]}
     if len(dossiers) > 1:
         return {"cible": "REFUS", "racine": None,
                 "raison": "%d taches en cours pour %s : worktree ambigu, refus. L'en-tete LaForge-Tache manque : "
@@ -511,13 +553,161 @@ def cible_ecriture(agent, provenance="", wt_root=None, tasks_db=None, tache="", 
         return {"cible": "REFUS", "racine": None,
                 "raison": "worktree de l'executeur %s introuvable (%s) : refus, jamais de repli sur l'arbre partage"
                           % (nom, wt)}
-    return {"cible": "WORKTREE", "racine": wt, "raison": ""}
+    return {"cible": "WORKTREE", "racine": wt, "raison": "", "tache": None}
+
+
+# --- SECURITE lot 2a (decision owner 20/11, « bornes par tache ») ---------------------------------------------------
+# Permission plutot qu'exclusion : un DELEGUE n'herite d'aucune autorite ambiante sur son worktree, il n'ecrit que les
+# chemins de SON contrat de livrable (+ ses tests sous tests/). Refus par defaut. Etend cible_ecriture (meme module),
+# aucun systeme parallele. NR : tests/nr/test_lot2a_borne_ecriture_par_tache_nr.py
+_RE_CONTRAT = re.compile(r"^\[LIVRABLE_CONTRAT\]\s*(\{.*\})\s*$", re.M)
+_RE_ADS = re.compile(r"^[A-Za-z]:")  # seul `:` admis : celui de la lettre de lecteur, en tete
+_DOSSIER_TESTS = "tests"
+
+
+def contrat_de_tache(task_id, tasks_db=None):
+    """Consigne (`description`) de la tache `task_id` dans tasks.db, lecture seule. Absente, illisible -> None
+    (borne_ecriture refuse alors : contrat absent)."""
+    if not task_id:
+        return None
+    import sqlite3
+    db = Path(tasks_db) if tasks_db else ROOT / "sandbox" / "tasks.db"
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        try:
+            r = c.execute("SELECT description FROM tasks WHERE id=?", (str(task_id),)).fetchone()
+        finally:
+            c.close()
+        return r[0] if r and r[0] else None
+    except Exception:  # noqa: BLE001 - illisible : None, l'appelant refuse (echec ferme)
+        return None
+
+
+def _chemins_du_contrat(tache) -> list:
+    """Chemins declares par le contrat : consigne texte (lignes [LIVRABLE_CONTRAT] {json}) ou dict
+    ({chemins}, {contrat: {chemins}}, {livrable: {chemins}}, {description}). Illisible -> [] (jamais permissif)."""
+    if isinstance(tache, dict):
+        for cle in ("chemins",):
+            if cle in tache:
+                return [str(c) for c in (tache.get(cle) or []) if str(c).strip()]
+        for cle in ("contrat", "livrable"):
+            if isinstance(tache.get(cle), dict):
+                return _chemins_du_contrat(tache[cle])
+        if isinstance(tache.get("description"), str):
+            return _chemins_du_contrat(tache["description"])
+        return []
+    if not isinstance(tache, str):
+        return []
+    out = []
+    for m in _RE_CONTRAT.finditer(tache):
+        try:
+            d = json.loads(m.group(1))
+        except Exception as exc:  # noqa: BLE001 - contrat illisible : il n'accorde rien
+            logging.getLogger("forge_worktree").warning(
+                "contrat JSON illisible, ignore (il n'accorde rien) : %s",
+                type(exc).__name__,
+            )
+            continue
+        if isinstance(d, dict):
+            out.extend(_chemins_du_contrat(d.get("livrable") if isinstance(d.get("livrable"), dict) else d))
+    return out
+
+
+def _forme_brute_refusee(chemin: str):
+    """Regle violee par la forme BRUTE du chemin (avant resolution), ou None."""
+    s = str(chemin)
+    if not s.strip() or "\x00" in s:
+        return "vide", "chemin vide ou octet nul"
+    if s.startswith(("\\\\", "//")) or s.startswith(("\\??\\", "/??/")):
+        return "unc", "chemin UNC ou peripherique"
+    reste = s[2:] if _RE_ADS.match(s) else s
+    if ":" in reste:
+        return "ads", "flux de donnees alternatif (`:` hors lettre de lecteur)"
+    if ".." in re.split(r"[\\/]+", s):
+        return "point_point", "composant `..`"
+    return None
+
+
+def _canonique(p) -> Path:
+    """Forme canonique : resolve() (suit jonctions et symlinks) puis normcase (casse NTFS)."""
+    return Path(os.path.normcase(str(Path(p).resolve())))
+
+
+def borne_ecriture(identite, tache, chemin):
+    """Un appel d'ecriture de `identite` sur `chemin` est-il dans la borne de `tache` ? Rend (ok, motif).
+
+    identite : {"owner": True} = owner PROUVE (seule la valeur booleenne True compte) -> (True, "owner") ;
+               tout le reste est un DELEGUE, qui doit porter {"worktree": <racine de SON worktree>}.
+    tache    : consigne (texte portant [LIVRABLE_CONTRAT]) ou dict contrat ; absent/vide -> REFUS (fail-closed).
+    chemin   : relatif au worktree ou absolu.
+    Un delegue n'ecrit que (a) sous son worktree, (b) un chemin du contrat ou sous `tests/`. Tests d'inclusion sur les
+    formes canoniques SEULEMENT ; `..`, UNC, ADS refuses sur la forme brute ; jonction sortante = forme resolue hors
+    worktree. Le motif NOMME la regle et le chemin canonique. Pure : ne lit que le systeme de fichiers (resolve)."""
+    if isinstance(identite, dict) and identite.get("owner") is True:
+        return True, "owner"
+    wt = identite.get("worktree") if isinstance(identite, dict) else None
+    if not wt:
+        return False, "borne_ecriture[worktree_absent] : delegue sans worktree declare, refus (%s)" % (chemin,)
+    viol = _forme_brute_refusee(chemin)
+    if viol:
+        return False, "borne_ecriture[%s] : %s dans %r, refus" % (viol[0], viol[1], str(chemin))
+    try:
+        wt_c = _canonique(wt)
+        brut = Path(str(chemin))
+        cible = _canonique(brut if brut.is_absolute() else Path(wt) / brut)
+    except (OSError, RuntimeError, ValueError) as e:
+        return False, "borne_ecriture[canonicalisation] : %r non canonicalisable (%s), refus" % (str(chemin), type(e).__name__)
+    if ".." in cible.parts:
+        return False, "borne_ecriture[point_point] : `..` residuel dans %s, refus" % cible
+    if not cible.is_relative_to(wt_c):
+        return False, "borne_ecriture[hors_worktree] : %s hors du worktree %s (jonction/symlink ou chemin sortant), refus" % (cible, wt_c)
+    contrat = _chemins_du_contrat(tache)
+    if not contrat:
+        return False, "borne_ecriture[contrat_absent] : contrat de livrable absent ou vide pour ce delegue, refus de %s" % cible
+    rel = cible.relative_to(wt_c)
+    if rel.parts and rel.parts[0] == os.path.normcase(_DOSSIER_TESTS):
+        return True, "tests_de_la_tache"
+    for c in contrat:
+        if _forme_brute_refusee(c):
+            continue  # une entree de contrat malformee n'accorde rien
+        try:
+            bc = Path(c)
+            cc = _canonique(bc if bc.is_absolute() else Path(wt) / bc)
+        except (OSError, RuntimeError, ValueError) as exc:
+            logging.getLogger("forge_worktree").warning(
+                "chemin contrat non canonicalisable: %s",
+                type(exc).__name__,
+            )
+            continue
+        if not cc.is_relative_to(wt_c):
+            continue  # un contrat ne donne jamais de droit hors du worktree
+        if cible == cc or (str(c).endswith(("/", "\\")) and cible.is_relative_to(cc)):
+            return True, "contrat"
+    return False, "borne_ecriture[hors_contrat] : %s n'est pas un chemin du contrat de livrable (%s), refus" % (
+        cible, ", ".join(contrat[:8]))
 
 
 def route(agent: str) -> str:
     """CWD que <agent> doit utiliser (canonique si pas de worktree)."""
     wt = _wt_path(agent.lower())
     return str(wt) if wt.exists() else str(ROOT)
+
+
+# Un transitoire ecarte se DIT une fois (INFO), puis se tait (DEBUG) : la boucle des orphelins repasse sur le meme
+# worktree a chaque tick (mesure 28/11 : ~4 lignes/s dans task_executor_antigravity_gcp.log, journal illisible).
+# NR tests/nr/test_transitoire_dit_une_fois_nr.py.
+_TRANSITOIRES_DITS: set[str] = set()
+
+
+def _dire_transitoires(chemins) -> None:
+    """Journalise les transitoires ecartes : INFO a la premiere apparition d'un chemin, DEBUG ensuite."""
+    lg = logging.getLogger(__name__)
+    for c in chemins:
+        if c in _TRANSITOIRES_DITS:
+            lg.debug("transitoire écarté (deja dit) : %s", c)
+        else:
+            _TRANSITOIRES_DITS.add(c)
+            lg.info("transitoire écarté : %s", c)
 
 
 def _assainir(agent: str, wt: Path, raison: str) -> dict:
@@ -532,6 +722,11 @@ def _assainir(agent: str, wt: Path, raison: str) -> dict:
     if _git(["checkout", "-q", "-b", pres], cwd=wt).returncode != 0:
         return {"agent": agent, "rebased": False, "msg": "assainissement IMPOSSIBLE (branche %s) -- %s" % (pres, raison)}
     _git(["add", "-A", "--", ".", ":(exclude).nokido.agent"], cwd=wt)
+    # Transitoires (config MCP, sandbox/bt_*, verrous...) : desindexes, jamais committes.
+    for _c in _git(["diff", "--cached", "--name-only"], cwd=wt).stdout.splitlines():
+        if _c.strip() and _transitoire_de_worktree(_c.strip()):
+            _git(["reset", "-q", "--", _c.strip()], cwd=wt)
+            _dire_transitoires([_c.strip()])
     if _git(["diff", "--cached", "--quiet"], cwd=wt).returncode != 0:
         c = _git(["-c", "user.name=nokido-preservation", "-c", "user.email=preservation@nokido.local", "commit", "-q",
                   "-m", "chore(preservation): etat de %s avant recalage sur alpha" % agent, "-m", raison[:300]], cwd=wt)
@@ -608,7 +803,20 @@ def main(argv: list[str]) -> int:
 _REGISTRE_RECONCILIATION = ROOT / "sandbox" / "reconciliateur_lots.json"
 _LOTS_MEMOIRE: set[str] = set()
 _DERNIER_PASSAGE_BOUCLE: float = 0.0
-_INTERVALLE_MIN_BOUCLE_S: float = 30.0
+# 30/11 (NR test_reconciliateur_cadence_partagee_nr) : 30 s PAR PROCESSUS x ~10 executeurs = ~123 git/min mesures
+# (audit 4688). La reconciliation d'orphelins n'est pas critique en latence : 300 s, PARTAGES entre processus.
+_INTERVALLE_MIN_BOUCLE_S: float = 300.0
+
+
+def _intervalle_boucle_s() -> float:
+    """Intervalle entre balayages, commun a tous les executeurs ; NOKIDO_RECONCILIATEUR_INTERVALLE_S le regle."""
+    try:
+        v = float(os.environ.get("NOKIDO_RECONCILIATEUR_INTERVALLE_S", ""))
+        if v > 0:
+            return v
+    except ValueError:  # muet-ok : reglage absent ou illisible = defaut 300 s (NR test_intervalle_par_defaut_et_reglage)
+        pass
+    return _INTERVALLE_MIN_BOUCLE_S
 
 
 def alerter_owner_reconciliation(sujet: str, gravite: str, detail: str, emetteur: str = "reconciliateur_boucle") -> str:
@@ -966,9 +1174,29 @@ def _trouver_nom_branche_preserve(root: Path, agent: str, court: str) -> str:
         idx += 1
 
 
+def _transitoire_de_worktree(chemin) -> bool:
+    """Vrai si le chemin est un transitoire qu'une preservation ne doit JAMAIS committer.
+    Meme regle que forge_task_executor._jamais_livre et forge_git_gate._fichiers_transitoires, recopiee ici :
+    importer forge_git_gate (effets de bord a l'import, sys.path) ou forge_task_executor (qui importe CE module)
+    creerait un import circulaire. Couvre : .nokido.agent, nokido.lock, config .<agent>_mcp.json, sandbox/bt_*,
+    temporaires *.tmp/*.swp/*.swo/*~."""
+    p = str(chemin).replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    parts = p.split("/")
+    nom = parts[-1]
+    if nom in (".nokido.agent", "nokido.lock"):
+        return True
+    if nom.startswith(".") and nom.endswith("_mcp.json") and len(nom) > len("._mcp.json"):
+        return True
+    if nom.endswith((".tmp", ".swp", ".swo", "~")):
+        return True
+    return len(parts) >= 2 and parts[0] == "sandbox" and parts[1].startswith("bt_")
+
+
 def reconcilier_worktree_orphelin(wt: Path, root: Path | None = None, tasks_db: Path | None = None,
                                   registre: set[str] | None = None,
-                                  notifier=None, vivacite=None, emettre=None) -> dict:
+                                  notifier=None, vivacite=None, emettre=None, alpha_head: str | None = None) -> dict:
     """Reconcilie un worktree orphelin jusqu'au commit local preserve/<agent>/<court>.
     Ne fusionne JAMAIS dans alpha, ne pousse jamais, ne supprime jamais."""
     notifier = notifier or alerter_owner_reconciliation
@@ -1038,15 +1266,20 @@ def reconcilier_worktree_orphelin(wt: Path, root: Path | None = None, tasks_db: 
             return {"action": "ignore", "motif": "tache_en_vol", "agent": agent, "court": court}
 
     # 3. Detection du travail non integre via porcelain -z
-    toutes_lignes, chemins_a_committer = _analyser_porcelain_z(st.stdout)
+    toutes_lignes, chemins_brut = _analyser_porcelain_z(st.stdout)
+    transitoires_ecartes = [c for c in chemins_brut if _transitoire_de_worktree(c)]
+    chemins_a_committer = [c for c in chemins_brut if c not in transitoires_ecartes]
+    _dire_transitoires(transitoires_ecartes)
     lignes_utiles = [
         l for l in toutes_lignes
         if not any(re.match(p, l) for p in ARTEFACTS_DE_PREUVE)
         and ".nokido.agent" not in l
         and "nokido.lock" not in l
+        and not _transitoire_de_worktree(l[3:])
     ]
 
-    alpha_head = _git(["rev-parse", "alpha"], cwd=root).stdout.strip() if root.is_dir() else ""
+    if alpha_head is None:  # appel isole ; le balayeur le resout UNE fois pour tous les worktrees
+        alpha_head = _git(["rev-parse", "alpha"], cwd=root).stdout.strip() if root.is_dir() else ""
     commits_avance = 0
     if alpha_head:
         rev_cnt = _git(["rev-list", "--count", "alpha..HEAD"], cwd=wt)
@@ -1057,7 +1290,9 @@ def reconcilier_worktree_orphelin(wt: Path, root: Path | None = None, tasks_db: 
                 commits_avance = 0
 
     if not lignes_utiles and commits_avance == 0:
-        return {"action": "ignore", "motif": "aucun_travail_non_integre", "worktree": str(wt)}
+        # Seuls des transitoires : aucun commit vide, on le dit.
+        return {"action": "ignore", "motif": "aucun_travail_non_integre", "worktree": str(wt),
+                "transitoires_ecartes": transitoires_ecartes}
 
     cle_lot = f"{agent}:{court}"
     if registre is not None and cle_lot in registre and not lignes_utiles:
@@ -1096,7 +1331,7 @@ def reconcilier_worktree_orphelin(wt: Path, root: Path | None = None, tasks_db: 
     verdict, extrait = _scorecard_livraison(wt, fichiers)
 
     # 6. Commande de fusion et notification idempotente
-    cmd_fusion = f"python tools/forge_merge_gate.py reconcilier {sha} {' '.join(fichiers)} --apply"
+    cmd_fusion = commande_fusion(fichiers, agent=agent, sha=sha)
     detail = (
         f"agent={agent} tache={court} verdict={verdict} fichiers={len(fichiers)} "
         f"branche={branche_preserve} sha={sha} | fusion: {cmd_fusion}"
@@ -1132,6 +1367,7 @@ def reconcilier_worktree_orphelin(wt: Path, root: Path | None = None, tasks_db: 
         "verdict": verdict,
         "fichiers": fichiers,
         "commande_fusion": cmd_fusion,
+        "transitoires_ecartes": transitoires_ecartes,
     }
 
 
@@ -1185,11 +1421,12 @@ def balayer_et_reconcilier(root: Path | None = None, wt_root: Path | None = None
 
     lots = []
     traites = 0
+    alpha_head = (_git(["rev-parse", "alpha"], cwd=root).stdout.strip() if (candidats and root.is_dir()) else "")
     for wt in candidats:
         if traites >= max_worktrees:
             break
         res = reconcilier_worktree_orphelin(wt, root=root, tasks_db=tasks_db, registre=reg, notifier=notifier,
-                                            vivacite=vivacite, emettre=emettre)
+                                            vivacite=vivacite, emettre=emettre, alpha_head=alpha_head)
         if res.get("action") == "preserve":
             lots.append(res)
             traites += 1
@@ -1235,14 +1472,26 @@ def balayer_et_reconcilier(root: Path | None = None, wt_root: Path | None = None
 
                         if cle_sauv not in reg:
                             fics = man.get("fichiers", [])
-                            cmd_s = f"python tools/forge_merge_gate.py reconcilier_sauvegarde {t_dir} {' '.join(fics)} --apply"
+                            # 26/11 : la commande proposee citait RAG/embeddings.db (= V:, 48 Go) avec --apply. Meme
+                            # liste que la porte (une seule source) ; ce qui est ecarte est DIT ; rien ne reste = muet.
+                            import fnmatch
+                            try:
+                                from forge_merge_gate import DONNEES_JAMAIS_FUSIONNEES as _motifs
+                            except Exception:  # noqa: BLE001 -- liste illisible : on n'en propose AUCUNE (fail-closed)
+                                _motifs = ("*",)
+                            _ecartes = [f for f in fics if any(fnmatch.fnmatch(str(f).replace("\\", "/"), m) for m in _motifs)]
+                            fics = [f for f in fics if f not in _ecartes]
+                            reg.add(cle_sauv)
+                            if not fics:
+                                continue
+                            cmd_s = commande_fusion(fics, agent=ag_dir.name, sauvegarde=str(t_dir))
                             notifier(
                                 f"reconciliateur:lot_pret_sauvegarde:{ag_dir.name}:{t_dir.name}",
                                 "INFO",
-                                f"sauvegarde agent={ag_dir.name} tache={t_dir.name} fichiers={len(fics)} | fusion: {cmd_s}",
+                                f"sauvegarde agent={ag_dir.name} tache={t_dir.name} fichiers={len(fics)} "
+                                f"({len(_ecartes)} base(s)/donnee(s) de test ecartee(s), jamais fusionnees) | fusion: {cmd_s}",
                                 "reconciliateur_boucle",
                             )
-                            reg.add(cle_sauv)
                             lots.append({"action": "sauvegarde_signalee", "agent": ag_dir.name, "tache": t_dir.name, "cmd_fusion": cmd_s})
 
     if registre is None:
@@ -1270,7 +1519,7 @@ def reconcilier_orphelins_boucle(root: Path | None = None, intervalle_min_s: flo
     global _DERNIER_PASSAGE_BOUCLE
     import time
     root = Path(root) if root else ROOT
-    intervalle = intervalle_min_s if intervalle_min_s is not None else _INTERVALLE_MIN_BOUCLE_S
+    intervalle = intervalle_min_s if intervalle_min_s is not None else _intervalle_boucle_s()
 
     maintenant = time.time()
     if maintenant - _DERNIER_PASSAGE_BOUCLE < intervalle:
@@ -1283,7 +1532,22 @@ def reconcilier_orphelins_boucle(root: Path | None = None, intervalle_min_s: flo
         return {"actif": True, "retenu": True, "saute_concurrence": True, "lots": []}
 
     try:
+        # Cadence PARTAGEE : la memoire du processus ne voit pas les autres executeurs (30/11, ~123 git/min).
+        stamp = root / "sandbox" / "reconciliateur_boucle.dernier"
+        try:
+            dernier_partage = stamp.stat().st_mtime
+        except OSError:
+            dernier_partage = 0.0
+        if time.time() - dernier_partage < intervalle:
+            _DERNIER_PASSAGE_BOUCLE = dernier_partage
+            return {"actif": True, "retenu": True, "saute_intervalle": True, "partage": True, "lots": []}
         _DERNIER_PASSAGE_BOUCLE = time.time()
+        try:
+            stamp.touch(exist_ok=True)
+            os.utime(stamp, None)
+        except OSError as exc:  # horodatage illisible : on balaie quand meme, et on le DIT (retour a la cadence locale)
+            logging.getLogger("forge_worktree").warning(
+                "[reconciliateur] horodatage partage %s non ecrit (%s) : cadence locale seule", stamp, type(exc).__name__)
         return balayer_et_reconcilier(root=root)
     finally:
         try:

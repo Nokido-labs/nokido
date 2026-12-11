@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille « openrouter » (2026-09-27)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Corpus : `watch:openrouter:` — **1 page** (`docs/quickstart`), 11 chunks actifs (dossier
 `sandbox/workspace/veille_fiches_dossier_3themes_2026-09-27.md`). **Couverture MINCE, DITE** : ni la doc de routage des
 fournisseurs ni celle des replis de modèles n'ont été captées. Premiers 3 500 caractères lus.

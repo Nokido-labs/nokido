@@ -36,6 +36,8 @@ def _doublures(monkeypatch):
 
 def test_la_recherche_est_notee_et_la_citation_marquee(monkeypatch):
     notes, cites = _doublures(monkeypatch)
+    # 06/12 : ask sert aussi les fiches H: (NR test_ask_cite_fiches_h_nr) ; ce NR ne lit pas le vrai index H:
+    monkeypatch.setenv("NOKIDO_RAG_FICHES_H", "0")
 
     async def tour():
         ctx = await P._get_rag_context("doctrine du sain", k=3)

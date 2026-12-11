@@ -179,6 +179,7 @@ class LockState:
     holder_pid: Optional[int] = None
     holder_etat: str = ETAT_INCONNU
     motif: str = ""
+    fencing_token: int = 0
 
 
 class LockManager:
@@ -196,6 +197,8 @@ class LockManager:
         self._locks: Dict[str, asyncio.Lock] = {}
         # Token -> (resource, owner_agent)
         self._tokens: Dict[str, Tuple[str, str, float]] = {}
+        # Token -> fencing_token monotone (Lot T1b)
+        self._fencing_by_token: Dict[str, int] = {}
         # Queue size par ressource (info)
         self._queue_size: Dict[str, int] = {}
         self.dernier_refus: str = ""
@@ -237,7 +240,13 @@ class LockManager:
         # ne pouvait QUE liberer aveuglement. Ajout non destructif sur une table
         # deja en place.
         colonnes = {r[1] for r in conn.execute("PRAGMA table_info(locks_state)")}
-        for nom, decl in (("holder_pid", "INTEGER"), ("holder_boot", "REAL"), ("holder_host", "TEXT")):
+        for nom, decl in (
+            ("holder_pid", "INTEGER"),
+            ("holder_boot", "REAL"),
+            ("holder_host", "TEXT"),
+            ("fencing_token", "INTEGER DEFAULT 0"),
+            ("last_settled_fencing", "INTEGER DEFAULT 0"),
+        ):
             if nom not in colonnes:
                 conn.execute(f"ALTER TABLE locks_state ADD COLUMN {nom} {decl}")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_locks_state ON locks_state(state)")
@@ -250,7 +259,9 @@ class LockManager:
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT state, owner_agent, holder_pid, holder_boot FROM locks_state WHERE resource=?",
+                "SELECT state, owner_agent, holder_pid, holder_boot, "
+                "COALESCE(fencing_token, 0), COALESCE(last_settled_fencing, 0) "
+                "FROM locks_state WHERE resource=?",
                 (key,),
             ).fetchone()
             if row and row[0] == "LOCKED":
@@ -259,17 +270,21 @@ class LockManager:
                     conn.execute("ROLLBACK")
                     return None, f"tenu par {row[1]} — holder {etat} ({motif})"
                 # Holder MORT et PROUVE mort : on reprend, en le disant.
+            next_fencing = (int(row[4] or 0) + 1) if row else 1
+            prev_settled = int(row[5] or 0) if row else 0
             token = "lk_" + secrets.token_hex(8)
             conn.execute(
                 "INSERT OR REPLACE INTO locks_state "
                 "(resource,state,owner_agent,owner_token,locked_at,released_at,timeout_s,"
-                " queue_size,holder_pid,holder_boot,holder_host) "
-                "VALUES (?,'LOCKED',?,?,?,NULL,?,?,?,?,?)",
+                " queue_size,holder_pid,holder_boot,holder_host,fencing_token,last_settled_fencing) "
+                "VALUES (?,'LOCKED',?,?,?,NULL,?,?,?,?,?,?,?)",
                 (key, agent, token, time.time(), timeout_s,
-                 self._queue_size.get(key, 0), os.getpid(), _mon_boot(), socket.gethostname()),
+                 self._queue_size.get(key, 0), os.getpid(), _mon_boot(), socket.gethostname(),
+                 next_fencing, prev_settled),
             )
             conn.execute("COMMIT")
             self._tokens[token] = (key, agent, time.time())
+            self._fencing_by_token[token] = next_fencing
             return token, "acquis"
         except sqlite3.OperationalError as e:
             try:
@@ -313,11 +328,139 @@ class LockManager:
         finally:
             self._queue_size[key] = max(0, self._queue_size.get(key, 1) - 1)
 
+    def acquerir_avec_fencing(
+        self,
+        resource: str | Tuple[str, str],
+        agent: str,
+        timeout: Optional[float] = None,
+    ) -> Tuple[Optional[str], Optional[int]]:
+        """Acquiert le verrou et rend `(owner_token, fencing_token)` (entier strictement monotone)."""
+        token = self.acquerir(resource, agent, timeout=timeout)
+        if not token:
+            return None, None
+        return token, self.fencing_token_pour(token)
+
+    def fencing_token_pour(self, token: str) -> Optional[int]:
+        """Rend le jeton de fencing monotone lie a `token` (ou None si inconnu)."""
+        if not token:
+            return None
+        if token in self._fencing_by_token:
+            return self._fencing_by_token[token]
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(fencing_token, 0) FROM locks_state WHERE owner_token=?",
+                (token,),
+            ).fetchone()
+            return int(row[0]) if row and int(row[0] or 0) > 0 else None
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            conn.close()
+
+    def dernier_fencing_token(self, resource: str | Tuple[str, str]) -> int:
+        """Dernier jeton de fencing emis pour `resource` (0 si jamais acquis ; ne decroit jamais)."""
+        key = _resource_key(resource)
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(fencing_token, 0) FROM locks_state WHERE resource=?",
+                (key,),
+            ).fetchone()
+            return int(row[0] or 0) if row else 0
+        except Exception:  # noqa: BLE001
+            return 0
+        finally:
+            conn.close()
+
+    def valider_fencing_token(
+        self,
+        resource: str | Tuple[str, str],
+        fencing_token: int,
+        *,
+        exigir_tenu: bool = False,
+    ) -> Tuple[bool, str]:
+        """Verifie en lecture qu'un jeton de fencing correspond au bail courant (non perime, non invente)."""
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token <= 0:
+            return False, f"jeton de fencing invalide ({fencing_token!r})"
+        key = _resource_key(resource)
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT state, COALESCE(fencing_token, 0), COALESCE(last_settled_fencing, 0) "
+                "FROM locks_state WHERE resource=?",
+                (key,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row or int(row[1] or 0) <= 0:
+            return False, f"aucun bail emis pour {key}"
+        state, courant, regle = str(row[0] or ""), int(row[1] or 0), int(row[2] or 0)
+        if fencing_token < courant:
+            return False, f"jeton de fencing perime ({fencing_token} < {courant})"
+        if fencing_token > courant:
+            return False, f"jeton de fencing non emis ({fencing_token} > {courant})"
+        if fencing_token < regle:
+            return False, f"jeton de fencing anterieur au dernier reglement ({fencing_token} < {regle})"
+        if exigir_tenu and state != "LOCKED":
+            return False, f"bail non tenu pour {key} (state={state})"
+        return True, f"jeton de fencing {fencing_token} valide"
+
+    def valider_reglement(
+        self,
+        resource: str | Tuple[str, str],
+        fencing_token: int,
+    ) -> Tuple[bool, str]:
+        """Valide atomiquement un reglement porteur de `fencing_token` ; refuse tout jeton perime ou invalide.
+
+        Patron Kleppmann : un worker zombie porteur d'un ancien jeton (< bail courant ou < dernier reglement)
+        est REFUSE avant toute ecriture finale.
+        """
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token <= 0:
+            return False, f"reglement refuse : jeton de fencing invalide ({fencing_token!r})"
+        key = _resource_key(resource)
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT COALESCE(fencing_token, 0), COALESCE(last_settled_fencing, 0) "
+                "FROM locks_state WHERE resource=?",
+                (key,),
+            ).fetchone()
+            if not row or int(row[0] or 0) <= 0:
+                conn.execute("ROLLBACK")
+                return False, f"reglement refuse : aucun bail emis pour {key}"
+            courant, regle = int(row[0] or 0), int(row[1] or 0)
+            if fencing_token < courant:
+                conn.execute("ROLLBACK")
+                return False, f"reglement refuse : jeton de fencing perime ({fencing_token} < {courant})"
+            if fencing_token > courant:
+                conn.execute("ROLLBACK")
+                return False, f"reglement refuse : jeton de fencing non emis ({fencing_token} > {courant})"
+            if fencing_token < regle:
+                conn.execute("ROLLBACK")
+                return False, f"reglement refuse : jeton de fencing perime ({fencing_token} < regle {regle})"
+            conn.execute(
+                "UPDATE locks_state SET last_settled_fencing=? WHERE resource=?",
+                (max(regle, fencing_token), key),
+            )
+            conn.execute("COMMIT")
+            return True, f"reglement accepte (fencing_token={fencing_token})"
+        except sqlite3.OperationalError as e:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_lock_manager.py', 420, exc_info=True)
+            return False, f"reglement refuse : registre occupe ({e})"
+        finally:
+            conn.close()
+
     def liberer(self, token: str) -> bool:
         """Libere un verrou par son token. True si ce token tenait bien la ligne."""
         if token not in self._tokens:
             return False
         key, _agent, _ = self._tokens.pop(token)
+        self._fencing_by_token.pop(token, None)
         conn = self._conn()
         try:
             conn.execute(
@@ -364,7 +507,8 @@ class LockManager:
         conn = self._conn()
         try:
             return conn.execute(
-                "SELECT state,owner_agent,owner_token,locked_at,queue_size,holder_pid,holder_boot "
+                "SELECT state,owner_agent,owner_token,locked_at,queue_size,holder_pid,holder_boot,"
+                "COALESCE(fencing_token,0) "
                 "FROM locks_state WHERE resource=?",
                 (key,),
             ).fetchone()
@@ -394,6 +538,7 @@ class LockManager:
             resource=key, state=row[0], owner_agent=row[1], owner_token=row[2],
             locked_at=row[3], queue_size=self._queue_size.get(key, row[4] or 0),
             holder_pid=row[5], holder_etat=etat, motif=motif,
+            fencing_token=int(row[7] or 0) if len(row) > 7 else 0,
         )
 
     def list_locked(self) -> List[LockState]:
@@ -401,7 +546,8 @@ class LockManager:
         conn = self._conn()
         try:
             rows = conn.execute(
-                "SELECT resource,owner_agent,owner_token,locked_at,queue_size,holder_pid,holder_boot "
+                "SELECT resource,owner_agent,owner_token,locked_at,queue_size,holder_pid,holder_boot,"
+                "COALESCE(fencing_token,0) "
                 "FROM locks_state WHERE state='LOCKED'"
             ).fetchall()
         except Exception:  # noqa: BLE001
@@ -413,7 +559,8 @@ class LockManager:
             etat, motif = etat_holder(r[5], r[6])
             out.append(LockState(resource=r[0], state="LOCKED", owner_agent=r[1], owner_token=r[2],
                                  locked_at=r[3], queue_size=r[4] or 0, holder_pid=r[5],
-                                 holder_etat=etat, motif=motif))
+                                 holder_etat=etat, motif=motif,
+                                 fencing_token=int(r[7] or 0) if len(r) > 7 else 0))
         return out
 
     def recover_from_db(self) -> dict:

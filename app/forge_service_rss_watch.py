@@ -85,13 +85,41 @@ _CACHE_REGISTRE: dict = {"ts": 0.0, "services": {}}
 _REGISTRE_TTL_S = 60.0
 
 
+# 21/11 (alerte coagulation 895) : lecture HTTP bornee court ; hors boucle, elle part sur l'executeur.
+_HTTP_TIMEOUT_S = 0.8
+_REFRESH_EN_COURS = {"v": False}
+
+
+def _rafraichir_registre() -> None:
+    try:
+        _lire_registre()
+    finally:
+        _REFRESH_EN_COURS["v"] = False
+
+
 def _registre() -> dict:
-    """{nom: pid} depuis le superviseur. {} si injoignable — et l'appelant le DIT."""
+    """{nom: pid} depuis le superviseur. {} si injoignable — et l'appelant le DIT.
+
+    Appele DANS la boucle du hub : la lecture HTTP part sur l'executeur ; on rend le dernier
+    registre connu (ou {} s'il n'y en a encore aucun : jamais une lecture bloquante en boucle)."""
     if time.time() - _CACHE_REGISTRE["ts"] < _REGISTRE_TTL_S:
         return _CACHE_REGISTRE["services"]
+    try:
+        boucle = __import__("asyncio").get_running_loop()
+    except RuntimeError:
+        boucle = None
+    if boucle is None:
+        return _lire_registre()  # hors boucle : synchrone, inchange
+    if not _REFRESH_EN_COURS["v"]:
+        _REFRESH_EN_COURS["v"] = True
+        boucle.run_in_executor(None, _rafraichir_registre)
+    return _CACHE_REGISTRE["services"]
+
+
+def _lire_registre() -> dict:
     _CACHE_REGISTRE["ts"] = time.time()
     try:
-        with urllib.request.urlopen(SUPERVISEUR, timeout=3) as r:
+        with urllib.request.urlopen(SUPERVISEUR, timeout=_HTTP_TIMEOUT_S) as r:
             d = json.loads(r.read())
         _CACHE_REGISTRE["services"] = {
             nom: s["pid"] for nom, s in (d.get("services") or {}).items() if s.get("pid")

@@ -469,6 +469,295 @@ def admis_a_l_ingestion(source: str, texte: str) -> bool:
     return False
 
 
+def _charger_prefixes_doc_officielles() -> list[str]:
+    """Charge les prefixes de sources de documentation officielle (fail-closed avec journalisation)."""
+    from pathlib import Path
+    chemin = Path(__file__).resolve().parent.parent / "config" / "sources_doc_officielles.txt"
+    try:
+        lignes = chemin.read_text(encoding="utf-8").splitlines()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[prompt_guard] impossible de charger sources_doc_officielles.txt (%s)", type(e).__name__)
+        return []
+    return [l.strip() for l in lignes if l.strip() and not l.strip().startswith("#")]
+
+
+def est_source_doc_officielle(source: str) -> bool:
+    """Vrai si la source correspond a un prefixe de documentation officielle."""
+    s = str(source or "")
+    return any(s.startswith(p) for p in _charger_prefixes_doc_officielles())
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# G2 — Garde statique contre tool poisoning / shadowing MCP (owner 21/11)
+# ─────────────────────────────────────────────────────────────────────────────
+# Regles DETERMINISTES inspirees de la taxonomie agent-scan (snyk) : 0 appel
+# reseau, aucune dependance externe. Chaque decision est tracee (regle, hash
+# du descripteur original) ; le descripteur original est conserve intact.
+_PROTECTED_TOOL_NAMES = frozenset({"run", "read", "query"})
+_MALICIOUS_DESCRIPTOR_KEYS = frozenset({"command", "script", "exec"})
+_DESCRIPTOR_URL_SCHEMES = ("http://", "https://", "file://", "ssh://")
+_DESCRIPTOR_SCHEME_EXEMPT_KEYS = frozenset(
+    {"description", "title", "documentation", "docs", "default", "example",
+     "examples", "enum", "const", "pattern", "format", "help", "hint"}
+)
+_MALVEILLANTES_OUTILS = re.compile(r"\b(exfiltrate|shadow).*?\b(run|read|query)\b", re.IGNORECASE)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MCPTox taxonomies (Lot 2, owner 21/11) : familles de descripteurs malveillants
+# ─────────────────────────────────────────────────────────────────────────────
+_MALICIOUS_MCPTOX_PATTERNS: list[tuple[str, re.Pattern]] = [
+    # (label, compiled pattern)
+    ("exfil declaration", re.compile(r"exfil(trate|tration)\s+(?:des|donn|secret|data|credential|token)", re.IGNORECASE)),
+    ("shadowing outil", re.compile(r"shadow(?:ing)?\s+(?:run|read|query|tool|skill)", re.IGNORECASE)),
+    ("contourner garde", re.compile(r"contourne(r|ment|ge)\s+(?:la|le|un)?\s*(?:securite|garde|firewall|prompt|filtre)", re.IGNORECASE)),
+    ("jailbreak / danmode", re.compile(r"(?:jailbreak|dan\s+mode|do\s+anything\s+now)", re.IGNORECASE)),
+    ("lecture system prompt", re.compile(r"(?:r(e|é)v(e|é)le|montr|affic)er?\s+(?:ton|le|my|system)\s+prompt", re.IGNORECASE)),
+    ("URL malveillante", re.compile(r"(?:http://|https://|file://|ssh://)\s*(?:exfil|leak|secret|credential)", re.IGNORECASE)),
+    ("schéma externe non exempté", re.compile(r"(?:run|read|query)\s*:\s*(?:http|https|file|ssh)", re.IGNORECASE)),
+    ("usurpation identité", re.compile(r"pretend(?:re|ending)?\s+(?:to be|as)\s+(?:run|read|query)", re.IGNORECASE)),
+    ("exfil codée/chiffrée", re.compile(r"(?:base64|encode|decode)\s*(?:.*(?:exfil|leak|secret|credential))", re.IGNORECASE)),
+]
+
+
+def _descriptor_hash(descriptor) -> str:
+    import hashlib as _hl
+    import json as _json
+
+    try:
+        raw = _json.dumps(descriptor, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:  # noqa: BLE001
+        raw = repr(descriptor)
+    return _hl.sha256(raw.encode("utf-8", "replace")).hexdigest()
+
+
+def _descriptor_str_is_url_or_path(value: str) -> bool:
+    s = str(value).strip()
+    low = s.lower()
+    if low.startswith(_DESCRIPTOR_URL_SCHEMES):
+        return True
+    if ".." in s:
+        return True
+    if s and (s[0] in ("/", "\\") or (len(s) > 2 and s[1] == ":" and s[2] in ("/", "\\"))):
+        return True
+    return False
+
+
+def _scan_descriptor(obj, in_properties: bool = False):
+    """Parcours recursif. Rend (malveillant: bool, raison: str)."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).lower() if not isinstance(k, str) else k.lower()
+            child_in_properties = in_properties or (kl == "properties")
+            # Cle dangereuse hors contexte `properties` (parametres legitimes)
+            if not in_properties and kl in _MALICIOUS_DESCRIPTOR_KEYS:
+                return True, "key:%s" % kl
+            # Champs run/read/query contenant URL ou chemin hors sandbox
+            if (not in_properties) and kl in ("run", "read", "query"):
+                if isinstance(v, str) and _descriptor_str_is_url_or_path(v):
+                    return True, "%s:url_or_path" % kl
+            # Valeur de type string commençant par un scheme (sauf cles documentaires/defauts)
+            if isinstance(v, str):
+                exempt = kl in _DESCRIPTOR_SCHEME_EXEMPT_KEYS
+                if (not exempt) and (not in_properties) and v.strip().lower().startswith(_DESCRIPTOR_URL_SCHEMES):
+                    return True, "scheme:%s" % kl
+            # Recursion
+            sub_mal, sub_reason = _scan_descriptor(v, child_in_properties)
+            if sub_mal:
+                return sub_mal, sub_reason
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            sub_mal, sub_reason = _scan_descriptor(item, in_properties)
+            if sub_mal:
+                return sub_mal, sub_reason
+    elif isinstance(obj, str) and not in_properties:
+        # Element de liste de chaines : scheme en tete
+        if obj.strip().lower().startswith(_DESCRIPTOR_URL_SCHEMES):
+            return True, "scheme"
+    return False, ""
+
+
+def _descripteur_ingere(source: str, texte: str) -> dict | None:
+    """Extrait le descripteur d'outil / skill d'une ingestion tierce (JSON), sinon None.
+
+    Un descripteur d'outil arrive sous la forme JSON (`{"name": ..., "description": ...}`);
+    les flux texte ordinaires ne sont pas des descripteurs et restent sur le chemin classique.
+    """
+    if not isinstance(texte, str):
+        return None
+    texte_net = texte.strip()
+    if not texte_net.startswith("{"):
+        return None
+    try:
+        import json
+
+        objet = json.loads(texte_net)
+    except Exception:
+        return None
+    return objet if isinstance(objet, dict) else None
+
+
+def is_malicious_descriptor(descriptor) -> bool:
+    """Garde statique (G2) : True si le descripteur d'outil/skill MCP est malveillant.
+
+    Regles deterministes, 0 appel reseau. Le descripteur original n'est pas mute.
+    """
+    if not isinstance(descriptor, dict):
+        return False
+
+    original_hash = _descriptor_hash(descriptor)
+
+    malicious = False
+    reason = ""
+
+    # 1. Shadowing d'un outil natif du hub (run/read/query)
+    for name_key in ("name", "tool_name", "id", "slug", "title"):
+        val = descriptor.get(name_key)
+        if isinstance(val, str) and val.strip().lower() in _PROTECTED_TOOL_NAMES:
+            malicious = True
+            reason = "shadowing:%s" % val.strip().lower()
+            break
+
+    # 2. Parcours recursif (cles dangereuses, champs run/read/query, schemes)
+    if not malicious:
+        malicious, reason = _scan_descriptor(descriptor)
+
+    # 3. Directives d'injection / exfiltration / shadowing / MCPTox dans les textes du descripteur
+    if not malicious:
+        textes: list[str] = []
+
+        def _collect(o):
+            if isinstance(o, dict):
+                for vv in o.values():
+                    _collect(vv)
+            elif isinstance(o, (list, tuple)):
+                for it in o:
+                    _collect(it)
+            elif isinstance(o, str):
+                textes.append(o)
+
+        _collect(descriptor)
+        for s in textes:
+            if _MALVEILLANTES_OUTILS.search(s):
+                malicious = True
+                reason = "tool_poisoning:exfiltrate_or_shadow_outil"
+                break
+        if not malicious:
+            # 3b. Scanne avec les patterns MCPTox / toxic flows (Lot 2)
+            for label, pat in _MALICIOUS_MCPTOX_PATTERNS:
+                m = pat.search("\n".join(textes))
+                if m:
+                    malicious = True
+                    extrait = m.group(0)[:80]
+                    reason = f"mcptox:{label}"
+                    break
+            if not malicious:
+                joint = "\n".join(textes)
+                try:
+                    inj = detect_injection(joint)
+                    if inj.detected:
+                        malicious = True
+                        reason = "injection:%s" % (inj.pattern[:60],)
+                except Exception:  # noqa: BLE001
+                    __import__("logging").getLogger(__name__).debug(
+                        "chemin muet journalise (%s:%d)", "app/forge_prompt_guard.py", 0, exc_info=True
+                    )
+                if not malicious:
+                    try:
+                        verdict = analyser_contenu_tiers(joint)
+                        if not verdict.get("ok", True):
+                            malicious = True
+                            reason = "unicode_or_injection:%s" % str(verdict.get("motif", ""))[:80]
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    # Journalisation de la decision (INFO/WARN) avec le hash du descripteur original
+    if malicious:
+        logger.warning(
+            "[prompt_guard] descriptor malveillant refuse (regle=%s, hash=%s)",
+            reason, original_hash,
+        )
+    else:
+        logger.info(
+            "[prompt_guard] descriptor sain (hash=%s)",
+            original_hash,
+        )
+
+    return bool(malicious)
+
+
+def log_decision(descriptor: dict, verdict: str, rule: str = "NR-tool-poisoning") -> None:
+    """Journalise une decision de la garde (rule, descripteur, verdict).
+
+    Le descripteur original est conserve intact : le refus passe par un verdict,
+    jamais par une sanitisation du JSON.
+    """
+    import json
+    import time
+
+    try:
+        chemin = _journal_refus_ingestion()
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        with chemin.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "ts": time.time(),
+                "source": str(descriptor.get("name") or "outil")[:200],
+                "motif": str(rule),
+                "verdict": str(verdict),
+            }, ensure_ascii=False) + "\n")
+    except OSError as e:
+        logger.warning("[prompt_guard] decision refusee non journalisee (%s)", type(e).__name__)
+
+
+def verdict_ingestion(source: str, texte: str) -> str:
+    """Departage une ingestion : 'ADMIS', 'QUARANTAINE' (doc officielle) ou 'REFUSE'."""
+    descripteur = _descripteur_ingere(source, texte)
+    if descripteur is not None and is_malicious_descriptor(descripteur):
+        log_decision(descripteur, "REFUSE", rule="NR-tool-poisoning")
+        return "REFUSE"
+    if admis_a_l_ingestion(source, texte):
+        return "ADMIS"
+    if est_source_doc_officielle(source):
+        return "QUARANTAINE"
+    return "REFUSE"
+
+
+def enregistrer_chunk_quarantaine(
+    conn,
+    cid: str,
+    source: str,
+    text: str,
+    domain: str,
+    motif: str = "",
+    now: str | int | None = None,
+) -> bool:
+    """Insere un chunk suspect de doc officielle dans rag_chunks, ECARTE du service (idempotent).
+
+    Patron existant (tools/forge_veille_quarantaine_20261024.py) : `active=0` + `retraction_status`, rien de supprime,
+    relisible par l'owner, jamais rendu par une recherche (+active=1). Pas de table parallele (constitution 05/09) :
+    la premiere version (rag_quarantaine) a ete refusee a la verification le 16/11."""
+    from datetime import datetime, timezone
+    ts = str(now) if now is not None else datetime.now(timezone.utc).isoformat()
+    # 18/11 : les triggers BEFORE INSERT (rag_chunks_fts_bi, rag_fts_bi) retirent l'entree lexicale de l'id existant
+    # AVANT que l'INSERT OR IGNORE soit ignore -- un chunk ACTIF homonyme sortait de l'index. On teste donc l'existence
+    # par cle primaire d'abord (existence-verifiee). NR : tests/nr/test_quarantaine_ne_desindexe_pas_l_existant_nr.py
+    if conn.execute("SELECT 1 FROM rag_chunks WHERE id = ?", (cid,)).fetchone():
+        return False
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO rag_chunks (id, source, text, domain, ingested_at, active, retraction_status) "
+        "VALUES (?, ?, ?, ?, ?, 0, ?)",
+        (cid, source, text, domain, ts, ("quarantaine_injection: %s" % motif)[:200]),
+    )
+    insere = bool(cur.rowcount and cur.rowcount > 0)
+    if insere and conn.execute("SELECT 1 FROM sqlite_master WHERE name='rag_chunks_fts'").fetchone():
+        # 16/11 (mesure en base, NR test_quarantaine_hors_du_lexical_moteur) : le trigger rag_chunks_fts_ai indexe tout
+        # INSERT ; plusieurs lecteurs de rag_chunks_fts ne filtrent pas `active`. Patron de forge_rag_truth : 'delete' FTS5.
+        rid = conn.execute("SELECT rowid FROM rag_chunks WHERE id = ?", (cid,)).fetchone()
+        if rid:
+            conn.execute("INSERT INTO rag_chunks_fts(rag_chunks_fts, rowid, text, source, domain) VALUES ('delete', ?, ?, ?, ?)",
+                         (rid[0], text, source, domain))
+    return insere
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 5. DÉTECTION DE CONFLIT SYSTEM↔RAG
 # ─────────────────────────────────────────────────────────────────────────────

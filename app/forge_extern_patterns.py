@@ -420,19 +420,13 @@ def ingest_ast_nodes_to_rag(
             # Une ecriture par noeud, reprise sur verrou (`write_retry`) ; le socle ouvre sa PROPRE connexion, bornee a
             # `db`. Le `try` garde la tolerance PAR NOEUD d'origine (lot 1, integre de c4f627a9f, 18/10).
             _dbp.write_retry(
-                lambda c: (
-                    c.execute(
-                        """INSERT OR IGNORE INTO rag_chunks
-                           (id, text, source, domain, meta, quality_score)
-                           SELECT ?, ?, ?, ?, ?, ?
-                           WHERE NOT EXISTS (SELECT 1 FROM rag_chunks WHERE id = ?)""",
-                        (chunk_id, text, source, "extern_pattern", meta_json, 0.85, chunk_id),
-                    ),
-                    # sync FTS5
-                    c.execute(
-                        "INSERT OR IGNORE INTO rag_fts(chunk_id, text, source, domain) VALUES (?,?,?,?)",
-                        (chunk_id, text, source, "extern_pattern"),
-                    ),
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+                lambda c: c.execute(
+                    """INSERT OR IGNORE INTO rag_chunks
+                       (id, text, source, domain, meta, quality_score)
+                       SELECT ?, ?, ?, ?, ?, ?
+                       WHERE NOT EXISTS (SELECT 1 FROM rag_chunks WHERE id = ?)""",
+                    (chunk_id, text, source, "extern_pattern", meta_json, 0.85, chunk_id),
                 ),
                 path=db,
             )

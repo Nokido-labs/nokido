@@ -70,6 +70,13 @@ MORTE_DAYS = float(os.environ.get("VEILLE_URL_MORTE_DAYS", "180"))  # marque 404
 INTERVAL_S = 86400  # daemon : 1×/jour
 CORE_MEMORY_DAYS = float(os.environ.get("CORE_MEMORY_RETENTION_DAYS", "180"))  # agent sans archive depuis
 CORE_MEMORY_FACTS_MAX = int(os.environ.get("CORE_MEMORY_FACTS_MAX", "16000"))  # SIGNALE, jamais tronque
+# Tables BORNEES PAR LEUR SCHEMA (aucune purge a cabler) : le garde firehose (tools/forge_firehose_guard.py) lit ce
+# module pour savoir qu'une table est maitrisee. Chaque entree dit OU vit la borne ; un NR la verifie.
+TABLES_BORNEES_PAR_SCHEMA = {
+    # 30/11 (71b421974) : 1 emplacement (slot INTEGER PRIMARY KEY CHECK (slot = 1)), NR test_attente_bornee_a_une_ligne
+    "rag_fts_attente": "tools/forge_rag_fts_migration.py::ATTENTE",
+    "rag_chunks_fts_attente": "tools/forge_fts_repair.py::_ATTENTE_DDL",
+}
 
 
 def _retention_traces(dry: bool) -> dict:
@@ -795,10 +802,26 @@ def _purge_watch_chains(dry: bool) -> dict:
         ]
         # Un job ne part QUE si sa chaine part aussi (meme preuve de reussite).
         n_jobs = len(chains)
+        # 06/12 (NR tests/nr/test_retention_docker_releases_nr.py) : docker_releases (forge_chain_executor, une ligne
+        # par chaine) n'avait aucune purge (gate firehose a chaque commit). Part la relache DEJA FAITE et ancienne
+        # d'une chaine purgee maintenant ou disparue ; une relache `pending` (intention en cours) ne part jamais.
+        relaches: list = []
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='docker_releases'").fetchone():
+            purgees = set(chains)
+            vivantes = {r[0] for r in con.execute("SELECT id FROM watch_jobs")}
+            relaches = [
+                r[0]
+                for r in con.execute(
+                    "SELECT chain_id FROM docker_releases WHERE status != 'pending' AND released_at IS NOT NULL "
+                    f"AND datetime(released_at) < {cutexpr}"
+                ).fetchall()
+                if r[0] in purgees or r[0] not in vivantes
+            ]
         res = {
             "chains_purged": len(chains),
             "ctx_orphans_purged": len(orphans),
             "watch_jobs_purged": n_jobs,
+            "docker_releases_purged": len(relaches),
             "dry_run": dry,
         }
         if dry:
@@ -809,12 +832,28 @@ def _purge_watch_chains(dry: bool) -> dict:
             con.execute("DELETE FROM watch_jobs WHERE id = ?", (cid,))
         for cid in orphans:
             con.execute("DELETE FROM agent_chain_context WHERE chain_id = ?", (cid,))
+        for cid in relaches:
+            con.execute("DELETE FROM docker_releases WHERE chain_id = ? AND status != 'pending'", (cid,))
         con.commit()
         return res
     except sqlite3.OperationalError as e:
         return {"skipped": str(e)[:80]}
     finally:
         con.close()
+
+
+# Tables que le gate firehose (tools/forge_firehose_guard.py) cherche ici et qui n'ont PAS a etre purgees : leur
+# taille est bornee par construction. Chaque entree dit POURQUOI ; une table qui grossit avec le temps ou le trafic
+# n'a rien a faire ici, elle demande une fonction _purge_*.
+TABLES_BORNEES_PAR_CONSTRUCTION = {
+    "depots": "H:/nokido_veille_index.db (tools/forge_veille_index_e.py) : UNE ligne par depot de veille, "
+              "INSERT OR REPLACE par nom (351 le 17/11) ; croit avec le nombre de depots suivis, pas avec le temps",
+    # 06/12 (decision owner « fiches + vecteurs sur H: », gate firehose sur le commit du chantier)
+    "fiches_morceaux": "H:/nokido_veille_index.db (tools/forge_veille_index_e.py) : morceaux des fiches de veille "
+                       "PROMUES (~100 fiches x <= 5 morceaux) ; une re-publication garde l'ancienne version active=0 "
+                       "(regle owner : rien n'est supprime) ; croit avec les fiches et leurs revisions, pas avec le "
+                       "temps ni le trafic",
+}
 
 
 def _purge_endocrine_signals(dry: bool) -> dict:
@@ -1295,6 +1334,32 @@ def _purge_conv_archives(dry: bool) -> dict:
         return {"conv_archives_pruned": n, "keep_per_agent": keep, "dry_run": dry}
     except Exception as e:  # noqa: BLE001
         return {"conv_archives_error": str(e)[:120]}
+    finally:
+        con.close()
+
+
+def _purge_veille_lsh(dry: bool, db=None) -> dict:
+    """Magasin MinHash/LSH de la voie deterministe (sandbox/veille_digest_lsh.db, forge_watch_agent :
+    digest_sig + digest_bande) : borne par COUNT, VEILLE_LSH_KEEP signatures les plus recentes ; les bandes d'une
+    signature retiree partent avec elle (index idx_digest_bande_job). Reference ici pour la garde firehose
+    (commit 2f61f4138). NR tests/nr/test_retention_veille_lsh_nr.py."""
+    chemin = Path(db) if db is not None else ROOT / "sandbox" / "veille_digest_lsh.db"
+    if not chemin.exists():
+        return {"skipped": "pas de magasin LSH (%s)" % chemin.name}
+    keep = int(os.environ.get("VEILLE_LSH_KEEP", "5000"))
+    con = sqlite3.connect(str(chemin), timeout=30)
+    try:
+        n = con.execute("SELECT COUNT(*) FROM digest_sig").fetchone()[0]
+        excess = max(0, n - keep)
+        if not dry and excess:
+            vieux = [r[0] for r in con.execute(
+                "SELECT job_id FROM digest_sig ORDER BY created_at ASC, job_id ASC LIMIT ?", (excess,))]
+            con.executemany("DELETE FROM digest_bande WHERE job_id = ?", [(j,) for j in vieux])
+            con.executemany("DELETE FROM digest_sig WHERE job_id = ?", [(j,) for j in vieux])
+            con.commit()
+        return {"signatures_retirees": excess, "keep": keep, "dry_run": dry}
+    except sqlite3.OperationalError as e:
+        return {"skipped": str(e)[:80]}
     finally:
         con.close()
 
@@ -2345,6 +2410,7 @@ def run_retention(dry: bool = False) -> dict:
         "runtime_lanes": _purge_runtime_lanes(dry),
         "canary_alerts": _purge_canary_alerts(dry),
         "veille_digest": _purge_veille_digest(dry),
+        "veille_lsh": _purge_veille_lsh(dry),
         "safety_organs": _purge_safety_organs(dry),
         "goap_plans": _purge_goap_plans(dry),
         "motivation": _purge_motivation(dry),
@@ -2392,13 +2458,25 @@ def main() -> int:
         print(json.dumps(run_retention(dry=args.dry_run), indent=2, default=str))
         return 0
 
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from app.forge_heartbeat import Cadence
+    except ImportError:
+        from nokido_agent.app.forge_heartbeat import Cadence  # type: ignore[no-redef]
+
     log.info("log_retention daemon — interval=%ds", INTERVAL_S)
+    cad = Cadence("log_retention", cycle_s=INTERVAL_S)
     while True:
+        if not cad.tour():
+            cad.dormir()
+            continue
         try:
             run_retention(dry=False)
+            cad.cycle_termine(ok=True)
         except Exception as e:
             log.error("retention cycle error: %s", e)
-        time.sleep(INTERVAL_S)
+            cad.cycle_termine(ok=False, note=str(e)[:160])
 
 
 if __name__ == "__main__":

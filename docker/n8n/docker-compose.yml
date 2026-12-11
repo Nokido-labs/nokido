@@ -1,0 +1,52 @@
+# n8n de l'owner, branche sur Nokido (pont :7777, hub :8766) -- sorti du `docker run` manuel vers Compose
+# (doc n8n : « Install with Docker » est perime, Compose recommande).
+#
+# Tag FIXE : l'image sans tag (= latest) aurait fait sauter 2.48.8 -> 3.x en silence au moindre pull,
+# sans le Migration Report (disponible seulement en 2.x). Decision owner 04/12 : montee 3.4.3 par Compose,
+# apres rapport (0 probleme de workflow, 4 changements de defauts d'instance) et sauvegarde du volume.
+#
+# Memes donnees et meme reseau qu'avant : volume n8n_data, reseau de la sandbox de code n8n-sandbox_default.
+# Aucun secret ici : les identifiants vivent dans la base n8n (volume), les cles de la sandbox au coffre Nokido.
+#
+# Bascule (commande tray) : docker rm -f n8n ; docker compose -f docker/n8n/docker-compose.yml up -d
+# Retour arriere : image etiquetee n8n-rollback:2.48.8 + archive D:/Sauvegardes/n8n/n8n_data_2.48.8_20261204.tgz
+name: n8n-owner
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.4.3
+    container_name: n8n
+    # 04/12 (choix owner « Intention ou sommeil ») : jamais de renaissance a la relance du moteur Docker. Le keeper
+    # relance Docker apres un crash ; unless-stopped relancait alors n8n sans intention, et n8n en marche gardait
+    # Docker eveille (boucle). Demarrage = geste explicite (intention), comme tout service Nokido.
+    restart: "no"
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      GENERIC_TIMEZONE: Europe/Paris
+      TZ: Europe/Paris
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      # 3.0 abaisse le delai du runner de 300 a 60 s (Migration Report) : on garde 300.
+      N8N_RUNNERS_TASK_TIMEOUT: "300"
+      # 3.0 elargit la liste SSRF : si la protection est active, ces hotes restent joignables
+      # (passerelle :7777, hub :8766, OpenObserve :5080 via host.docker.internal ; searxng et sandbox sur le reseau).
+      N8N_SSRF_ALLOWED_HOSTNAMES: "host.docker.internal,searxng-laforge,sandbox-api"
+      # 04/12 (fiche_n8n_3x_metriques_runners_mcp_2026-12-04, choix owner « brancher la vraie metrique ») :
+      # /metrics Prometheus (defaut off), lu par Nokido (parseur de forge_llama_keeper, jauges de forge_otel_export).
+      # Port publie sur 127.0.0.1 seulement : /metrics n'a pas d'authentification chez n8n.
+      N8N_METRICS: "true"
+      N8N_METRICS_INCLUDE_WORKFLOW_ID_LABEL: "true"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - sandbox
+
+volumes:
+  n8n_data:
+    external: true
+
+networks:
+  sandbox:
+    external: true
+    name: n8n-sandbox_default

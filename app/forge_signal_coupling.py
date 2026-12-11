@@ -108,8 +108,35 @@ SIGNAUX: dict[str, dict] = {
     "INSULIN_VECTORIZATION": {
         "kind": "hormone",
         "policy": FAIL_OPEN,
-        "consumers": ["app/forge_rag_warmup.py"],
+        "consumers": ["app/forge_rag_warmup.py", "app/forge_pluripotent_workers.py"],
         "note": "frein de batch RAG > 0.4 ; a lu 0.0 en permanence jusqu'au 30/07",
+    },
+    "TSH_VECTORIZATION": {  # PPR-3 : absente du registre ; lecteurs reels = ceux de forge_endocrine.RECEPTORS
+        "kind": "hormone",
+        "policy": FAIL_OPEN,
+        "consumers": ["app/forge_rag_warmup.py", "app/forge_pluripotent_workers.py"],
+        "note": "accelerateur de lot RAG (> 0.4 -> x2) ; expiree/illisible = lot inchange",
+    },
+    "NORADRENALINE_PRESSION_RAM": {  # PPR-3
+        "kind": "hormone",
+        "policy": FAIL_OPEN,
+        "consumers": ["tools/forge_task_executor.py"],
+        "note": "palier de pression RAM ; l'executeur reduit la taille du lot admis (borne >= 1), ne refuse ni ne tue",
+    },
+    # 20/11 PPR-2 : boucles de saillance fermees, registre aligne sur les lecteurs REELS (declare != prouve : la
+    # transduction reste a constater par transduce_signal, ce registre ne la pretend pas).
+    "reward_salience": {
+        "kind": "hormone",
+        "policy": FAIL_OPEN,
+        "consumers": ["app/forge_amygdala.py", "app/forge_motivation.py"],
+        "note": "forge_amygdala.publish ; lu par sensibilite_recompense (-20 % plancher) "
+                "et forge_motivation.reward (modulation bornee de DOPAMINE_LEVEL_BASE)",
+    },
+    "threat_salience": {
+        "kind": "hormone",
+        "policy": FAIL_OPEN,
+        "consumers": ["app/forge_homeostasis_orchestrator.py"],
+        "note": "forge_amygdala.publish ; lu par FlowRegulator._endocrine_factor (seuil de nouveaute x1.0..1.5)",
     },
     "llama.wanted": {
         "kind": "flag",
@@ -148,8 +175,10 @@ SIGNAUX: dict[str, dict] = {
     "CORTISOL_FRUSTRATION": {
         "kind": "hormone",
         "policy": FAIL_CLOSED,
-        "consumers": ["app/forge_resource_manager.py", "tools/forge_organ_pulse.py"],
-        "note": "absence = plus de durcissement des seuils ; 3 paralysies iatrogenes le 29/07",
+        "consumers": ["app/forge_orchestration_gate.py", "app/forge_novelty_search.py",
+                      "app/forge_persona_engine.py"],
+        "note": "absence = plus de durcissement des seuils ; 3 paralysies iatrogenes le 29/07. PPR-3 : aligne sur les "
+                "lecteurs reels ; organ_pulse l'EMET (autocrine), non declare lecteur",
     },
     "self_care": {
         "kind": "fact",

@@ -70,10 +70,74 @@ def ecarter_agregats(pages: list[tuple[str, str]]) -> tuple[list, list]:
     return gardees, ecartes
 
 
+# SOUS-INDEX (2026-11-17, owner « TOUTE la doc openai ») : developers.openai.com/llms.txt ne liste que 41 liens,
+# dont 12 SOUS-INDEX (api/docs 247 pages, codex 212...). Ingeres comme des pages, ils laissaient la veille sur
+# la SURFACE de la doc. Ils sont desormais DEPLIES (profondeur bornee, cycles, agregats et autres sites exclus).
+_SOUS_INDEX = re.compile(r"/llms\.txt$", re.I)
+PROFONDEUR_SOUS_INDEX = 2
+
+
+def deplier_sous_index(pages: list[tuple[str, str]], index_url: str, recuperer=None, prefixe: str | None = None,
+                       profondeur_max: int = PROFONDEUR_SOUS_INDEX, tout_hote: bool = False
+                       ) -> tuple[list[tuple[str, str]], list[str]]:
+    """(pages, sous-index deplies) : chaque lien `.../llms.txt` est remplace par les pages qu'il liste."""
+    recuperer = recuperer or recuperer_index
+    site = _site(index_url)
+    vus = {index_url.rstrip("/")}
+    sortie: list[tuple[str, str]] = []
+    deplies: list[str] = []
+    file_ = [(t, u, 1) for t, u in pages]
+    while file_:
+        t, u, prof = file_.pop(0)
+        if not (_SOUS_INDEX.search(u) and not _AGREGAT.search(u)):
+            sortie.append((t, u))
+            continue
+        cle = u.rstrip("/")
+        if cle in vus:
+            continue
+        vus.add(cle)
+        if not tout_hote and _site(u) != site:
+            continue
+        if prof > profondeur_max:
+            print("sous-index au-dela de la profondeur %d ECARTE : %s" % (profondeur_max, u), flush=True)
+            continue
+        try:
+            enfants = extraire_pages(recuperer(u), prefixe)
+        except Exception as exc:  # noqa: BLE001
+            print("sous-index ILLISIBLE %s (%s)" % (u, type(exc).__name__), flush=True)
+            continue
+        deplies.append(u)
+        file_.extend((te, ue, prof + 1) for te, ue in enfants)
+    uniques, deja = [], set()
+    for t, u in sortie:
+        if u not in deja:
+            deja.add(u)
+            uniques.append((t, u))
+    return uniques, deplies
+
+
 def recuperer_index(url: str, timeout: int = 30) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": "Nokido-docs-ingest/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
+
+
+def _site(url: str) -> str:
+    """Domaine enregistrable approché (deux derniers labels de l'hôte) : docs.lmstudio.ai -> lmstudio.ai."""
+    from urllib.parse import urlparse
+
+    hote = (urlparse(url).hostname or "").lower()
+    return ".".join(hote.split(".")[-2:])
+
+
+def garder_meme_site(pages: list[tuple[str, str]], index_url: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """(pages du site de l'index, URLs écartées). NR test_llms_txt_meme_site_nr (16/11) : le llms.txt de
+    LM Studio citait GitHub, OpenAI, Wikipedia… tout ingéré sous lmstudio_docs. Hors site = pas la doc."""
+    site = _site(index_url)
+    gardees, ecartees = [], []
+    for t, u in pages:
+        (gardees if _site(u) == site else ecartees).append((t, u))
+    return gardees, [u for _t, u in ecartees]
 
 
 def extraire_pages(index_txt: str, prefixe: str | None) -> list[tuple[str, str]]:
@@ -81,7 +145,8 @@ def extraire_pages(index_txt: str, prefixe: str | None) -> list[tuple[str, str]]
     vues: set[str] = set()
     out: list[tuple[str, str]] = []
     for titre, url in _LIEN.findall(index_txt):
-        u = url.rstrip(").,")
+        # Sans fragment : `#:~:text=...` ou `#section` designent la MEME page (NR test_fragment_ne_duplique_pas_la_page).
+        u = url.rstrip(").,").split("#", 1)[0]
         if prefixe and not u.startswith(prefixe):
             continue
         if u in vues:
@@ -106,6 +171,19 @@ def _rendre(url: str, timeout: int) -> str:
         return crawl_url(url, timeout=timeout) or ""
 
 
+def _variante_markdown(url: str, timeout: int) -> str | None:
+    """`<url>.md` si le site le sert en text/markdown, sinon None (repli sur le rendu HTML).
+
+    MESURE 2026-11-16 (owner : « il y a aussi du markdown sur chaque page ») : antigravity.google
+    liste des pages HTML dans son llms.txt mais sert `<page>.md` en text/markdown (changelog 587 Ko,
+    cli/headless 28 Ko) ; le rendu crawl4ai, serialise par _RENDU_HTML, prenait ~2,5 s/page et
+    perdait de la structure. Racine de site exclue : `https://hote.google` + `.md` = un AUTRE hote.
+    Le Content-Type decide : une page HTML servie sous `.md` n'est pas du markdown.
+    Primitive UNIQUE : forge_crawl_tool.variante_markdown (la meme regle sert la veille et l'outil crawl)."""
+    from nokido_agent.app.forge_crawl_tool import variante_markdown
+    return variante_markdown(url, timeout)
+
+
 def _telecharger(url: str, timeout: int, pause: float) -> str:
     """Contenu d'une page ; la pause de politesse est tenue PAR fil de telechargement."""
     try:
@@ -128,14 +206,42 @@ def _telecharger(url: str, timeout: int, pause: float) -> str:
                 # forme que le serveur ne sert pas. Repli sur la page HTML
                 # (URL sans l'extension), rendue par Crawl4AI puis trafilatura.
                 return _rendre(re.sub(r"\.(md|txt|markdown)$", "", url, flags=re.I), timeout)
+        md = _variante_markdown(url, timeout)
+        if md is not None:
+            return md
         return _rendre(url, timeout)
     finally:
         if pause:
             time.sleep(pause)
 
 
+def fiche_lien(url: str, texte: str, resume_max: int = 400) -> str:
+    """UNE fiche par page : URL, titre, resume court -- le contenu reste a sa source et se lit a la demande.
+
+    Owner 17/11 : « tu peux pas simplement les linker dans la base sans les rapatrier ? ca fait gonfler V
+    inutilement ! ». Une page decoupee en entier coutait des dizaines de fragments (19 533 pour Qdrant) ; la fiche
+    reste trouvable en plein texte (titre + resume) et dit ou lire la suite.
+    """
+    lignes = [l.strip() for l in texte.splitlines() if l.strip()]
+    titre = next((l.lstrip("#").strip() for l in lignes if l.startswith("#")), lignes[0][:160] if lignes else url)
+    corps = re.sub(r"\s+", " ", " ".join(l for l in lignes if not l.startswith("#")))[:resume_max]
+    return ("lien: %s\n%s\n%s\n[contenu complet NON rapatrie dans le RAG : le lire a la demande a cette URL]"
+            % (url, titre[:160], corps))
+
+
+def mode_fiche(domain: str, integral: bool = False) -> bool:
+    """Fiche-lien par defaut ; integral seulement pour la liste blanche owner (vectorisee) ou sur demande."""
+    if integral:
+        return False
+    try:
+        from nokido_agent.tools.forge_tier_policy import DOCS_VECTORISES
+    except ImportError:  # lancement direct : tools/ est le dossier du script
+        from forge_tier_policy import DOCS_VECTORISES
+    return domain not in DOCS_VECTORISES
+
+
 def ingerer(pages: list[tuple[str, str]], domain: str, pause: float,
-            timeout: int, paralleles: int = PARALLELES_DEFAUT) -> dict:
+            timeout: int, paralleles: int = PARALLELES_DEFAUT, fiche: bool = False) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     conn = open_writer(timeout=60.0)
     total_chunks = inserted = pages_ok = pages_ko = 0
@@ -182,7 +288,7 @@ def ingerer(pages: list[tuple[str, str]], domain: str, pause: float,
             source = "%s:%s" % (domain, url.split("://", 1)[-1])
             n_ins = 0
             ids_page: set[str] = set()
-            for chunk in _chunks(texte):
+            for chunk in ([fiche_lien(url, texte)] if fiche else _chunks(texte)):
                 if not chunk.strip():
                     continue
                 cid = hashlib.sha256((source + chunk).encode("utf-8")).hexdigest()[:16]
@@ -194,11 +300,18 @@ def ingerer(pages: list[tuple[str, str]], domain: str, pause: float,
                 # existant AVANT que l'insertion soit ignoree : un chunk INCHANGE
                 # perdait son entree `rag_chunks_fts` a chaque rafraichissement (mesure
                 # sur base jetable aux triggers de prod). Tester l'existence par la cle
-                # primaire evite d'armer le trigger. Marqueur du cliquet golden rules :
-                # existence-verifiee
-                from nokido_agent.app.forge_prompt_guard import admis_a_l_ingestion
+                # primaire evite d'armer le trigger. (Marqueur golden : contre la verification, plus bas.)
+                from nokido_agent.app.forge_prompt_guard import (
+                    admis_a_l_ingestion,
+                    enregistrer_chunk_quarantaine,
+                    verdict_ingestion,
+                )
                 if not admis_a_l_ingestion(source, chunk):
+                    if verdict_ingestion(source, chunk) == "QUARANTAINE":
+                        enregistrer_chunk_quarantaine(conn, cid, source, chunk, domain, "doc_officielle", now)
                     continue
+                # Marqueur du cliquet golden rules (17/11 : le bloc prompt_guard l'avait eloigne de son site,
+                # la regle ne le voyait plus) : existence-verifiee
                 if conn.execute("SELECT 1 FROM rag_chunks WHERE id = ?", (cid,)).fetchone():
                     continue
                 cur = conn.execute(
@@ -210,12 +323,7 @@ def ingerer(pages: list[tuple[str, str]], domain: str, pause: float,
                 if cur.rowcount == 1:
                     inserted += 1
                     n_ins += 1
-                    try:
-                        conn.execute(
-                            "INSERT INTO rag_fts (chunk_id, text, source, domain) "
-                            "VALUES (?, ?, ?, ?)", (cid, chunk, source, domain))
-                    except Exception:  # noqa: BLE001
-                        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_ingest_llms_txt.py', 214, exc_info=True)
+                    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
             pages_ok += 1
             # Validation PAR PAGE (2026-09-24). Avant : une seule transaction pour tout
             # le site, validee a la fin -- le verrou d'ecriture de embeddings.db restait
@@ -273,10 +381,29 @@ def _refus_sans_navigateur(sans_navigateur: bool):
     ignorable ne protegeait rien ; on refuse, remede dans le message. Repli urllib : --sans-navigateur, en le sachant."""
     if sans_navigateur or _crawl4ai_joignable():
         return None
-    return ("REFUS : crawl4ai injoignable (%s) -- la veille serait appauvrie sans le dire. Remede : "
+    # 16/11 (NR test_llms_txt_reveille_crawl4ai_nr, consigne owner n°5 « Docker se reveille a la demande ») :
+    # injoignable -> UNE reclamation (crawl4ai.wanted, keeper) puis attente bornee, primitives EXISTANTES de la
+    # chaine de veille ; on ne refuse que si crawl4ai n'est jamais venu, et on le dit.
+    try:
+        try:
+            from nokido_agent.app.forge_chain_executor import attendre_crawl4ai
+            from nokido_agent.app import forge_docker_agent as _da
+        except ImportError:
+            from forge_chain_executor import attendre_crawl4ai
+            import forge_docker_agent as _da
+        present, motif = attendre_crawl4ai(
+            _crawl4ai_joignable, lambda: _da.demander_crawl4ai(par="forge_ingest_llms_txt"),
+            time.sleep, time.monotonic,
+            budget_s=float(os.environ.get("LAFORGE_CRAWL4AI_REVEIL_S", "180")))
+    except Exception as e:  # noqa: BLE001 - reveil impossible : le refus le DIT, jamais un vide silencieux
+        present, motif = False, "reveil impossible (%s)" % type(e).__name__
+    if present:
+        print("crawl4ai : %s" % motif, flush=True)
+        return None
+    return ("REFUS : crawl4ai injoignable (%s), %s -- la veille serait appauvrie sans le dire. Remede : "
             "nokido_ensure_service{service:'docker', desired_state:'running'} puis /health 200 ; ou relancer avec "
-            "--sans-navigateur pour accepter le repli urllib EN LE SACHANT." % os.environ.get(
-                "CRAWL4AI_URL", "http://127.0.0.1:11235"))
+            "--sans-navigateur pour accepter le repli urllib EN LE SACHANT." % (os.environ.get(
+                "CRAWL4AI_URL", "http://127.0.0.1:11235"), motif))
 
 
 def main() -> int:
@@ -294,6 +421,11 @@ def main() -> int:
                     help="URLs isolees separees par des virgules (arXiv, PDF, page unique) "
                          "— pour les sources SANS index llms.txt")
     ap.add_argument("--dry-run", action="store_true", help="liste les pages, n'ecrit rien")
+    ap.add_argument("--integral", action="store_true",
+                    help="rapatrie le contenu entier (defaut : fiche-lien hors liste blanche, owner 17/11)")
+    ap.add_argument("--tout-hote", action="store_true",
+                    help="garder aussi les liens HORS du site de l'index (par defaut ecartes : "
+                         "un llms.txt peut citer GitHub, OpenAI, Wikipedia qui ne sont pas sa doc)")
     ap.add_argument("--sans-navigateur", action="store_true",
                     help="accepter le repli urllib quand crawl4ai est injoignable (pages JS appauvries)")
     ap.add_argument("--sonder", default=None,
@@ -319,7 +451,9 @@ def main() -> int:
         if refus:
             print(refus, flush=True)
             return 4
-        print(json.dumps(ingerer(pages, a.domain, a.pause, a.timeout, a.paralleles),
+        fiche = mode_fiche(a.domain, a.integral)
+        print("mode : %s" % ("fiche-lien" if fiche else "integral"), flush=True)
+        print(json.dumps(ingerer(pages, a.domain, a.pause, a.timeout, a.paralleles, fiche=fiche),
                          ensure_ascii=False, indent=2), flush=True)
         return 0
 
@@ -343,6 +477,16 @@ def main() -> int:
 
     idx = recuperer_index(a.url)
     pages, agregats = ecarter_agregats(extraire_pages(idx, a.prefixe))
+    pages, deplies = deplier_sous_index(pages, a.url, recuperer=recuperer_index, prefixe=a.prefixe,
+                                        tout_hote=a.tout_hote)
+    if deplies:
+        print("sous-index DEPLIES : %d (%s)" % (len(deplies), ", ".join(deplies[:6])), flush=True)
+        pages, agregats_bis = ecarter_agregats(pages)
+        agregats = list(agregats) + list(agregats_bis)
+    if not a.tout_hote:
+        pages, hors_site = garder_meme_site(pages, a.url)
+        if hors_site:
+            print("hors site ECARTES : %d lien(s) (--tout-hote pour les garder)" % len(hors_site), flush=True)
     if agregats:
         print("agregats ECARTES (concatenation du site, doublon des pages) : %s"
               % ", ".join(agregats), flush=True)
@@ -357,7 +501,9 @@ def main() -> int:
         return 0
     # Mode llms.txt : des pages MARKDOWN, rafraichies automatiquement (forge_cli_version_watch) -- urllib suffit,
     # le Poka-Yoke du navigateur ne vise que les pages web arbitraires (--urls).
-    rapport = ingerer(pages, a.domain, a.pause, a.timeout, a.paralleles)
+    fiche = mode_fiche(a.domain, a.integral)
+    print("mode : %s" % ("fiche-lien" if fiche else "integral"), flush=True)
+    rapport = ingerer(pages, a.domain, a.pause, a.timeout, a.paralleles, fiche=fiche)
     print(json.dumps(rapport, ensure_ascii=False, indent=2), flush=True)
     return 0
 

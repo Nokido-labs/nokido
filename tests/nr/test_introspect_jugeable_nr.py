@@ -153,6 +153,14 @@ def test_les_enquetes_tombent_AVANT_les_procedures(banc, monkeypatch):
     # pour eviter que non_consulte ne gonfle selon la machine/CI et n'evince la procedure.
     monkeypatch.setattr(intro, "_litteraux", lambda *a, **k: [])
     monkeypatch.setattr(intro, "_veille", lambda *a, **k: [])
+    # 28/11 : dette de veille, fiches memoire et memoire active lisent aussi l'etat reel (mesure : la ligne
+    # dette_digestion_veilles, NON tronquable, 194 car. avec 23 veilles en dette, evincait la procedure).
+    # Hors du sujet de ce verrou (ordre de sacrifice) : neutralisees.
+    monkeypatch.setattr(intro, "_dette_digestion", lambda *a, **k: "")
+    # 08/12 : idem pour la ligne d'anergie des pipelines officiels (lit la vitalite reelle, non tronquable).
+    monkeypatch.setattr(intro, "_anergie_pipelines", lambda *a, **k: "")
+    monkeypatch.setattr(intro, "_fiches_memory", lambda *a, **k: [])
+    monkeypatch.setattr(intro, "_memoire_active", lambda *a, **k: "")
     r = _intro(banc, budget_tokens=300)
     assert r["budget"]["tronque"] is True, "le banc ne declenche aucun rognage"
     # Les enquetes ont ete sacrifiees ; la procedure a survecu.

@@ -434,22 +434,7 @@ def index_commits(commits: list[CommitIntel], create_adr_if_score_gte: float = 1
             )
             if cur.rowcount > 0:
                 indexed += 1
-                # 2. rag_fts sync
-                try:
-                    cur.execute(
-                        "INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?,?,?,?)",
-                        (chunk_id, text, source, domain),
-                    )
-                except Exception as e:  # noqa: BLE001
-                    import logging as _lg
-
-                    # Le chunk existe alors dans rag_chunks mais PAS dans l'index
-                    # lexical : il est stocke et introuvable. C'est la forme la plus
-                    # trompeuse d'une ingestion « reussie ».
-                    _lg.getLogger(__name__).warning(
-                        "[historien] chunk %s NON indexe en lexical (%s: %s) | "
-                        "consequence: ce contenu est en base mais INTROUVABLE par "
-                        "recherche", str(chunk_id)[:24], type(e).__name__, str(e)[:70])
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
             else:
                 skipped += 1
 

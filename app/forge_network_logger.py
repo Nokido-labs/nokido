@@ -354,13 +354,14 @@ def net_log(
     # Event dict pour SSE et historique mémoire
     event = {
         "ts": ts,
-        "channel": str(channel),
-        "direction": str(direction),
+        "channel": _valeur_nue(channel),
+        "direction": _valeur_nue(direction),
         "tool": tool,
         "method": method,
         "provider": provider,
         "model": model,
         "agent": agent,
+        "agent_label": libelle_agent(agent),
         "principal": _principal,
         "declared": _declared,
         "ring": ring,
@@ -384,8 +385,95 @@ def net_log(
     return event
 
 
+# 23/11 owner : « les oauth devraient porter leur nom sinon c'est pas lisible visuellement ». Le nom existe DEJA dans
+# le registre des identites (note de consentement « client 'Claude Code' », surface) : on le lit, on ne l'invente pas.
+_REGISTRE_IDENTITES = Path(__file__).resolve().parent.parent / "config" / "agent_identities.json"
+_LIBELLES: Dict[str, str] = {}
+_LIBELLES_CLE: List[Any] = [None]
+# 23/11 owner : « une correspondance a son nom llm et provenance ». Famille DEDUITE du client (un client MCP ne
+# declare pas son modele au hub) : table explicite, client inconnu = aucune famille (jamais inventee).
+_FAMILLES_LLM = (("claude", "Claude"), ("codex", "GPT"), ("chatgpt", "GPT"), ("openai", "GPT"),
+                 ("antigravity", "Gemini"), ("agy", "Gemini"), ("gemini", "Gemini"), ("mistral", "Mistral"),
+                 ("vibe", "Mistral"), ("mammouth", "Mammouth multi"), ("opencode", "OpenCode multi"))
+
+
+def _famille_llm(texte: str):
+    t = (texte or "").lower()
+    return next((f for cle, f in _FAMILLES_LLM if cle in t), None)
+
+
+def libelle_agent(agent):
+    """Nom lisible d'un client OAuth (client + surface, suffixe d'id) ; tout autre agent est rendu tel quel."""
+    if not agent:
+        return agent
+    try:
+        cle = (str(_REGISTRE_IDENTITES), _REGISTRE_IDENTITES.stat().st_mtime)
+        if cle != _LIBELLES_CLE[0] or not _LIBELLES:
+            d = json.loads(_REGISTRE_IDENTITES.read_text(encoding="utf-8"))
+            ent = d.get("agents", d) if isinstance(d, dict) else {}
+            _LIBELLES.clear()
+            _LIBELLES[""] = ""  # sentinelle : registre lu (meme sans client OAuth)
+            for k, v in (ent.items() if isinstance(ent, dict) else []):
+                if not isinstance(v, dict) or not str(k).upper().startswith("OAUTH_"):
+                    continue
+                m = re.search(r"client '([^']+)'", str(v.get("_consentement") or v.get("_note") or ""))
+                if m:
+                    nom = "%s ~%s" % (m.group(1), str(k)[-4:].lower())
+                else:
+                    nom = re.sub(r"^OAUTH_NKC_", "", str(k).upper())
+                fam = _famille_llm(nom)
+                morceaux = [nom + (" [%s]" % fam if fam else "")]
+                morceaux += [str(x) for x in (v.get("surface"), v.get("channel")) if x]
+                _LIBELLES[str(k).upper()] = " · ".join(morceaux)
+            _LIBELLES_CLE[0] = cle
+    except Exception:  # noqa: BLE001 - muet-ok : registre illisible, l'id brut reste affiche
+        return agent
+    return _LIBELLES.get(str(agent).upper(), agent)
+
+
+NON_AGENTS = ("M2M", "POSTAL", "REASONING")  # topics/sources d'evenements : ring sans objet
+_RINGS: dict = {}
+_RINGS_CLE: list = [None]
+
+
+def rings_registre() -> dict:
+    """{NOM_OU_ALIAS_MAJ: ring (str)} lu du registre des identites (meme fichier que libelle_agent, cache mtime)."""
+    try:
+        cle = (str(_REGISTRE_IDENTITES), _REGISTRE_IDENTITES.stat().st_mtime)
+        if cle != _RINGS_CLE[0] or not _RINGS:
+            d = json.loads(_REGISTRE_IDENTITES.read_text(encoding="utf-8"))
+            ent = d.get("agents", d) if isinstance(d, dict) else {}
+            _RINGS.clear()
+            for k, v in (ent.items() if isinstance(ent, dict) else []):
+                if not isinstance(v, dict) or v.get("ring") is None:
+                    continue
+                for nom in [k] + [a for a in (v.get("aliases") or []) if a]:
+                    _RINGS.setdefault(str(nom).upper(), str(v["ring"]))
+            _RINGS_CLE[0] = cle
+    except Exception:  # noqa: BLE001 - muet-ok : registre illisible -> ILLISIBLE cote appelant
+        return {}
+    return dict(_RINGS)
+
+
+def ring_agent(agent) -> str:
+    """Ring du registre ; « — » pour un topic non-agent ; ILLISIBLE si l'agent est inconnu (inconnu != aucun droit)."""
+    n = str(agent or "").upper()
+    if n in NON_AGENTS:
+        return "—"
+    return rings_registre().get(n, "ILLISIBLE")
+
+
+def _valeur_nue(v):
+    """`NetworkChannel.HTTP_DIRECT` -> `HTTP_DIRECT` : la page /forge/network compare des VALEURS (23/11)."""
+    v = getattr(v, "value", v)
+    return v if v is None else str(v)
+
+
 def _broadcast(event: dict):
-    data = f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+    # 23/11 (owner : « on ne voit toujours rien sur /forge/network ») : la page ne lit que
+    # {"type":"event","event":{...}} ; un evenement NU etait ignore en silence. Un message deja type passe tel quel.
+    charge = event if (isinstance(event, dict) and "type" in event) else {"type": "event", "event": event}
+    data = f"data: {json.dumps(charge, ensure_ascii=False, default=str)}\n\n"
     dead = []
     with _SSE_LOCK:
         for q in _SSE_CLIENTS:
@@ -674,6 +762,24 @@ def log_cloud_in(
         meta={"tokens": tokens} if tokens else None,
         principal=principal or None,
         declared=declared or None,
+        session_id=session_id,
+    )
+
+
+def emettre_echec_ask(*, fournisseur: str, modele: str, classe: str, statut_http: Optional[int],
+                      code_fournisseur: str, duree_ms: float, session_id: Optional[str] = None):
+    """UN evenement structure par echec de `ask` : champs fermes, jamais le prompt ni le texte brut de l'erreur."""
+    return net_log(
+        NetworkChannel.CLOUD,
+        Direction.IN,
+        tool="ask_echec",
+        provider=fournisseur,
+        model=modele,
+        agent="HUB",
+        latency_ms=duree_ms,
+        status=f"ERR:{statut_http}" if statut_http else "ERR",
+        meta={"classe": classe, "statut_http": statut_http, "code_fournisseur": code_fournisseur,
+              "duree_ms": duree_ms},
         session_id=session_id,
     )
 

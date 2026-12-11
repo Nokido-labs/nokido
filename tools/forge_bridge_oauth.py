@@ -518,12 +518,7 @@ class AutoriteLocale:
             redirect_uri_provided_explicitly=params.redirect_uri_provided_explicitly,
             resource=params.resource,
         )
-        retour = str(params.redirect_uri)
-        colle = "&" if "?" in retour else "?"
-        morceaux = "code=%s" % code
-        if params.state:
-            morceaux += "&state=%s" % params.state
-        return retour + colle + morceaux
+        return url_de_retour(str(params.redirect_uri), code, params.state)
 
     async def load_authorization_code(self, client, authorization_code: str):
         code = self._codes.get(authorization_code)
@@ -639,6 +634,40 @@ BASE_PUBLIQUE = ["http://127.0.0.1:8791"]
 # OAuth) et « par ou l'OPERATEUR voit-il cette page ? » (consentement). Les
 # confondre casse l'une ou l'autre, et le message d'erreur ne dit jamais laquelle.
 BASE_CONSENTEMENT = ["http://127.0.0.1:8791"]
+
+
+def emetteur_annonce() -> str:
+    """L'`issuer` TEL QUE SERVI par les metadonnees du SDK (RFC 9207 §2.4 : comparaison EXACTE).
+
+    Le SDK le serialise via AnyHttpUrl, qui AJOUTE le « / » final alors que `issuer_url` est pose
+    sans : rendre BASE_PUBLIQUE[0] brut ferait rejeter chaque retour par ChatGPT (mesure 17/11).
+    """
+    if not BASE_PUBLIQUE[0]:
+        return ""
+    from pydantic import AnyHttpUrl
+
+    return str(AnyHttpUrl(BASE_PUBLIQUE[0]))
+
+
+def url_de_retour(redirect_uri: str, code: str, state, iss: str | None = None) -> str:
+    """URL de retour vers le client, `code`, `state` et `iss` ENCODES (RFC 6749 4.1.2, RFC 9207 §2).
+
+    Mesure 17/11 : `state` etait recopie brut (« &state=%s ») ; un etat portant +, /, =, & ou un
+    espace arrivait altere au client. La requete deja presente dans `redirect_uri` est preservee.
+    `iss` vaut par defaut l'issuer annonce : ChatGPT n'emprunte sa redirection stable que si le
+    serveur annonce la RFC 9207 ET rend `iss` dans chaque reponse (doc Apps SDK, ingeree le 17/11).
+    """
+    from urllib.parse import urlencode, urlsplit, urlunsplit
+
+    morceaux = urlsplit(redirect_uri)
+    ajout = {"code": code}
+    if state:
+        ajout["state"] = str(state)
+    emetteur = emetteur_annonce() if iss is None else iss
+    if emetteur:
+        ajout["iss"] = emetteur
+    requete = (morceaux.query + "&" if morceaux.query else "") + urlencode(ajout)
+    return urlunsplit((morceaux.scheme, morceaux.netloc, morceaux.path, requete, morceaux.fragment))
 
 
 def reglages(base: str, chemin_mcp: str = "/mcp", base_consentement: str = ""):
@@ -786,7 +815,14 @@ def poser_complements(app) -> None:
             if "none" not in methodes:
                 document["token_endpoint_auth_methods_supported"] = \
                     ["none"] + methodes
-                corps = _j.dumps(document).encode()
+            # RFC 9207 §3 : annoncee SEULEMENT si l'issuer servi est, au caractere pres, celui
+            # que url_de_retour rend en `iss` -- une annonce fausse ferait REJETER chaque retour.
+            emetteur = emetteur_annonce()
+            if emetteur and document.get("issuer") == emetteur:
+                document["authorization_response_iss_parameter_supported"] = True
+            else:
+                _LOG.warning("[oauth] RFC 9207 non annoncee : issuer servi != iss rendu")
+            corps = _j.dumps(document).encode()
         except Exception as exc:  # noqa: BLE001
             # On rend le document INTACT plutot qu'une version devinee : un
             # document d'autorisation approximatif est pire qu'un document brut.

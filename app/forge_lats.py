@@ -541,7 +541,11 @@ def default_apply_and_test(
             sb.elapsed_s = time.monotonic() - t0
             return sb
         # Pytest
-        cmd = [sys.executable, "-m", "pytest", "-x", "--tb=short", "-q", "-p", "no:cacheprovider"]
+        # 10/12 (rejeu certifiant 7ff1c512f, 3 shards ; meme cause que f05be0913) : sans borne, ce pytest remontait
+        # au-dessus du bac chercher ini/conftest/rootdir dans une arborescence que les shards voisins modifiaient.
+        # rootdir et confcutdir = le bac : convention deja prouvee de forge_mutation_judge.mesurer et forge_scorecard (20/10).
+        cmd = [sys.executable, "-m", "pytest", "-x", "--tb=short", "-q", "-p", "no:cacheprovider",
+               "--rootdir", str(sandbox), "--confcutdir", str(sandbox)]
         if pytest_targets:
             cmd.extend(pytest_targets)
         try:

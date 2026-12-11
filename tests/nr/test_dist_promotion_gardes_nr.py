@@ -11,10 +11,21 @@ RACINE = Path(__file__).resolve().parents[2]
 
 
 def _module():
+    # L'entree sys.modules n'est necessaire QUE pendant exec_module ; la laisser remplacait le module
+    # des fichiers suivants du bloc pur (famille D du pre-vol job_78ff0afe59db, NR
+    # test_dist_promotion_sans_pollution_nr) : on rend l'entree precedente.
     spec = importlib.util.spec_from_file_location("dist_promotion", RACINE / "tools" / "dist_promotion.py")
     mod = importlib.util.module_from_spec(spec)
+    absent = object()
+    precedent = sys.modules.get("dist_promotion", absent)
     sys.modules["dist_promotion"] = mod
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        if precedent is absent:
+            sys.modules.pop("dist_promotion", None)
+        else:
+            sys.modules["dist_promotion"] = precedent
     return mod
 
 

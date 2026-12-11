@@ -1,11 +1,11 @@
 ---
 type: guide
 title: 25 — What's new (October 22–30, 2026)
-status: draft
+status: stable
 resource: repo://docs/wiki/25-Whats-New.md
 generated: {by: mistral@85e1ffb33, at: 2026-10-30T22:19:48+01:00}
 verified: {by: claude-code@4474ba838, at: 2026-10-30T22:20:51+01:00}
-empreinte: INCONNUE
+empreinte: eccef929c28fcb57
 ---
 
 # 25 — What's new (October 22–30, 2026)

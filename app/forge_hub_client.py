@@ -35,6 +35,7 @@ Usage dans Nokido.py :
 import json
 import logging
 import os
+import re
 import sys
 import urllib.request
 import urllib.error
@@ -93,15 +94,69 @@ _BASE_URL = "http://127.0.0.1:%d" % _PORT
 # SERVICES (ring 4) est l'identite declaree des daemons dans agent_identities.json.
 _AGENT = (os.environ.get("LAFORGE_AGENT") or "SERVICES").strip().upper()
 
+_JOURNAL_REPLI_OBSERVE = Path(__file__).resolve().parents[1] / "sandbox" / "workspace" / "coffre_repli_observe.jsonl"
+
+
+def _repli_bloque() -> bool:
+    """Delegue a la fonction unique de decision forge_agent_credential.repli_bloque()."""
+    try:
+        try:
+            from nokido_agent.app.forge_agent_credential import repli_bloque
+        except ImportError:
+            from app.forge_agent_credential import repli_bloque
+        return bool(repli_bloque())
+    except Exception:  # noqa: BLE001 -- muet-ok : interrupteur illisible = observation (eteint)
+        return False
+
+
+def _identite_jeton_sujet(brut: str) -> str:
+    """Extrait l'identite declaree (ident/sub) du jeton de sujet, sans jamais exposer la valeur ni une empreinte."""
+    if not brut:
+        return ""
+    try:
+        import base64 as _b64
+        p = brut.split(".")[0]
+        charge = json.loads(_b64.urlsafe_b64decode(p + "=" * (-len(p) % 4)).decode("utf-8"))
+        if isinstance(charge, dict):
+            ident = charge.get("ident") or charge.get("sub") or ""
+            if ident:
+                return str(ident).upper()
+    except Exception:  # noqa: BLE001 -- jeton opaque/factice : jamais exposer brut ni empreinte
+        pass  # muet-ok : l'echec se DIT par le retour « inconnu » ; journaliser le jeton l'exposerait
+    return "inconnu"
+
+
+def _enregistrer_repli_observe(agent: str, portee: str, jeton_brut: str = "") -> None:
+    """Enregistre une ligne JSONL dans sandbox/workspace/coffre_repli_observe.jsonl (jamais de secret)."""
+    try:
+        import time as _tm
+        rec = {
+            "ts": round(_tm.time(), 3),
+            "agent": agent,
+            "portée": portee,
+            "jeton_id": _identite_jeton_sujet(jeton_brut),
+            "motif": "interrupteur_off",
+        }
+        _JOURNAL_REPLI_OBSERVE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_JOURNAL_REPLI_OBSERVE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 - muet-ok : un journal ne casse jamais un appel au hub
+        pass
+
 
 def _resoudre_jeton(agent: str) -> tuple[str, str]:
     """Jeton du coffre pour cette identite, et D'OU il vient. Ordre : jeton propre
     a l'agent -> jeton SERVICES -> jeton maitre. Rend aussi la PROVENANCE, parce
     qu'un appel qui echoue doit pouvoir dire avec quelle clef il a essaye (jamais
     la clef elle-meme)."""
+    if _repli_bloque():
+        return "", "jeton_sujet_bloque"
     noms = ["FORGE_TOKEN_%s" % agent, "FORGE_TOKEN_SERVICES", "FORGE_MCP_TOKEN"]
     try:
-        from nokido_agent.app.forge_secrets import get_secret  # coffre DPAPI machine -> WCM -> env
+        try:
+            from nokido_agent.app.forge_secrets import get_secret  # coffre DPAPI machine -> WCM -> env
+        except ImportError:
+            from app.forge_secrets import get_secret
 
         for n in noms:
             v = get_secret(n)
@@ -116,8 +171,12 @@ def _resoudre_jeton(agent: str) -> tuple[str, str]:
     return "", "AUCUN"
 
 
-def entetes_organe(agent: str) -> dict:
+def entetes_organe(agent: str, methode: str = "", uri: str = "", portee: str = "") -> dict:
     """En-tetes d'un ORGANE qui appelle le hub : son jeton PROPRE, sinon celui de SERVICES.
+
+    24/11 (owner « Portee dediee », « conforme RFC ») : porteur d'un jeton de JOB (bac) + `methode`, `uri`, `portee`
+    -> jeton ECHANGE (RFC 8693) pour cette portee et preuve DPoP liee a methode+uri (RFC 9449), SANS lire le coffre.
+    Echange refuse -> repli DIT (journal des replis) puis chemin d'avant. NR tests/nr/test_portee_resource_request_rfc_nr.py.
 
     JAMAIS le maitre (chantier d'authentification, 2026-09-24) : un organe qui porte le
     maitre devient indiscernable au journal -- c'est l'impersonation qu'on eteint. Le nom
@@ -128,8 +187,35 @@ def entetes_organe(agent: str) -> dict:
     """
     canon = (agent or "").strip().upper()
     h = {"Content-Type": "application/json"}
+    if _jeton_sujet():
+        if methode and uri and portee and os.environ.get("NOKIDO_JOB_ID") and _echange_arme():
+            try:
+                obtenu = HubClient(agent=canon or "JOB")._echanger_portee(portee)
+            except Exception:  # noqa: BLE001 - muet-ok : echange illisible = echec dit, aucun repli statique
+                obtenu = None
+            if obtenu:
+                try:
+                    from nokido_agent.app import forge_dpop as _dp
+                except ImportError:  # repli checkout
+                    from app import forge_dpop as _dp
+                acces, cle = obtenu[0], obtenu[1]
+                h["Authorization"] = "DPoP " + acces
+                h["DPoP"] = _dp.creer_preuve(methode.upper(), uri, jeton_acces=acces, cle=cle)
+                return h
+            _journaliser_repli_portee(canon or "JOB", portee)
+        if _repli_bloque():
+            _log.warning("[hub_client] agent=%s : appel perdu – repli bloqué "
+                         "(NOKIDO_JOB_SUBJECT_TOKEN present, echange echoue, interrupteur actif)",
+                         canon or "?")
+            return h
+        _enregistrer_repli_observe(canon or "JOB", portee or "hors_outil", _jeton_sujet())
+        _log.warning("[hub_client] agent=%s : repli statique autorisé (interrupteur éteint)",
+                     canon or "?")
     try:
-        from nokido_agent.app.forge_secrets import get_secret
+        try:
+            from nokido_agent.app.forge_secrets import get_secret
+        except ImportError:
+            from app.forge_secrets import get_secret
 
         for nom in ([canon] if canon else []) + ["SERVICES"]:
             v = get_secret("FORGE_TOKEN_%s" % nom)
@@ -174,14 +260,32 @@ def _identite_injectee(env=None) -> str:
         return ""
 
 
+def _dans_bac(env=None) -> bool:
+    """True si le processus tourne sous un compte du bac a sable."""
+    env = os.environ if env is None else env
+    bac = {
+        c.strip().lower()
+        for c in (env.get("NOKIDO_COMPTES_BAC") or "LaForgeSbxOffline,LaForgeSbxOnline").split(",")
+        if c.strip()
+    }
+    try:
+        import getpass
+        return getpass.getuser().strip().lower() in bac
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _resolution_au_chargement(env=None) -> tuple:
     """Jeton du module au CHARGEMENT. 31/10 (COF-1, NokidoRSSWatcher) : un service a qui le lanceur a injecte un jeton
-    court ne lit plus le coffre a l'import (aucun consommateur ne lit _TOKEN hors de ce module)."""
+    court ne lit plus le coffre a l'import (aucun consommateur ne lit _TOKEN hors de ce module).
+    02/12 (lot 2b) : sous NOKIDO_JOB_SUBJECT_TOKEN ou en bac, aucune lecture get_secret a l'import."""
     env = os.environ if env is None else env
-    if env.get("NOKIDO_JOB_SUBJECT_TOKEN") and env.get("NOKIDO_JOB_ID") and _echange_arme():
-        return "", "echange_job"
+    if env.get("NOKIDO_JOB_SUBJECT_TOKEN"):
+        return "", "jeton_sujet_present"
     if _identite_injectee(env):
         return "", "injecte_lanceur"
+    if _dans_bac(env):
+        return "", "bac_sans_lecture_import"
     _ident = str(env.get("NOKIDO_IDENTITE") or "").strip().upper()
     if _ident:
         # 31/10 08:56:32 (NokidoRSSWatcher) : repli sur le coffre ALORS QU'une identite injectee est declaree -- cause
@@ -198,6 +302,57 @@ def _resolution_au_chargement(env=None) -> tuple:
 
 
 _TOKEN, _TOKEN_SRC = _resolution_au_chargement()
+
+# 24/11 : trace DURABLE des replis de portee (echange RFC 8693 refuse -> coffre). La politique de l'echange
+# (forge_oauth_route.POLITIQUE_DEFAUT) s'ecrit sur l'appelant MESURE ; le log du job mourait avec lui. Noms seulement.
+# NR tests/nr/test_hub_client_repli_portee_journal_nr.py.
+_JOURNAL_REPLIS_PORTEE = Path(__file__).resolve().parents[1] / "sandbox" / "logs" / "echange_replis_portee.jsonl"
+
+
+def _journaliser_repli_portee(agent: str, portee: str) -> None:
+    """Une ligne JSONL (agent, portee, job_id, script, compte, pid, ts), jamais une valeur. Ne leve jamais."""
+    try:
+        import getpass as _gp
+        import json as _js
+        import sys as _sy
+        import time as _tm
+        rec = {"ts": round(_tm.time(), 3), "agent": agent, "portee": portee,
+               "job_id": os.environ.get("NOKIDO_JOB_ID", ""), "pid": os.getpid(),
+               "script": os.path.basename(_sy.argv[0]) if _sy.argv and _sy.argv[0] else "",
+               "compte": _gp.getuser()}
+        _JOURNAL_REPLIS_PORTEE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_JOURNAL_REPLIS_PORTEE, "a", encoding="utf-8") as f:
+            f.write(_js.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 - muet-ok : un journal ne casse jamais un appel au hub
+        pass
+
+
+_RE_JETON = re.compile(r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+
+
+def _sans_jeton(txt: Any, maxi: int = 200) -> str:
+    """Texte rendu par le point de jeton, SANS jamais y laisser passer un jeton (forme a trois segments)."""
+    return _RE_JETON.sub("<jeton>", str(txt or ""))[:maxi]
+
+
+def _motif_refus_echange(exc: BaseException) -> tuple[Optional[int], str, str]:
+    """(code HTTP, `error`, `error_description`) d'un refus de /oauth/token, bornes et SANS jeton.
+
+    Mesure 02/12 : le client ne disait que le TYPE d'exception, si bien qu'un 500 `server_error` du hub se lisait
+    comme un refus de portee. Le corps d'erreur porte le CODE et la CAUSE (RFC 6749 §5.2) ; il est borne, et toute
+    valeur de forme « jeton » y est neutralisee avant journalisation.
+    """
+    code = getattr(exc, "code", None)
+    erreur = desc = ""
+    try:
+        brut = exc.read(4096) if hasattr(exc, "read") else b""
+        charge = json.loads(brut.decode("utf-8", "replace")) if brut else {}
+        if isinstance(charge, dict):
+            erreur = _sans_jeton(charge.get("error"), 80)
+            desc = _sans_jeton(charge.get("error_description"))
+    except Exception:  # noqa: BLE001 - muet-ok : le motif se degrade, l'echec de l'echange est deja DIT
+        pass
+    return code, erreur, desc
 
 
 def _jeton_sujet() -> str:
@@ -235,11 +390,15 @@ class HubClient:
         # 30/10 (owner, option B) : porteur d'un jeton de job -> AUCUNE lecture du coffre a la construction ; chaque
         # appel d'outil echange (RFC 8693) pour sa portee exacte et part en DPoP (RFC 9449). Repli tardif DIT.
         # NR tests/nr/test_hub_client_echange_dpop_nr.py.
-        self._echange_job = (token is None and bool(_jeton_sujet())
+        self._jeton_sujet_present = (token is None and bool(_jeton_sujet()))
+        self._echange_job = (self._jeton_sujet_present
                              and bool(os.environ.get("NOKIDO_JOB_ID")) and _echange_arme())
         self._acces_par_portee: dict = {}
         self._replis_dits: set = set()
-        if token is None and self._echange_job:
+        # 02/12 (cause racine, NR test_interrupteur_desarme_comportement_d_avant_meme_avec_jeton_de_job) : interrupteur
+        # d'echange DESARME = comportement d'avant (lecture du coffre a la construction) meme avec un jeton de job ;
+        # `_echange_job` porte deja `_echange_arme()`. Repere dans le livrable OPENCODE_DEFAUT3 0d7102846 (seul ce point).
+        if token is None and self._jeton_sujet_present and self._echange_job:
             self.token, self.token_src = "", "echange_job"
         elif token is None and _identite_injectee() == self.agent:
             # 31/10 (COF-1) : le lanceur a injecte le jeton court de CETTE identite -- `_jeton_courant` le sert par
@@ -252,7 +411,8 @@ class HubClient:
         self._src_courante = ""  # derniere provenance DITE (anti-bavardage)
         self._alive = None  # cache ping
         self._derniere_panne = ""
-        if not self.token and not self._echange_job:
+        self.derniere_erreur = ""  # cause du DERNIER echec de _req (vide si le dernier appel a abouti)
+        if not self.token and not self._echange_job and not self._jeton_sujet_present:
             _log.warning(
                 "[hub_client] agent=%s SANS JETON (cherche FORGE_TOKEN_%s, "
                 "FORGE_TOKEN_SERVICES, FORGE_MCP_TOKEN au coffre puis Nokido.env) | "
@@ -320,13 +480,21 @@ class HubClient:
         """
         if self._token_explicite:
             return self.token, "explicite"
-        if getattr(self, "_echange_job", False) and not self.token:
-            # repli TARDIF (portee non accordee par l'echange) : le coffre n'est lu qu'ici, et c'est dit plus haut
-            self.token, self.token_src = _resoudre_jeton(self.agent)
+        if getattr(self, "_jeton_sujet_present", False) or bool(_jeton_sujet()):
+            if _repli_bloque():
+                raise RuntimeError(
+                    "[hub_client] agent=%s : NOKIDO_JOB_SUBJECT_TOKEN present, "
+                    "echange RFC 8693 requis (aucun repli statique FORGE_TOKEN_*)" % self.agent
+                )
+            if not self.token:
+                self.token, self.token_src = _resoudre_jeton(self.agent)
         if os.environ.get("LAFORGE_HUB_CLIENT_JETON_COURT", "1") == "0":
             return self.token, self.token_src + "+desarme"
         try:
-            from nokido_agent.app.forge_agent_credential import jeton_pour
+            try:
+                from nokido_agent.app.forge_agent_credential import jeton_pour
+            except ImportError:
+                from app.forge_agent_credential import jeton_pour
 
             court = jeton_pour(self.agent)
         except Exception as e:  # noqa: BLE001
@@ -383,9 +551,16 @@ class HubClient:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 rep = json.loads(r.read().decode())
-        except Exception as e:  # noqa: BLE001 -- refus (400 invalid_scope) ou route muette : repli DIT par l'appelant
+        except urllib.error.HTTPError as e:  # le hub a REFUSE : son code et sa cause sont la, on les dit
+            code, erreur, desc = _motif_refus_echange(e)
+            _log.warning("[hub_client] agent=%s echange RFC 8693 REFUSE pour %s : HTTP %s %s%s",
+                         self.agent, portee, code, erreur or "-", (" — " + desc) if desc else "")
+            self.derniere_erreur = ("echange HTTP %s %s %s" % (code, erreur, desc)).strip()[:200]
+            return None
+        except Exception as e:  # noqa: BLE001 -- route muette : repli DIT par l'appelant
             _log.info("[hub_client] agent=%s echange RFC 8693 refuse pour %s (%s)", self.agent, portee,
                       type(e).__name__)
+            self.derniere_erreur = "echange (%s)" % type(e).__name__
             return None
         acces = rep.get("access_token") if isinstance(rep, dict) else None
         return (acces, cle, rep.get("expires_in", 0)) if acces else None
@@ -416,9 +591,7 @@ class HubClient:
         if not acces:
             if portee not in self._replis_dits:
                 self._replis_dits.add(portee)
-                _log.warning("[hub_client] agent=%s portee %s NON accordee par echange RFC 8693 : repli sur le "
-                             "chemin actuel (coffre) | remede: mesurer l'appelant, puis ajouter la portee a la "
-                             "politique de son identite ou sortir l'appel du bac", self.agent, portee)
+                _journaliser_repli_portee(self.agent, portee)
             return None
         return {"Authorization": "DPoP " + acces, "DPoP": _dp.creer_preuve("POST", url, jeton_acces=acces, cle=cle)}
 
@@ -435,7 +608,31 @@ class HubClient:
         if _h_ech:
             for _k, _v in _h_ech.items():
                 req.add_header(_k, _v)
+            # 02/12 (job_2475aecb49bc, NR test_hub_client_voie_echange_dite_nr) : la voie echangee se DIT comme le repli ;
+            # sans cela la preuve positive de l'echange ne se lisait que par un silence.
+            self._dire_provenance("echange_rfc8693")
         else:
+            # 02/12 (rouge test_puct_allocation_dit_sa_cause_nr depuis f93fbd4c5) : instance sans __init__ (tests,
+            # sous-classes) = jeton non explicite, comme `_jeton_sujet_present` et `_entetes_echange` le tolerent deja.
+            if getattr(self, "_jeton_sujet_present", False) or (not getattr(self, "_token_explicite", False)
+                                                                 and bool(_jeton_sujet())):
+                try:
+                    from nokido_agent.app.forge_token_exchange import portee_requise
+                except ImportError:
+                    from app.forge_token_exchange import portee_requise
+                _p = body.get("params") if isinstance(body, dict) and body.get("method") == "tools/call" else None
+                _portee = portee_requise(_p.get("name", ""), _p.get("arguments") or {}) if isinstance(_p, dict) else "hors_outil"
+                if _repli_bloque():
+                    self._journalise(
+                        "echange_echec",
+                        "appel perdu – repli bloqué (echange RFC 8693 echoue pour %s, portee=%s)" % (self.agent, _portee),
+                        method,
+                        path,
+                    )
+                    return None
+                _enregistrer_repli_observe(self.agent, _portee, _jeton_sujet())
+                _log.warning("[hub_client] agent=%s portee=%s : repli statique autorisé (interrupteur éteint)",
+                             self.agent, _portee)
             _tok, _src = self._jeton_courant()
             self._dire_provenance(_src)
             if "FORGE_MCP_TOKEN" not in _src:  # repli maitre : pas de nom usurpe
@@ -445,6 +642,7 @@ class HubClient:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 out = json.loads(r.read().decode())
+            self.derniere_erreur = ""
             if self._derniere_panne:
                 _log.info("[hub_client] agent=%s hub %s DE NOUVEAU JOIGNABLE",
                           self.agent, self.base_url)
@@ -471,6 +669,7 @@ class HubClient:
     def _journalise(self, panne: str, detail: str, method: str, path: str) -> None:
         """Une panne repetee se dit UNE fois ; son changement se redit."""
         cle = "%s|%s|%s" % (panne, method, path)
+        self.derniere_erreur = "%s %s %s : %s" % (panne, method, path, detail)[:200]  # lisible meme si repetee
         if cle == self._derniere_panne:
             return
         self._derniere_panne = cle

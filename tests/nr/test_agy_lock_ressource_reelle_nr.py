@@ -512,7 +512,10 @@ def _appelle(noeud, nom: str) -> bool:
     "relatif,classe,fonction,prise,liberation",
     [
         ("app/forge_agent_proxy.py", "GeminiCLI", "ask", "lock", "release"),
-        ("tools/forge_task_executor.py", None, "_delegate_to_agy", "acquerir", "liberer"),
+        # 15/11 (a47ce7db6, « verrou agy tranche par lignee ») : la prise passe par l'aide
+        # `_acquerir_verrou_workdir_agy` (attente bornee + verdict sur le holder) ; que cette
+        # aide prenne REELLEMENT le verrou est exige par le test suivant.
+        ("tools/forge_task_executor.py", None, "_delegate_to_agy", "_acquerir_verrou_workdir_agy", "liberer"),
     ],
 )
 def test_les_deux_sites_agy_prennent_le_verrou(relatif, classe, fonction, prise, liberation):
@@ -536,6 +539,17 @@ def test_les_deux_sites_agy_prennent_le_verrou(relatif, classe, fonction, prise,
     )
     assert _appelle(noeud, prise), f"{relatif}: {fonction} ne prend aucun verrou ({prise})"
     assert _appelle(noeud, liberation), f"{relatif}: {fonction} ne relache jamais le verrou ({liberation})"
+
+
+def test_l_aide_de_prise_agy_prend_reellement_le_verrou():
+    """Depuis a47ce7db6, `_delegate_to_agy` delegue la prise a `_acquerir_verrou_workdir_agy` :
+    sans ce test, une aide videe de son `acquerir` laisserait le test precedent vert."""
+    f = ROOT / "tools" / "forge_task_executor.py"
+    if not f.exists():
+        pytest.skip("tools/forge_task_executor.py illisible depuis ce compte — INDETERMINE, pas absent")
+    noeud = _corps(f.read_text(encoding="utf-8", errors="replace"), None, "_acquerir_verrou_workdir_agy")
+    assert noeud is not None, "_acquerir_verrou_workdir_agy introuvable — cible deplacee"
+    assert _appelle(noeud, "acquerir"), "_acquerir_verrou_workdir_agy ne prend aucun verrou (acquerir)"
 
 
 # --------------------------------------------------------------------------- #

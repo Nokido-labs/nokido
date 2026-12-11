@@ -247,6 +247,172 @@ def superseder(ancien_id: str, nouveau_id: str, a_partir_de: str = "",
         return {"ok": None, "raison": "ecriture refusee (%s)" % type(e).__name__}
 
 
+# ============================================================================
+# PROPAGATION DU STATUT CONDITIONNEL (RIEMANN-a)
+#
+# Les faits SONT les lignes de `rag_chunks` (identifiant = `id`) : aucune table de faits
+# parallele. Le statut EFFECTIF s'ecrit dans la colonne existante `retraction_status` ;
+# `active` n'est JAMAIS touche (aucune regle existante ne l'exige pour un statut
+# conditionnel : un fait conditionnel reste cherchable) ; rien n'est supprime.
+# Le statut DECLARE n'avait pas de lieu : il vit desormais dans `meta.statut_declare`
+# (JSON, comme valid_from/valid_to plus haut), ce qui rend le retour a l'etat anterieur exact.
+#
+# SEULE nouveaute de schema : `rag_chunk_deps(dependant_id, hypothese_id)`, UNE table
+# d'aretes -- la relation « depend de » n'existe nulle part dans rag_chunks. PK
+# (dependant_id, hypothese_id) sert la recherche des hypotheses d'un fait ; l'index
+# sur hypothese_id sert celle des dependants. Aucun balayage (EXPLAIN verifie par le NR).
+# Creation de la table sur la base vivante = migration, hors de ce lot (GO owner).
+#
+# Regles : hypothese REFUTE -> dependant HYPOTHESE_REFUTEE ; REVENDIQUE/CONDITIONNEL ->
+# CONDITIONNEL ; toutes ETABLI(_SOUS_RESERVE) -> ETABLI_SOUS_RESERVE ; cycle -> ILLISIBLE ;
+# statut d'une hypothese inconnu/illisible (NULL, 'retracted'...) -> le dependant ne bascule
+# PAS (UNKNOWN != sain).
+# ============================================================================
+SCHEMA_DEPENDANCES = """
+CREATE TABLE IF NOT EXISTS rag_chunk_deps (
+    dependant_id TEXT NOT NULL,
+    hypothese_id TEXT NOT NULL,
+    PRIMARY KEY (dependant_id, hypothese_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_rag_chunk_deps_hyp ON rag_chunk_deps(hypothese_id);
+"""
+
+_Q_DEPENDANTS = "SELECT dependant_id FROM rag_chunk_deps WHERE hypothese_id = ?"
+_Q_HYPOTHESES = "SELECT hypothese_id FROM rag_chunk_deps WHERE dependant_id = ?"
+_Q_EFFECTIF = "SELECT retraction_status FROM rag_chunks WHERE id = ?"
+_Q_ECRIRE = "UPDATE rag_chunks SET retraction_status = ? WHERE id = ?"
+REQUETES_PROPAGATION = (_Q_DEPENDANTS, _Q_HYPOTHESES, _Q_EFFECTIF, _Q_ECRIRE)
+
+_ETABLI, _REFUTE, _REVENDIQUE = "ETABLI", "REFUTE", "REVENDIQUE"
+_CONDITIONNEL, _ETABLI_RESERVE = "CONDITIONNEL", "ETABLI_SOUS_RESERVE"
+_REFUTEE, _ILLISIBLE = "HYPOTHESE_REFUTEE", "ILLISIBLE"
+_STATUTS_LISIBLES = {_ETABLI, _ETABLI_RESERVE, _REFUTE, _REFUTEE, _REVENDIQUE, _CONDITIONNEL, _ILLISIBLE}
+
+
+def _combiner_statuts(statuts: list):
+    """None = indeterminable : l'appelant ne bascule pas."""
+    if any(s not in _STATUTS_LISIBLES for s in statuts):
+        return None
+    if _ILLISIBLE in statuts:
+        return _ILLISIBLE
+    if _REFUTE in statuts or _REFUTEE in statuts:
+        return _REFUTEE
+    if all(s in (_ETABLI, _ETABLI_RESERVE) for s in statuts):
+        return _ETABLI_RESERVE
+    return _CONDITIONNEL
+
+
+def changer_statut_propage(conn, hypothese_id: str, nouveau: str) -> dict:
+    """Pose le statut declare de l'hypothese (meta.statut_declare) et son effectif
+    (retraction_status), puis recalcule ses dependants transitifs. Connexion FOURNIE."""
+    ligne = conn.execute("SELECT meta FROM rag_chunks WHERE id = ?", (hypothese_id,)).fetchone()
+    if ligne is None:
+        return {"ok": False, "raison": "fait introuvable: %s" % hypothese_id}
+    try:
+        meta = json.loads(ligne[0] or "{}")
+        if not isinstance(meta, dict):
+            meta = {}
+    except Exception:  # noqa: BLE001
+        meta = {}
+    meta["statut_declare"] = nouveau
+    lisible = nouveau in _STATUTS_LISIBLES
+    effectif_h = nouveau if lisible else _ILLISIBLE
+    conn.execute("UPDATE rag_chunks SET meta = ?, retraction_status = ? WHERE id = ?",
+                 (json.dumps(meta, ensure_ascii=False), effectif_h, hypothese_id))
+    if not lisible:
+        return {"ok": True, "illisible": True, "modifies": []}
+
+    # Descendants par BFS (vus => pas de boucle infinie sur cycle).
+    vus, file_ = {hypothese_id}, [hypothese_id]
+    while file_:
+        for (d,) in conn.execute(_Q_DEPENDANTS, (file_.pop(0),)).fetchall():
+            if d not in vus:
+                vus.add(d)
+                file_.append(d)
+    vus.discard(hypothese_id)
+
+    memo: dict = {}
+    en_cours: set = set()
+
+    def effectif(n):
+        if n not in vus:  # hors zone recalculee (dont l'hypothese pivot) : valeur ecrite
+            f = conn.execute(_Q_EFFECTIF, (n,)).fetchone()
+            return f[0] if f else None
+        if n in memo:
+            return memo[n]
+        if n in en_cours:
+            return _ILLISIBLE  # cycle
+        en_cours.add(n)
+        hyps = [h for (h,) in conn.execute(_Q_HYPOTHESES, (n,)).fetchall()]
+        res = _combiner_statuts([effectif(h) for h in hyps]) if hyps else None
+        en_cours.discard(n)
+        memo[n] = res
+        return res
+
+    modifies = []
+    for d in sorted(vus):
+        res = effectif(d)
+        if res is None:
+            continue  # indeterminable : pas de bascule
+        conn.execute(_Q_ECRIRE, (res, d))
+        modifies.append(d)
+    return {"ok": True, "illisible": False, "modifies": modifies}
+
+
+def entree_fts_presente(conn, rowid: int) -> bool:
+    """Vrai si `rowid` est indexe dans rag_chunks_fts (lecture par CLE de rag_chunks_fts_docsize, sans balayage).
+
+    17/11 (mesure, NR de l'index E:) : un 'delete' FTS5 external-content sur une ligne JAMAIS indexee rend l'index
+    « database disk image is malformed ». La base vivante a un ecart lexical (ecart_source du snapshot). Table de
+    docsize illisible (schema different) -> True : on garde le comportement anterieur plutot que d'en inventer un.
+    """
+    try:
+        return conn.execute("SELECT 1 FROM rag_chunks_fts_docsize WHERE id = ?", (rowid,)).fetchone() is not None
+    except Exception:  # noqa: BLE001 # muet-ok : docsize absente -> comportement anterieur (delete emis)
+        return True
+
+
+# REPLI SANS RANG (decision owner 2026-12-03). Mesure job_3a83c330db23 / job_2d438b242900 : UN posting orphelin de
+# rag_fts (rowid 12824319 : ni docsize ni rag_chunks, texte irrecuperable) fait echouer bm25 -- donc `ORDER BY rank`
+# et `bm25(rag_fts)` -- sur les termes qu'il porte ; les lectures sans rang repondent. Remede complet = FTS5 'rebuild'
+# au prochain STOP (tools/forge_fts_repair.py). D'ici la, un lecteur classe rejoue SANS rang : des resultats non
+# classes plutot que rien. Point UNIQUE, jamais site par site. NR tests/nr/test_rag_fts_repli_sans_rang_nr.py.
+import re as _re
+
+_RX_ORDRE_RANG = _re.compile(
+    r"\s+ORDER\s+BY\s+(?:rank|bm25\s*\(\s*rag_fts\s*\))(?:\s+(?:ASC|DESC))?(?=\s|$|\))", _re.I)
+_RX_BM25_RAG_FTS = _re.compile(r"bm25\s*\(\s*rag_fts\s*\)", _re.I)
+
+
+def sql_sans_rang(sql: str) -> str:
+    """La meme requete sans classement bm25 : `ORDER BY rank|bm25(rag_fts)` retire, `bm25(rag_fts)` -> 0."""
+    return _RX_BM25_RAG_FTS.sub("0", _RX_ORDRE_RANG.sub("", sql))
+
+
+class ResultatsFts(list):
+    """Lignes d'une recherche FTS ET la preuve de leur classement (revue du pair 04/12) : `classe` vrai = ordre bm25
+    reel ; faux = repli sans rang (score neutralise a 0, ordre arbitraire). Un 0 ne doit pas se lire comme un score."""
+
+    classe: bool = True
+
+
+def executer_fts_classe(conn, sql: str, params=()) -> ResultatsFts:
+    """`conn.execute(sql, params).fetchall()` ; sur « malformed » (bm25 sur posting orphelin), rejoue SANS rang et le
+    DIT : warning au journal ET `classe=False` au consommateur. Toute autre erreur, une requete sans rang a retirer, ou
+    un rejeu sans rang qui casse aussi (corruption hors classement) remonte telle quelle."""
+    try:
+        return ResultatsFts(conn.execute(sql, params).fetchall())
+    except sqlite3.DatabaseError as e:
+        repli = sql_sans_rang(sql)
+        if "malformed" not in str(e).lower() or repli == sql:
+            raise
+        logging.getLogger(__name__).warning(
+            "[rag_fts] classement bm25 ILLISIBLE (%s) -> resultats NON classes ; rebuild prevu au STOP", str(e)[:80])
+        out = ResultatsFts(conn.execute(repli, params).fetchall())
+        out.classe = False
+        return out
+
+
 def retirer_versions_anterieures(source: str, ids_courants: set, conn=None) -> int:
     """Desactive tout chunk de `source` qui n'appartient PAS a sa version courante.
 
@@ -289,11 +455,12 @@ def retirer_versions_anterieures(source: str, ids_courants: set, conn=None) -> i
             if r[1] not in ids_courants and r[5] == 1
         ]
         for rowid, cid, texte, src, dom, _actif in anciens:
-            conn.execute(
-                "INSERT INTO rag_chunks_fts(rag_chunks_fts, rowid, text, source, domain) "
-                "VALUES ('delete', ?, ?, ?, ?)",
-                (rowid, texte, src, dom),
-            )
+            if entree_fts_presente(conn, rowid):  # 17/11 : jamais de 'delete' sur une ligne non indexee
+                conn.execute(
+                    "INSERT INTO rag_chunks_fts(rag_chunks_fts, rowid, text, source, domain) "
+                    "VALUES ('delete', ?, ?, ?, ?)",
+                    (rowid, texte, src, dom),
+                )
             conn.execute(
                 "UPDATE rag_chunks SET active = 0, superseded_by = ? WHERE id = ?",
                 (source, cid),

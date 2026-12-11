@@ -34,9 +34,17 @@ def test_vibe_et_opencode_sont_des_cibles_de_la_veille():
 def test_une_cible_sans_llms_txt_n_est_jamais_passee_a_l_ingesteur():
     """Le flux de releases d'OpenCode n'est pas un llms.txt : domain None, et l'ingestion le saute."""
     assert _cible("opencode")[3] is None
-    src = (ROOT / "tools" / "forge_cli_version_watch.py").read_text(encoding="utf-8")
-    i = src.index("if a.ingest_si_neuf and changements and not premier:")
-    assert "not domain" in src[i:i + 400], "une cible sans domain RAG serait envoyee a forge_ingest_llms_txt"
+    # 17/11 : le garde a demenage le 16/11 dans domaines_a_reingerer -- l'ancien test lisait le TEXTE de main()
+    # et cassait sur ce deplacement sans regression. On verifie le COMPORTEMENT : la cible sans domain, meme
+    # touchee par un changement, n'est jamais rendue a l'ingesteur ; une cible avec domain l'est.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("nr_veille_domaines", ROOT / "tools" / "forge_cli_version_watch.py")
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    rendues = [c for c, _u, _d in w.domaines_a_reingerer(["opencode: NOUVELLE VERSION 9.9", "openai: DOC changee"])]
+    assert "opencode" not in rendues, "une cible sans domain RAG serait envoyee a forge_ingest_llms_txt"
+    assert "openai" in rendues
 
 
 def test_la_phase_nrem1_declenche_la_veille_en_ligne():

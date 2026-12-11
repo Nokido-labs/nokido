@@ -146,10 +146,10 @@ def test_cle_persona_absente_aucun_fichier_n_est_cree(tpm, monkeypatch):
 
 def test_cle_persona_du_guichet_toujours_servie(tpm, monkeypatch):
     monkeypatch.setattr(tpm, "get_secret",
-                        lambda k, required=False: "cle-guichet-nr"
+                        lambda k, required=False: "cle-guichet-nr" + "g" * 18  # >= 32 octets
                         if k == "FORGE_PERSONA_HMAC_KEY" else None)
     monkeypatch.setattr(tpm, "_HMAC_KEY_FILE", _FichierIllisible())
-    assert tpm._hmac_key() == b"cle-guichet-nr"
+    assert tpm._hmac_key() == b"cle-guichet-nr" + b"g" * 18
 
 
 def test_sign_identity_sans_cle_ne_fabrique_pas_de_tag_hmac(tpm, monkeypatch):

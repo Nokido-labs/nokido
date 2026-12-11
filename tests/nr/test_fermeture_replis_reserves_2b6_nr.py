@@ -85,6 +85,9 @@ def fs(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "_dotenv", _faux("dotenv"))
     for k in (*s.NOMS_RESERVES, ORDINAIRE):
         monkeypatch.delenv(k, raising=False)
+    # Toutes les couches sont simulees ICI : le coffre factice de la session (COF-1 etendu aux noms reserves le 08/12)
+    # passerait devant elles et masquerait ce que ce test juge.
+    monkeypatch.delenv("NOKIDO_COFFRE_TEST_DIR", raising=False)
     yield s, sources, sondes
     s._vider_observations()
     s.invalidate_cache()
@@ -110,6 +113,43 @@ def test_un_nom_ferme_ne_se_lit_ni_au_coffre_machine_ni_dans_le_dotenv(fs, nom):
     assert not ({"coffre", "dotenv"} & touchees)
     assert s.observees()[nom]["issue"] == "FERME"
     assert nom not in s._cache_miss
+
+
+@pytest.mark.parametrize("nom", _fermes_mesures())
+def test_un_nom_ferme_ne_se_lit_pas_non_plus_dans_l_environnement(fs, monkeypatch, nom):
+    """09/12 (critique externe VERIFIEE) : coffre machine et Nokido.env fermes, mais os.environ servait
+    encore -- le scellement se contournait par l'env d'un process. Mesure avant fermeture
+    (job_4f07210120ad) : aucune lecture reservee servie par environ depuis le 28/09."""
+    s, sources, _sondes = fs
+    vus = []
+    monkeypatch.setattr(s, "_journaliser_observation", lambda k, c, r: vus.append((k, r)))
+    monkeypatch.delenv("LAFORGE_ENVIRON_RESERVE_MODE", raising=False)
+    sources["coffre_reserve"][nom] = ILLISIBLE      # compte bac a sable
+    monkeypatch.setenv(nom, VALEUR)
+    assert s.get_secret(nom) is None
+    assert s.observees()[nom]["issue"] == "FERME"
+    assert (nom, "environ_refuse") in vus
+
+
+def test_mode_observe_sert_encore_l_environnement_et_le_dit(fs, monkeypatch):
+    s, sources, _sondes = fs
+    nom = _fermes_mesures()[0]
+    vus = []
+    monkeypatch.setattr(s, "_journaliser_observation", lambda k, c, r: vus.append((k, r)))
+    monkeypatch.setenv("LAFORGE_ENVIRON_RESERVE_MODE", "observe")
+    sources["coffre_reserve"][nom] = ILLISIBLE
+    monkeypatch.setenv(nom, VALEUR)
+    assert s.get_secret(nom) == VALEUR
+    assert (nom, "environ_observe") in vus
+
+
+def test_un_nom_en_transition_reste_servi_par_l_environnement(fs, monkeypatch):
+    s, sources, _sondes = fs
+    nom = sorted(_en_transition(s))[0]
+    monkeypatch.delenv("LAFORGE_ENVIRON_RESERVE_MODE", raising=False)
+    sources["coffre_reserve"][nom] = ILLISIBLE
+    monkeypatch.setenv(nom, VALEUR)
+    assert s.get_secret(nom) == VALEUR
 
 
 def test_un_nom_ferme_reste_servi_sous_system_et_dans_le_magasin_personnel(fs):

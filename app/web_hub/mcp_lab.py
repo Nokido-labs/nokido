@@ -146,61 +146,78 @@ async def _list_tools_streamable_http() -> dict:
 # -- HTML PAGE -------------------------------------------------------------
 
 _HTML = """<!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MCP Lab — Nokido</title>
-<script src="/static/tailwind.min.js"></script>
+<link rel="icon" type="image/svg+xml" href="/static/nokido-favicon.svg">
 <link rel="stylesheet" href="/static/nokido.css">
 <style>
-  body { background:var(--bg-0); color:var(--text-secondary); font-family:var(--font-sans); }
-  .card { background:#161b22; border:1px solid #30363d; border-radius:6px; }
-  pre { background:#0d1117; border:1px solid #30363d; border-radius:4px; padding:8px; overflow-x:auto; }
-  input,textarea,select { background:#0d1117; border:1px solid #30363d; color:#c9d1d9; border-radius:4px; padding:4px 8px; width:100%; }
-  button { cursor:pointer; }
+  .lab-health { margin-bottom: 14px; font-size: 13px; color: var(--text-secondary); }
+  .lab-list { display: flex; flex-direction: column; gap: 4px; max-height: 520px; overflow-y: auto; }
+  .lab-tool { padding: 6px 4px; border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+  .lab-tool__name { font-family: var(--font-mono); font-size: 12.5px; color: var(--purple); font-weight: 600; }
+  .lab-tool__desc { font-size: 11.5px; color: var(--text-dim); margin-left: 8px; }
+  .lab-stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .lab-pre {
+    background: var(--bg-0); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 10px; overflow-x: auto; max-height: 360px; font-size: 12px; color: var(--text-secondary);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .lab-summary { font-size: 12px; color: var(--text-dim); cursor: pointer; }
+  .lab-ok { color: var(--green); font-weight: 600; }
+  .lab-err { color: var(--red); font-weight: 600; }
+  .lab-lat { color: var(--blue); font-family: var(--font-mono); }
 </style>
 </head>
-<body class="p-6">
-<h1 class="text-xl font-bold text-sky-400 mb-4">⚗️ MCP Lab — Nokido :8766</h1>
+<body class="nk-body">
+<header class="nk-console-head">
+  <div class="nk-console-title"><strong>⚗️ MCP Lab — Nokido :8766</strong><span>Streamable HTTP · /mcp_lab/api/*</span></div>
+</header>
+<main class="nk-console-main">
+<div id="health" class="laforge-card lab-health">Chargement santé...</div>
 
-<div id="health" class="card p-3 mb-4 text-sm text-slate-400">Chargement santé...</div>
-
-<div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+<div class="nk-grid-2">
   <!-- Tool list -->
-  <div class="card p-4">
-    <h2 class="text-sm font-semibold text-slate-300 mb-2">Outils disponibles</h2>
-    <div id="tool-list" class="text-sm space-y-1 text-slate-400">Chargement...</div>
+  <div class="laforge-card">
+    <h2 class="laforge-card-title">Outils disponibles</h2>
+    <div id="tool-list" class="lab-list nk-muted">Chargement...</div>
   </div>
 
   <!-- Invoke form -->
-  <div class="card p-4">
-    <h2 class="text-sm font-semibold text-slate-300 mb-2">Invoquer un outil</h2>
-    <div class="space-y-2">
-      <div>
-        <label class="text-xs text-slate-500">Outil</label>
-        <select id="sel-tool" class="mt-1 text-sm"></select>
+  <div class="laforge-card">
+    <h2 class="laforge-card-title">Invoquer un outil</h2>
+    <div class="lab-stack">
+      <div class="lf-field">
+        <label class="lf-field__label" for="sel-tool">Outil</label>
+        <select id="sel-tool" class="laforge-select"></select>
       </div>
-      <div id="tool-form" class="space-y-2"></div>
-      <details class="mt-1">
-        <summary class="text-xs text-slate-500 cursor-pointer">Arguments (JSON brut — fallback)</summary>
-        <textarea id="sel-args" rows="4" class="mt-1 text-sm font-mono" placeholder='{"key": "value"}'>{}</textarea>
+      <div id="tool-form" class="lab-stack"></div>
+      <details>
+        <summary class="lab-summary">Arguments (JSON brut — fallback)</summary>
+        <textarea id="sel-args" rows="4" class="laforge-textarea mono" style="width:100%;margin-top:6px" placeholder='{"key": "value"}'>{}</textarea>
       </details>
-      <button id="btn-invoke" data-testid="mcp-run-generic"
-        class="mt-2 px-4 py-1.5 bg-sky-700 hover:bg-sky-600 text-white text-sm rounded">
-        ▶ Invoquer
-      </button>
+      <div>
+        <button id="btn-invoke" data-testid="mcp-run-generic" class="lf-btn lf-btn--primary lf-btn--sm">
+          ▶ Invoquer
+        </button>
+      </div>
     </div>
 
-    <div id="result-box" class="mt-4 hidden">
-      <div class="text-xs text-slate-500 mb-1">Résultat <span id="latency" class="text-sky-400"></span></div>
-      <pre id="result-pre" class="text-xs max-h-96 overflow-y-auto"></pre>
+    <div id="result-box" class="nk-hidden" style="margin-top:16px">
+      <div class="laforge-card-subtitle" style="margin-bottom:6px">Résultat <span id="latency" class="lab-lat"></span></div>
+      <pre id="result-pre" class="lab-pre"></pre>
     </div>
   </div>
 </div>
+</main>
 
 <script>
 const base = '/mcp_lab';
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 async function load() {
   try {
     // `fetch` NE REJETTE PAS sur 401/500 : sans ce test, la reponse d'erreur est un
@@ -210,16 +227,16 @@ async function load() {
     const rH = await fetch(base + '/api/health');
     const h = rH.ok ? await rH.json() : { ok: false, http: rH.status };
     document.getElementById('health').innerHTML =
-      '<span class="' + (h.ok ? 'text-green-400' : 'text-red-400') + '">' +
+      '<span class="' + (h.ok ? 'lab-ok' : 'lab-err') + '">' +
       (h.ok ? '✓ Hub UP' : (h.http ? '✗ API mcp_lab HTTP ' + h.http : '✗ Hub DOWN')) + '</span>' +
-      ' &nbsp;|&nbsp; latence hub: ' + (h.checks?.hub?.latency_ms ?? '?') + 'ms';
+      ' &nbsp;|&nbsp; latence hub: <span class="lab-lat">' + (h.checks?.hub?.latency_ms ?? '?') + 'ms</span>';
   } catch(e) { document.getElementById('health').textContent = '✗ ' + e; }
 
   try {
     const t = await fetch(base + '/api/tools').then(r => r.json());
     const tools = t.data?.result?.tools || t.result?.tools || t.tools || [];
     const sel = document.getElementById('sel-tool');
-    sel.innerHTML = tools.map(t => '<option value="' + t.name + '">' + t.name + '</option>').join('');
+    sel.innerHTML = tools.map(t => '<option value="' + esc(t.name) + '">' + esc(t.name) + '</option>').join('');
     sel.onchange = () => {
       loadForm(sel.value);
       document.getElementById('btn-invoke').setAttribute('data-testid', 'mcp-run-' + sel.value);
@@ -229,17 +246,17 @@ async function load() {
       document.getElementById('btn-invoke').setAttribute('data-testid', 'mcp-run-' + sel.value);
     }
     document.getElementById('tool-list').innerHTML = tools.map(t =>
-      '<div class="py-1 border-b border-slate-800" data-testid="mcp-tool-' + t.name + '">' +
-      '<span class="text-sky-300">' + t.name + '</span>' +
-      '<span class="text-slate-500 ml-2 text-xs">' + (t.description || '').slice(0,60) + '</span>' +
+      '<div class="lab-tool" data-testid="mcp-tool-' + esc(t.name) + '">' +
+      '<span class="lab-tool__name">' + esc(t.name) + '</span>' +
+      '<span class="lab-tool__desc">' + esc((t.description || '').slice(0,60)) + '</span>' +
       '</div>'
-    ).join('') || '<span class="text-slate-600">Aucun outil</span>';
+    ).join('') || '<span class="nk-muted">Aucun outil</span>';
   } catch(e) { document.getElementById('tool-list').textContent = '✗ ' + e; }
 }
 
 async function loadForm(tool) {
   const c = document.getElementById('tool-form');
-  c.innerHTML = '<span class="text-slate-600 text-xs">form…</span>';
+  c.innerHTML = '<span class="nk-muted" style="font-size:12px">form…</span>';
   try { c.innerHTML = await fetch(base + '/api/form/' + encodeURIComponent(tool)).then(r => r.text()); }
   catch(e) { c.innerHTML = ''; }
 }
@@ -275,11 +292,11 @@ document.getElementById('btn-invoke').onclick = async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tool, arguments: args })
     }).then(r => r.json());
-    document.getElementById('result-box').classList.remove('hidden');
+    document.getElementById('result-box').classList.remove('nk-hidden');
     document.getElementById('latency').textContent = r.latency_ms + 'ms';
     document.getElementById('result-pre').textContent = JSON.stringify(r.response, null, 2);
   } catch(e) {
-    document.getElementById('result-box').classList.remove('hidden');
+    document.getElementById('result-box').classList.remove('nk-hidden');
     document.getElementById('result-pre').textContent = '✗ ' + e;
   } finally { document.getElementById('btn-invoke').disabled = false; }
 };
@@ -396,13 +413,13 @@ async def tool_form(tool: str):
         tools = (data.get("result") or {}).get("tools") or []
         spec = next((t for t in tools if t.get("name") == tool), None)
         if not spec:
-            return HTMLResponse(f'<p class="text-red-400 text-xs">tool inconnu: {_echap(tool)}</p>', status_code=404)
+            return HTMLResponse(f'<p class="nk-console-err">tool inconnu: {_echap(tool)}</p>', status_code=404)
         from nokido_agent.tools.forge_ui_moulinette import render_form_html
 
         html = render_form_html(_re.sub(r"\W", "_", tool), spec.get("inputSchema") or {}, action="#")
         return HTMLResponse(html)
     except Exception as e:
-        return HTMLResponse(f'<p class="text-red-400 text-xs">form err: {_echap(str(e))}</p>', status_code=500)
+        return HTMLResponse(f'<p class="nk-console-err">form err: {_echap(str(e))}</p>', status_code=500)
 
 
 @router.post("/api/invoke", response_model=InvokeResponse)

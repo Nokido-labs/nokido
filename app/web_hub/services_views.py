@@ -28,11 +28,13 @@ DEUX PRECAUTIONS QUI VIENNENT DE MESURES DU DEPOT :
 from __future__ import annotations
 
 import asyncio
+import html
+import json
 import logging
 import socket
 
-from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 log = logging.getLogger("nokido.hub.ondemand")
 
@@ -136,3 +138,233 @@ async def api_stop(cle: str) -> JSONResponse:
     """
     log.info("service a la demande : arret demande pour %s", cle)
     return await _demander(cle, "stopped")
+
+
+async def _parse_intention_body(request: Request) -> dict:
+    raw = await request.body()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+@router.get("/api/services/etat")
+async def api_services_etat() -> JSONResponse:
+    """Etat en direct des services a la demande (`éteint` | `démarrage…` | `prêt`).
+
+    Ne demarre JAMAIS de service : lecture pure + purge des baux expires.
+    """
+    from app.web_hub.service_intention import list_services_status
+
+    items = await asyncio.to_thread(list_services_status)
+    return JSONResponse({
+        "ok": True,
+        "services": items,
+        "ready": [s for s in items if s.get("state") == "prêt"],
+        "to_start": [s for s in items if s.get("state") != "prêt"],
+    })
+
+
+@router.post("/api/services/intention/open")
+async def api_intention_open(request: Request) -> JSONResponse:
+    """Declare une intention (porteur = page) -> reveil serveur gouverne."""
+    from app.web_hub.service_intention import declare_intention
+
+    body = await _parse_intention_body(request)
+    service_id = str(body.get("service_id") or "")
+    porteur = str(body.get("porteur") or "")
+    ttl_s = body.get("ttl_s")
+    res = await asyncio.to_thread(declare_intention, service_id, porteur, ttl_s)
+    status = 200 if res.get("ok") else (403 if res.get("error") == "disabled_by_owner" else 400)
+    return JSONResponse(res, status_code=status)
+
+
+@router.post("/api/services/intention/heartbeat")
+async def api_intention_heartbeat(request: Request) -> JSONResponse:
+    """Renouvelle le bail court tant que la page porteur est visible."""
+    from app.web_hub.service_intention import heartbeat_intention
+
+    body = await _parse_intention_body(request)
+    service_id = str(body.get("service_id") or "")
+    porteur = str(body.get("porteur") or "")
+    ttl_s = body.get("ttl_s")
+    res = await asyncio.to_thread(heartbeat_intention, service_id, porteur, ttl_s)
+    status = 200 if res.get("ok") else (403 if res.get("error") == "disabled_by_owner" else 400)
+    return JSONResponse(res, status_code=status)
+
+
+@router.post("/api/services/intention/close")
+async def api_intention_close(request: Request) -> JSONResponse:
+    """Relache l'intention d'un porteur ; endort le service s'il n'en reste plus."""
+    from app.web_hub.service_intention import release_intention
+
+    body = await _parse_intention_body(request)
+    service_id = str(body.get("service_id") or "")
+    porteur = str(body.get("porteur") or "")
+    res = await asyncio.to_thread(release_intention, service_id, porteur)
+    status = 200 if res.get("ok") else 400
+    return JSONResponse(res, status_code=status)
+
+
+_SERVICES_PAGE = """<!doctype html>
+<html lang="fr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Services — Nokido</title>
+<link rel="stylesheet" href="/static/nokido.css">
+</head>
+<body>
+<header class="nk-console-head">
+  <div class="nk-console-title"><strong>Services</strong><span>supervision en direct · /api/services/etat</span></div>
+  <div class="nk-hmetrics">
+    <div class="nk-hm"><span class="nk-hm-val" id="svc-n-total">—</span><span class="nk-hm-lbl">services</span></div>
+    <div class="nk-hdiv"></div>
+    <div class="nk-hm"><span class="nk-hm-val ok" id="svc-n-ready">—</span><span class="nk-hm-lbl">prêts</span></div>
+    <div class="nk-hdiv"></div>
+    <div class="nk-hm"><span class="nk-hm-val warn" id="svc-n-starting">—</span><span class="nk-hm-lbl">démarrage</span></div>
+    <div class="nk-hdiv"></div>
+    <div class="nk-hm"><span class="nk-hm-val" id="svc-n-off">—</span><span class="nk-hm-lbl">éteints</span></div>
+  </div>
+</header>
+<main class="nk-console-main">
+  <p id="svc-err" class="nk-console-err" hidden></p>
+  <table class="nk-table-dense" aria-label="Services à la demande">
+    <thead><tr><th>Service</th><th>État</th><th>Port</th><th>Porteurs</th><th>Cible</th><th>Description</th><th></th></tr></thead>
+    <tbody id="svc-rows"><tr><td colspan="7">Chargement de l'état en direct…</td></tr></tbody>
+  </table>
+</main>
+<script>
+(function () {
+  "use strict";
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]; }); }
+  function cls(st) { return st === "prêt" ? "ok" : (st === "démarrage…" ? "warn" : "off"); }
+  function refresh() {
+    fetch("/api/services/etat", { cache: "no-store", credentials: "same-origin" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (d) {
+        var items = (d && d.services) || [];
+        var err = document.getElementById("svc-err"); err.hidden = true;
+        var n = { ready: 0, starting: 0, off: 0 };
+        var rows = items.map(function (s) {
+          var st = s.state || "éteint";
+          if (st === "prêt") n.ready++; else if (st === "démarrage…") n.starting++; else n.off++;
+          return "<tr><td><strong>" + esc(s.label || s.slug) + "</strong></td>"
+            + '<td><span class="nk-state nk-state--' + cls(st) + '">' + esc(st) + "</span></td>"
+            + "<td class=\\"mono\\">" + esc(s.port) + "</td>"
+            + "<td class=\\"mono\\">" + esc(s.active_holders || 0) + "</td>"
+            + "<td class=\\"mono\\">" + esc(s.target) + "</td>"
+            + "<td>" + esc(s.desc) + "</td>"
+            + '<td><a class="lf-btn lf-btn--sm" href="/service/' + encodeURIComponent(s.slug) + '">Ouvrir</a></td></tr>';
+        });
+        document.getElementById("svc-rows").innerHTML = rows.length ? rows.join("")
+          : '<tr><td colspan="7">Aucun service à la demande disponible sur ce nœud.</td></tr>';
+        document.getElementById("svc-n-total").textContent = items.length;
+        document.getElementById("svc-n-ready").textContent = n.ready;
+        document.getElementById("svc-n-starting").textContent = n.starting;
+        document.getElementById("svc-n-off").textContent = n.off;
+      })
+      .catch(function (e) {
+        var err = document.getElementById("svc-err");
+        err.textContent = "État des services illisible : " + e.message + " (ce n'est pas « tout éteint »).";
+        err.hidden = false;
+      });
+  }
+  refresh();
+  setInterval(refresh, 4000);
+})();
+</script>
+</body>
+</html>"""
+
+
+@router.get("/services", response_class=HTMLResponse)
+async def services_page() -> HTMLResponse:
+    """Page reelle de supervision (N6, 23/11) : l'entree « Services » du menu commun
+    rendait 404. Etat lu EN DIRECT depuis /api/services/etat ; ne demarre rien."""
+    return HTMLResponse(_SERVICES_PAGE)
+
+
+async def render_service_demand(slug: str) -> HTMLResponse | None:
+    """Page de demarrage N3 d'un service a la demande, ou None si slug inconnu.
+
+    Partagee par `/service/{slug}` et par les racines `/ctf/`, `/recon/` (N6) : une
+    racine de service endormi sert CETTE page, jamais une 404."""
+    from app.web_hub.service_intention import ON_DEMAND_SERVICES, get_service_state
+
+    spec = ON_DEMAND_SERVICES.get(slug)
+    if not spec:
+        return None
+    info = await asyncio.to_thread(get_service_state, slug)
+    label = html.escape(str(info.get("label") or spec["label"]))
+    desc = html.escape(str(info.get("desc") or spec["desc"]))
+    target = html.escape(str(spec["target"]))
+    state = html.escape(str(info.get("state") or "démarrage…"))
+    proxied_attr = "true" if spec.get("proxied") else "false"
+    available_attr = "true" if info.get("available", True) else "false"
+    open_hidden = "" if info.get("ready") else " hidden"
+    ext_attrs = "" if spec.get("proxied") else ' target="_blank" rel="noopener"'
+    if info.get("available", True):
+        msg = "Intention déclarée — démarrage du service en cours, affichage automatique dès qu'il répond."
+    else:
+        # Opt-in absent (laforge-redteam) : on le DIT, sans pretendre demarrer quoi que ce soit.
+        msg = ("Capacité opt-in non installée sur ce nœud (laforge-redteam absent) : "
+               "rien à démarrer ici.")
+    body = f"""<!doctype html>
+<html lang="fr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{label} — Nokido</title>
+<link rel="stylesheet" href="/static/nokido.css">
+<script src="/static/service_demand.js" defer></script>
+<style>
+  body {{ margin: 0; background: var(--bg-0); color: var(--text-primary); font-family: var(--font-sans); }}
+  .nk-od-wrap {{ max-width: 620px; margin: 48px auto; padding: 24px; }}
+  .nk-od-card {{ background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 24px; }}
+  .nk-od-head {{ display: flex; align-items: center; gap: 12px; justify-content: space-between; }}
+  .nk-od-badge {{ font-family: var(--font-mono); font-size: 12px; padding: 4px 10px; border-radius: 999px;
+                  background: var(--bg-2); border: 1px solid var(--border); color: var(--text-primary); }}
+  .nk-od-actions {{ display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }}
+</style>
+</head>
+<body>
+<main class="nk-od-wrap" id="nk-service-demand"
+      data-slug="{html.escape(slug)}" data-target="{target}" data-proxied="{proxied_attr}" data-available="{available_attr}">
+  <div class="nk-od-card">
+    <div class="nk-od-head">
+      <h1 style="margin:0;font-size:1.2rem">{label}</h1>
+      <span id="nk-svc-state" class="nk-od-badge" data-state="{state}">{state}</span>
+    </div>
+    <p style="color:var(--text-secondary)">{desc}</p>
+    <p id="nk-svc-msg">{msg}</p>
+    <div class="nk-od-actions">
+      <a id="nk-svc-open" class="lf-btn" href="{target}"{ext_attrs}{open_hidden}>Ouvrir l'interface →</a>
+      <a class="lf-btn lf-btn--ghost" href="/hub">Retour à l'accueil</a>
+    </div>
+  </div>
+</main>
+</body>
+</html>"""
+    return HTMLResponse(body)
+
+
+@router.get("/service/{slug}", response_class=HTMLResponse)
+async def service_demand_page(slug: str) -> HTMLResponse:
+    """Page d'ouverture d'un service a la demande : declare une intention, affiche
+    « démarrage… » (jamais une page d'erreur), puis affiche/ouvre quand il sert."""
+    page = await render_service_demand(slug)
+    if page is None:
+        return HTMLResponse(
+            "<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
+            "<title>Service inconnu — Nokido</title>"
+            "<link rel='stylesheet' href='/static/nokido.css'></head>"
+            "<body><main style='padding:32px'><h1>Service inconnu</h1>"
+            "<p><a href='/hub'>Retour au portail</a></p></main></body></html>",
+            status_code=404,
+        )
+    return page

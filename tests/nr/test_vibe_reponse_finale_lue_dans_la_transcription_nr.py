@@ -52,7 +52,7 @@ def test_une_reponse_de_lecture_juste_n_est_plus_jugee_vide(tmp_path, monkeypatc
     monkeypatch.setattr(T, "_consigner_verdict_auto", lambda *_a, **_k: None)
     monkeypatch.setattr(T, "_motif_reaffectation_apres", lambda *_a, **_k: None)
     vus = {}
-    monkeypatch.setattr(T, "_clore_delegation", lambda task_id, token, ok, detail, intent=None: vus.update(ok=ok,
+    monkeypatch.setattr(T, "_clore_delegation", lambda task_id, token, ok, detail, intent=None, workdir=None, *, verdict=None: vus.update(ok=ok,
                                                                                                          detail=detail))
     monkeypatch.setattr(T, "_cle_mistral_au_coffre", lambda: True)
     T._delegate_to_vibe({"id": "job_vibe_lecture_nr", "description": "lis"}, "tok")

@@ -9,20 +9,20 @@
 [![Deno](https://img.shields.io/badge/Deno-2.x-black?logo=deno)](https://deno.land/)
 [![Rust](https://img.shields.io/badge/Rust-ONNX%20%2B%20BM25-orange?logo=rust)](../../go_services/forge_brain_worker/)
 [![snnTorch](https://img.shields.io/badge/snnTorch-spiking%20substrate-8E44AD)](https://snntorch.readthedocs.io/)
-[![Qdrant](https://img.shields.io/badge/Qdrant-vector%20sidecar-DC244C)](https://qdrant.tech/)
+[![Qdrant](https://img.shields.io/badge/Qdrant-vector%20sidecar-DC244C?logo=qdrant&logoColor=white)](https://qdrant.tech/)
 [![Go](https://img.shields.io/badge/Go-dispatcher-00ADD8?logo=go)](../../go_services/forge_dispatcher/)
-[![MCP](https://img.shields.io/badge/MCP-2024--11--05%20to%202026--07--28-9146FF?logo=anthropic&logoColor=white)](#-外部エージェントの接続)
+[![MCP](https://img.shields.io/badge/MCP-2024--11--05%20to%202026--07--28-9146FF?logo=modelcontextprotocol&logoColor=white)](#-外部エージェントの接続)
 [![Local-First](https://img.shields.io/badge/Local--First-zero%20telemetry-2EA043)](#-security)
 [![Branch](https://img.shields.io/badge/branch-main-orange)](https://github.com/Nokido-labs/nokido)
 [![CI](https://github.com/Nokido-labs/nokido/actions/workflows/release.yml/badge.svg)](https://github.com/Nokido-labs/nokido/actions/workflows/release.yml)
 
 **MCP clients & runtimes :**
 [![llama.cpp](https://img.shields.io/badge/llama.cpp-server%20%26%20native-orange?logo=llama)](https://github.com/ggml-org/llama.cpp)
-[![Claude Code](https://img.shields.io/badge/Claude%20Code-MCP%20Streamable%20HTTP-D97757?logo=anthropic&logoColor=white)](#-外部エージェントの接続)
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-MCP%20Streamable%20HTTP-D97757?logo=claude&logoColor=white)](#-外部エージェントの接続)
 [![Antigravity agy](https://img.shields.io/badge/Antigravity%20(agy)-MCP%20HTTP-5C2D91?logo=google&logoColor=white)](#-外部エージェントの接続)
 [![Codex CLI](https://img.shields.io/badge/Codex%20CLI-MCP%20HTTP-10A37F?logo=openai&logoColor=white)](#-外部エージェントの接続)
-[![Cline](https://img.shields.io/badge/Cline-MCP%20STDIO-5C6BC0)](#-外部エージェントの接続)
-[![Claude Desktop](https://img.shields.io/badge/Claude%20Desktop-MCP%20STDIO-D97757?logo=anthropic&logoColor=white)](#-外部エージェントの接続)
+[![Cline](https://img.shields.io/badge/Cline-MCP%20STDIO-5C6BC0?logo=cline&logoColor=white)](#-外部エージェントの接続)
+[![Claude Desktop](https://img.shields.io/badge/Claude%20Desktop-MCP%20STDIO-D97757?logo=claude&logoColor=white)](#-外部エージェントの接続)
 [![ZCode (z.ai)](https://img.shields.io/badge/ZCode%20(z.ai)-MCP%20HTTP-6E56CF?logoColor=white)](https://zcode.z.ai/en)
 [![Mistral Vibe](https://img.shields.io/badge/Mistral%20Vibe-MCP%20HTTP-FA520F?logo=mistralai&logoColor=white)](https://github.com/mistralai/mistral-vibe)
 [![Mammouth Code](https://img.shields.io/badge/Mammouth%20Code-MCP%20HTTP-6D4C41)](https://github.com/mammouth-ai/code)
@@ -31,21 +31,21 @@
 [![Ollama](https://img.shields.io/badge/Ollama-local-000000?logo=ollama&logoColor=white)](https://ollama.com/)
 [![Groq](https://img.shields.io/badge/Groq-cloud-F55036)](https://groq.com/)
 [![Cerebras](https://img.shields.io/badge/Cerebras-cloud-FF6B35)](https://www.cerebras.ai/)
-[![Mistral](https://img.shields.io/badge/Mistral-cloud-FA520F)](https://mistral.ai/)
+[![Mistral](https://img.shields.io/badge/Mistral-cloud-FA520F?logo=mistralai&logoColor=white)](https://mistral.ai/)
 [![Cohere](https://img.shields.io/badge/Cohere-cloud-39594D)](https://cohere.com/)
 [![HuggingFace](https://img.shields.io/badge/HuggingFace-cloud-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/)
 [![GitHub Models](https://img.shields.io/badge/GitHub%20Models-cloud-181717?logo=github&logoColor=white)](https://github.com/marketplace/models)
 [![Cloudflare Workers AI](https://img.shields.io/badge/Cloudflare%20Workers%20AI-cloud-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![NVIDIA NIM](https://img.shields.io/badge/NVIDIA%20NIM-cloud-76B900?logo=nvidia&logoColor=white)](https://build.nvidia.com/)
 [![SambaNova](https://img.shields.io/badge/SambaNova-cloud-EE3124)](https://sambanova.ai/)
-[![LM Studio](https://img.shields.io/badge/LM%20Studio-local-181717)](https://lmstudio.ai/)
+[![LM Studio](https://img.shields.io/badge/LM%20Studio-local-181717?logo=lmstudio&logoColor=white)](https://lmstudio.ai/)
 [![Google Gemini](https://img.shields.io/badge/Google%20Gemini-cloud-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
 [![Anthropic](https://img.shields.io/badge/Anthropic-cloud-D97757?logo=anthropic&logoColor=white)](https://anthropic.com/)
-[![OpenRouter](https://img.shields.io/badge/OpenRouter-cloud-6C5CE7)](https://openrouter.ai/)
+[![OpenRouter](https://img.shields.io/badge/OpenRouter-cloud-6C5CE7?logo=openrouter&logoColor=white)](https://openrouter.ai/)
 [![OpenAI](https://img.shields.io/badge/OpenAI-cloud-412991?logo=openai&logoColor=white)](https://openai.com/)
-[![DeepSeek](https://img.shields.io/badge/DeepSeek-cloud-4D6BFE)](https://www.deepseek.com/)
+[![DeepSeek](https://img.shields.io/badge/DeepSeek-cloud-4D6BFE?logo=deepseek&logoColor=white)](https://www.deepseek.com/)
 [![Z.ai GLM](https://img.shields.io/badge/Z.ai%20GLM-cloud-6E56CF)](https://z.ai/)
-[![Moonshot Kimi](https://img.shields.io/badge/Moonshot%20Kimi-cloud-1F1F1F)](https://www.moonshot.cn/)
+[![Moonshot Kimi](https://img.shields.io/badge/Moonshot%20Kimi-cloud-1F1F1F?logo=kimi&logoColor=white)](https://www.moonshot.cn/)
 
 **Languages:** [English](../../README.md) · [Français](../../docs/i18n/README.fr.md) · [Español](../../docs/i18n/README.es.md) · [简体中文](../../docs/i18n/README.zh-CN.md) · [Português](../../docs/i18n/README.pt-BR.md) · [日本語](../../docs/i18n/README.ja.md) · [Deutsch](../../docs/i18n/README.de.md) · [العربية](../../docs/i18n/README.ar.md)
 
@@ -954,16 +954,16 @@ COMMUNICATION
   ACP                             🟡 partial           client side operational (`NokidoAcpWorker` drives claude, codex, opencode, agy sessions); server `NokidoAcpWs` disabled by default
   A2A Tier-1                      ⏸️ paused            `NokidoA2A`, disabled by default (code present)
   M2M                             ✅ operational       `forge_m2m_protocol` validator (intents, pointers)
-  Swarm                           🟡 hardening         `forge_swarm` family: NR in CI for 13 of 14 modules (not the base one)
+  Swarm                           🟡 hardening         `forge_swarm` family: NR in CI for all 15 modules (base included)
 
 COGNITION
   AMI                             🟡 active            `forge_world_model` + `forge_ami_strategist`
   Active Inference                🟡 active            `forge_active_inference`; homeostat coupling = prototype
-  Neuro-symbolic governance       ✅ operational       `NokidoGateConsumer` + `forge_golden_rules_ast`
+  Neuro-symbolic governance       ✅ operational       `NokidoGateConsumer` + `forge_golden_rules_ast` (on intention: the supervisor sleeps it when idle)
   Autonomous evolution            🟡 guarded           `forge_mutation_judge`: one gate (owner arming, brake, human lock) + auto-brake on capability regression
 
 PHYSIOLOGY
-  Endocrine                       ✅ operational       `NokidoHormonesListener` + `forge_endocrine`
+  Endocrine                       ✅ operational       `NokidoHormonesListener` + `forge_endocrine` (on intention: the supervisor sleeps it when idle)
   Nervous system                  ✅ operational       `NokidoAfferent` + `NokidoOrganPulse`
   Immune system                   🟡 partial           `forge_semantic_firewall` + `forge_sovereign_membrane`
   Cortex ↔ autonomic loop         🟡 first piece       `forge_epistemic_daemon`: epistemic drive (gap → inquiry); full coupling not built

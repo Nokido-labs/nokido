@@ -379,11 +379,103 @@ def scanner() -> dict:
             "certification": CERTIFICATION}
 
 
+# --- tach (decision owner 01/12, audit Option 4 ; NR test_tach_canonique_nr) --------------------------------------
+# Un tach.toml naif ne voyait que ~6 % des imports (style dominant `from nokido_agent.app.forge_X`, imports a plat) et
+# annoncait 8 cycles ; graphe canonique : 3 368 aretes, 321 modules en cycle (job_351a5c5e5d44). Regle owner 09/09 :
+# AUCUN codemod du depot -> les imports sont canonises sur une COPIE (bac), jamais dans le code.
+TACH_VENV = ROOT / "sandbox" / "venvs" / "archeo"
+TACH_BAC = ROOT / "sandbox" / "workspace" / "tach_bac"
+TACH_OUT = ROOT / "sandbox" / "workspace" / "tach_cycles.json"
+TACH_CLIQUET = 286  # mesure de reference 01/12 (job_d0d562660a68) ; le 321 de l'audit comptait la ligne d'aide de tach
+_RE_NS = re.compile(r"\bnokido_agent\.(app|tools)\.")
+_RE_NS_PKG = re.compile(r"\bfrom nokido_agent\.(app|tools) import ")
+_RE_PLAT = re.compile(r"^(\s*)(from|import)\s+(\w+)\b", re.M)
+
+
+def canoniser_imports(source: str, noms: dict) -> str:
+    """Imports en forme canonique `app.X` / `tools.X` : namespace nokido_agent retire, imports a plat resolus par le
+    repertoire qui porte le nom (`noms` : stem -> 'app'|'tools'). Copie seulement : le depot n'est jamais reecrit."""
+    s = _RE_NS.sub(lambda m: m.group(1) + ".", source)
+    s = _RE_NS_PKG.sub(lambda m: "from %s import " % m.group(1), s)
+    return _RE_PLAT.sub(lambda m: "%s%s %s.%s" % (m.group(1), m.group(2), noms[m.group(3)], m.group(3))
+                        if m.group(3) in noms else m.group(0), s)
+
+
+def tach_cycles(racine=ROOT, bac=TACH_BAC, tach=None, sortie=TACH_OUT, cliquet: int = TACH_CLIQUET) -> dict:
+    """Graphe d'imports REEL (copie canonisee) -> `tach sync` + `tach check` (cycles interdits). Observation : rend
+    {etat, modules, aretes, cycles, n_cycles, cliquet, depasse} et l'ecrit dans `sortie`. tach absent ou en echec =
+    ILLISIBLE, jamais OK."""
+    import subprocess
+
+    racine, bac, sortie = Path(racine), Path(bac), Path(sortie)
+    tach = Path(tach or TACH_VENV / "Scripts" / "tach.exe")
+
+    def _rendre(res: dict) -> dict:
+        try:
+            sortie.parent.mkdir(parents=True, exist_ok=True)
+            sortie.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError as e:
+            res["ecriture"] = "ILLISIBLE (%s)" % type(e).__name__
+        return res
+
+    if not tach.exists():
+        return _rendre({"etat": "ILLISIBLE", "raison": "tach absent (%s) : venv sandbox/venvs/archeo" % tach})
+    noms: dict = {}
+    for d in ("app", "tools"):
+        for f in (racine / d).glob("*.py"):
+            if f.stem != "__init__":
+                noms.setdefault(f.stem, d)
+    mods = []
+    for d in ("app", "tools"):
+        (bac / d).mkdir(parents=True, exist_ok=True)
+        for vieux in (bac / d).glob("*.py"):
+            vieux.unlink()
+        (bac / d / "__init__.py").write_text("", encoding="utf-8")
+        for f in sorted((racine / d).glob("*.py")):
+            if f.stem == "__init__":
+                continue
+            (bac / d / f.name).write_text(canoniser_imports(f.read_text(encoding="utf-8", errors="replace"), noms),
+                                          encoding="utf-8")
+            mods.append("%s.%s" % (d, f.stem))
+    toml = ['source_roots = ["."]', "forbid_circular_dependencies = true", ""]
+    for m in mods:
+        toml += ["[[modules]]", 'path = "%s"' % m, "depends_on = []", ""]
+    (bac / "tach.toml").write_text("\n".join(toml), encoding="utf-8")
+    try:
+        r1 = subprocess.run([str(tach), "sync"], cwd=bac, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=900)
+        r2 = subprocess.run([str(tach), "check"], cwd=bac, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=900)
+    except (OSError, subprocess.SubprocessError) as e:
+        return _rendre({"etat": "ILLISIBLE", "raison": "tach a echoue (%s)" % type(e).__name__})
+    if r1.returncode != 0 or r2.returncode not in (0, 1):
+        return _rendre({"etat": "ILLISIBLE", "raison": "tach sync rc=%d / check rc=%d : %s"
+                        % (r1.returncode, r2.returncode, (r1.stderr + r2.stderr)[-300:])})
+    t = (bac / "tach.toml").read_text(encoding="utf-8")
+    aretes = sum(len(re.findall(r'"([^"]+)"', dd)) for dd in re.findall(r"depends_on\s*=\s*\[(.*?)\]", t, re.S))
+    # Seules les lignes « Circular dependency detected for module 'X' » : la ligne d'aide de tach (« unset
+    # 'forbid_circular_dependencies' ») comptait sinon comme un module (NR test_cycle_vu_a_travers_le_namespace).
+    cycles = sorted(set(re.findall(r"Circular dependency detected for module '([^']+)'", r2.stdout + r2.stderr)))
+    return _rendre({"etat": "OK", "modules": len(mods), "aretes": aretes, "cycles": cycles, "n_cycles": len(cycles),
+                    "cliquet": cliquet, "depasse": len(cycles) > cliquet})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--orphelins", action="store_true", help="ne lister que les orphelins")
+    ap.add_argument("--tach", action="store_true",
+                    help="graphe d'imports reel + cycles (tach, copie canonisee) ; observation, rc 0")
     a = ap.parse_args()
+    if a.tach:
+        r = tach_cycles()
+        if r["etat"] != "OK":
+            print("[wiring/tach] ILLISIBLE : %s" % r.get("raison"))
+            return 0
+        print("[wiring/tach] %d modules, %d aretes, %d modules en cycle (cliquet %d)%s -> %s"
+              % (r["modules"], r["aretes"], r["n_cycles"], r["cliquet"],
+                 " -- CLIQUET DEPASSE" if r["depasse"] else "", TACH_OUT))
+        return 0
 
     res = scanner()
     OUT.parent.mkdir(parents=True, exist_ok=True)

@@ -117,15 +117,15 @@ class GraphRAG:
             c.execute("CREATE INDEX IF NOT EXISTS idx_gre_dst ON rag_graph_edges(dst)")
 
     def ensure_fts5(self):
-        """Create or rebuild FTS5 index on rag_chunks."""
+        """Cree l'index lexical rag_fts en CONTENU EXTERNE (vue + table + triggers rag_fts_*)."""
         with self._conn() as conn:
             tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
             if "rag_fts" not in tables:
-                conn.execute("""CREATE VIRTUAL TABLE rag_fts USING fts5(
-                    chunk_id, text, source, domain,
-                    tokenize='porter unicode61')""")
-                rows = conn.execute("SELECT id, text, source, domain FROM rag_chunks WHERE text IS NOT NULL").fetchall()
-                conn.executemany("INSERT INTO rag_fts(chunk_id, text, source, domain) VALUES (?,?,?,?)", rows)
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+                # DDL unique : tools/forge_rag_fts_migration.py (VUE + TABLE + TRIGGERS). `appliquer`
+                # pose les trois et lance le 'rebuild' qui remplace l'ancien remplissage manuel.
+                from nokido_agent.tools.forge_rag_fts_migration import appliquer
+                appliquer(conn)
 
     def build_graph(self, batch_size=200, include_ast=True):
         """Build graph with standard relations + optional AST structure."""
@@ -262,56 +262,48 @@ class GraphRAG:
                 "p50_weight": round(p50, 4),
             }
 
-    def personalized_pagerank(self, seed_chunk_ids: list, alpha: float = 0.85, max_iter: int = 30) -> dict:
-        """Power-iteration PPR on rag_graph_edges. Returns dict[chunk_id -> score]."""
+    def personalized_pagerank(self, seed_chunk_ids: list, alpha: float | None = None, max_iter: int = 30, *,
+                              restart_probability: float | None = None, profondeur: int = 3,
+                              max_noeuds: int = 5000) -> dict:
+        """PPR sur le VOISINAGE des graines dans rag_graph_edges. Rend dict[chunk_id -> score], decroissant.
+
+        19/11 (NR test_graph_ppr_moteurs_delegues_nr) : l'ancien corps lisait `src_id, dst_id`, colonnes que ce schema
+        ne cree pas (`src, dst`), et chargeait la table ENTIERE. Il lit desormais par `idx_gre_src`, de proche en
+        proche (`profondeur` sauts, `max_noeuds` au plus), puis delegue au moteur canonique `forge_graph_ppr.ppr_multi`.
+        `restart_probability` = part qui REVIENT aux graines ; `alpha` en est l'ancien nom ICI (sens inverse de
+        `forge_graph_ppr.ppr`, d'ou le parametre nomme). Defaut historique conserve : 0,85.
+        """
         if not seed_chunk_ids:
             return {}
-        seed_set = set(seed_chunk_ids)
+        if alpha is not None and restart_probability is not None:
+            raise ValueError("donner alpha OU restart_probability, pas les deux")
+        retour = 0.85 if (alpha is None and restart_probability is None) else float(
+            alpha if restart_probability is None else restart_probability)
+        graines = sorted({str(s) for s in seed_chunk_ids})
+        graphe: dict = {g: {} for g in graines}
+        frontiere = list(graines)
         with self._conn() as conn:
-            rows = conn.execute("SELECT src_id, dst_id, weight FROM rag_graph_edges").fetchall()
-        if not rows:
-            return {n: 1.0 / len(seed_set) for n in seed_set}
+            for _saut in range(max(1, int(profondeur))):
+                suivants: list = []
+                for i in range(0, len(frontiere), 500):
+                    lot = frontiere[i:i + 500]
+                    rows = conn.execute(
+                        "SELECT src, dst, weight FROM rag_graph_edges WHERE src IN (%s)" % ",".join("?" * len(lot)),
+                        lot).fetchall()
+                    for src, dst, w in rows:
+                        aretes = graphe.setdefault(src, {})
+                        aretes[dst] = aretes.get(dst, 0.0) + float(w if w is not None else 1.0)
+                        if dst not in graphe and len(graphe) < max_noeuds:
+                            graphe[dst] = {}
+                            suivants.append(dst)
+                frontiere = suivants
+                if not frontiere:
+                    break
+        # un voisin au-dela de la borne reste un noeud pendant : sa masse revient aux graines, elle ne fuit pas
+        from nokido_agent.app.forge_graph_ppr import ppr_multi  # noqa: PLC0415
 
-        adj: dict = {}
-        nodes: set = set()
-        for src, dst, w in rows:
-            adj.setdefault(src, []).append((dst, float(w)))
-            nodes.add(src)
-            nodes.add(dst)
-        nodes.update(seed_set)
-
-        # Normalize out-weights per source
-        out_norm: dict = {}
-        for src, nbrs in adj.items():
-            total = sum(w for _, w in nbrs) or 1.0
-            out_norm[src] = [(dst, w / total) for dst, w in nbrs]
-
-        seed_uniform = 1.0 / len(seed_set)
-        scores = {n: (seed_uniform if n in seed_set else 0.0) for n in nodes}
-
-        for _ in range(max_iter):
-            new_s: dict = {n: 0.0 for n in nodes}
-            # Teleport to seeds
-            for n in seed_set:
-                new_s[n] += alpha * seed_uniform
-            # Propagate
-            for src in nodes:
-                s = scores[src]
-                if s == 0.0:
-                    continue
-                nbrs = out_norm.get(src)
-                if not nbrs:
-                    # dangling: redirect to seeds
-                    contrib = (1 - alpha) * s * seed_uniform
-                    for n in seed_set:
-                        new_s[n] += contrib
-                else:
-                    contrib = (1 - alpha) * s
-                    for dst, nw in nbrs:
-                        new_s[dst] += contrib * nw
-            scores = new_s
-
-        return dict(sorted(((k, round(v, 6)) for k, v in scores.items() if v > 0), key=lambda x: -x[1]))
+        r = ppr_multi(graphe, graines, restart_probability=retour, max_iter=max_iter)
+        return dict(sorted(((k, round(v, 6)) for k, v in r["scores"].items() if v > 0), key=lambda x: (-x[1], x[0])))
 
     def traverse(self, query, hops=2, top_k=10, query_embedding=None):
         _key = (query, hops, top_k)
@@ -397,9 +389,10 @@ class GraphRAG:
         try:
             fts_query = " OR ".join(w for w in words if len(w) > 2)
             if fts_query:
-                rows = conn.execute(
-                    "SELECT chunk_id FROM rag_fts WHERE rag_fts MATCH ? ORDER BY rank LIMIT ?", (fts_query, n)
-                ).fetchall()
+                from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+                rows = executer_fts_classe(
+                    conn, "SELECT chunk_id FROM rag_fts WHERE rag_fts MATCH ? ORDER BY rank LIMIT ?", (fts_query, n)
+                )
                 if rows:
                     return [r[0] for r in rows]
         except Exception:

@@ -181,6 +181,57 @@ def test_route_non_jugee_n_est_pas_un_succes(tmp_path, monkeypatch):
     assert frg.ctrl_parcours_ui()[0] == frg.ILLISIBLE
 
 
+def test_contrat_ui_du_workflow_livre_est_sans_echappatoire():
+    """Sans coffre ni jeton, le job echoue : le gate le constate sans demander l'etat d'un secret a GitHub."""
+    assert frg.ctrl_ui_gate_arme() == (frg.VERT, "contrat UI sans echappatoire")
+
+
+def _ctf_non_juge(tmp_path, monkeypatch, **remplace):
+    _rapport_ui(tmp_path, monkeypatch, {"verdict": "CONFORME", "route_en_cause": [], "routes_non_jugees": ["@7430/"],
+                                        **remplace})
+
+
+def test_page_d_un_composant_non_installe_est_exemptee_et_dite(tmp_path, monkeypatch):
+    """Decision owner 11/12 : exemption sur absence PROUVEE, ecrite en clair."""
+    _ctf_non_juge(tmp_path, monkeypatch)
+    monkeypatch.setattr(frg, "_paquet_absent", lambda nom: True)
+    etat, detail = frg.ctrl_parcours_ui()
+    assert etat == frg.VERT and "@7430/ NON TESTEE" in detail and "laforge-redteam" in detail
+
+
+def test_composant_installe_mais_eteint_bloque(tmp_path, monkeypatch):
+    _ctf_non_juge(tmp_path, monkeypatch)
+    monkeypatch.setattr(frg, "_paquet_absent", lambda nom: False)
+    etat, detail = frg.ctrl_parcours_ui()
+    assert etat == frg.ILLISIBLE and "@7430/" in detail
+
+
+def test_exemption_n_en_couvre_aucune_autre_ni_un_contrat_viole(tmp_path, monkeypatch):
+    monkeypatch.setattr(frg, "_paquet_absent", lambda nom: True)
+    _ctf_non_juge(tmp_path, monkeypatch, routes_non_jugees=["/graph/", "@7430/"])
+    etat, detail = frg.ctrl_parcours_ui()
+    assert etat == frg.ILLISIBLE and "/graph/" in detail and "@7430/" not in detail
+    _ctf_non_juge(tmp_path, monkeypatch, verdict="VIOLE", route_en_cause=["@7430/"])
+    assert frg.ctrl_parcours_ui()[0] == frg.ROUGE
+
+
+def test_absence_du_paquet_se_prouve(tmp_path, monkeypatch):
+    depot = tmp_path / "atelier" / "Nokido"
+    depot.mkdir(parents=True)
+    monkeypatch.setattr(frg, "ROOT", depot)
+    monkeypatch.setattr(frg, "_git", lambda *a, **k: (0, str(depot / ".git"), ""))
+    assert frg._paquet_absent("paquet-inexistant-nr") is True
+    (tmp_path / "atelier" / "paquet-inexistant-nr").mkdir()
+    assert frg._paquet_absent("paquet-inexistant-nr") is False
+
+
+def test_absence_non_prouvable_n_est_pas_une_absence(tmp_path, monkeypatch):
+    monkeypatch.setattr(frg, "_git", lambda *a, **k: (255, "", "muet"))
+    assert frg._paquet_absent("paquet-inexistant-nr") is False
+    monkeypatch.setattr(frg, "_git", lambda *a, **k: (0, str(tmp_path / "nulle" / "part" / ".git"), ""))
+    assert frg._paquet_absent("paquet-inexistant-nr") is False
+
+
 def test_contrat_ui_perime_ne_vaut_pas_preuve(tmp_path, monkeypatch):
     """Un parcours vert d'avant-hier ne dit rien du HEAD : meme regle que le miroir."""
     _rapport_ui(tmp_path, monkeypatch,

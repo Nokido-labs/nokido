@@ -30,7 +30,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SORTIE = ROOT / "sandbox" / "authz_url_dynamiques.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees(), repli sur la racine du code
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    def _racine_donnees():
+        return ROOT
+SORTIE = _racine_donnees() / "sandbox" / "authz_url_dynamiques.json"
 
 # Exclusions elargies apres mesure : la premiere version a tourne 36 min sans
 # finir. Le cout n'est pas le nombre de fichiers mais leur TAILLE -- `sandbox/`

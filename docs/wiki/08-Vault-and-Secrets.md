@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 08 — Vault & secrets
-status: draft
+status: deprecated
 resource: repo://docs/wiki/08-Vault-and-Secrets.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 2311cbfb25ca0354
 ---
 
 # 08 — Vault & secrets
@@ -173,6 +173,9 @@ nssm restart LaForge-Master   # Windows
 
 The cache is invalidated automatically when `set_secret` is called from
 the same process. Cross-process invalidation = restart.
+
+> HMAC keys must be at least **32 bytes** (RFC 7518 §3.2). Outside the hub,
+> `forge_auth_jwt` and `forge_persona_tpm` refuse a shorter key.
 
 ## 🚨 Recovery — vault corrupted or lost
 

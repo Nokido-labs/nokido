@@ -30,6 +30,31 @@ ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "RAG" / "embeddings.db"
 
 
+def _decouper_bloc(bloc: str, max_chars: int) -> list[str]:
+    """Un bloc plus grand que la borne (texte extrait d'un PDF : ni titre ni ligne vide) se coupe par lignes, puis une
+    ligne geante au dernier espace. Rien n'est perdu (20/11 : arXiv 2611.13960, 107 076 car. ecrits en UN fragment).
+    NR : test_doc_ingest_texte_sans_ligne_vide_nr."""
+    morceaux: list[str] = []
+    cur = ""
+    for ligne in bloc.splitlines():
+        while len(ligne) > max_chars:
+            if cur:
+                morceaux.append(cur)
+                cur = ""
+            coupe = ligne.rfind(" ", 0, max_chars)
+            coupe = coupe if coupe > 0 else max_chars
+            morceaux.append(ligne[:coupe])
+            ligne = ligne[coupe:].lstrip()
+        if cur and len(cur) + 1 + len(ligne) > max_chars:
+            morceaux.append(cur)
+            cur = ligne
+        else:
+            cur = "%s\n%s" % (cur, ligne) if cur else ligne
+    if cur:
+        morceaux.append(cur)
+    return [m for m in morceaux if m.strip()]
+
+
 def _chunk_markdown(text: str, max_chars: int = 1200) -> list[str]:
     """Découpe simple par sections markdown (## headers) puis taille."""
     chunks: list[str] = []
@@ -56,6 +81,12 @@ def _chunk_markdown(text: str, max_chars: int = 1200) -> list[str]:
         para = []
         size = 0
         for p in s.split("\n\n"):
+            if len(p) > max_chars:
+                if para:
+                    chunks.append("\n\n".join(para))
+                    para, size = [], 0
+                chunks.extend(_decouper_bloc(p, max_chars))
+                continue
             if size + len(p) > max_chars and para:
                 chunks.append("\n\n".join(para))
                 para, size = [], 0
@@ -110,18 +141,7 @@ def ingest_file(path: Path, domain: str = "general", source_override: str | None
         except Exception as e:
             print(f"  skip {cid}: {e}", flush=True)
     conn.commit()
-    # FTS sync best-effort
-    try:
-        for chunk in chunks:
-            cid = _chunk_id(source, chunk)
-            conn.execute(
-                "INSERT OR REPLACE INTO rag_fts(rowid, source, text, domain) "
-                "SELECT rowid, source, text, domain FROM rag_chunks WHERE id=?",
-                (cid,),
-            )
-        conn.commit()
-    except Exception:
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_doc_ingest.py', 116, exc_info=True)
+    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
     conn.close()
     return {
         "ok": True,

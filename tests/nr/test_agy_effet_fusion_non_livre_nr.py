@@ -27,9 +27,20 @@ def _mod():
 
 def _git(d, *args):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-    subprocess.run(["git", "-c", "safe.directory=*", "-c", "user.name=nr", "-c", "user.email=nr@x",
-                    "-C", str(d), *args], check=True, capture_output=True, text=True,
-                   encoding="utf-8", errors="replace", env=env)
+    # core.longpaths : pre-vol job_3dadc8d69fc8 (famille C, cause lue grace a 655f77d97) -- `rebase` y
+    # echouait « fatal: failed to stat ...: Filename too long » : le basetemp du worktree de reference
+    # depasse MAX_PATH une fois les fichiers d'etat du rebase ajoutes. Sans incidence hors Windows.
+    longs = "false" if os.environ.get("NOKIDO_NR_SANS_LONGPATHS") == "1" else "true"   # contre-epreuve du NR
+    p = subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.longpaths=%s" % longs, "-c", "user.name=nr",
+                        "-c", "user.email=nr@x", "-C", str(d), *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=env)
+    # Pre-vol job_78ff0afe59db (famille C) : `rebase` a echoue dans le bloc pur, vert isole, et
+    # check=True avalait la sortie de git -- cause ILLISIBLE. L'echec porte desormais rc + stderr
+    # + les variables d'environnement qui influencent git (HOME, XDG, TEMP), pour nommer la fuite.
+    if p.returncode:
+        indices = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "TEMP", "TMP")}
+        raise AssertionError("git %s -> rc=%s\nstderr: %s\nenv: %s"
+                             % (" ".join(args), p.returncode, (p.stderr or "").strip()[-800:], indices))
 
 
 def _commit(d, nom):
@@ -117,6 +128,24 @@ def test_ff_sur_alpha_puis_un_commit_propre_compte_un(tmp_path):
     _commit(tmp_path, "mien.txt")
     effet = m._effet_observe(str(tmp_path), avant)
     assert "commits produits : 1" in effet, effet
+
+
+def test_rebase_tient_sous_un_chemin_profond(tmp_path):
+    """NR 2026-11-15 (famille C du pre-vol job_3dadc8d69fc8) : sous le basetemp profond du worktree de reference,
+    `git rebase` echouait « Filename too long » (MAX_PATH). Contre-epreuve : NOKIDO_NR_SANS_LONGPATHS=1 doit le
+    faire echouer sous Windows."""
+    profond = tmp_path
+    while len(str(profond)) < 200:
+        profond = profond / ("p" * 30)
+    profond.mkdir(parents=True)
+    m = _mod()
+    _depot_alpha(profond)
+    _commit(profond, "mien0.txt")
+    _alpha_avance(profond)
+    avant = m._etat_git(str(profond))
+    _git(profond, "rebase", "-q", "alpha")
+    _commit(profond, "mien1.txt")
+    assert "commits produits : 2" in m._effet_observe(str(profond), avant)
 
 
 def test_rebase_sur_alpha_compte_seulement_les_commits_propres(tmp_path):

@@ -1,0 +1,439 @@
+[
+ {
+  "id": "nokido_atlas",
+  "type": "tab",
+  "label": "Nokido atlas (passif)",
+  "disabled": true,
+  "info": "NON VALIDE : aucune instance Node-RED joignable a la generation (2026-12-07T21:59:16Z) ; vue passive, commentaires seuls, jamais importee ni executee. Source nokido.atlas.communications/1."
+ },
+ {
+  "id": "c0000",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "?",
+  "info": "-> signal [OBSERVED] 78 {\"RESOLVED\": 78} ex source=forge_signal_atlas, detail=vivant",
+  "x": 200,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0001",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "agent_client",
+  "info": "-> mcp_method [OBSERVED] 70 {\"RESOLVED\": 70} ex mcp_clients x27\n-> mcp_tool [OBSERVED] 12 {\"RESOLVED\": 12} ex actes_agents x18",
+  "x": 460,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0002",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "http",
+  "info": "",
+  "x": 720,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0003",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "hub",
+  "info": "-> mcp_server [DECLARED] 3 {\"UNKNOWN\": 3} ex source=forge_mcp_federation._load_fed_config\n-> mcp_tool [DECLARED] 112 {\"RESOLVED\": 112} ex source=tools/hub_middleware.py::_ALLOWED_TOOLS",
+  "x": 980,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0004",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "llm_http",
+  "info": "",
+  "x": 1240,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0005",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "llm_sdk",
+  "info": "",
+  "x": 1500,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0006",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "mcp_method",
+  "info": "",
+  "x": 1760,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0007",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "mcp_server",
+  "info": "",
+  "x": 2020,
+  "y": 80,
+  "wires": []
+ },
+ {
+  "id": "c0008",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "mcp_tool",
+  "info": "",
+  "x": 200,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0009",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe BLUE",
+  "info": "-> http [STATIC_AST] 3 {\"DYNAMIC\": 1, \"RESOLVED\": 2} ex app/hardware/allocator.py:189\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/hardware/allocator.py:45\n-> python_dynamic [STATIC_AST] 12 {\"DYNAMIC\": 12} ex app/hardware/allocator.py:53",
+  "x": 460,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0010",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Cognition/Agentique/Raisonnement",
+  "info": "-> ? [STATIC_AST] 8 {\"AMBIGUOUS\": 8} ex app/forge_agent_benchmarker.py:38\n-> http [STATIC_AST] 74 {\"DYNAMIC\": 42, \"RESOLVED\": 32} ex app/forge_active_inference.py:207\n-> llm_http [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_research_agent.py:82\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 91 {\"RESOLVED\": 91} ex app/forge_actor.py:339\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 9 {\"RESOLVED\": 9} ex app/forge_skill_forge.py:126\n-> organe Graph/Connaissances [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/brain_worker.py:857\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 91 {\"RESOLVED\": 91} ex app/brain_worker.py:1193\n-> organe Infra/Bootstrap/Config [STATIC_AST] 55 {\"RESOLVED\": 55} ex app/brain_worker.py:1149\n-> organe Interface/UI (peau/expression) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_watch_agent.py:2061\n-> organe Locomoteur/Orchestration [STATIC_AST] 50 {\"RESOLVED\": 50} ex app/brain_worker.py:1229\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 68 {\"RESOLVED\": 68} ex app/forge_actor.py:287\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 45 {\"RESOLVED\": 45} ex app/brain_worker.py:89\n-> organe Observabilite/Trace [STATIC_AST] 9 {\"RESOLVED\": 9} ex app/forge_mutation_judge.py:677\n-> organe Qualite/Build/Spec [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_cowork.py:570\n-> organe Reseau/Distribue/Sync [STATIC_AST] 9 {\"RESOLVED\": 9} ex app/forge_actor.py:338\n-> organe SN vegetatif (autonome) [STATIC_AST] 61 {\"RESOLVED\": 61} ex app/brain_worker.py:1540\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 40 {\"RESOLVED\": 40} ex app/forge_agentic.py:45\n-> organe qualite/preuve_formelle : banc differentiel simulateur VLIW officiel <-> Formel.VLIW [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/forge_soif_instruments_prives.py:1727\n-> organe sans organe declare [STATIC_AST] 39 {\"RESOLVED\": 39} ex app/forge_anti_ia_traps.py:257\n-> python_dynamic [STATIC_AST] 202 {\"DYNAMIC\": 202} ex app/brain_worker.py:39\n-> signal [STATIC_AST] 6 {\"RESOLVED\": 6} ex source=forge_signal_atlas, detail=L723\n-> sqlite [STATIC_AST] 89 {\"DYNAMIC\": 89} ex app/forge_4096d_encoder.py:119\n-> subprocess [STATIC_AST] 67 {\"DYNAMIC\": 44, \"RESOLVED\": 23} ex app/forge_agent_lats.py:61",
+  "x": 720,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0011",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Digestif/Sens (ingestion/web)",
+  "info": "-> ? [STATIC_AST] 5 {\"AMBIGUOUS\": 5} ex app/forge_disco.py:30\n-> http [STATIC_AST] 51 {\"DYNAMIC\": 25, \"RESOLVED\": 26} ex app/forge_browser_tool.py:53\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 23 {\"RESOLVED\": 23} ex app/forge_web_fallback.py:267\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 72 {\"RESOLVED\": 72} ex app/forge_auto_ingest_daemon.py:18\n-> organe Graph/Connaissances [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/forge_swebench_repo_cache.py:42\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 44 {\"RESOLVED\": 44} ex app/forge_browser_tool.py:141\n-> organe Infra/Bootstrap/Config [STATIC_AST] 34 {\"RESOLVED\": 34} ex app/forge_hot_ingest.py:137\n-> organe Locomoteur/Orchestration [STATIC_AST] 24 {\"RESOLVED\": 24} ex app/forge_hot_ingest.py:488\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 24 {\"RESOLVED\": 24} ex app/forge_crawl_tool.py:157\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/forge_web_service.py:408\n-> organe Observabilite/Trace [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_ui_widgets.py:104\n-> organe Qualite/Build/Spec [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/forge_m2m_debate_antiregression.py:645\n-> organe Reseau/Distribue/Sync [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/forge_veille_e2e_check.py:61\n-> organe SN vegetatif (autonome) [STATIC_AST] 15 {\"RESOLVED\": 15} ex app/forge_auto_ingest_daemon.py:28\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 12 {\"RESOLVED\": 12} ex app/forge_disco.py:64\n-> organe sans organe declare [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/forge_pty.py:72\n-> python_dynamic [STATIC_AST] 116 {\"DYNAMIC\": 116} ex app/forge_browser_tool.py:136\n-> signal [STATIC_AST] 2 {\"RESOLVED\": 2} ex source=forge_signal_atlas, detail=L30\n-> sqlite [STATIC_AST] 52 {\"DYNAMIC\": 52} ex app/forge_browser_tool.py:138\n-> subprocess [STATIC_AST] 39 {\"DYNAMIC\": 27, \"RESOLVED\": 12} ex app/forge_hot_ingest.py:648",
+  "x": 980,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0012",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe GREEN",
+  "info": "-> ? [STATIC_AST] 8 {\"AMBIGUOUS\": 8} ex app/_internal/_sandbox_at.py:57\n-> http [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/hardware/idle_watchdog.py:201\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/hardware/idle_watchdog.py:2\n-> organe Infra/Bootstrap/Config [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/_internal/_launch_brain.py:24\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/_internal/_cmd_rag_patch.py:30\n-> organe sans organe declare [STATIC_AST] 9 {\"RESOLVED\": 9} ex app/_internal/_sandbox_at.py:55\n-> python_dynamic [STATIC_AST] 14 {\"DYNAMIC\": 14} ex app/_internal/_copy_mixins.py:16\n-> subprocess [STATIC_AST] 9 {\"DYNAMIC\": 8, \"RESOLVED\": 1} ex app/_internal/_launch_brain.py:54",
+  "x": 1240,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0013",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Graph/Connaissances",
+  "info": "-> ? [STATIC_AST] 1 {\"AMBIGUOUS\": 1} ex tools/nokido_graph_server.py:33\n-> http [STATIC_AST] 10 {\"DYNAMIC\": 5, \"RESOLVED\": 5} ex app/forge_graph_explorer.py:1641\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/forge_cost_net.py:31\n-> organe Graph/Connaissances [STATIC_AST] 16 {\"RESOLVED\": 16} ex app/debug_graph_fix.py:17\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 11 {\"RESOLVED\": 11} ex app/forge_extern_patterns.py:276\n-> organe Infra/Bootstrap/Config [STATIC_AST] 16 {\"RESOLVED\": 16} ex app/forge_extern_patterns.py:398\n-> organe Locomoteur/Orchestration [STATIC_AST] 5 {\"RESOLVED\": 5} ex app/forge_edge_node.py:224\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 24 {\"RESOLVED\": 24} ex app/forge_cost_net.py:37\n-> organe Observabilite/Trace [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/forge_introspect.py:452\n-> organe Qualite/Build/Spec [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_introspect.py:499\n-> organe SN vegetatif (autonome) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_introspect.py:201\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/forge_callgraph_jit.py:691\n-> python_dynamic [STATIC_AST] 47 {\"DYNAMIC\": 47} ex app/forge_coherence_checker.py:25\n-> sqlite [STATIC_AST] 47 {\"DYNAMIC\": 47} ex app/forge_cost_net.py:123\n-> subprocess [STATIC_AST] 14 {\"DYNAMIC\": 3, \"RESOLVED\": 11} ex app/forge_callgraph_jit.py:80",
+  "x": 1500,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0014",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Immunitaire (firewall/garde)",
+  "info": "-> ? [STATIC_AST] 1 {\"AMBIGUOUS\": 1} ex tools/forge_git_gate.py:169\n-> http [STATIC_AST] 25 {\"DYNAMIC\": 17, \"RESOLVED\": 8} ex app/forge_biblio_sanitizer.py:55\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 31 {\"RESOLVED\": 31} ex app/forge_corrigibility.py:187\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_silo_fragmenter.py:593\n-> organe GREEN [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/precautionary_pr_controller.py:65\n-> organe Graph/Connaissances [STATIC_AST] 5 {\"RESOLVED\": 5} ex app/forge_commit_guard.py:45\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 210 {\"RESOLVED\": 210} ex app/forge_auth_jwt.py:39\n-> organe Infra/Bootstrap/Config [STATIC_AST] 61 {\"RESOLVED\": 61} ex app/forge_authz_shadow.py:164\n-> organe Locomoteur/Orchestration [STATIC_AST] 11 {\"RESOLVED\": 11} ex app/forge_gate_consumer.py:34\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 5 {\"RESOLVED\": 5} ex app/forge_guarded_change.py:121\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 5 {\"RESOLVED\": 5} ex app/forge_payload_cache.py:40\n-> organe Observabilite/Trace [STATIC_AST] 19 {\"RESOLVED\": 19} ex app/forge_authz_shadow.py:559\n-> organe Qualite/Build/Spec [STATIC_AST] 10 {\"RESOLVED\": 10} ex app/forge_sandbox.py:15\n-> organe SN vegetatif (autonome) [STATIC_AST] 33 {\"RESOLVED\": 33} ex app/forge_gate_consumer.py:117\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 32 {\"RESOLVED\": 32} ex app/forge_dpop.py:215\n-> organe sans organe declare [STATIC_AST] 4 {\"RESOLVED\": 4} ex app/forge_authz_http.py:84\n-> python_dynamic [STATIC_AST] 138 {\"DYNAMIC\": 138} ex app/forge_conv_sanitizer.py:482\n-> signal [STATIC_AST] 3 {\"RESOLVED\": 3} ex source=forge_signal_atlas, detail=L119\n-> sqlite [STATIC_AST] 88 {\"DYNAMIC\": 87, \"RESOLVED\": 1} ex app/forge_access_switches.py:219\n-> subprocess [STATIC_AST] 109 {\"DYNAMIC\": 57, \"RESOLVED\": 52} ex app/forge_delivery_integrity.py:134",
+  "x": 1760,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0015",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Infra/Bootstrap/Config",
+  "info": "-> ? [STATIC_AST] 15 {\"AMBIGUOUS\": 15} ex app/forge_build_repair.py:70\n-> http [STATIC_AST] 131 {\"DYNAMIC\": 98, \"RESOLVED\": 33} ex app/forge_health_diagnostic.py:910\n-> llm_sdk [STATIC_AST] 2 {\"AMBIGUOUS\": 2} ex app/forge_gemini_bridge.py:244\n-> organe BLUE [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/forge_hw_allocator.py:11\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 41 {\"RESOLVED\": 41} ex app/agents/__init__.py:58\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 4 {\"RESOLVED\": 4} ex app/forge_mixin_ai.py:38\n-> organe Graph/Connaissances [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/bootstrap.py:211\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 112 {\"RESOLVED\": 112} ex app/bootstrap.py:230\n-> organe Infra/Bootstrap/Config [STATIC_AST] 80 {\"RESOLVED\": 80} ex app/bootstrap.py:201\n-> organe Locomoteur/Orchestration [STATIC_AST] 21 {\"RESOLVED\": 21} ex app/agents/__init__.py:74\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 20 {\"RESOLVED\": 20} ex app/forge_configurator.py:83\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 8 {\"RESOLVED\": 8} ex app/bootstrap.py:156\n-> organe Observabilite/Trace [STATIC_AST] 18 {\"RESOLVED\": 18} ex app/bootstrap.py:83\n-> organe Qualite/Build/Spec [STATIC_AST] 11 {\"RESOLVED\": 11} ex app/bootstrap.py:145\n-> organe Reseau/Distribue/Sync [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_boot.py:157\n-> organe SN vegetatif (autonome) [STATIC_AST] 34 {\"RESOLVED\": 34} ex app/bootstrap.py:122\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 36 {\"RESOLVED\": 36} ex app/bootstrap.py:107\n-> organe sans organe declare [STATIC_AST] 86 {\"RESOLVED\": 86} ex app/api_facade.py:298\n-> python_dynamic [STATIC_AST] 250 {\"DYNAMIC\": 250} ex app/agents/__init__.py:70\n-> signal [STATIC_AST] 6 {\"RESOLVED\": 6} ex source=forge_signal_atlas, detail=L2672\n-> sqlite [STATIC_AST] 72 {\"DYNAMIC\": 71, \"RESOLVED\": 1} ex app/forge_boot.py:128\n-> subprocess [STATIC_AST] 213 {\"DYNAMIC\": 119, \"RESOLVED\": 94} ex app/debug.py:20",
+  "x": 2020,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "c0016",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Interface/UI (peau/expression)",
+  "info": "-> http [STATIC_AST] 8 {\"DYNAMIC\": 7, \"RESOLVED\": 1} ex tools/forge_font_vendor.py:30\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/nokido_tray.py:613\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 5 {\"RESOLVED\": 5} ex tools/forge_ui_campaign.py:36\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 9 {\"RESOLVED\": 9} ex tools/forge_ui_campaign.py:1479\n-> organe Infra/Bootstrap/Config [STATIC_AST] 4 {\"RESOLVED\": 4} ex tools/forge_tui_sonde.py:174\n-> organe Interface/UI (peau/expression) [STATIC_AST] 13 {\"RESOLVED\": 13} ex tools/forge_tui_sonde.py:152\n-> organe Locomoteur/Orchestration [STATIC_AST] 11 {\"RESOLVED\": 11} ex tools/forge_palier_effort.py:177\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/forge_ui_moulinette.py:154\n-> organe Observabilite/Trace [STATIC_AST] 4 {\"RESOLVED\": 4} ex tools/forge_ui_coherence.py:45\n-> organe SN vegetatif (autonome) [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/nokido_tray.py:1082\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 5 {\"RESOLVED\": 5} ex tools/forge_ui_repo_cover.py:29\n-> organe sans organe declare [STATIC_AST] 17 {\"RESOLVED\": 17} ex tools/forge_tui_textual.py:103\n-> python_dynamic [STATIC_AST] 53 {\"DYNAMIC\": 53} ex app/forge_vitals_tools.py:33\n-> sqlite [STATIC_AST] 4 {\"DYNAMIC\": 4} ex tools/nokido_tui.py:151\n-> subprocess [STATIC_AST] 16 {\"DYNAMIC\": 12, \"RESOLVED\": 4} ex tools/forge_tui_sonde.py:272",
+  "x": 200,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0017",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Locomoteur/Orchestration",
+  "info": "-> ? [STATIC_AST] 3 {\"AMBIGUOUS\": 3} ex app/forge_at_dispatch.py:49\n-> http [STATIC_AST] 76 {\"DYNAMIC\": 44, \"RESOLVED\": 32} ex app/forge_autonomous_orchestrator.py:363\n-> llm_http [STATIC_AST] 17 {\"RESOLVED\": 17} ex app/forge_local_inference_pool.py:72\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 65 {\"RESOLVED\": 65} ex app/forge_at_dispatch.py:50\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 15 {\"RESOLVED\": 15} ex app/forge_at_dispatch.py:591\n-> organe Graph/Connaissances [STATIC_AST] 14 {\"RESOLVED\": 14} ex app/forge_at_dispatch.py:1206\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 97 {\"RESOLVED\": 97} ex app/forge_cli_harness.py:325\n-> organe Infra/Bootstrap/Config [STATIC_AST] 41 {\"RESOLVED\": 41} ex app/forge_at_dispatch.py:928\n-> organe Interface/UI (peau/expression) [STATIC_AST] 15 {\"RESOLVED\": 15} ex app/forge_goap.py:778\n-> organe Locomoteur/Orchestration [STATIC_AST] 127 {\"RESOLVED\": 127} ex app/forge_autonomous_orchestrator.py:308\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 39 {\"RESOLVED\": 39} ex app/forge_at_dispatch.py:826\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 55 {\"RESOLVED\": 55} ex app/forge_at_dispatch.py:55\n-> organe Observabilite/Trace [STATIC_AST] 13 {\"RESOLVED\": 13} ex app/forge_at_dispatch.py:48\n-> organe Qualite/Build/Spec [STATIC_AST] 23 {\"RESOLVED\": 23} ex app/forge_dag_runner.py:190\n-> organe Reseau/Distribue/Sync [STATIC_AST] 14 {\"RESOLVED\": 14} ex app/forge_at_dispatch.py:53\n-> organe SN vegetatif (autonome) [STATIC_AST] 86 {\"RESOLVED\": 86} ex app/forge_bounded_queue.py:168\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 59 {\"RESOLVED\": 59} ex app/forge_at_dispatch.py:84\n-> organe sans organe declare [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/forge_dispatch_ai.py:662\n-> python_dynamic [STATIC_AST] 279 {\"DYNAMIC\": 279} ex app/forge_at_dispatch.py:61\n-> signal [STATIC_AST] 3 {\"RESOLVED\": 3} ex source=forge_signal_atlas, detail=L1697\n-> sqlite [STATIC_AST] 63 {\"DYNAMIC\": 63} ex app/forge_autonomous_orchestrator.py:440\n-> subprocess [STATIC_AST] 92 {\"DYNAMIC\": 48, \"RESOLVED\": 44} ex app/forge_chain_executor.py:1714",
+  "x": 460,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0018",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Memoire (hippocampe/RAG)",
+  "info": "-> ? [STATIC_AST] 5 {\"AMBIGUOUS\": 5} ex app/forge_handler_rag.py:23\n-> http [STATIC_AST] 73 {\"DYNAMIC\": 57, \"RESOLVED\": 16} ex app/_attic/forge_hybrid_retriever.py:47\n-> llm_http [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_hybrid_bridge.py:175\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 36 {\"RESOLVED\": 36} ex app/forge_biblio_worker.py:58\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 13 {\"RESOLVED\": 13} ex app/forge_embed_router.py:425\n-> organe Graph/Connaissances [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_graph_rag.py:162\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 66 {\"RESOLVED\": 66} ex app/forge_biblio_core.py:218\n-> organe Infra/Bootstrap/Config [STATIC_AST] 71 {\"RESOLVED\": 71} ex app/forge_handler_rag.py:99\n-> organe Locomoteur/Orchestration [STATIC_AST] 18 {\"RESOLVED\": 18} ex app/forge_rag_warmup.py:63\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 194 {\"RESOLVED\": 194} ex app/forge_biblio_core.py:217\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 34 {\"RESOLVED\": 34} ex app/forge_biblio_core.py:83\n-> organe Observabilite/Trace [STATIC_AST] 12 {\"RESOLVED\": 12} ex app/forge_embed_router.py:576\n-> organe Qualite/Build/Spec [STATIC_AST] 5 {\"RESOLVED\": 5} ex tools/forge_roadmap_synth.py:108\n-> organe Reseau/Distribue/Sync [STATIC_AST] 4 {\"RESOLVED\": 4} ex app/forge_rag_engine.py:2091\n-> organe SN vegetatif (autonome) [STATIC_AST] 31 {\"RESOLVED\": 31} ex app/forge_biblio_worker.py:316\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 30 {\"RESOLVED\": 30} ex app/forge_handler_rag.py:73\n-> organe sans organe declare [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_mixin_rag.py:45\n-> python_dynamic [STATIC_AST] 180 {\"DYNAMIC\": 180} ex app/forge_biblio_worker.py:367\n-> signal [STATIC_AST] 7 {\"RESOLVED\": 7} ex source=forge_signal_atlas, detail=L257\n-> sqlite [STATIC_AST] 166 {\"DYNAMIC\": 166} ex app/_attic/forge_hybrid_retriever.py:97\n-> subprocess [STATIC_AST] 41 {\"DYNAMIC\": 27, \"RESOLVED\": 14} ex app/forge_generation.py:102",
+  "x": 720,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0019",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Metabolisme LLM (routage/backends)",
+  "info": "-> ? [STATIC_AST] 5 {\"AMBIGUOUS\": 5} ex app/forge_litellm_connector.py:48\n-> http [STATIC_AST] 83 {\"DYNAMIC\": 62, \"RESOLVED\": 21} ex app/forge_agent_proxy.py:2829\n-> llm_http [STATIC_AST] 4 {\"RESOLVED\": 4} ex app/forge_openrouter.py:734\n-> llm_sdk [STATIC_AST] 25 {\"AMBIGUOUS\": 25} ex app/forge_agent_proxy.py:1184\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 17 {\"RESOLVED\": 17} ex app/forge_agent_proxy.py:814\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/forge_agent_proxy.py:263\n-> organe Graph/Connaissances [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/forge_llamacpp_scorer.py:46\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 101 {\"RESOLVED\": 101} ex app/forge_agent_proxy.py:149\n-> organe Infra/Bootstrap/Config [STATIC_AST] 28 {\"RESOLVED\": 28} ex app/forge_agent_proxy.py:975\n-> organe Interface/UI (peau/expression) [STATIC_AST] 4 {\"RESOLVED\": 4} ex app/forge_quota_tracker.py:309\n-> organe Locomoteur/Orchestration [STATIC_AST] 31 {\"RESOLVED\": 31} ex app/forge_agent_proxy.py:3556\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 30 {\"RESOLVED\": 30} ex app/forge_agent_proxy.py:308\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 121 {\"RESOLVED\": 121} ex app/forge_agent_proxy.py:1115\n-> organe Observabilite/Trace [STATIC_AST] 11 {\"RESOLVED\": 11} ex app/forge_agent_proxy.py:627\n-> organe Qualite/Build/Spec [STATIC_AST] 5 {\"RESOLVED\": 5} ex tools/forge_cli_route.py:125\n-> organe Reseau/Distribue/Sync [STATIC_AST] 5 {\"RESOLVED\": 5} ex app/forge_agent_proxy.py:4040\n-> organe SN vegetatif (autonome) [STATIC_AST] 39 {\"RESOLVED\": 39} ex app/forge_agent_proxy.py:4261\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 27 {\"RESOLVED\": 27} ex app/forge_agent_proxy.py:279\n-> organe sans organe declare [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_agent_proxy.py:61\n-> python_dynamic [STATIC_AST] 197 {\"DYNAMIC\": 197} ex app/forge_agent_proxy.py:155\n-> signal [STATIC_AST] 3 {\"RESOLVED\": 3} ex source=forge_signal_atlas, detail=L1253\n-> sqlite [STATIC_AST] 26 {\"DYNAMIC\": 26} ex app/forge_coagulation_cascade.py:71\n-> subprocess [STATIC_AST] 42 {\"DYNAMIC\": 32, \"RESOLVED\": 10} ex app/forge_coagulation_cascade.py:130",
+  "x": 980,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0020",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Observabilite/Trace",
+  "info": "-> ? [STATIC_AST] 1 {\"AMBIGUOUS\": 1} ex app/forge_events.py:32\n-> http [STATIC_AST] 28 {\"DYNAMIC\": 18, \"RESOLVED\": 10} ex app/forge_port_reconcile.py:49\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 4 {\"RESOLVED\": 4} ex tools/audit_gardes_tokens.py:58\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 2 {\"RESOLVED\": 2} ex tools/audit_rfc_compliance.py:11\n-> organe Graph/Connaissances [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/forge_audit_reducer.py:46\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 24 {\"RESOLVED\": 24} ex app/forge_conversation_logger.py:151\n-> organe Infra/Bootstrap/Config [STATIC_AST] 29 {\"RESOLVED\": 29} ex app/forge_conversation_logger.py:64\n-> organe Locomoteur/Orchestration [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_audit.py:21\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 14 {\"RESOLVED\": 14} ex app/forge_anatomy_state.py:243\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_mermaid_gen.py:183\n-> organe Observabilite/Trace [STATIC_AST] 66 {\"RESOLVED\": 66} ex app/forge_anatomy_state.py:361\n-> organe Qualite/Build/Spec [STATIC_AST] 18 {\"RESOLVED\": 18} ex tools/forge_repo_settings_audit.py:36\n-> organe Reseau/Distribue/Sync [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_anatomy_state.py:369\n-> organe SN vegetatif (autonome) [STATIC_AST] 33 {\"RESOLVED\": 33} ex app/forge_anatomy_state.py:285\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 14 {\"RESOLVED\": 14} ex app/forge_events.py:15\n-> organe sans organe declare [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/audit_ui_consistency.py:29\n-> python_dynamic [STATIC_AST] 106 {\"DYNAMIC\": 106} ex app/forge_anatomy_state.py:365\n-> signal [STATIC_AST] 2 {\"RESOLVED\": 2} ex source=forge_signal_atlas, detail=L58\n-> sqlite [STATIC_AST] 41 {\"DYNAMIC\": 41} ex app/forge_audit_log.py:59\n-> subprocess [STATIC_AST] 37 {\"DYNAMIC\": 24, \"RESOLVED\": 13} ex app/forge_events.py:122",
+  "x": 1240,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0021",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Qualite/Build/Spec",
+  "info": "-> ? [STATIC_AST] 5 {\"AMBIGUOUS\": 5} ex app/forge_dep_manager_auto.py:16\n-> http [STATIC_AST] 40 {\"DYNAMIC\": 32, \"RESOLVED\": 8} ex app/forge_interaction_test.py:123\n-> llm_http [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/forge_bench_groq_test.py:32\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 9 {\"RESOLVED\": 9} ex app/forge_tool_forger.py:639\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/test_nokido_convergence.py:27\n-> organe Graph/Connaissances [STATIC_AST] 4 {\"RESOLVED\": 4} ex app/test_nokido_convergence.py:50\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 34 {\"RESOLVED\": 34} ex app/forge_meta_tools.py:394\n-> organe Infra/Bootstrap/Config [STATIC_AST] 23 {\"RESOLVED\": 23} ex app/forge_interaction_test.py:628\n-> organe Interface/UI (peau/expression) [STATIC_AST] 2 {\"RESOLVED\": 2} ex tools/ci_local.py:4806\n-> organe Locomoteur/Orchestration [STATIC_AST] 23 {\"RESOLVED\": 23} ex app/forge_interaction_test.py:211\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 12 {\"RESOLVED\": 12} ex app/forge_interaction_test.py:518\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 19 {\"RESOLVED\": 19} ex app/forge_interaction_test.py:91\n-> organe Observabilite/Trace [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/forge_panorama_builder.py:279\n-> organe Qualite/Build/Spec [STATIC_AST] 57 {\"RESOLVED\": 57} ex app/forge_quality_gate.py:198\n-> organe Reseau/Distribue/Sync [STATIC_AST] 8 {\"RESOLVED\": 8} ex tools/bench_qdrant_veracrypt.py:37\n-> organe SN vegetatif (autonome) [STATIC_AST] 15 {\"RESOLVED\": 15} ex app/forge_tool_forger.py:480\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 11 {\"RESOLVED\": 11} ex app/forge_interaction_test.py:172\n-> python_dynamic [STATIC_AST] 116 {\"DYNAMIC\": 116} ex app/forge_commit_intel.py:305\n-> sqlite [STATIC_AST] 40 {\"DYNAMIC\": 40} ex app/forge_commit_intel.py:358\n-> subprocess [STATIC_AST] 98 {\"DYNAMIC\": 61, \"RESOLVED\": 37} ex app/forge_code_ast.py:58",
+  "x": 1500,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0022",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe Reseau/Distribue/Sync",
+  "info": "-> ? [STATIC_AST] 2 {\"AMBIGUOUS\": 2} ex app/forge_ssh.py:63\n-> http [STATIC_AST] 14 {\"DYNAMIC\": 14} ex tools/fbxwol.py:61\n-> llm_http [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/gemini_poll_daemon.py:385\n-> llm_sdk [STATIC_AST] 1 {\"AMBIGUOUS\": 1} ex tools/forge_gemini_models_sync.py:110\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/forge_policy_net.py:31\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/forge_dataset_sync.py:350\n-> organe Graph/Connaissances [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/forge_pipeline_node.py:108\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 24 {\"RESOLVED\": 24} ex app/forge_codeberg_sync.py:2\n-> organe Infra/Bootstrap/Config [STATIC_AST] 10 {\"RESOLVED\": 10} ex app/forge_codeberg_sync.py:159\n-> organe Locomoteur/Orchestration [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_pipeline_node.py:304\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 9 {\"RESOLVED\": 9} ex app/forge_dataset_sync.py:170\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 5 {\"RESOLVED\": 5} ex app/forge_network_dispatch.py:178\n-> organe Qualite/Build/Spec [STATIC_AST] 2 {\"RESOLVED\": 2} ex tools/forge_acp_router.py:350\n-> organe Reseau/Distribue/Sync [STATIC_AST] 17 {\"RESOLVED\": 17} ex tools/forge_a2a_server.py:363\n-> organe SN vegetatif (autonome) [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/forge_cardiac_node.py:125\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 19 {\"RESOLVED\": 19} ex app/forge_dataset_sync.py:351\n-> organe sans organe declare [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_ssh.py:80\n-> python_dynamic [STATIC_AST] 97 {\"DYNAMIC\": 97} ex app/forge_codeberg_sync.py:164\n-> signal [STATIC_AST] 5 {\"RESOLVED\": 5} ex source=forge_signal_atlas, detail=L247\n-> sqlite [STATIC_AST] 12 {\"DYNAMIC\": 12} ex app/forge_network_dispatch.py:52\n-> subprocess [STATIC_AST] 23 {\"DYNAMIC\": 9, \"RESOLVED\": 14} ex app/forge_codeberg_sync.py:95",
+  "x": 1760,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0023",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe SN vegetatif (autonome)",
+  "info": "-> ? [STATIC_AST] 8 {\"AMBIGUOUS\": 8} ex app/forge_circadian.py:624\n-> http [STATIC_AST] 74 {\"DYNAMIC\": 51, \"RESOLVED\": 23} ex app/forge_autonomous_loops.py:346\n-> llm_http [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/evolutionary_engine.py:829\n-> organe BLUE [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/forge_mem_watchdog.py:11\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 77 {\"RESOLVED\": 77} ex app/forge_autonomous_loops.py:217\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 17 {\"RESOLVED\": 17} ex app/forge_autonomous_loops.py:2321\n-> organe GREEN [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/forge_autonomous_loops.py:1454\n-> organe Graph/Connaissances [STATIC_AST] 5 {\"RESOLVED\": 5} ex app/forge_autonomous_loops.py:1748\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 55 {\"RESOLVED\": 55} ex app/forge_autonomous_loops.py:2505\n-> organe Infra/Bootstrap/Config [STATIC_AST] 57 {\"RESOLVED\": 57} ex app/forge_autonomous_loops.py:62\n-> organe Locomoteur/Orchestration [STATIC_AST] 49 {\"RESOLVED\": 49} ex app/forge_autonomous_loops.py:4528\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 46 {\"RESOLVED\": 46} ex app/forge_autonomous_loops.py:492\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 22 {\"RESOLVED\": 22} ex app/forge_autonomous_loops.py:4924\n-> organe Observabilite/Trace [STATIC_AST] 68 {\"RESOLVED\": 68} ex app/forge_docker_agent.py:532\n-> organe Qualite/Build/Spec [STATIC_AST] 13 {\"RESOLVED\": 13} ex app/forge_autonomous_loops.py:3585\n-> organe Reseau/Distribue/Sync [STATIC_AST] 8 {\"RESOLVED\": 8} ex app/forge_heartbeat.py:123\n-> organe SN vegetatif (autonome) [STATIC_AST] 175 {\"RESOLVED\": 175} ex app/forge_amygdala.py:107\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 30 {\"RESOLVED\": 30} ex app/forge_autonomous_loops.py:3066\n-> organe interface/ui_roadmap : arbre d [STATIC_AST] 2 {\"RESOLVED\": 2} ex tools/forge_roadmap_keeper.py:3045\n-> organe sans organe declare [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/forge_heartbeat.py:87\n-> python_dynamic [STATIC_AST] 282 {\"DYNAMIC\": 282} ex app/brain_ping.py:42\n-> signal [STATIC_AST] 32 {\"RESOLVED\": 32} ex source=forge_signal_atlas, detail=L3934\n-> sqlite [STATIC_AST] 133 {\"DYNAMIC\": 133} ex app/forge_autonomous_loops.py:106\n-> subprocess [STATIC_AST] 159 {\"DYNAMIC\": 67, \"RESOLVED\": 92} ex app/forge_autonomous_loops.py:1828",
+  "x": 2020,
+  "y": 240,
+  "wires": []
+ },
+ {
+  "id": "c0024",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe SNC (cerveau/moelle/SNP)",
+  "info": "-> ? [STATIC_AST] 26 {\"AMBIGUOUS\": 26} ex app/Nokido.py:4637\n-> http [STATIC_AST] 95 {\"DYNAMIC\": 70, \"RESOLVED\": 25} ex app/forge_clawhub_autoinstall.py:148\n-> llm_http [STATIC_AST] 12 {\"RESOLVED\": 12} ex tools/claude_precompact.py:435\n-> llm_sdk [STATIC_AST] 2 {\"AMBIGUOUS\": 2} ex tools/forge_gemini_mcp_connector.py:385\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 132 {\"RESOLVED\": 132} ex app/Nokido.py:712\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 48 {\"RESOLVED\": 48} ex app/Nokido.py:3982\n-> organe Graph/Connaissances [STATIC_AST] 43 {\"RESOLVED\": 43} ex app/Nokido.py:727\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 235 {\"RESOLVED\": 235} ex app/Nokido.py:3895\n-> organe Infra/Bootstrap/Config [STATIC_AST] 162 {\"RESOLVED\": 162} ex app/Nokido.py:55\n-> organe Interface/UI (peau/expression) [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/forge_mcp_registry.py:7222\n-> organe Locomoteur/Orchestration [STATIC_AST] 127 {\"RESOLVED\": 127} ex app/Nokido.py:3910\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 78 {\"RESOLVED\": 78} ex app/Nokido.py:291\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 85 {\"RESOLVED\": 85} ex app/Nokido.py:1079\n-> organe Observabilite/Trace [STATIC_AST] 40 {\"RESOLVED\": 40} ex app/Nokido.py:54\n-> organe Qualite/Build/Spec [STATIC_AST] 10 {\"RESOLVED\": 10} ex app/forge_app_context.py:151\n-> organe Reseau/Distribue/Sync [STATIC_AST] 35 {\"RESOLVED\": 35} ex app/Nokido.py:458\n-> organe SN vegetatif (autonome) [STATIC_AST] 89 {\"RESOLVED\": 89} ex app/Nokido.py:4323\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 317 {\"RESOLVED\": 317} ex app/Nokido.py:3252\n-> organe sans organe declare [STATIC_AST] 21 {\"RESOLVED\": 21} ex app/Nokido.py:605\n-> python_dynamic [STATIC_AST] 384 {\"DYNAMIC\": 384} ex app/Nokido.py:3913\n-> signal [STATIC_AST] 3 {\"RESOLVED\": 3} ex source=forge_signal_atlas, detail=L163\n-> sqlite [STATIC_AST] 100 {\"DYNAMIC\": 100} ex app/forge_clawhub_autoinstall.py:333\n-> subprocess [STATIC_AST] 79 {\"DYNAMIC\": 51, \"RESOLVED\": 28} ex app/Nokido.py:3744",
+  "x": 200,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0025",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe SWE-bench",
+  "info": "-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_pydantic_tools.py:130\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/forge_swe_ast_whole_func.py:261\n-> organe SWE-bench [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/forge_swe_multifile.py:146\n-> python_dynamic [STATIC_AST] 5 {\"DYNAMIC\": 5} ex app/forge_swe_multifile.py:69\n-> subprocess [STATIC_AST] 4 {\"DYNAMIC\": 2, \"RESOLVED\": 2} ex tools/forge_swe_smoke_launch.py:19",
+  "x": 460,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0026",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe cognition/meta-evaluation",
+  "info": "-> organe Qualite/Build/Spec [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/bancs/banc_takehome_ood.py:20",
+  "x": 720,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0027",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe immunitaire/autophagie",
+  "info": "-> python_dynamic [STATIC_AST] 1 {\"DYNAMIC\": 1} ex tools/forge_autophagie_attic.py:82\n-> subprocess [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/forge_autophagie_attic.py:133",
+  "x": 980,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0028",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe immunitaire/guard : redaction des reponses d",
+  "info": "-> organe Immunitaire (firewall/garde) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/web_hub/redaction_middleware.py:55",
+  "x": 1240,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0029",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe immunitaire/meta-evaluation",
+  "info": "-> python_dynamic [STATIC_AST] 1 {\"DYNAMIC\": 1} ex tools/bancs/banc_redaction_dlp.py:69",
+  "x": 1500,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0030",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe interface/ui_golden : relecture owner du jeu de refer",
+  "info": "-> organe Infra/Bootstrap/Config [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/web_hub/golden_relecture.py:27",
+  "x": 1760,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0031",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe interface/ui_roadmap : arbre d",
+  "info": "-> sqlite [STATIC_AST] 1 {\"DYNAMIC\": 1} ex app/web_hub/roadmap_arbre.py:50",
+  "x": 2020,
+  "y": 320,
+  "wires": []
+ },
+ {
+  "id": "c0032",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe interface/ui_swarm : graphe agents -> taches de l",
+  "info": "-> sqlite [STATIC_AST] 1 {\"DYNAMIC\": 1} ex app/web_hub/swarm_graphe.py:26",
+  "x": 200,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0033",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe memoire/meta-evaluation",
+  "info": "-> http [STATIC_AST] 2 {\"DYNAMIC\": 2} ex tools/bancs/banc_ppr_graines_rrf.py:128\n-> organe Graph/Connaissances [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/bancs/banc_ppr_graines_rrf.py:41\n-> organe Infra/Bootstrap/Config [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/bancs/banc_hnsw_recall.py:600\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 7 {\"RESOLVED\": 7} ex tools/bancs/banc_auto_retrouvabilite.py:55\n-> organe Qualite/Build/Spec [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/bancs/banc_voisinage_modules.py:78\n-> organe memoire/meta-evaluation [STATIC_AST] 3 {\"RESOLVED\": 3} ex tools/bancs/banc_localisation_code.py:30\n-> sqlite [STATIC_AST] 5 {\"DYNAMIC\": 4, \"RESOLVED\": 1} ex tools/bancs/banc_hnsw_recall.py:265\n-> subprocess [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/bancs/banc_voisinage_modules.py:41",
+  "x": 460,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0034",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe peau/front ACP : projection lecture seule des taches ",
+  "info": "-> organe Infra/Bootstrap/Config [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/web_hub/acp_harness.py:30\n-> organe Reseau/Distribue/Sync [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/web_hub/acp_harness.py:56\n-> python_dynamic [STATIC_AST] 1 {\"DYNAMIC\": 1} ex app/web_hub/acp_harness.py:59\n-> sqlite [STATIC_AST] 1 {\"DYNAMIC\": 1} ex app/web_hub/acp_harness.py:71",
+  "x": 720,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0035",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe peau/section K : participants mesures du swarm et par",
+  "info": "-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/web_hub/swarm_debat_acp_vues.py:48",
+  "x": 980,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0036",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe qualite/preuve_formelle : banc differentiel simulateu",
+  "info": "-> organe Qualite/Build/Spec [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/bancs/banc_vliw_differentiel.py:353\n-> subprocess [STATIC_AST] 5 {\"DYNAMIC\": 4, \"RESOLVED\": 1} ex tools/bancs/banc_vliw_differentiel.py:328",
+  "x": 1240,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0037",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "organe sans organe declare",
+  "info": "-> ? [STATIC_AST] 626 {\"AMBIGUOUS\": 626} ex app/agent_actuaire_statisticien/main.py:7\n-> http [STATIC_AST] 31 {\"DYNAMIC\": 14, \"RESOLVED\": 17} ex app/agent_sre_observabilit/agent_core.py:63\n-> llm_http [STATIC_AST] 1 {\"RESOLVED\": 1} ex tools/bench/forge_longmemeval.py:238\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 40 {\"RESOLVED\": 40} ex app/agents/architecture.py:12\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/tui_adapters/pty_adapter.py:32\n-> organe Graph/Connaissances [STATIC_AST] 6 {\"RESOLVED\": 6} ex app/web_hub/wired_routes.py:517\n-> organe Immunitaire (firewall/garde) [STATIC_AST] 40 {\"RESOLVED\": 40} ex app/collab_modes/_core.py:75\n-> organe Infra/Bootstrap/Config [STATIC_AST] 23 {\"RESOLVED\": 23} ex app/collab_modes/_arbitration.py:79\n-> organe Interface/UI (peau/expression) [STATIC_AST] 8 {\"RESOLVED\": 8} ex app/web_hub/app.py:1284\n-> organe Locomoteur/Orchestration [STATIC_AST] 42 {\"RESOLVED\": 42} ex app/collab_modes/_arbitration.py:127\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 11 {\"RESOLVED\": 11} ex app/collab_modes/_participants.py:121\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 23 {\"RESOLVED\": 23} ex app/collab_modes/_participants.py:211\n-> organe Observabilite/Trace [STATIC_AST] 4 {\"RESOLVED\": 4} ex app/web_hub/app.py:1268\n-> organe Reseau/Distribue/Sync [STATIC_AST] 7 {\"RESOLVED\": 7} ex app/web_hub/acp_views.py:279\n-> organe SN vegetatif (autonome) [STATIC_AST] 16 {\"RESOLVED\": 16} ex app/collab_modes/mode_chef.py:54\n-> organe SNC (cerveau/moelle/SNP) [STATIC_AST] 15 {\"RESOLVED\": 15} ex app/agent_sre_observabilit/agent_core.py:57\n-> organe immunitaire/guard : redaction des reponses d [STATIC_AST] 1 {\"RESOLVED\": 1} ex app/web_hub/app.py:666\n-> organe interface/ui_golden : relecture owner du jeu de reference RAG (54 questions, verdicts locaux) [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/web_hub/wired_routes.py:453\n-> organe interface/ui_roadmap : arbre d [STATIC_AST] 12 {\"RESOLVED\": 12} ex app/web_hub/wired_routes.py:403\n-> organe interface/ui_swarm : graphe agents -> taches de l [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/web_hub/wired_routes.py:438\n-> organe memoire/meta-evaluation [STATIC_AST] 6 {\"RESOLVED\": 6} ex tools/bancs/banc_ppr_sur_verite_v2_1.py:79\n-> organe peau/front ACP : projection lecture seule des taches ANTIGRAVITY de sandbox/tasks.db [STATIC_AST] 2 {\"RESOLVED\": 2} ex app/web_hub/acp_views.py:205\n-> organe peau/section K : participants mesures du swarm et parametres du debat [STATIC_AST] 3 {\"RESOLVED\": 3} ex app/web_hub/wired_routes.py:597\n-> organe sans organe declare [STATIC_AST] 185 {\"RESOLVED\": 185} ex app/collab_modes/_participants.py:27\n-> python_dynamic [STATIC_AST] 112 {\"DYNAMIC\": 112} ex app/agents/architecture.py:17\n-> sqlite [STATIC_AST] 24 {\"DYNAMIC\": 24} ex app/collab_modes/_arbitration.py:73\n-> subprocess [STATIC_AST] 378 {\"DYNAMIC\": 371, \"RESOLVED\": 7} ex app/agent_actuaire_statisticien/main.py:44",
+  "x": 1500,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0038",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "python_dynamic",
+  "info": "",
+  "x": 1760,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0039",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "signal",
+  "info": "-> ? [OBSERVED] 83 {\"RESOLVED\": 83} ex source=forge_signal_atlas, detail=lecture\n-> ? [STATIC_AST] 50 {\"RESOLVED\": 50} ex source=forge_signal_atlas, detail=L2574\n-> organe Cognition/Agentique/Raisonnement [STATIC_AST] 6 {\"RESOLVED\": 6} ex source=forge_signal_atlas, detail=L165\n-> organe Digestif/Sens (ingestion/web) [STATIC_AST] 2 {\"RESOLVED\": 2} ex source=forge_signal_atlas, detail=L146\n-> organe Infra/Bootstrap/Config [DECLARED] 1 {\"RESOLVED\": 1} ex source=forge_signal_atlas, detail=SIGNAUX\n-> organe Infra/Bootstrap/Config [STATIC_AST] 3 {\"RESOLVED\": 3} ex source=forge_signal_atlas, detail=L546\n-> organe Locomoteur/Orchestration [DECLARED] 7 {\"RESOLVED\": 7} ex source=forge_signal_atlas, detail=RECEPTORS\n-> organe Locomoteur/Orchestration [STATIC_AST] 2 {\"RESOLVED\": 2} ex source=forge_signal_atlas, detail=L209\n-> organe Memoire (hippocampe/RAG) [DECLARED] 2 {\"RESOLVED\": 2} ex source=forge_signal_atlas, detail=RECEPTORS\n-> organe Memoire (hippocampe/RAG) [STATIC_AST] 5 {\"RESOLVED\": 5} ex source=forge_signal_atlas, detail=L605\n-> organe Metabolisme LLM (routage/backends) [DECLARED] 1 {\"RESOLVED\": 1} ex source=forge_signal_atlas, detail=SIGNAUX\n-> organe Metabolisme LLM (routage/backends) [STATIC_AST] 2 {\"RESOLVED\": 2} ex source=forge_signal_atlas, detail=L72\n-> organe Observabilite/Trace [STATIC_AST] 1 {\"RESOLVED\": 1} ex source=forge_signal_atlas, detail=L119\n-> organe Qualite/Build/Spec [STATIC_AST] 1 {\"RESOLVED\": 1} ex source=forge_signal_atlas, detail=L228\n-> organe Reseau/Distribue/Sync [DECLARED] 1 {\"RESOLVED\": 1} ex source=forge_signal_atlas, detail=RECEPTORS\n-> organe SN vegetatif (autonome) [DECLARED] 12 {\"RESOLVED\": 12} ex source=forge_signal_atlas, detail=RECEPTORS\n-> organe SN vegetatif (autonome) [STATIC_AST] 14 {\"RESOLVED\": 14} ex source=forge_signal_atlas, detail=L1978\n-> organe sans organe declare [STATIC_AST] 2 {\"RESOLVED\": 2} ex source=forge_signal_atlas, detail=L159",
+  "x": 2020,
+  "y": 400,
+  "wires": []
+ },
+ {
+  "id": "c0040",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "sqlite",
+  "info": "",
+  "x": 200,
+  "y": 480,
+  "wires": []
+ },
+ {
+  "id": "c0041",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "subprocess",
+  "info": "",
+  "x": 460,
+  "y": 480,
+  "wires": []
+ },
+ {
+  "id": "c0042",
+  "type": "comment",
+  "z": "nokido_atlas",
+  "name": "test",
+  "info": "-> organe Cognition/Agentique/Raisonnement [TEST_VERIFIED] 2 {\"RESOLVED\": 2} ex junit=junit.xml, ok=16\n-> organe Graph/Connaissances [TEST_VERIFIED] 14 {\"RESOLVED\": 14} ex junit=junit.xml, ok=6\n-> organe Immunitaire (firewall/garde) [TEST_VERIFIED] 1 {\"RESOLVED\": 1} ex junit=junit.xml, ok=8\n-> organe Locomoteur/Orchestration [TEST_VERIFIED] 3 {\"RESOLVED\": 3} ex junit=junit.xml, ok=16\n-> organe Memoire (hippocampe/RAG) [TEST_VERIFIED] 1 {\"RESOLVED\": 1} ex junit=junit.xml, ok=16\n-> organe Observabilite/Trace [TEST_VERIFIED] 7 {\"RESOLVED\": 7} ex junit=junit.xml, ok=16\n-> organe Qualite/Build/Spec [TEST_VERIFIED] 4 {\"RESOLVED\": 4} ex junit=junit.xml, ok=5\n-> organe Reseau/Distribue/Sync [TEST_VERIFIED] 2 {\"RESOLVED\": 2} ex junit=junit.xml, ok=6\n-> organe SN vegetatif (autonome) [TEST_VERIFIED] 5 {\"RESOLVED\": 5} ex junit=junit.xml, ok=16\n-> organe SNC (cerveau/moelle/SNP) [TEST_VERIFIED] 3 {\"RESOLVED\": 3} ex junit=junit.xml, ok=4",
+  "x": 720,
+  "y": 480,
+  "wires": []
+ }
+]

@@ -344,6 +344,7 @@ def mesurer_rappel(questions, verdicts, chercher, k: int = 10, source_attendue=N
     ratees, inconnues_ids = [], []
     trouvees_source_ids, ratees_source_ids = [], []
     latences_ms = []
+    parts_faux, faux_rendus = [], {}  # jalon 2 (owner 02/12) : faux amis dans le top-k, par question
     total_memory_hits = 0
     total_rendus_hits = 0
     id_mesurable = False
@@ -373,6 +374,12 @@ def mesurer_rappel(questions, verdicts, chercher, k: int = 10, source_attendue=N
             if src.startswith("memory:") or cid.startswith("memory:"):
                 total_memory_hits += 1
         total_rendus_hits += len(rendus)
+        faux = [str(f) for f in q.get("faux_amis") or []]
+        if faux:
+            srcs = [str(r.get("source") or source_de(r.get("id")) or "") for r in rendus]
+            touches = [s for s in srcs if any(s.startswith(f) for f in faux)]
+            parts_faux.append(len(touches) / len(rendus) if rendus else 0.0)
+            faux_rendus[qid] = touches
 
         rang = next((j + 1 for j, x in enumerate(ids) if x in attendues), None)
         somme_rr += (1.0 / rang) if rang else 0.0
@@ -407,6 +414,10 @@ def mesurer_rappel(questions, verdicts, chercher, k: int = 10, source_attendue=N
         "ratees": ratees, "inconnues_ids": inconnues_ids,
         "trouvees_source_ids": trouvees_source_ids, "ratees_source": ratees_source_ids,
         "latence_mediane_ms": latence_med, "part_memoire_top10": part_mem,
+        # jalon 2 : champ `faux_amis` absent du jeu -> None et {} (comportement d'avant inchange). La localisation
+        # par etage existe deja : tools/bancs/banc_rappel_lexical.py (attribuer_etape_pipeline, --sidecar).
+        "part_faux_amis_topk": (sum(parts_faux) / len(parts_faux)) if parts_faux else None,
+        "faux_amis_rendus": faux_rendus,
     }
 
 

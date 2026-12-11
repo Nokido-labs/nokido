@@ -52,7 +52,7 @@ def base(tmp_path, monkeypatch):
     c.commit()
     c.close()
     monkeypatch.setattr(T, "_db", lambda: sqlite3.connect(chemin))
-    monkeypatch.setattr(T, "_candidat_eligible", lambda a: True)
+    monkeypatch.setattr(T, "_candidat_eligible", lambda a, desc=None: True)
     monkeypatch.setattr(T, "autoriser_essai_half_open", lambda a: (True, ""))
     monkeypatch.setattr(T, "_repli_gratuit_seul", lambda: False)
     monkeypatch.setattr(T, "_noter_indisponibilite", lambda *a, **k: False)

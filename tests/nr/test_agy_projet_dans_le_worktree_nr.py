@@ -19,7 +19,14 @@ pytestmark = pytest.mark.timeout(60)
 
 
 def test_agy_ouvre_son_projet_dans_le_worktree():
-    assert '"--new-project"' in CORPS
+    # 27/11 : `--new-project` est porte par args_session_agy (reprise --conversation sinon) ; le litteral n'est plus
+    # dans le corps de _delegate_to_agy -- le NR verifiait le texte, il verifie maintenant le chemin reel.
+    try:
+        from nokido_agent.tools import forge_task_executor as te
+    except ImportError:
+        import forge_task_executor as te
+    assert "args_session_agy(task_id)" in CORPS and "*_session" in CORPS
+    assert te.args_session_agy("tache_jamais_coupee_nr_27_11") == ["--new-project"]
     assert "cwd=workdir" in CORPS
 
 

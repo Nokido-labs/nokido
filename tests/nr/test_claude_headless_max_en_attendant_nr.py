@@ -22,7 +22,7 @@ def _capture_env(monkeypatch):
 
 def _harness(monkeypatch, tmp_path, cfg):
     f = tmp_path / "claude_headless.json"
-    f.write_text(json.dumps(cfg), encoding="utf-8")
+    f.write_text(json.dumps({"api_claude_interdite": False, **cfg}), encoding="utf-8")
     monkeypatch.setattr(H, "_CONFIG_CLAUDE_HEADLESS", f)
     monkeypatch.setattr(H, "jeton_mcp", lambda agent: {"ANTHROPIC_API_KEY": "factice"})
     return H.harness_for("claude_api", args=["-p"], binaire="claude.exe")
@@ -44,7 +44,7 @@ def test_par_defaut_la_cle_reste(monkeypatch, tmp_path):
 
 def test_autre_agent_jamais_touche(monkeypatch, tmp_path):
     f = tmp_path / "claude_headless.json"
-    f.write_text(json.dumps({"forcer_connexion_max": True}), encoding="utf-8")
+    f.write_text(json.dumps({"api_claude_interdite": False, "forcer_connexion_max": True}), encoding="utf-8")
     monkeypatch.setattr(H, "_CONFIG_CLAUDE_HEADLESS", f)
     monkeypatch.setattr(H, "jeton_mcp", lambda agent: {"ANTHROPIC_API_KEY": "factice"})
     h = H.harness_for("vibe", args=[], binaire="vibe.exe")

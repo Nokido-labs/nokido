@@ -27,28 +27,35 @@ try:
 except Exception:
     __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_kaggle_embed_export.py', 27, exc_info=True)
 
-OUT.mkdir(parents=True, exist_ok=True)
-con = sqlite3.connect(str(DB), timeout=60)
-con.execute("PRAGMA busy_timeout=60000")
 
-q = ("SELECT id, text FROM rag_chunks WHERE embedding IS NULL AND domain IN (%s)"
-     % ",".join("?" * len(PUBLIC_DOMAINS)))
-cur = con.execute(q, PUBLIC_DOMAINS)
+def main() -> None:
+    # Sous main() depuis le 08/12 : la campagne Kaggle importe PUBLIC_DOMAINS, sans lancer l'export.
+    OUT.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(DB), timeout=60)
+    con.execute("PRAGMA busy_timeout=60000")
 
-shard, n_in_shard, total = 0, 0, 0
-fh = gzip.open(OUT / f"chunks_{shard:02d}.jsonl.gz", "wt", encoding="utf-8")
-for cid, text in cur:
-    if not cid or not text:
-        continue
-    fh.write(json.dumps({"id": cid, "text": text}, ensure_ascii=False) + "\n")
-    n_in_shard += 1
-    total += 1
-    if n_in_shard >= SHARD_ROWS:
-        fh.close()
-        print(f"shard {shard:02d} done ({n_in_shard} rows)", flush=True)
-        shard += 1
-        n_in_shard = 0
-        fh = gzip.open(OUT / f"chunks_{shard:02d}.jsonl.gz", "wt", encoding="utf-8")
-fh.close()
-con.close()
-print(f"EXPORT DONE: {total} chunks publics -> {shard + 1} shards dans {OUT}", flush=True)
+    q = ("SELECT id, text FROM rag_chunks WHERE embedding IS NULL AND domain IN (%s)"
+         % ",".join("?" * len(PUBLIC_DOMAINS)))
+    cur = con.execute(q, PUBLIC_DOMAINS)
+
+    shard, n_in_shard, total = 0, 0, 0
+    fh = gzip.open(OUT / f"chunks_{shard:02d}.jsonl.gz", "wt", encoding="utf-8")
+    for cid, text in cur:
+        if not cid or not text:
+            continue
+        fh.write(json.dumps({"id": cid, "text": text}, ensure_ascii=False) + "\n")
+        n_in_shard += 1
+        total += 1
+        if n_in_shard >= SHARD_ROWS:
+            fh.close()
+            print(f"shard {shard:02d} done ({n_in_shard} rows)", flush=True)
+            shard += 1
+            n_in_shard = 0
+            fh = gzip.open(OUT / f"chunks_{shard:02d}.jsonl.gz", "wt", encoding="utf-8")
+    fh.close()
+    con.close()
+    print(f"EXPORT DONE: {total} chunks publics -> {shard + 1} shards dans {OUT}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

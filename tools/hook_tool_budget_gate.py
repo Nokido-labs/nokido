@@ -265,21 +265,44 @@ def _est_demande_owner(e):
     return bool(debut) and (not debut.startswith("<") or debut.startswith(_DEMANDE_BALISEE))
 
 
+def _est_consignation(nom, entree):
+    """Ecriture (Edit/Write) dans une fiche memoire : la consignation que le refus demande."""
+    entree = entree if isinstance(entree, dict) else {}
+    chemin = str(entree.get("file_path") or "").replace("\\", "/").lower()
+    return _court(nom) in ("Edit", "Write") and "/.claude/projects/" in chemin and "/memory/" in chemin
+
+
 def volume_demande(transcription):
     """Caracteres rendus, hors budget exclu, depuis la derniere demande de l'owner. Lit la queue de la transcription."""
+    return _parcourir(transcription)[0]
+
+
+def refus_en_attente(transcription):
+    """True si un refus BUDGET_VOLUME n'a pas encore ete suivi d'une consignation memoire (lu par le hook Stop)."""
+    try:
+        return _parcourir(transcription)[1]
+    except (OSError, ValueError):  # muet-ok : transcription illisible -> pas de relance, jamais un blocage
+        return False
+
+
+def _parcourir(transcription):
+    """(volume, refus_en_attente). Owner 23/11 : « qu'une fois cette limite atteinte ce soit automatique sans que
+    j'aie a taper continue, sur toutes les surfaces ». Une consignation memoire REUSSIE apres un refus BUDGET_VOLUME
+    rouvre la fenetre, comme une demande : le refus garde son role (consigner avant de perdre le contexte), l'owner
+    n'a plus a relancer. Une ecriture memoire SANS refus prealable ne rouvre rien (pas de contournement)."""
     with open(transcription, "rb") as f:
         f.seek(0, os.SEEK_END)
         depart = max(0, f.tell() - _QUEUE_TRANSCRIPTION)
         f.seek(depart)
         lignes = f.read().split(b"\n")
-    total, appels = 0, {}
+    total, appels, refuse = 0, {}, False
     for brut in lignes[1:] if depart else lignes:
         try:
             e = json.loads(brut)
-        except ValueError:
+        except ValueError:  # muet-ok : ligne tronquee en tete de queue ou en cours d'ecriture
             continue
         if _est_demande_owner(e):
-            total, appels = 0, {}
+            total, appels, refuse = 0, {}, False
             continue
         contenu = (e.get("message") or {}).get("content")
         for b in contenu if isinstance(contenu, list) else []:
@@ -291,17 +314,34 @@ def volume_demande(transcription):
                 appel = appels.get(b.get("tool_use_id"))
                 if appel and _court(appel[0]) == "AskUserQuestion" and not b.get("is_error"):
                     total = 0  # l'owner vient de repondre : c'est une demande
+                elif b.get("is_error") and "BUDGET_VOLUME" in json.dumps(b.get("content"), ensure_ascii=False):
+                    refuse = True
+                elif refuse and appel and _est_consignation(*appel) and not b.get("is_error"):
+                    total, refuse = 0, False  # consigne apres refus : fenetre rouverte, sans « continue » owner
                 elif not (appel and _hors_budget(*appel)):
                     total += len(json.dumps(b.get("content"), ensure_ascii=False))
-    return total
+    return total, refuse
+
+
+def _session_deleguee(ev) -> bool:
+    """Session `claude -p` d'une tache deleguee : elle tourne dans un worktree nokido_worktrees/taches/<tache>."""
+    for cle in ("cwd", "transcript_path"):
+        v = str((ev or {}).get(cle) or "").replace("\\", "/").lower()
+        if "nokido_worktrees/taches/" in v or "nokido-worktrees-taches-" in v:
+            return True
+    return False
 
 
 def verdict_volume(ev, nom, entree):
-    """(bloque, raison). LAFORGE_VOLUME_PLAFOND=0 coupe le budget, lu a chaque appel. FAIL-OPEN."""
+    """(bloque, raison). LAFORGE_VOLUME_PLAFOND=0 coupe le budget, lu a chaque appel. FAIL-OPEN.
+    09/12 (job_c3572163, 0 commit) : une session DELEGUEE prend le plafond headless, pas celui de l'owner (50 000,
+    rouvert par une fiche memoire qu'un delegue ne peut pas consigner). NR tests/nr/test_volume_session_deleguee_nr.py"""
     global _MESURE_VOLUME
     _MESURE_VOLUME = None
     try:
         plafond = int(os.environ.get("LAFORGE_VOLUME_PLAFOND", PLAFOND_VOLUME_DEFAUT))
+        if plafond > 0 and _session_deleguee(ev):
+            plafond = max(plafond, PLAFOND_VOLUME_HEADLESS)
         chemin = (ev or {}).get("transcript_path")
         if plafond <= 0 or not chemin or _hors_budget(nom, entree):
             return False, ""
@@ -310,7 +350,10 @@ def verdict_volume(ev, nom, entree):
             _MESURE_VOLUME = (volume, plafond)
             return False, ""
         return True, ("BUDGET_VOLUME: %d caracteres rendus par les outils depuis la derniere demande (plafond %d). "
-                      "Deporter en run_job et lire par job_status, ou consigner l'etat en memoire et rendre la main."
+                      "Deporter en run_job et lire par job_status, ou consigner l'etat dans la fiche memoire de reprise "
+                      "(Edit/Write memory/*.md, en appel SEUL : en parallele, le garde ne le voit pas encore) : la "
+                      "fenetre se rouvre aussitot, puis continuer le travail "
+                      "(aucun 'continue' de l'owner n'est requis)."
                       % (volume, plafond))
     except Exception:  # noqa: BLE001 - muet-ok
         return False, ""
@@ -351,6 +394,8 @@ def _signaler_approche():
 def traiter(ev):
     """Aiguille l'evenement. Retourne le code de sortie. N'ecrit que sur refus ou pres du plafond."""
     try:
+        if "--headless" in sys.argv[1:]:
+            return verdict_headless(ev)
         evenement = str((ev or {}).get("hook_event_name") or "")
         nom = (ev or {}).get("tool_name") or ""
         entree = (ev or {}).get("tool_input") or {}
@@ -401,6 +446,32 @@ def _compter_observation(nom, raison):
         _ecrire(etat)
     except Exception:  # noqa: BLE001 - muet-ok
         pass
+
+
+# CLAUDE_HEADLESS (consigne 09/12) : plafond PAR SESSION. Mesure du 09/12 sur 285 sessions de worktree, caracteres
+# rendus par les outils : p50 87k, p90 308k, p95 376k, max 672k. 400k ne touche que la queue (< 5 %).
+PLAFOND_VOLUME_HEADLESS = 400_000
+
+
+def verdict_headless(ev):
+    """Refus des LECTURES au-dela du plafond. Edit/Write, MCP (conseiller, plan, orchestrate) et pytest ne sont
+    jamais refuses : la tache peut toujours finir. FAIL-OPEN."""
+    try:
+        nom = str((ev or {}).get("tool_name") or "")
+        entree = (ev or {}).get("tool_input") or {}
+        chemin = (ev or {}).get("transcript_path")
+        if nom not in ("Bash", "Read", "Grep", "Glob") or not chemin:
+            return 0
+        if nom == "Bash" and _commande_nue(entree).startswith("python -m pytest"):
+            return 0
+        volume = volume_demande(chemin)
+        if volume >= PLAFOND_VOLUME_HEADLESS:
+            _refuser("BUDGET_VOLUME: %d caracteres rendus par les outils dans cette session (plafond %d). Plus de "
+                     "lecture : ecris (Edit/Write), lance les tests (python -m pytest), puis rends ton rendu."
+                     % (volume, PLAFOND_VOLUME_HEADLESS))
+    except Exception:  # noqa: BLE001 - muet-ok : transcription illisible, jamais un blocage
+        return 0
+    return 0
 
 
 def main():

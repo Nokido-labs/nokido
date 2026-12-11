@@ -26,7 +26,7 @@ def _cle_injectee(monkeypatch):
     # Cle persona INJECTEE (2b-1, 2026-09-28) : la vraie n'est lisible que sous SYSTEM,
     # et sans cle `sign_identity` rend `aucune:` au lieu d'un tag signe d'une cle devinee.
     monkeypatch.setattr(tpm, "get_secret", lambda k, required=False:
-                        "clef-test-fixe" if k == "FORGE_PERSONA_HMAC_KEY" else None)
+                        "clef-test-fixe" + "-" * 18 if k == "FORGE_PERSONA_HMAC_KEY" else None)  # >= 32 octets
 
 
 def test_sign_identity_tagged(monkeypatch):

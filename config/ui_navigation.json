@@ -1,0 +1,311 @@
+{
+  "version": "1.0",
+  "title": "Nokido",
+  "rubriques": [
+    {
+      "id": "pilotage",
+      "label": "Pilotage",
+      "entries": [
+        {
+          "slug": "hub",
+          "label": "Accueil",
+          "canonical": "/hub",
+          "description": "Portail principal et tuiles des interfaces Nokido.",
+          "icon": "layout-grid",
+          "aliases": ["/", "/dashboard", "/design/ui_kits/hub/index.html"]
+        },
+        {
+          "slug": "launcher",
+          "label": "Lanceur",
+          "canonical": "/launcher",
+          "description": "Démarrage, arrêt et journaux des modules.",
+          "icon": "play",
+          "aliases": ["/launch"]
+        },
+        {
+          "slug": "reports",
+          "label": "Rapports",
+          "canonical": "/reports",
+          "description": "Rapports d'audit et synthèses.",
+          "icon": "file-text",
+          "aliases": []
+        },
+        {
+          "slug": "diag",
+          "label": "Diagnostic",
+          "canonical": "/dashboard/diag",
+          "description": "État de santé et diagnostic du hub.",
+          "icon": "stethoscope",
+          "aliases": ["/diag"]
+        }
+      ]
+    },
+    {
+      "id": "agents",
+      "label": "Agents & conversations",
+      "entries": [
+        {
+          "slug": "swarm",
+          "label": "Swarm",
+          "canonical": "/swarm",
+          "description": "Orchestration et tableau de bord des essaims.",
+          "icon": "users",
+          "aliases": ["/swarm/"]
+        },
+        {
+          "slug": "acp",
+          "label": "ACP",
+          "canonical": "/acp",
+          "description": "Passerelle et sessions Agent Client Protocol.",
+          "icon": "messages-square",
+          "aliases": ["/acp/"]
+        },
+        {
+          "slug": "debate",
+          "label": "Débat Forge",
+          "canonical": "/forge/debate",
+          "description": "Débats multi-agents et arbitrages.",
+          "icon": "scale",
+          "aliases": []
+        },
+        {
+          "slug": "feed",
+          "label": "Fil d'événements",
+          "canonical": "/forge/feed",
+          "description": "Flux temps réel des événements du bus.",
+          "icon": "activity",
+          "aliases": ["/events/feed"]
+        }
+      ]
+    },
+    {
+      "id": "hub_mcp",
+      "label": "Hub MCP",
+      "entries": [
+        {
+          "slug": "reseau",
+          "label": "Réseau MCP",
+          "canonical": "/forge/reseau",
+          "description": "Journal des appels du hub :8766 (ex-onglet Network).",
+          "icon": "network",
+          "aliases": []
+        },
+        {
+          "slug": "postal",
+          "label": "Conversations",
+          "canonical": "/postal",
+          "description": "Courrier et conversations entre agents.",
+          "icon": "mail",
+          "aliases": []
+        },
+        {
+          "slug": "dialogue",
+          "label": "Dialogue LLM",
+          "canonical": "/forge/dialogue",
+          "description": "Message direct à un fournisseur via l'outil ask du hub.",
+          "icon": "message-circle",
+          "aliases": []
+        },
+        {
+          "slug": "organisme",
+          "label": "Organisme",
+          "canonical": "/forge/organisme",
+          "description": "Humeur et état réel des organes (superviseur).",
+          "icon": "heart",
+          "aliases": []
+        },
+        {
+          "slug": "flux",
+          "label": "Flux inter-agents",
+          "canonical": "/forge/flux",
+          "description": "Volume et latence des appels par agent.",
+          "icon": "git-merge",
+          "aliases": []
+        },
+        {
+          "slug": "doc_organes",
+          "label": "Doc Organes",
+          "canonical": "/forge/doc-organes",
+          "description": "Census réel des modules par organe.",
+          "icon": "book",
+          "aliases": []
+        },
+        {
+          "slug": "journal",
+          "label": "Journal d'audit",
+          "canonical": "/forge/journal",
+          "description": "Dernières lignes du journal réseau du hub.",
+          "icon": "scroll-text",
+          "aliases": []
+        }
+      ]
+    },
+    {
+      "id": "memoire",
+      "label": "Mémoire",
+      "entries": [
+        {
+          "slug": "rag",
+          "label": "RAG",
+          "canonical": "/rag",
+          "description": "Recherche et indexation documentaire.",
+          "icon": "database",
+          "aliases": ["/rag/"]
+        },
+        {
+          "slug": "persona",
+          "label": "Mémoire persona",
+          "canonical": "/hub?view=persona",
+          "description": "Souvenirs, provenance et révocation.",
+          "icon": "brain",
+          "aliases": ["/persona", "/ui/persona"]
+        },
+        {
+          "slug": "graph",
+          "label": "Graph Studio",
+          "canonical": "/graph/",
+          "description": "Explorateur de graphe de connaissances via relais.",
+          "icon": "share-2",
+          "aliases": ["/graph"]
+        }
+      ]
+    },
+    {
+      "id": "corps",
+      "label": "Corps",
+      "entries": [
+        {
+          "slug": "vitals",
+          "label": "Signaux vitaux",
+          "canonical": "/vitals",
+          "description": "Constantes système, latence et charge.",
+          "icon": "heart-pulse",
+          "aliases": []
+        },
+        {
+          "slug": "anatomy",
+          "label": "Anatomie",
+          "canonical": "/anatomy",
+          "description": "Carte des organes et état interne.",
+          "icon": "cpu",
+          "aliases": []
+        },
+        {
+          "slug": "organs",
+          "label": "Organes",
+          "canonical": "/organs",
+          "description": "Vue détaillée des organes Nokido.",
+          "icon": "layers",
+          "aliases": ["/dashboard/organs"]
+        },
+        {
+          "slug": "maison",
+          "label": "Maison",
+          "canonical": "/maison",
+          "description": "Domotique local-first.",
+          "icon": "house",
+          "aliases": []
+        }
+      ]
+    },
+    {
+      "id": "outils",
+      "label": "Outils",
+      "entries": [
+        {
+          "slug": "mcp_lab",
+          "label": "MCP Lab",
+          "canonical": "/mcp_lab/",
+          "description": "Testeur et inspecteur d'outils MCP.",
+          "icon": "flask-conical",
+          "aliases": ["/mcp-lab", "/mcp_lab"]
+        },
+        {
+          "slug": "ui_playground",
+          "label": "UI Playground",
+          "canonical": "/ui/playground",
+          "description": "Génération et aperçu d'interfaces.",
+          "icon": "sparkles",
+          "aliases": []
+        },
+        {
+          "slug": "providers",
+          "label": "Fournisseurs LLM",
+          "canonical": "/providers",
+          "description": "Clés, modèles locaux et fournisseurs cloud.",
+          "icon": "key-round",
+          "aliases": ["/llm-dashboard", "/llm_dashboard"]
+        }
+      ]
+    },
+    {
+      "id": "technique",
+      "label": "Technique",
+      "entries": [
+        {
+          "slug": "services",
+          "label": "Services",
+          "canonical": "/services",
+          "description": "Supervision des services système.",
+          "icon": "server",
+          "aliases": []
+        },
+        {
+          "slug": "rbac",
+          "label": "RBAC",
+          "canonical": "/rbac",
+          "description": "Rôles, anneaux et contrôle d'accès.",
+          "icon": "shield-check",
+          "aliases": []
+        },
+        {
+          "slug": "docs",
+          "label": "Documentation API",
+          "canonical": "/docs",
+          "description": "Spécification OpenAPI souveraine.",
+          "icon": "book-open",
+          "aliases": ["/redoc"]
+        }
+      ]
+    },
+    {
+      "id": "externes",
+      "label": "Externes",
+      "entries": [
+        {
+          "slug": "ctf",
+          "label": "CTF",
+          "canonical": "/ctf/",
+          "description": "Relais vers l'interface CTF.",
+          "icon": "flag",
+          "aliases": ["/ctf"]
+        },
+        {
+          "slug": "tui",
+          "label": "TUI",
+          "canonical": "/tui/",
+          "description": "Relais vers l'interface terminal.",
+          "icon": "terminal",
+          "aliases": ["/tui"]
+        },
+        {
+          "slug": "recon",
+          "label": "Recon",
+          "canonical": "/recon/",
+          "description": "Relais vers l'interface Recon.",
+          "icon": "radar",
+          "aliases": ["/recon"]
+        },
+        {
+          "slug": "netcfg",
+          "label": "Netcfg (switchs, parc)",
+          "canonical": "http://127.0.0.1:7500/ui#dashboard",
+          "externe": true,
+          "description": "Tableau de bord netcfg-agent : switchs, topologie du parc, audit (NokidoNetcfgUI :7500).",
+          "icon": "network",
+          "aliases": []
+        }
+      ]
+    }
+  ]
+}

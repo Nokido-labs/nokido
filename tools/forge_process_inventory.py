@@ -404,6 +404,14 @@ def _ports() -> dict:
         return {}
 
 
+def _grace_recyclage_s() -> int:
+    """Fenetre de respawn toleree apres un recyclage volontaire ; lue a CHAQUE appel (LAFORGE_RECYCLAGE_GRACE_S)."""
+    try:
+        return max(0, int(os.environ.get("LAFORGE_RECYCLAGE_GRACE_S", "180")))
+    except ValueError:
+        return 180
+
+
 def _qualifier_fantome(prevu: dict, now: float) -> str:
     """Un pid mort ne dit PAS la meme chose selon le service (mesure 2026-08-02).
 
@@ -417,7 +425,22 @@ def _qualifier_fantome(prevu: dict, now: float) -> str:
       - heartbeat declare : c'est la seule branche ou un verdict est possible, et c'est
         sa FRAICHEUR qui parle, pas le pid.
     Fichier de heartbeat absent ou illisible => INDETERMINE, jamais « mort ».
+
+    22/11 (owner, alerte COAGULATION ESCALADE sur OpencodeGlm) : un executeur se RECYCLE volontairement apres
+    chaque tache et pose `<heartbeat>.dernier_recyclage` ; pendant le respawn, pid mort sous `running` est ATTENDU.
+    Marque fraiche (<= grace) => RECYCLAGE, non concluant ; au-dela, le respawn n'est pas venu : verdict normal.
+    NR tests/nr/test_fantome_recyclage_volontaire_nr.py
     """
+    hb_decl = prevu.get("heartbeat")
+    if hb_decl:
+        try:
+            marque = (SERVICES_TOML.parents[2] / hb_decl).with_suffix(".dernier_recyclage")
+            age_r = now - marque.stat().st_mtime
+        except OSError:
+            age_r = None
+        grace = _grace_recyclage_s()
+        if age_r is not None and 0 <= age_r <= grace:
+            return f"RECYCLAGE volontaire il y a {int(age_r)}s (grace {grace}s) : respawn attendu — NON CONCLUANT"
     if prevu.get("runAs") == "interactive":
         return "launcher (runAs=interactive) : le pid note est celui du lanceur — NON CONCLUANT"
     hb = prevu.get("heartbeat")
@@ -982,10 +1005,165 @@ def _identification(vivants, pid_service, battements=None) -> dict:
             "runtimes": {"identifies": len(ids), "non_identifies": len(non)}}
 
 
+# ── Echantillonnage RAM (audit lot 1) : etend `collect()` (identifies / herites via_parent), ne le re-ecrit pas ──────
+ILLISIBLE = "ILLISIBLE"
+PLAFOND_LIGNES = 500
+SEUIL_PRESSION_RAM_PCT = 90.0
+SEUIL_ACTIVITE_CPU_S = 0.5
+
+
+def _octets_vers_mo(octets) -> float | str:
+    """psutil rend des OCTETS : toujours /1e6 (meme convention que `rss_mo`), 1 decimale. Absent = ILLISIBLE, jamais 0."""
+    return ILLISIBLE if octets is None else round(octets / 1e6, 1)
+
+
+def _lire_processus(pid: int) -> dict:
+    """Grandeurs brutes d'un pid ; chaque champ refuse ou absent vaut None (jamais 0)."""
+    import psutil
+
+    def _essai(f):
+        try:
+            return f()
+        except Exception:  # muet-ok : refus OS ou process disparu -> None, rendu ILLISIBLE par l'appelant
+            return None
+
+    p = _essai(lambda: psutil.Process(pid))
+    if p is None:
+        return {}
+    mem = _essai(p.memory_full_info)
+    cpu = _essai(p.cpu_times)
+    io = _essai(p.io_counters)
+    return {
+        "cree": _essai(p.create_time),
+        "prive": getattr(mem, "private", None),
+        "wset": getattr(mem, "wset", None),
+        "uss": getattr(mem, "uss", None),
+        "cpu": (cpu.user + cpu.system) if cpu else None,
+        "io": (io.read_bytes + io.write_bytes) if io else None,
+    }
+
+
+def _delta(actuel, avant):
+    return ILLISIBLE if actuel is None or avant is None else round(actuel - avant, 3)
+
+
+def echantillonner(rapport: dict, precedent: dict | None = None, now: float | None = None) -> dict:
+    """Un echantillon par pid SOI (identifies) ou rattache (herites) du `rapport` de collect(). Lecture seule."""
+    now = time.time() if now is None else now
+    avant = {p["pid"]: p for p in (precedent or {}).get("processus", [])}
+    soi = {int(k): v for k, v in (rapport.get("identifies") or {}).items() if isinstance(v, dict)}
+    herites = {int(k): v for k, v in (rapport.get("herites") or {}).items() if isinstance(v, dict)}
+    out = []
+    for pid, info in sorted({**soi, **herites}.items()):
+        brut = _lire_processus(pid)
+        prec = avant.get(pid) or {}
+        cree = brut.get("cree")
+        ligne = {
+            "pid": pid,
+            "ppid": info.get("ppid"),
+            "service": info.get("service") or "INCERTAIN",
+            "memoire_privee_mo": _octets_vers_mo(brut.get("prive")),
+            "working_set_mo": _octets_vers_mo(brut.get("wset")),
+            "uss_mo": _octets_vers_mo(brut.get("uss")),
+            "age_s": ILLISIBLE if cree is None else round(now - cree, 1),
+            "cpu_total_s": brut.get("cpu"),
+            "io_total_octets": brut.get("io"),
+            "delta_cpu_s": _delta(brut.get("cpu"), prec.get("cpu_total_s")),
+            "delta_io_octets": _delta(brut.get("io"), prec.get("io_total_octets")),
+        }
+        if pid in herites:
+            ligne["via_parent"] = info.get("via_parent")
+        else:
+            ligne["enfants"] = sorted(k for k, h in herites.items() if h.get("service") == info.get("service"))
+        out.append(ligne)
+    return {"horodatage": now, "processus": out}
+
+
+def etiqueter_situation(obs: dict) -> str:
+    """Etiquette DEDUITE d'observables ; observables tous muets -> INCERTAIN, jamais « repos » (UNKNOWN != NO)."""
+    if all(v is None for v in obs.values()):
+        return "INCERTAIN"
+    if (obs.get("refus_admission") or 0) > 0 or (obs.get("ram_pct") or 0) >= SEUIL_PRESSION_RAM_PCT:
+        return "pression"
+    if max(obs.get("delta_cpu_sidecar_s") or 0, obs.get("delta_cpu_embedder_s") or 0) >= SEUIL_ACTIVITE_CPU_S:
+        return "RAG actif"
+    n = sum((obs.get("taches_running") or {}).values())
+    if n >= 2:
+        return "multi-CLI"
+    return "tache locale" if n == 1 or (obs.get("jobs_en_vol") or 0) > 0 else "repos"
+
+
+def _taches_running(db: Path) -> dict | None:
+    """{executeur: n} des taches `running`, tasks.db en lecture seule ; None si illisible."""
+    import sqlite3
+
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % db.as_posix(), uri=True, timeout=2)
+        try:
+            cols = {r[1] for r in c.execute("PRAGMA table_info(tasks)")}
+            col = next((x for x in ("assigned_to", "agent", "executor") if x in cols), None)
+            if col is None:
+                return None  # colonne d'executeur inconnue : pas de repartition devinee
+            return {str(k): n for k, n in c.execute(
+                "SELECT %s, COUNT(*) FROM tasks WHERE status='running' GROUP BY 1" % col)}
+        finally:
+            c.close()
+    except Exception:  # muet-ok : base illisible -> None (UNKNOWN != 0 tache)
+        return None
+
+
+def ecrire_echantillon(chemin: Path | str, ligne: dict, plafond: int = PLAFOND_LIGNES) -> None:
+    """Ajoute une ligne JSONL en ne gardant que les `plafond` dernieres (sortie bornee)."""
+    chemin = Path(chemin)
+    try:
+        lignes = chemin.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lignes = []
+    lignes.append(json.dumps(ligne, ensure_ascii=False))
+    # 21/11 (NR test_echantillon_ram_dossier_absent_nr) : la campagne job_6bdc7562d126 est morte au 1er echantillon
+    # faute de dossier de sortie ; on le cree.
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    chemin.write_text("\n".join(lignes[-plafond:]) + "\n", encoding="utf-8")
+
+
+def boucle_echantillons(n: int, intervalle: float, sortie: Path | str) -> None:
+    """n echantillons espaces de `intervalle` s ; etiquette de situation par echantillon."""
+    import psutil
+
+    precedent = None
+    ports_actifs = {8098: "delta_cpu_sidecar_s", 8099: "delta_cpu_embedder_s"}
+    for i in range(n):
+        ech = echantillonner(collect(), precedent)
+        ports = _ports()
+        obs = {"ram_pct": psutil.virtual_memory().percent,
+               "taches_running": _taches_running(_donnees() / "sandbox" / "tasks.db"),
+               "jobs_en_vol": None, "refus_admission": None,
+               "delta_cpu_sidecar_s": None, "delta_cpu_embedder_s": None}
+        for port, cle in ports_actifs.items():
+            pid = ports.get(port)
+            if pid:
+                cpu = _lire_processus(pid).get("cpu")
+                avant = ((precedent or {}).get("_cpu_ports") or {}).get(port)
+                obs[cle] = None if cpu is None or avant is None else cpu - avant
+                ech.setdefault("_cpu_ports", {})[port] = cpu
+        ech["observables"] = obs
+        ech["situation"] = etiqueter_situation(obs)
+        ecrire_echantillon(sortie, ech)
+        precedent = ech
+        if i < n - 1:
+            time.sleep(intervalle)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Inventaire read-only des process Nokido.")
     ap.add_argument("--json", action="store_true", help="sortie brute")
+    ap.add_argument("--echantillons", type=int, default=0, help="N echantillons RAM (0 = inventaire simple)")
+    ap.add_argument("--intervalle", type=float, default=30.0, help="secondes entre echantillons")
+    ap.add_argument("--sortie", default=str(_donnees() / "sandbox" / "echantillons_ram.jsonl"))
     args = ap.parse_args()
+    if args.echantillons > 0:
+        boucle_echantillons(args.echantillons, args.intervalle, args.sortie)
+        return 0
     rapport = collect()
     if args.json:
         print(json.dumps(rapport, indent=1, ensure_ascii=False))

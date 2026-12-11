@@ -94,6 +94,35 @@ def definition_du_module(source: str, nom: str = "") -> str:
     return _premiere_phrase(doc or "", nom)
 
 
+_RE_MOJIBAKE = re.compile(r"Ã.|Â.|â€")
+
+
+def _reparer_mojibake(s: str) -> str:
+    """UTF-8 relu en cp1252 (une ou deux fois) : « Ã©tat » -> « état ». Sans correspondance : rendu tel quel."""
+    for _ in range(3):
+        if not _RE_MOJIBAKE.search(s):
+            break
+        try:
+            s = s.encode("cp1252").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            break
+    return s
+
+
+def _sans_banniere_ni_mojibake(doc: str) -> str:
+    """Mesure 08/12 (doc-organes vue dans Chrome) : des « premieres phrases » etaient une banniere `=====`,
+    l'en-tete machine « CONTRAINTE: +0 docs » ou du texte encode deux fois (`Ã‚`). Aucun n'est la definition
+    donnee par l'auteur : les lignes de tete sans mot ou en-tete CONTRAINTE sont sautees, les soulignements
+    `====`/`----` retires, l'encodage double repare quand il se repare (sinon laisse tel quel)."""
+    lignes = []
+    for ligne in _reparer_mojibake(doc).splitlines():
+        propre = re.sub(r"[=\-~*_#]{4,}", " ", ligne).strip()
+        if not lignes and (not re.search(r"[^\W\d_]{3}", propre) or re.match(r"(?i)contrainte\s*:", propre)):
+            continue
+        lignes.append(propre)
+    return "\n".join(lignes)
+
+
 def _premiere_phrase(doc: str, nom: str = "") -> str:
     """Premiere phrase de la docstring : la definition que l'auteur a donnee.
 
@@ -107,7 +136,7 @@ def _premiere_phrase(doc: str, nom: str = "") -> str:
       * la coupe a la premiere phrase, faite APRES le reste (sinon le separateur
         du prefixe coupe la definition au lieu du prefixe).
     """
-    doc = " ".join(sans_entete_machine(doc or "").split())
+    doc = " ".join(_sans_banniere_ni_mojibake(sans_entete_machine(doc or "")).split())
     if not doc:
         return ""
     if "#FORGE:[" in doc or doc.upper().startswith("FORGE INTELLIGENCE"):

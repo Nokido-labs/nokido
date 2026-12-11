@@ -143,15 +143,15 @@ async function askProvider(panelId, provider, prompt) {
 
   try {
     // Le hub ne sert plus de jeton (route anonyme, 19/10) : saisi une fois, garde pour l'onglet.
-const tok = document.querySelector('meta[name="laforge-bearer"]')?.content
+const bearer = document.querySelector('meta[name="laforge-bearer"]')?.content
   || sessionStorage.getItem("laforge-bearer")
-  || (() => { const t = (prompt("Jeton du hub (garde pour cet onglet)") || "").trim();
+  || (() => { const t = (window.prompt("Jeton du hub (garde pour cet onglet)") || "").trim();
               if (t) sessionStorage.setItem("laforge-bearer", t); return t; })();
     const res = await fetch("/mcp", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(tok ? {"Authorization": "Bearer " + tok, "X-Agent-Name": "CLAUDE"} : {}),
+        ...(bearer ? {"Authorization": "Bearer " + bearer, "X-Agent-Name": "CLAUDE"} : {}),
       },
       body: JSON.stringify({
         jsonrpc: "2.0", id: panelId,

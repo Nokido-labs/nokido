@@ -59,8 +59,13 @@ TABLE = {
     # 6/11 17:30 (owner) : Claude hors quota jusqu'a ~19:33, Gemini revenu, « argon a tres peu de quota restant, reste sur 3.8 et
     # en dessous si necessaire ». Retour sur Claude a decider : le choix par modele suivra la lecture du quota.
     # AGY refuse un suffixe de modele qui contredit --effort : les deux vont ensemble.
-    "agy": {"S": ("gemini-3.8-flash-low", "low"), "M": ("gemini-3.8-flash-low", "low"),
-            "L": ("gemini-3.8-flash-medium", "medium")},
+    # 16/11 (`agy models` relu par l'owner ; doc antigravity.google/docs/models.md) : Gemini 4 Hydrogen = code courant,
+    # tous plans, efforts low|medium|high|xhigh -> S/M. L RESTE sur 3.8-flash-medium : _modele_agy met une tache L en
+    # attente tant que l'etat quota de SON modele est inconnu (prouve seulement par une delegation reussie) ; basculer L
+    # sur un Hydrogen jamais prouve bloquerait toutes les L. Orchestrator (Argon) = gemini-pro-orchestrator-g1-pro :
+    # planifie avec Argon -> reserve a l'escalade/au collaboratif (forcage LAFORGE_AGY_MODEL), jamais par defaut.
+    "agy": {"S": ("gemini-4-hydrogen-low", "low"), "M": ("gemini-4-hydrogen-low", "low"),
+            "L": ("gemini-4-hydrogen-high", "high")},
     "vibe": {t: ("codestral-latest", None) for t in TAILLES},
     # opencode : S local (Ollama, 0 jeton cloud) ; M/L = modele de l'instance (config), non pose par la facade.
     "opencode": {"S": ("qwen2.5-coder:7b", None), "M": (None, None), "L": (None, None)},
@@ -70,6 +75,8 @@ TABLE = {
 # Replis ordonnes par surface et taille en cas de modele hors quota/epuise.
 REPLIS = {
     "agy": {
+        # 02/12 (OPENCODE_GLM 797137820, relecture externe) : gemini-3.8-flash-* n'est plus servi par AGY (owner :
+        # absent des modeles disponibles) -- un repli vers lui n'aboutissait jamais.
         "S": (("claude-sonnet-5-5-low", "low"),),
         "M": (("claude-sonnet-5-5-low", "low"),),
         "L": (("claude-opus-5-5-medium", "medium"),),
@@ -81,8 +88,14 @@ REPLIS = {
 # Faits tires de DRAPEAUX_LUS, TABLE, `agy models` (30/10) et platform.claude.com.
 EFFORTS_SUPPORTES: dict[tuple[str, str], tuple[str, ...]] = {
     # agy : gemini-3.8-flash-{low,medium,high} supportent low, medium, high selon `agy models`
-    ("agy", "gemini-3.8-flash-low"): ("low", "medium", "high"),
-    ("agy", "gemini-3.8-flash-medium"): ("low", "medium", "high"),
+    # 16/11 `agy models` : gemini-4-hydrogen-{low,medium,high,xhigh}
+    ("agy", "gemini-4-hydrogen-low"): ("low", "medium", "high", "xhigh"),
+    # 16/11 choix owner « basculer L sur Hydrogen » : L restait sur 3.8-flash-medium, dont plus aucune S/M n'ecrivait la
+    # preuve de sante -> toute L attendait indefiniment (NR test_agy_L_hydrogen_preuve_famille_nr). Effort haut si L.
+    ("agy", "gemini-4-hydrogen-high"): ("low", "medium", "high", "xhigh"),
+    # 01/12 : entrees gemini-3.8-flash-{low,medium} RETIREES -- agy rend « --effort is not supported for model
+    # gemini-3.8-flash-* » (agy_job_c570461d ; drapeau omis par forge_task_executor.effort_pour_modele_agy) et
+    # « gemini-3.8-flash-medium is not recognized as a known model » (agy_job_fa6b5412). Aucun plafond a declarer.
     ("agy", "claude-sonnet-5-5-low"): ("low", "medium", "high"),
     ("agy", "claude-opus-5-5-medium"): ("low", "medium", "high"),
     # claude_api : platform.claude.com specifie low, medium, high pour l'API Messages

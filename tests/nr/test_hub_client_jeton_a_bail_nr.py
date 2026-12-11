@@ -32,6 +32,15 @@ import forge_hub_client as hc  # noqa: E402
 def client(monkeypatch):
     """Un client dont le credential statique est connu et le reseau, jamais touche."""
     monkeypatch.delenv("LAFORGE_HUB_CLIENT_JETON_COURT", raising=False)
+    # 02/12 (cause racine) : lance depuis un run_job, l'environnement porte le jeton de JOB -> _jeton_courant part sur
+    # la branche RFC 8693 et le test ne mesure plus le bail. Le test fixe son propre environnement.
+    monkeypatch.delenv("NOKIDO_JOB_SUBJECT_TOKEN", raising=False)
+    monkeypatch.delenv("NOKIDO_JOB_ID", raising=False)
+    # 02/12 (cause racine) : ce test importe `forge_agent_credential` en module de PREMIER niveau, le client l'importe
+    # sous `nokido_agent.app.` (repli `app.`) -- deux objets module, un monkeypatch sur `fac` n'atteignait pas le client.
+    # Le temps du test, les deux noms du client designent l'instance du test.
+    for ident in ("nokido_agent.app.forge_agent_credential", "app.forge_agent_credential"):
+        monkeypatch.setitem(sys.modules, ident, fac)
     c = hc.HubClient.__new__(hc.HubClient)
     c.agent = "ORGANE_TEST"
     c.token, c.token_src = "statique-permanent", "coffre:FORGE_TOKEN_ORGANE_TEST"

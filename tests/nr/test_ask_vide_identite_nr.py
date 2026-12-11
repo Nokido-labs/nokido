@@ -15,7 +15,12 @@ for _p in (str(ROOT), str(ROOT / "app")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-os.environ.setdefault("OTEL_SDK_DISABLED", "true")
+
+
+@pytest.fixture(autouse=True)
+def _otel_coupe_le_temps_du_test(monkeypatch):
+    """OTEL coupe pendant CE module seulement : posee a l'import, la variable fuyait vers les tests suivants (24/11)."""
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
 AP = pytest.importorskip("nokido_agent.app.forge_agent_proxy")
 
 

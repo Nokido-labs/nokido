@@ -40,11 +40,47 @@ def _dans_le_depot(chemin: str) -> bool:
     return "/nokido/" in chemin or bool(racine and chemin.startswith(racine))
 
 
+LIGNES_MAX_HEADLESS = 400  # consigne 09/12 : au-dela, un Read sans `limit` est refuse
+_NON_TEXTE = (".png", ".jpg", ".jpeg", ".gif", ".pdf", ".ipynb")  # Read les rend autrement qu'en lignes
+
+
+def _headless(tool: str, ti: dict) -> int:
+    """Jeu MINIMAL de CLAUDE_HEADLESS (--headless, config/claude_headless_settings.json). Fail-open (appelant).
+    La regle git diff/show est CELLE de bash_guard (app/forge_git_shell_guard), jamais une copie. NR
+    tests/nr/test_gardes_tokens_headless_nr.py."""
+    if tool == "Bash":
+        sys.path.insert(0, _racine_physique())
+        from app.forge_git_shell_guard import _REFUS_DIFF_NU, refus_git_gh, split_segments
+
+        for seg in split_segments(str(ti.get("command") or "")):
+            if refus_git_gh(seg) == _REFUS_DIFF_NU:
+                print("[garde-headless] BLOQUE -- %s" % _REFUS_DIFF_NU, file=sys.stderr)
+                return 2
+    elif tool == "Read" and not ti.get("limit"):
+        chemin = str(ti.get("file_path") or "")
+        if chemin.lower().endswith(_NON_TEXTE) or not os.path.isfile(chemin):
+            return 0
+        with open(chemin, "rb") as f:
+            trop = any(n > LIGNES_MAX_HEADLESS for n, _ in enumerate(f, 1))
+        if trop:
+            print("[garde-headless] BLOQUE -- Read entier d'un fichier de plus de %d lignes. Forme permise : Read "
+                  "avec offset + limit (reperer la plage avec Grep -n)." % LIGNES_MAX_HEADLESS, file=sys.stderr)
+            return 2
+    return 0
+
+
+def _racine_physique() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def main() -> int:
     try:
         data = json.load(sys.stdin)
         tool = data.get("tool_name", "")
         ti = data.get("tool_input") or {}
+
+        if "--headless" in sys.argv[1:]:
+            return _headless(tool, ti)
 
         if tool == "Read":
             chemin = str(ti.get("file_path", "")).replace("\\", "/").lower()

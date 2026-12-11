@@ -56,7 +56,7 @@ def _preparer(monkeypatch, tmp_path: Path, wt: Path):
     """Doublures du chemin reel `_delegate_to_claude` : harness simule, budget et base neutralises."""
     monkeypatch.setenv("LAFORGE_CARTE_DELEGATION", "0")
     monkeypatch.setattr(T, "_HARNESS_JOBS", tmp_path / "jobs")
-    monkeypatch.setattr(T, "_workdir_claude", lambda: wt)
+    monkeypatch.setattr(T, "_workdir_claude", lambda oauth=False: wt)  # signature reelle (oauth, CLAUDE_HEADLESS_OAUTH)
     monkeypatch.setattr(T, "_harness_attente_oubli", lambda task_id: None)
     monkeypatch.setattr(T, "precharger_corps_consigne", lambda consigne, workdir=None, max_caracteres=0: consigne)
     monkeypatch.setattr(T, "_config_mcp_claude", lambda *a, **k: None)
@@ -70,7 +70,7 @@ def _preparer(monkeypatch, tmp_path: Path, wt: Path):
     monkeypatch.setattr(T, "_consigner_verdict_auto", lambda *a, **k: None)
     clos = []
     monkeypatch.setattr(T, "_clore_delegation",
-                        lambda tid, tok, ok, detail, intent=None: clos.append((ok, detail)))
+                        lambda tid, tok, ok, detail, intent=None, workdir=None, *, verdict=None: clos.append((ok, detail)))
     return clos
 
 

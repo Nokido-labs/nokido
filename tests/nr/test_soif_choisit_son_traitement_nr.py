@@ -94,7 +94,14 @@ def _cycle(d, monkeypatch, objectif):
     monkeypatch.setattr(d, "_demande_manuelle", lambda: _tmp / "soif_examen.wanted")
     journal, veilles = [], []
     monkeypatch.setattr(d, "_journal", journal.append)
-    monkeypatch.setattr(d.ev, "veille_on_gap", lambda q, **k: veilles.append(q) or {"ok": True, "result": {}})
+    # 06/12 : la veille de la soif passe par l'organe (create_job via _creer_veille_soif), plus par veille_on_gap
+    # les veilles d'un GAP (intention, repli) passent par _veille_par_organe : c'est elles que ce NR compte ; les
+    # pistes (lacunes stagnantes du fichier reel) sont neutralisees a part -- aucun vrai job cree depuis un test
+    monkeypatch.setattr(d, "_veille_par_organe",
+                        lambda q, cle=None, critere=None: veilles.append(q) or {"ok": True, "job_id": "wj_nr",
+                                                                                "besoin_ref": cle})
+    # 06/12 : signature reelle etendue (critere de lacune, NR test_soif_veille_porte_critere_lacune_nr) -> faux aligne
+    monkeypatch.setattr(d, "_creer_veille_soif", lambda q, urls=None, critere=None: "wj_piste_nr")
     return d.run_once(conn), journal, veilles
 
 

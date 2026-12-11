@@ -62,6 +62,24 @@ def test_cas3_sans_impacte_jamais_testmon():
     assert "--testmon" not in args and "TESTMON_DATAFILE" not in env
 
 
+@pytest.mark.parametrize("touche", ["requirements.txt", "Nokido/requirements.txt", "conftest.py", "pyproject.toml"])
+def test_cas4_fichier_global_touche_pas_de_testmon_suite_complete(touche):
+    """09/12 : testmon ne suit que le code Python execute, pas un fichier LU par un test (requirements.txt lu par
+    test_manifeste_distribution_nr : c78c286a7 l'a change, le NR des manifestes n'a pas tourne au commit). Un fichier
+    global touche -> pas de --testmon : la suite complete se joue (meme prudence que forge_ci_selection._est_global)."""
+    args, env, moteur = ci_local._args_selection_impacte(
+        _a(True), lambda mod: mod == "testmon", ["app/forge_x.py", touche])
+    assert "--testmon" not in args and "TESTMON_DATAFILE" not in env, (touche, args)
+    assert str(moteur).startswith("complet"), moteur
+
+
+def test_cas5_sans_fichier_global_testmon_reste_le_moteur():
+    """Preuve que le garde ne coupe pas testmon a tort : un diff de code seul garde --testmon."""
+    args, _, moteur = ci_local._args_selection_impacte(
+        _a(True), lambda mod: mod == "testmon", ["app/forge_x.py", "docs/notes.md"])
+    assert "--testmon" in args and moteur == "testmon"
+
+
 def test_ci_local_branche_testmon():
     """La commande de la suite pure recoit les args et l'env de la selection."""
     src = (ROOT / "tools" / "ci_local.py").read_text(encoding="utf-8")

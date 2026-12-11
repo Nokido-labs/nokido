@@ -186,6 +186,22 @@ def _sense() -> str | None:
         # PAS muet : une lecture d'alertes qui échoue en silence se lit « rien à
         # signaler », alors que c'est « je n'ai pas pu regarder ».
         msgs.append("⚠ alertes organe ILLISIBLES (%s) — angle mort" % type(_ce_err).__name__)
+    # alertes OWNER (registre `hub action=alertes`) -- owner 23/11 : « tu ne captes toujours
+    # pas l'emission de ces alertes ». L'alerte 996 (immunite, error) arrivait a l'owner mais
+    # le registre n'etait lu qu'au DEMARRAGE de session. Meme surface « demarrage » (= Claude ;
+    # la table des surfaces est FERMEE : demarrage/tray, une inconnue leve ValueError, mesure
+    # 23/11) ; une alerte montree est marquee vue, elle ne revient ni au tour ni au demarrage.
+    try:
+        from nokido_agent.app import forge_critical_events as _ce_o  # type: ignore
+        _neuves = _ce_o.alertes_en_attente("demarrage", limit=10) or []
+        if _neuves:
+            _ce_o.marquer_vues([a["id"] for a in _neuves], "demarrage")
+            _neuves.sort(key=lambda a: _ce_o._rang(a.get("gravite")), reverse=True)
+            msgs.append("⚠ %d alerte(s) owner : %s" % (len(_neuves), " | ".join(
+                "[%s] %s : %s" % (a.get("gravite"), a.get("sujet"), str(a.get("detail") or "")[:90])
+                for a in _neuves[:3])))
+    except Exception as _ao_err:
+        msgs.append("⚠ alertes owner ILLISIBLES (%s) — angle mort" % type(_ao_err).__name__)
     # SystemBus Deno :7401 (live, transient) — GET /api/events/history, best-effort
     try:
         with urllib.request.urlopen("http://127.0.0.1:7401/api/events/history?limit=8", timeout=0.5) as r:
@@ -669,6 +685,8 @@ def _intention() -> str:
             global _SESSION_ID, _PROMPT, _TRANSCRIPT
             _SESSION_ID = str(evt.get("session_id") or "")
             _TRANSCRIPT = str(evt.get("transcript_path") or "")
+            global _SOURCE
+            _SOURCE = str(evt.get("source") or "")
             _PROMPT = str(evt.get("prompt") or evt.get("user_prompt") or "")
             # Notification systeme : le tour n'a pas de sujet. Mesure du 2026-11-05 : ses mots
             # (event, stream, user) designaient des modules sans rapport, a chaque fin de job.
@@ -731,6 +749,11 @@ def main() -> None:
     out: list[str] = []
     # 0. INTENTION : lue AVANT tout, car stdin ne se lit qu'une fois.
     intention = _intention()
+    # 0bis. CODE MODE (doc code-mode.md, 16/11) : sur une SORTIE de code en fond, Claude Code rejoue les hooks
+    # UserPromptSubmit avec source=poll_event. Ce n'est pas un tour de l'owner : rien a injecter, sinon sense,
+    # memoire, tray et langue repartiraient a chaque sortie de code -- l'inverse de l'economie visee.
+    if globals().get("_SOURCE") == "poll_event":  # absent (stdin vide, pas du JSON) = vrai tour
+        return
     # 1. SENSE d'abord (proprioception hub) — toujours, même sans inbox.
     try:
         s = _sans_repetition(_sense(), _SESSION_ID)

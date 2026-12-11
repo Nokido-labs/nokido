@@ -43,8 +43,8 @@ def _default_tier_of(name: str) -> str:
         from nokido_agent.app.forge_provider_specs import get_tier
 
         return get_tier(name)
-    except Exception:
-        return "free"
+    except Exception:  # noqa: BLE001 - tier illisible : UNKNOWN, jamais gratuit par defaut (owner 27/11)
+        return "unknown"
 
 
 def _default_latency_of(name: str) -> float:

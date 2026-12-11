@@ -1,6 +1,6 @@
 ---
 name: forge-capability
-description: "À utiliser quand un agent (toute surface) se demande ce que Nokido sait faire, où vit un module, quel organe porte une capacité, quels outils MCP existent, ou doit vérifier la doctrine avant d'agir. Donne la carte des capacités par organe (census), les outils MCP clés, les règles d'or et où lire l'état vivant (SSoT, mémoire, tableau noir, RAG)."
+description: "À utiliser quand un agent (toute surface) se demande ce que Nokido sait faire, où vit un module, quel organe porte une capacité, quels outils MCP existent, ou doit vérifier la doctrine avant d'agir. Census, règles d'or, état vivant (SSoT, mémoire, tableau noir, RAG)."
 metadata:
   source: census organ_map_full.json + forge_ssot + RULES_SHARED (deterministe)
   generated: 2026-06-19

@@ -614,6 +614,43 @@ def _transduire(signal: str) -> None:
         pass  # muet-ok : mesurer l'effet ne doit pas pouvoir annuler l'effet
 
 
+def _moduler_lot(batch_size: int) -> tuple:
+    """Sensibilite du recepteur : (lot module, tsh, insuline). Hormone expiree/illisible -> lot INCHANGE."""
+    try:
+        from nokido_agent.app.forge_endocrine import read as _hormone_read  # type: ignore
+
+        tsh = _hormone_read("TSH_VECTORIZATION")
+        insulin = _hormone_read("INSULIN_VECTORIZATION")
+        _observer("TSH_VECTORIZATION")
+        _observer("INSULIN_VECTORIZATION")
+        if tsh > 0.4:
+            batch_size = max(batch_size, batch_size * 2)
+            logger.info(f"[warmup_rag] TSH={tsh:.2f} > 0.4 → batch_size boost à {batch_size}")
+            _transduire("TSH_VECTORIZATION")
+        # Frein applique APRES le boost : il l'emporte (asymetrie voulue). Reponse proportionnelle, 0.5 a l'entree de
+        # bande (> 0.4) jusqu'a 0.125 a saturation, plancher 16.
+        if insulin > 0.4:
+            _facteur = 0.5 * (1.0 - 0.75 * (min(insulin, 1.0) - 0.4) / 0.6)
+            batch_size = max(16, int(batch_size * _facteur))
+            _transduire("INSULIN_VECTORIZATION")  # transduction constatee au site de l'EFFET, pas de la lecture
+            logger.info(f"[warmup_rag] INSULIN={insulin:.2f} > 0.4 → batch_size frein à "
+                        f"{batch_size} (facteur {_facteur:.3f})")
+    except Exception as e:  # noqa: BLE001
+        tsh = insulin = 0.0
+        # UNKNOWN n'est pas CALME : lot inchange, dit (le frein est desactive pour ce cycle, sans etre « autorise »).
+        logger.warning(
+            "[warmup_rag] endocrine ILLISIBLE (%s: %s) — TSH et INSULINE forcees a 0.0 "
+            "| consequence: le frein de saturation est DESACTIVE pour ce cycle et le "
+            "batch repart a pleine taille, sans qu'aucune saturation ne l'autorise",
+            type(e).__name__, str(e)[:100])
+    return batch_size, tsh, insulin
+
+
+def batch_module(batch_size: int) -> int:
+    """Taille de lot apres modulation endocrine (TSH accelere, INSULIN freine, plancher 16). Jamais un ordre."""
+    return _moduler_lot(batch_size)[0]
+
+
 def warmup_rag(force: bool = False, batch_size: int = 256) -> dict:
     """API publique synchrone — appelée par PluripotentWorker.action_rag_warmer.
 
@@ -635,60 +672,7 @@ def warmup_rag(force: bool = False, batch_size: int = 256) -> dict:
     """
     import asyncio as _asyncio
 
-    try:
-        from nokido_agent.app.forge_endocrine import read as _hormone_read  # type: ignore
-
-        tsh = _hormone_read("TSH_VECTORIZATION")
-        insulin = _hormone_read("INSULIN_VECTORIZATION")
-        # LECTURE constatée ici, EFFET constaté plus bas. Les deux sont nécessaires :
-        # sans la lecture, l'absence d'effet ne distingue pas « lu sans agir » (récepteur
-        # leurre) de « ce code n'a pas tourné » — et accuser le second est le faux
-        # positif qui fait désarmer un garde.
-        _observer("TSH_VECTORIZATION")
-        _observer("INSULIN_VECTORIZATION")
-        if tsh > 0.4:
-            batch_size = max(batch_size, batch_size * 2)
-            logger.info(f"[warmup_rag] TSH={tsh:.2f} > 0.4 → batch_size boost à {batch_size}")
-            _transduire("TSH_VECTORIZATION")
-        # ANTAGONISTE. L'insuline dit « saturé, ralentis ». Appliquée APRÈS le boost :
-        # quand les deux signaux coexistent le frein l'emporte sur l'accélérateur.
-        # Asymétrie volontaire et physiologique — le coût d'un excès (saturation,
-        # éviction, gate qui ferme) dépasse celui d'un retard.
-        if insulin > 0.4:
-            # REPONSE PROPORTIONNELLE (2026-08-05). La glande a ete rendue GRADUEE le
-            # 2026-07-30 pour permettre un dosage ; le recepteur, lui, appliquait une
-            # reponse BINAIRE — une seule division par deux, quel que soit le niveau.
-            # Mesure du jour : insuline lue a 0.997 (saturation quasi maximale) et le
-            # batch ne descendait que de 256 a 128, insuffisant face aux ~50 requetes
-            # par minute soutenues vers l'embedder, qui a gonfle de 2,73 a 6,07 Go.
-            # Le facteur vaut 0.5 a l'ENTREE de la bande (identique a l'ancien
-            # comportement, donc aucune regression possible) et descend a 0.125 a
-            # saturation. Monotone, borne par max(16, ...), et il se relache tout seul
-            # quand l'hormone retombe : rien a desarmer.
-            _facteur = 0.5 * (1.0 - 0.75 * (min(insulin, 1.0) - 0.4) / 0.6)
-            batch_size = max(16, int(batch_size * _facteur))
-            # CONSTATER LA TRANSDUCTION, pas la lecture. Le docstring ci-dessus décrit
-            # déjà le mal depuis le 26/07 — « le signal circule, aucun récepteur ne le
-            # traduit en effet » — mais rien ne permettait de le MESURER : ce frein a
-            # lu l'insuline pendant des mois sans jamais freiner, l'hormone valant
-            # 0.0 faute d'émetteur. Un capteur qui compte les LECTURES l'aurait déclaré
-            # couplé. En biologie c'est le récepteur LEURRE (OPG, ACKR3) : il fixe le
-            # ligand et n'a pas de domaine de signalisation. On marque donc ici, au
-            # site de l'EFFET, la seule preuve qu'une voie transduit vraiment.
-            _transduire("INSULIN_VECTORIZATION")
-            logger.info(f"[warmup_rag] INSULIN={insulin:.2f} > 0.4 → batch_size frein à "
-                        f"{batch_size} (facteur {_facteur:.3f})")
-    except Exception as e:  # noqa: BLE001
-        tsh = insulin = 0.0
-        # Remettre les deux hormones a 0.0 fait DISPARAITRE le frein : le warmer
-        # repart a pleine cadence, et rien ne distingue « aucune saturation » de
-        # « je n'ai pas pu lire l'endocrine ». C'est le defaut que ce module decrit
-        # lui-meme plus haut, applique a son propre chemin d'erreur.
-        logger.warning(
-            "[warmup_rag] endocrine ILLISIBLE (%s: %s) — TSH et INSULINE forcees a 0.0 "
-            "| consequence: le frein de saturation est DESACTIVE pour ce cycle et le "
-            "batch repart a pleine taille, sans qu'aucune saturation ne l'autorise",
-            type(e).__name__, str(e)[:100])
+    batch_size, tsh, insulin = _moduler_lot(batch_size)  # lecture + effet constates dans _moduler_lot
 
     n_processed = 0
     try:

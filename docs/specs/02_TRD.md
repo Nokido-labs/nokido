@@ -1,6 +1,6 @@
 # 02 — TRD : invariants mesures dans le code
 
-> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `bffa9f1a0`, 2026-11-11 01:34. Ne pas editer : relancer l'extracteur.
+> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `ca2ec3fcf`, 2026-12-10 01:48. Ne pas editer : relancer l'extracteur.
 
 
 <!-- nokido:statique -->
@@ -8,11 +8,11 @@
 
 | Constante | Valeur | Source | Role |
 |---|---|---|---|
-| `MAX_RAM_PCT` | `85.0` | `app/forge_lane_admission.py:56` | seuil RAM d'admission des jobs (%) |
-| `RESERVE_GB` | `"_envf('LAFORGE_LANE_RESERVE_GB', '4')"` | `app/forge_lane_admission.py:60` | reserve RAM libre exigee (Go) |
-| `RAM_ECART_PTS` | `10.0` | `app/forge_lane_admission.py:376` | ecart entre observateurs qui declenche une remesure (pts) |
-| `_VETO_SOMMEIL_MAX_S` | `1800.0` | `app/forge_resource_manager.py:1151` | borne d'un veto de sommeil (s) |
-| `VETO_EXAMEN_S` | `900.0` | `tools/forge_epistemic_daemon.py:896` | veto de sommeil pose pendant l'examen de la soif (s) |
+| `MAX_RAM_PCT` | `85.0` | `app/forge_lane_admission.py:59` | seuil RAM d'admission des jobs (%) |
+| `RESERVE_GB` | `"_envf('LAFORGE_LANE_RESERVE_GB', '4')"` | `app/forge_lane_admission.py:63` | reserve RAM libre exigee (Go) |
+| `RAM_ECART_PTS` | `10.0` | `app/forge_lane_admission.py:492` | ecart entre observateurs qui declenche une remesure (pts) |
+| `_VETO_SOMMEIL_MAX_S` | `1800.0` | `app/forge_resource_manager.py:1410` | borne d'un veto de sommeil (s) |
+| `VETO_EXAMEN_S` | `900.0` | `tools/forge_epistemic_daemon.py:1116` | veto de sommeil pose pendant l'examen de la soif (s) |
 | `PASSES_MAX` | `2` | `tools/forge_self_patcher.py:852` | passes de generation sur une proposition REL |
 | `VERDICTS_RETENUS` | `('SURVIT', 'AMELIORE')` | `tools/forge_self_patcher.py:398` | verdicts du juge qui laissent le candidat (attente commit owner) |
 | `_REJETS_RAFFINABLES` | `('MEURT', 'SURVIT_SANS_GAIN')` | `tools/forge_self_patcher.py:853` | verdicts qui ouvrent la seconde passe |

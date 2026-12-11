@@ -39,6 +39,8 @@ def m():
 def depot(tmp_path):
     _git(tmp_path, "init", "-q")
     (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    # borne du pytest rejoue (tmp_path est sous le depot en CI) ; dans la BASE, jamais dans le diff juge
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "base")
     return tmp_path
@@ -55,10 +57,14 @@ def _juge(m, wd, avant, chemins):
     return ok, effet
 
 
-def test_vert_prouve(m, depot):
+def test_vert_prouve(m, depot, tmp_path_factory):
+    vu = tmp_path_factory.mktemp("preuve") / "inipath.txt"      # hors du depot : le juge ne le voit pas
+    _livrer(depot, "conftest.py",
+            "def pytest_configure(config):\n    open(%r, 'w', encoding='utf-8').write(str(config.inipath))\n" % str(vu))
     avant = m._etat_git(str(depot))
     _livrer(depot, "test_a.py", "def test_a():\n    assert 1 + 1 == 2\n")
     ok, effet = _juge(m, depot, avant, ["test_a.py"])
+    assert Path(vu.read_text(encoding="utf-8")).resolve() == (depot / "pytest.ini").resolve(), vu.read_text("utf-8")
     assert ok is True, effet
 
 
@@ -88,7 +94,9 @@ def test_zero_test_collecte_illisible(m, depot):
     avant = m._etat_git(str(depot))
     _livrer(depot, "test_vide.py", "x = 1\n")
     ok, effet = _juge(m, depot, avant, ["test_vide.py"])
-    assert ok is False and "[ILLISIBLE]" in effet
+    # 21/11 (choix owner) : UNKNOWN != NO -- une verification ILLISIBLE ne recale pas le delegue (ok reste True), elle
+    # MARQUE la livraison [ILLISIBLE] a relire (doctrine documentee dans _juger_livraison, l. ~4991).
+    assert ok is True and "[ILLISIBLE]" in effet and "0 test execute" in effet
 
 
 def test_garde_ram_refuse_sans_contournement(m, depot):
@@ -96,7 +104,8 @@ def test_garde_ram_refuse_sans_contournement(m, depot):
     _livrer(depot, "test_a.py", "def test_a():\n    assert True\n")
     m._palier_pression = lambda: "DETRESSE"
     ok, effet = _juge(m, depot, avant, ["test_a.py"])
-    assert ok is False and "[ILLISIBLE]" in effet and "garde RAM" in effet
+    # 21/11 (choix owner) : UNKNOWN != NO -- garde RAM = mesure impossible, pas un echec du delegue ; marque [ILLISIBLE].
+    assert ok is True and "[ILLISIBLE]" in effet and "garde RAM" in effet
 
 
 def test_delai_depasse_illisible(m, depot):

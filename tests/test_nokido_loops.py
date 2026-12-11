@@ -14,6 +14,8 @@ Catégories :
 
 Aucun SSH, Ollama, ou Textual requis.
 """
+from __future__ import annotations  # annotations paresseuses : nokido_testable absent ne casse plus la collecte (08/12)
+
 import asyncio, json, math, shutil, sys, tempfile, time, unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -45,7 +47,7 @@ def skip_if_no_import(cls):
     return cls
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-def make_engine(tmp: Path) -> AgenticEngine:
+def make_engine(tmp: Path) -> "AgenticEngine":  # chaine : nokido_testable absent ne casse plus la collecte (08/12)
     eng = AgenticEngine.__new__(AgenticEngine)
     eng.ui_callback     = None
     eng.log_fn          = lambda m: None

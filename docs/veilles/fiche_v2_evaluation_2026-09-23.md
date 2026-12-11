@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille V2 « Évaluation des agents autonomes » (2026-09-23)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Contrat : PATTERNS → NOKIDO_EXISTING → EVIDENCE → GAPS → MINIMAL_EXPERIMENT → NR → DECISION.
 Pipeline B (connaissance) : aucune modification de code ici. Interroge les fiches V1.
 

@@ -171,7 +171,13 @@ def _pdf_bytes_to_markdown(raw: bytes, url: str) -> str:
         md, meta = MarkerConverter.convert(pdf_path)
         if meta.get("error"):
             logger.warning(f"[crawl] extraction PDF KO {url}: {meta['error']}")
-        return md or ""
+        if meta.get("docling_ecarte"):
+            logger.info(f"[crawl] docling ecarte pour {url} : {meta['docling_ecarte']}")
+        # 04/12 (revue owner n°4, provenance) : le texte qui voyage jusqu'a l'ingestion porte ses PAGES en marqueurs
+        # « <!-- page N --> » ; _step_ingest les resout par MarkerConverter.extraire_pages avant le decoupage.
+        # Sans page_spans (convertisseur qui n'en rend pas), rien a marquer : le texte passe tel quel.
+        spans = meta.get("page_spans")
+        return MarkerConverter.marquer_pages(md, spans) if (md and spans) else (md or "")
     except Exception as e:
         logger.warning(f"[crawl] extraction PDF KO {url}: {e}")
         return ""
@@ -208,6 +214,41 @@ def _rendu(texte: str, backend: str, qualite: str) -> dict:
     """Enveloppe UNIQUE des sorties de crawl : le texte ne voyage plus seul."""
     return {"text": texte, "backend": backend, "qualite": qualite,
             "chars": len(texte or ""), "variante": "origine"}
+
+
+def variante_markdown(url: str, timeout: int = 15, essayer_md: bool = True) -> str | None:
+    """`<url>.md` si le site le sert en text/markdown, sinon None. Texte BRUT : l'appelant le firewalle.
+
+    Owner 16/11 : « l'ingesteur devrait systematiquement chercher les .md disponibles ». Mesure du jour :
+    antigravity.google sert `<page>.md` (changelog 587 Ko, cli/headless 28 Ko) la ou le rendu crawl4ai,
+    serialise, prenait ~2,5 s/page et perdait de la structure ; platform/code.claude.com font de meme.
+    Racine de site exclue (`https://hote.google` + `.md` = un AUTRE hote) ; URL deja en .md/.txt exclue
+    (l'appelant l'a deja prise directement) ; le Content-Type decide, pas l'extension.
+    2e essai (owner 16/11, « Markdown for Agents ») : la MEME URL en `Accept: text/markdown` -- Cloudflare et
+    d'autres convertissent au bord ; meme URL, donc permis aussi a la racine. Aucun service tiers."""
+    parts = urllib.parse.urlsplit(url)
+    chemin = parts.path.rstrip("/")
+    if chemin.lower().endswith((".md", ".txt", ".markdown", ".pdf")):
+        return None
+    essais = []
+    if chemin and essayer_md:
+        essais.append((urllib.parse.urlunsplit((parts.scheme, parts.netloc, chemin + ".md", "", "")), None))
+    essais.append((url, "text/markdown"))
+    for cible, accept in essais:
+        try:
+            entetes = {"User-Agent": _ROBOTS_UA}
+            if accept:
+                entetes["Accept"] = accept
+            with urllib.request.urlopen(urllib.request.Request(cible, headers=entetes), timeout=timeout) as r:
+                if "markdown" not in str(r.headers.get("content-type") or "").lower():
+                    continue
+                texte = r.read().decode("utf-8", "replace")
+            if texte.strip():
+                return texte
+        except Exception as e:  # noqa: BLE001 -- variante absente : essai suivant, puis la voie de rendu
+            logger.debug("[crawl] variante markdown absente %s (Accept=%s) : %s", cible, accept, type(e).__name__)
+            continue
+    return None
 
 
 def crawl_url(url: str, timeout: int = 15, _fulltext_tried: bool = False, reveiller_docker: bool = True) -> str:
@@ -308,6 +349,16 @@ def crawl_url_detail(url: str, timeout: int = 15, _fulltext_tried: bool = False,
     if not _permis["autorise"]:
         logger.warning("[crawl] refus RFC 9309 sur %s — %s", url, _permis["motif"])
         return _rendu("ERR robots.txt : %s" % _permis["motif"], "aucun", "refus")
+    # MARKDOWN NATIF D'ABORD (owner 16/11) : le site sert la source ; ni navigateur ni Docker. Meme hote (SSRF
+    # deja verifie), robots.txt verifie pour la variante elle-meme.
+    if not _fulltext_tried:
+        _chemin_md = urllib.parse.urlsplit(url).path.rstrip("/")
+        _md_permis = bool(_chemin_md) and _robots_decision(
+            urllib.parse.urlunsplit(urllib.parse.urlsplit(url)[:2] + (_chemin_md + ".md", "", "")))["autorise"]
+        _md = variante_markdown(url, timeout, essayer_md=_md_permis)  # Accept : meme URL, robots deja verifie
+        if _md is not None:
+            logger.info("[crawl] markdown natif servi pour %s (%d chars)", url, len(_md))
+            return {**_rendu(firewall_web(_md, url)[0], "markdown", "full"), "variante": "markdown"}
     # TEXTE INTEGRAL D'ABORD (owner 2026-07-25 : « les veilles doivent servir
     # l'intelligence »). Une page « abstract » arxiv rend 0,5 a 3 k caracteres de
     # notice ; le PDF du MEME papier passe par le tier PDF ci-dessus et rend 40 a

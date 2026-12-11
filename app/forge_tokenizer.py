@@ -123,7 +123,9 @@ def _count_anthropic(text: str, model: Optional[str] = None, online: bool = Fals
     if not text:
         return 0
     # 1) online + clef -> count_tokens officiel
-    if online and get_secret("ANTHROPIC_API_KEY"):
+    from nokido_agent.app.forge_cli_harness import api_claude_interdite
+
+    if online and not api_claude_interdite() and get_secret("ANTHROPIC_API_KEY"):
         try:
             import anthropic  # type: ignore
 
@@ -191,27 +193,70 @@ def _count_google(text: str, model: Optional[str] = None, online: bool = False) 
     return _fallback_tiktoken(text, model, why="gemini tokenizer offline indispo")
 
 
+_MISTRAL_WARM: dict[str, object] = {}
+_MISTRAL_WARM_LOCK = __import__("threading").Lock()
+
+
+def _sur_boucle_asyncio() -> bool:
+    try:
+        __import__("asyncio").get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+def _charger_mistral(key: str):
+    """Import paresseux + construction du tokenizer (lent la 1re fois), mis en cache."""
+    tok = _MISTRAL_CACHE.get(key)
+    if tok is not None:
+        return tok
+    from mistral_common.tokens.tokenizers.mistral import MistralTokenizer  # type: ignore
+
+    try:
+        tok = MistralTokenizer.from_model(key)
+    except Exception:
+        try:
+            # fallback model name generique
+            tok = MistralTokenizer.from_model("mistral-large-latest")
+        except Exception:
+            # 24/10 : mistral_common 1.12 -- from_model deprecie, echoue pour codestral-latest ET pour le
+            # repli ; Tekken (v3) est le tokenizer des modeles Mistral recents (codestral, nemo, large 2)
+            tok = MistralTokenizer.v3(is_tekken=True)
+    _MISTRAL_CACHE[key] = tok
+    return tok
+
+
+def _prechauffer_mistral(key: str, model: Optional[str] = None) -> None:
+    """Lance UNE fois par modele le chargement dans un fil de fond (jamais sur la boucle)."""
+    with _MISTRAL_WARM_LOCK:
+        if key in _MISTRAL_WARM:
+            return
+        def _run():
+            try:
+                _get_tiktoken_enc(model)
+                _charger_mistral(key)
+            except Exception as e:  # mistral_common absent : le repli tiktoken reste
+                log.debug("prechauffage mistral_common echoue: %s", e)
+        t = __import__("threading").Thread(target=_run, name="tokenizer-warm-mistral", daemon=True)
+        _MISTRAL_WARM[key] = t
+        t.start()
+
+
 def _count_mistral(text: str, model: Optional[str] = None, online: bool = False) -> int:
     """Mistral : mistral_common.MistralTokenizer (offline, local)."""
     if not text:
         return 0
+    key = model or "mistral-large-latest"
+    if key not in _MISTRAL_CACHE and _sur_boucle_asyncio():
+        # LAG-1 : import + chargement = jusqu'a 10 s de boucle figee. Sur la boucle on prechauffe
+        # dans un fil de fond (une fois par modele) et on repond par le repli tiktoken d'ici la.
+        _prechauffer_mistral(key, model)
+        if (model or "cl100k_base") not in _TIKTOKEN_CACHE:
+            # tiktoken froid : son propre chargement bloquerait aussi -> heuristique existante
+            return max(1, len(text) // 4)
+        return _fallback_tiktoken(text, model, why="mistral_common en prechauffage")
     try:
-        from mistral_common.tokens.tokenizers.mistral import MistralTokenizer  # type: ignore
-
-        key = model or "mistral-large-latest"
-        tok = _MISTRAL_CACHE.get(key)
-        if tok is None:
-            try:
-                tok = MistralTokenizer.from_model(key)
-            except Exception:
-                try:
-                    # fallback model name generique
-                    tok = MistralTokenizer.from_model("mistral-large-latest")
-                except Exception:
-                    # 24/10 : mistral_common 1.12 -- from_model deprecie, echoue pour codestral-latest ET pour le
-                    # repli ; Tekken (v3) est le tokenizer des modeles Mistral recents (codestral, nemo, large 2)
-                    tok = MistralTokenizer.v3(is_tekken=True)
-            _MISTRAL_CACHE[key] = tok
+        tok = _charger_mistral(key)
         # API recente : tokenizer.instruct_tokenizer.tokenizer.encode(text, bos, eos)
         inner = getattr(tok, "instruct_tokenizer", None)
         if inner is not None:

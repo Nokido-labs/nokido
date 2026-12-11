@@ -65,7 +65,7 @@ moins. Directement applicable aux agents comme à l'owner :
 ## 4. Messages de commit — les « CL descriptions » de Google
 
 Google *cl-descriptions* : première ligne = QUOI, corps = POURQUOI et contexte.
-Convention Nokido déjà écrite dans `docs/CONTRIBUTING.md` (auteur unique,
+Convention Nokido déjà écrite dans `docs/COMMIT_MESSAGES.md` (auteur unique,
 pas de trailer d'agent). S'y ajoutent, opposables :
 
 8. Sujet `type(scope): effet` ≤ 80 caractères (le superdépôt tronque au-delà).

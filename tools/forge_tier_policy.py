@@ -88,10 +88,33 @@ ORIGIN_EXPR = """CASE
   ELSE 'laforge'
 END"""
 
+# DOCS DE TIERS (decision owner 2026-11-17) : les docs ingerees par llms.txt (domaine `*_docs`, source
+# `<domaine>:<url>`) et la veille (`veille`) tombaient dans le ELSE 'laforge' -> vectorisees comme le savoir propre
+# de Nokido (+19 533 fragments Qdrant en un jour). Plein texte SEUL, sauf cette liste blanche. Exclusion AJOUTEE aux
+# clauses de selection plutot qu'a ORIGIN_EXPR : `origin` est une colonne GENEREE de rag_chunks (45 Go) ; changer
+# son expression imposerait de reconstruire la table. COALESCE : un domain NULL reste eligible (NOT NULL -> NULL).
+DOCS_VECTORISES = ("claude_docs", "claude_code_docs", "mcp_docs", "fastmcp_docs")
+# 17/11 (correction) : les DEPOTS externes de forge_ingest_github_repo ecrivent sous `ext_repo` (source `github:`),
+# eux aussi tombes dans le ELSE 'laforge' -- vectorises, contre la decision owner. Plein texte seul, comme `veille`.
+DOMAINES_TIERS_FROIDS = ("veille", "ext_repo")
+DOCS_FROIDS_SQL = (
+    "NOT ((COALESCE(domain,'') LIKE '%!_docs' ESCAPE '!' AND COALESCE(domain,'') NOT IN ("
+    + ", ".join(f"'{d}'" for d in DOCS_VECTORISES) + ")) OR COALESCE(domain,'') IN ("
+    + ", ".join(f"'{d}'" for d in DOMAINES_TIERS_FROIDS) + "))"
+)
+
+
+def doc_de_tiers_froide(domain: str | None) -> bool:
+    """Miroir Python de DOCS_FROIDS_SQL (vrai = plein texte seul)."""
+    d = domain or ""
+    return (d.endswith("_docs") and d not in DOCS_VECTORISES) or d in DOMAINES_TIERS_FROIDS
+
+
 # Clause WHERE : vrai = chunk eligible au tier vectoriel. Forme inline (CASE)
 # -> robuste, ne depend pas de l'existence de la colonne `origin`.
 HOT_TIER_SQL = (
-    "(" + " ".join(ORIGIN_EXPR.split()) + ") IN (" + ", ".join(f"'{o}'" for o in HOT_ORIGINS) + ")"
+    "((" + " ".join(ORIGIN_EXPR.split()) + ") IN (" + ", ".join(f"'{o}'" for o in HOT_ORIGINS) + ")"
+    + " AND " + DOCS_FROIDS_SQL + ")"
 )
 
 # Meme predicat, mais lu dans la COLONNE au lieu d'etre recalcule par ligne.
@@ -102,7 +125,8 @@ HOT_TIER_SQL = (
 # 707 940 lignes dont 138 000 sans vecteur mais FROIDES que le CASE rejetait une par
 # une, a chaque passe. C'est ce cout, et non l'embedding (0,16 s/chunk), qui dominait.
 HOT_TIER_SQL_ORIGIN = (
-    "origin IN (" + ", ".join(f"'{o}'" for o in HOT_ORIGINS) + ")"
+    "(origin IN (" + ", ".join(f"'{o}'" for o in HOT_ORIGINS) + ")"
+    + " AND " + DOCS_FROIDS_SQL + ")"
 )
 
 
@@ -161,5 +185,5 @@ def derive_origin(source: str, domain: str) -> str:
 
 
 def is_hot_tier(source: str, domain: str) -> bool:
-    """True si le chunk doit etre vectorise (origin du tier chaud)."""
-    return derive_origin(source, domain) in HOT_ORIGINS
+    """True si le chunk doit etre vectorise (origin du tier chaud, hors docs de tiers non listees)."""
+    return derive_origin(source, domain) in HOT_ORIGINS and not doc_de_tiers_froide(domain)

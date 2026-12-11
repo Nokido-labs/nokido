@@ -324,7 +324,7 @@ REGLES: list[tuple[str, str]] = [
     (r"run_job(?:.|\n)*(?:127\.0\.0\.1|localhost)",
      "run_job : le compte des jobs ne voit PAS le loopback, MEME online=true "
      "(timeouts muets 120 s mesures 2026-08-31). Loopback longue duree = console "
-     "owner ou daemon owner ; shell sandbox=\"online\" pour les appels courts."),
+     "owner ou daemon owner ; script git-tracke : `run action=trusted_script`."),
     # UN PUSH NE SE JUGE PAS SUR SON CODE DE RETOUR. Mesure 2026-08-29 :
     # forge_push_sovereign --push sort en rc=1 (le credential store wincredman ne
     # peut pas persister le jeton : "unable to get credential storage lock") APRES
@@ -362,14 +362,16 @@ REGLES: list[tuple[str, str]] = [
     # bloque), et se lance en 1,3 s sous `sandbox="online"`. Le timeout muet envoie
     # chercher la cause partout ailleurs — profil, chemin des navigateurs, mode headed :
     # trois fausses pistes payees le meme jour avant d'essayer simplement l'autre compte.
+    # PERIME le 2026-12-08 : `sandbox="online"` est desormais REFUSE par le hub (« sandbox='online'
+    # inconnu -- REFUSE (fail-closed). Types valides : local, console, ps_clm, docker, windows, wasm,
+    # gvisor ») ; ce conseil envoyait vers un refus. Mesure du meme jour : `run action=trusted_script
+    # path=tools/forge_ui_campaign.py` -> campagne complete en 181 s, login ETABLI (credential coffre).
     (r"\b(playwright|forge_ui_campaign|launch_persistent_context|chromium|firefox\.exe)\b",
-     "navigateur/Playwright : IMPOSSIBLE sous LaForgeSbxOffline (defaut) — timeout muet, "
-     "pas d'erreur. -> `run action=shell sandbox=\"online\"` (mesure : 1,3 s au lieu de "
-     "180 s de timeout). Comptes disponibles : offline (defaut) | online | trusted. "
-     "ATTENTION : sandbox=\"online\" passe par POWERSHELL (le defaut est cmd.exe) — "
-     "`start \"\" /B cmd /c ...` n'y produit RIEN. Forme qui marche : "
-     "`& 'python.exe' 'script.py' *> 'C:\\tmp\\sortie.txt'`. Ecrire la sortie sous "
-     "C:\\tmp (le scratchpad de session n'est pas accessible a ce compte)."),
+     "navigateur/Playwright : IMPOSSIBLE sous le compte offline (defaut) — timeout muet, "
+     "pas d'erreur. -> script git-tracke : `run action=trusted_script path=tools/NOM.py` "
+     "(mesure 2026-12-08 : forge_ui_campaign en 181 s, login etabli). `sandbox=\"online\"` "
+     "n'existe plus (refus fail-closed) ; egress seul = `network=true`. Lecture d'un artefact "
+     "produit : borner la sortie."),
     (r"(?<!_)\bdocker\s+(ps|images|inspect|logs|start|stop|rm|run|exec|version|restart)\b",
      "docker BRUT echoue sous le compte PAR DEFAUT (LaForgeSbxOffline, hors "
      "docker-users) : 'permission denied'. Mais LaForgeSbxOnline et LaForgeTrusted "
@@ -797,13 +799,16 @@ def verdict_forme(tool_name, entree):
     # 2bis. Une tache deleguee sans veilleur : on la suit ensuite a coups de `task status`,
     #    chaque sonde re-facture l'historique. Owner 2026-11-08. Verrouille par
     #    tests/nr/test_gate_assign_arme_monitor_nr.py.
+    #    Owner 08/12 « 9 monitors c'est trop » + « 15 min de gel c'est trop » : UN veilleur
+    #    `--delegations --flux` suit toute la file ; `--task` seulement pour une delegation isolee.
     if court == "task" and action == "assign":
         return True, (
-            "[forme] tache deleguee : arme TOUT DE SUITE le veilleur gratuit, jamais des "
-            "`task status` en rafale.\n"
-            "  -> Monitor command=`\"<LAFORGE_PYTHON>\" \"<repo>/tools/forge_job_watch_cli.py\" "
-            "--task <task_id rendu>` timeout_ms=1800000 (re-armer a l'expiration) : zero "
-            "token jusqu'au rendu ou au gel.")
+            "[forme] tache deleguee : UN veilleur pour toute la file, jamais un Monitor par tache "
+            "ni des `task status` en rafale.\n"
+            "  -> deja un veilleur `--delegations` arme : n'arme RIEN de plus.\n"
+            "  -> sinon Monitor command=`\"<LAFORGE_PYTHON>\" \"<repo>/tools/forge_job_watch_cli.py\" "
+            "--delegations --flux --gel-s 300` timeout_ms=1800000 (re-armer a l'expiration) ; "
+            "une seule delegation isolee : `--task <task_id rendu>`.")
 
     # 2ter. Un ordre de restart sans veilleur : le client attend que l'owner lui dise « c'est fait ».
     #    Owner 9/11 « tu es censé récupérer automatiquement après les ordres de reboot hub envoyés,
@@ -814,6 +819,30 @@ def verdict_forme(tool_name, entree):
             "  -> Monitor command=`\"<LAFORGE_PYTHON>\" \"<repo>/tools/forge_job_watch_cli.py\" --hub-restart` "
             "timeout_ms=900000 : reveil sur HUB RELANCE (nouveau processus sain), NON_RELANCE ou ILLISIBLE ; "
             "puis constater l'effet du nouveau code et REPRENDRE la tache.")
+
+    # 2quater. Arreter un pid au tray sans avoir lu QUI il est. 15/11 : pid 15644 pris pour une session agy
+    #    au-dela du plafond ; c'etait l'executeur ANTIGRAVITY lui-meme. Verrouille par
+    #    tests/nr/test_gate_regles_owner_cablees_nr.py.
+    if (court == "hub" and action == "demander_ordre" and str(entree.get("ordre") or "") == "commande-deposer"
+            and re.search(r"\bStop-Process\b[^;]*-Id\b|\btaskkill\b[^;]*/PID\b", str(entree.get("texte") or ""), re.I)):
+        return True, (
+            "[forme] arret d'un pid au tray : son IDENTITE est-elle PROUVEE ? -> cmdline + parent lus AVANT "
+            "(psutil, ou py-spy dump dans la meme commande, AVANT l'arret) ; cmdline illisible = ILLISIBLE, ne pas "
+            "deviner le role du processus.")
+
+    # 2quinquies. `run action=python` avec un CHEMIN de fichier en `script` : `script` y est du CODE, pas un chemin.
+    #    Le chemin est evalue comme une expression nue, rien ne s'execute, sortie VIDE sans erreur -- lue comme
+    #    « rien trouve ». Paye 2x le 08/12 (sondes du pid 21056 et de l'empreinte de consigne). Verrouille par
+    #    tests/nr/test_gate_run_python_chemin_nr.py.
+    if court == "run" and action == "python":
+        _s = str(entree.get("script") or entree.get("code") or "").strip()
+        if "\n" not in _s and re.fullmatch(r"(?:[A-Za-z]:)?[/\\]?[^\s\"']+\.py", _s):
+            return True, (
+                "[forme] `run action=python` avec un CHEMIN (%s) : `script` y est du CODE, pas un fichier. Le chemin "
+                "est evalue comme une expression nue : RIEN ne s'execute, sortie VIDE sans erreur (paye 2x le 08/12).\n"
+                "  -> fichier hors depot : `run action=run_job script=%s` (sortie par `job_status`) ; script "
+                "git-tracke : `run action=trusted_script path=tools/<nom>.py`.\n"
+                "  Une sortie vide de cet appel ne prouve RIEN (ILLISIBLE, pas « absent »)." % (_s[:120], _s[:120]))
 
     # 3. Grep sur le dossier memoire sans glob : le `.gitignore` le rend muet, et le
     #    silence se lit comme une absence. Verrouille par
@@ -853,6 +882,153 @@ def _tete_fichier(chemin: str, n: int = 8192) -> str:
         return ""
 
 
+# ── UN SCRIPT SANS ANALYSEUR D'ARGUMENTS EXECUTE SON PROPRE `--help` (faute du 2026-11-19) ─
+# Un agent a lance `tools/forge_kaggle_embed_export.py --help` « pour voir la forme d'appel ».
+# Ce script n'analyse PAS ses arguments : tout son corps est au niveau module, donc `--help`
+# l'a EXECUTE (export reel sur une base vivante). Un `.py` sans `argparse`/`click`/`typer`/
+# `getopt`/`sys.argv` ne connait pas `--help` : le drapeau est un ARGUMENT MORT, et le script
+# fait son travail. MUR, pas rappel : l'effet est deja produit quand on lit le message.
+_ARGS_EXPLORATOIRES = ("--help", "-h", "--version", "--dry-run")
+_ANALYSEURS_ARGUMENTS = ("argparse", "click", "typer", "getopt", "sys.argv")
+_RX_SEPARATEUR_COMMANDE = re.compile(r"&&|\|\||[;|\n]")
+_RX_CHEMIN_PY_CITE = re.compile(r"\"([^\"\n]+?\.py)\"|'([^'\n]+?\.py)'")
+
+
+def _tete_du_script(chemin: str) -> str:
+    """Le script entier, borne a 1 Mo ; un chemin relatif se resout comme `compte_declare`.
+    07/12 : 8 Ko de tete seulement = faux positif sur forge_log_retention (argparse importe DANS main, l. 2437),
+    `--once --dry-run` bloque comme s'il l'executait. NR test_analyseur_au_dela_de_8_ko_n_est_pas_un_faux_positif."""
+    chemin = str(chemin or "").strip()
+    if not chemin:
+        return ""
+    if os.path.isabs(chemin):
+        return _tete_fichier(chemin, 1 << 20)
+    return _tete_fichier(os.path.join(_RACINE_DEPOT, chemin), 1 << 20)
+
+
+def _candidats_d_appel(entree: dict) -> list:
+    """[(chemin, commande)] : les `.py` que l'appel LANCERAIT et le texte qui les entoure.
+
+    `path`/`script` sont des CHEMINS (espaces compris : un tmp peut en avoir) : on ne les
+    decoupe JAMAIS comme une commande. `code`/`command`/`commands` sont des commandes :
+    la, on decoupe, sinon un argument colle au chemin d'un autre segment.
+    """
+    candidats = []
+    for cle in ("path", "script"):
+        v = entree.get(cle)
+        if isinstance(v, str) and v.strip().lower().endswith(".py"):
+            candidats.append((v.strip().strip("'\""), ""))
+    textes = []
+    for cle in ("code", "command"):
+        v = entree.get(cle)
+        if isinstance(v, str) and v.strip():
+            textes.append(v)
+    cmds = entree.get("commands")
+    if isinstance(cmds, list):
+        textes.extend(str(c) for c in cmds if str(c).strip())
+    for texte in textes:
+        for morceau in _RX_SEPARATEUR_COMMANDE.split(texte):
+            for chemin in _chemins_py(morceau):
+                candidats.append((chemin, morceau))
+    return candidats
+
+
+def _est_interpreteur_python(jeton: str) -> bool:
+    nom = os.path.basename(jeton.replace("\\", "/")).lower()
+    return nom in ("python", "python3", "py") or nom.endswith("python.exe")
+
+
+def _chemins_py(segment: str) -> list:
+    """Les `.py` cites dans une COMMANDE : uniquement le script LANCE."""
+    import shlex
+
+    segment = str(segment or "").strip()
+    if not segment:
+        return []
+    try:
+        jetons = [j.strip("'\"") for j in shlex.split(segment, posix=False)]
+    except ValueError:
+        jetons = [j.strip("'\"") for j in re.split(r"\s+", segment)]
+    jetons = [j for j in jetons if j]
+    if not jetons:
+        return []
+
+    # Prefixes qui ne changent pas CE qui est lance (revue du 19/11) : operateur d'appel PowerShell `&`, `cmd /c`,
+    # affectations d'environnement `VAR=valeur`. Sans ce saut, `& "python.exe" script.py --help` desarmait le garde.
+    while jetons:
+        tete = jetons[0]
+        if tete == "&" or tete.lower() in ("cmd", "cmd.exe", "/c", "/k", "call", "env") \
+                or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tete):
+            jetons = jetons[1:]
+        else:
+            break
+    if not jetons:
+        return []
+
+    premier = jetons[0]
+    if premier.lower().endswith(".py") and len(premier) > 3:
+        return [premier]
+    if not _est_interpreteur_python(premier):
+        return []
+
+    i = 1
+    while i < len(jetons):
+        j = jetons[i]
+        if j in ("-I", "-u", "-B", "-E", "-s", "-S", "-O", "-OO"):
+            i += 1
+        elif j in ("-X", "-W"):
+            i += 2
+        elif j.startswith(("-X", "-W")):
+            i += 1
+        elif j == "-m" or j.startswith("-"):
+            return []
+        elif j.lower().endswith(".py") and len(j) > 3:
+            return [j]
+        else:
+            return []
+    return []
+
+
+def _argument_exploratoire(texte) -> str:
+    for jeton in re.split(r"[\s,]+", str(texte or "")):
+        jeton = jeton.strip("'\"")
+        if jeton in _ARGS_EXPLORATOIRES:
+            return jeton
+    return ""
+
+
+def verdict_script_sans_analyseur(tool_name, entree):
+    """(bloque, message). Fonction PURE : tout le NR passe par elle.
+
+    Verrouillee par tests/nr/test_gate_help_sans_argparse_nr.py. Bornes :
+    fichier introuvable ou illisible -> PAS de blocage (illisible n'est pas coupable) ;
+    script AVEC analyseur -> passe ; aucun argument exploratoire -> passe.
+    """
+    entree = entree or {}
+    args_globaux = entree.get("script_args")
+    if isinstance(args_globaux, list):
+        args_globaux = " ".join(str(a) for a in args_globaux)
+    args_globaux = str(args_globaux or "")
+    vus = set()
+    for chemin, texte in _candidats_d_appel(entree):
+        if not chemin or chemin in vus:
+            continue
+        argument = _argument_exploratoire(texte) or _argument_exploratoire(args_globaux)
+        if not argument:
+            continue
+        vus.add(chemin)
+        tete = _tete_du_script(chemin)
+        if not tete:
+            continue
+        if any(a in tete for a in _ANALYSEURS_ARGUMENTS):
+            continue
+        return True, (
+            "ce script n'analyse pas ses arguments : %s l'EXECUTERAIT. "
+            "Lis sa tete (get_file_skeleton ou read limit=40) avant de le lancer."
+            % argument)
+    return False, ""
+
+
 def compte_declare(script: str, racine: str = _RACINE_DEPOT) -> tuple:
     """(compte, source) : la declaration du script lance, sinon celle du premier outil du depot qu'il appelle (relais).
     Aucune declaration -> (None, "") : le gate ne devine jamais un compte."""
@@ -866,6 +1042,91 @@ def compte_declare(script: str, racine: str = _RACINE_DEPOT) -> tuple:
         if m:
             return m.group(1), "tools/" + nom
     return None, ""
+
+
+# --- Regles owner qui ne vivaient QUE dans les fiches memoire (owner 15/11 : « mets-les en dur »). ---
+# Chaque motif cite sa fiche. MURS (refus), pas rappels : la fiche n'a jamais suffi.
+_RX_TRAY_PS_IMBRIQUE = re.compile(r"\b(?:powershell|pwsh)(?:\.exe)?\b[^|;]*?\s-(?:c|command)\b", re.IGNORECASE)
+_RX_SECRET_AFFICHE = re.compile(
+    r"\bgit\b[^;&|\n]*\bremote\s+-v\b"
+    r"|\bgit\b[^;&|\n]*\bconfig\s+(?:--get(?:-all|-regexp)?|-l|--list)\b"
+    r"|(?:^|[;&|\n]\s*)(?:printenv|env|set)\s*(?:$|[;&|\n])"
+    r"|\bGet-ChildItem\s+env:|\bgci\s+env:|\bdir\s+env:",
+    re.IGNORECASE,
+)
+
+
+def _commandes_de(court, entree):
+    """Textes de commande portes par l'appel (Bash, PowerShell, run shell/python)."""
+    if court in ("Bash", "PowerShell"):
+        return [str(entree.get("command") or "")]
+    if court == "run":
+        textes = [str(entree.get("code") or "")]
+        textes += [str(c) for c in (entree.get("commands") or [])]
+        return textes
+    return []
+
+
+def verdict_regles_owner(tool_name, entree):
+    """(bloque, pourquoi). Fonction PURE. Verrouillee par tests/nr/test_gate_regles_owner_cablees_nr.py."""
+    court = str(tool_name or "").rsplit("__", 1)[-1]
+    entree = entree or {}
+    action = str(entree.get("action") or "")
+    # feedback_delegation_preflight_omniroute_2026-11-03
+    if court == "task" and action == "assign" and "RESERVE A" in str(entree.get("description") or "").upper():
+        return True, ("[regle owner 3/11] « RESERVE A » interdit dans une consigne : il empeche la reaffectation "
+                      "quand l'executeur est hors service. Choisir l'agent par `agent=`, retirer la mention.")
+    # feedback_commande_tray_powershell_natif_2026-11-09
+    if (court == "hub" and action == "demander_ordre" and str(entree.get("ordre") or "") == "commande-deposer"
+            and _RX_TRAY_PS_IMBRIQUE.search(str(entree.get("texte") or ""))):
+        return True, ("[regle owner 9/11] commande au tray = PowerShell 7 NATIF : l'owner la colle dans pwsh. "
+                      "Un `powershell -Command \"..$var..\"` est interpole par l'hote et rien ne tourne. Ecrire la "
+                      "commande nue.")
+    # feedback_jamais_de_ci_sans_accord_owner_2026-10-14
+    if court == "run" and action in ("run_job", "trusted_script", "shell", "python"):
+        cible = " ".join(str(entree.get(k) or "") for k in ("script", "path", "code"))
+        args = str(entree.get("script_args") or "") + " " + " ".join(str(c) for c in (entree.get("commands") or []))
+        if "ci_local.py" in (cible + args) and "--reference" in (cible + args) \
+                and "GO OWNER" not in str(entree.get("explanation") or "").upper():
+            return True, ("[regle owner 14/10] aucune CI de reference sans GO owner explicite. Demander le GO "
+                          "(AskUserQuestion), puis l'ecrire dans `explanation` (« GO owner <date> ») : il est journalise.")
+    # feedback_never_echo_credentials
+    for texte in _commandes_de(court, entree):
+        if _RX_SECRET_AFFICHE.search(texte):
+            return True, ("[regle owner] commande qui AFFICHE un secret (remote -v, config --get, env, set, env:) : "
+                          "refusee. Chercher en comptage ou par nom de cle, jamais par valeur.")
+    return False, ""
+
+
+def verdict_pipelines(tool_name, entree, *, session=None, registre=None, vus=None, etat_path=None):
+    """(bloque, message). Garde des pipelines officiels (config/pipelines_officiels.json).
+
+    Partage le meme registre et le meme message que `forge_tool_gate` et `forge_hub_gate` :
+    refus UNE fois par session/surface avec pointeur vers le pipeline officiel.
+    Verrouillee par tests/nr/test_pipelines_incontournables_nr.py.
+    """
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import verifier_contournement_pipeline as _vcp
+        except ImportError:
+            _racine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if _racine not in sys.path:
+                sys.path.insert(0, _racine)
+            from app.forge_pipelines_gate import verifier_contournement_pipeline as _vcp
+        ok, motif = _vcp(
+            tool_name,
+            entree,
+            agent="CLAUDE",
+            session=session,
+            registre=registre,
+            vus=vus,
+            etat_path=etat_path,
+        )
+        if not ok:
+            return True, motif
+    except Exception:  # noqa: BLE001 - muet-ok : ne jamais casser le hook hors contexte Nokido
+        pass
+    return False, ""
 
 
 def verdict_compte(tool_name, entree, lire=compte_declare):
@@ -1432,6 +1693,29 @@ def verdict_impulsion(tool_name: str, entree: dict) -> tuple[str | None, str]:
         return "refus", msg
 
 
+_CONSIGNE_LONGUE_MAX = 600
+_RE_POINTEUR_CONSIGNE = re.compile(r"consigne:[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.(?:txt|md)@[0-9a-f]{12}")
+
+
+def verdict_consigne_longue(tool_name, entree):
+    """Owner 20/11 « les assignations doivent avoir des pointeurs vers task.md pour ne pas alourdir le payload, deja
+    dit ! » : une tache assignee porte sa consigne par POINTEUR `consigne:<nom>.md@<sha12>` (fichier depose dans
+    sandbox/consignes/, servi par le hub a l'assignation, tools/forge_task_executor.py:7466), jamais une prose longue
+    en ligne (6 taches de 2 a 3 Ko le 20/11, 5/6 en echec). MUR : l'issue est dans le message.
+    NR : test_gate_consigne_longue_sans_pointeur_nr."""
+    if not str(tool_name or "").endswith("__task") or str((entree or {}).get("action") or "") != "assign":
+        return False, ""
+    desc = str((entree or {}).get("description") or "")
+    if len(desc) <= _CONSIGNE_LONGUE_MAX or _RE_POINTEUR_CONSIGNE.search(desc):
+        return False, ""
+    return True, ("[capability-gate] MUR -- consigne de %d car. en ligne dans `task assign`. Forme owner (9/11, "
+                  "rappelee le 20/11 « deja dit ») : deposer la consigne dans sandbox/consignes/<nom>.md, calculer "
+                  "l'empreinte du texte decode en UTF-8 apres normalisation des fins de ligne en LF (CRLF et CR "
+                  "deviennent LF) : sha256(texte.encode('utf-8')).hexdigest()[:12], puis assigner "
+                  "description=\"consigne:<nom>.md@<sha12> -- <= 15 mots\". "
+                  "Une tache = un livrable + son NR ; fichiers a lire nommes." % len(desc))
+
+
 def main() -> int:
     try:
         ev = json.load(sys.stdin)
@@ -1488,7 +1772,19 @@ def main() -> int:
         return 0
 
     # --- COMPTE d'execution DECLARE par le script, puis CHARGE pendant une CI de reference : MURS, pas rappels.
-    bloque, pourquoi = verdict_compte(ev.get("tool_name") or "", entree)
+    bloque, pourquoi = verdict_regles_owner(ev.get("tool_name") or "", entree)
+    if not bloque:
+        # Owner 23/11 : pipelines officiels incontournables (registre config/pipelines_officiels.json).
+        bloque, pourquoi = verdict_pipelines(ev.get("tool_name") or "", entree, session=ev.get("session_id"))
+    if not bloque:
+        # Owner 20/11 : consigne d'une tache assignee par pointeur, jamais en prose longue.
+        bloque, pourquoi = verdict_consigne_longue(ev.get("tool_name") or "", entree)
+    if not bloque:
+        # Un .py SANS analyseur d'arguments lance avec `--help` est EXECUTE (faute du 19/11) :
+        # mur, l'effet est deja produit quand on lit le message.
+        bloque, pourquoi = verdict_script_sans_analyseur(ev.get("tool_name") or "", entree)
+    if not bloque:
+        bloque, pourquoi = verdict_compte(ev.get("tool_name") or "", entree)
     if not bloque:
         bloque, pourquoi = verdict_ci_en_cours(ev.get("tool_name") or "", entree)
     if bloque:

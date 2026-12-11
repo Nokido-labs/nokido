@@ -386,7 +386,9 @@ async def main(_DevOpsApp=None) -> None:
         # ── diagnostic steps ──
         import pathlib as _plx
 
-        _steplog = _plx.Path.home() / "AppData" / "Local" / "Temp" / "lf_steps.txt"
+        import tempfile as _tmpf  # TEMP reel (compte restreint, TEMP redirige), jamais ~/AppData en dur
+
+        _steplog = _plx.Path(_tmpf.gettempdir()) / "lf_steps.txt"
         _steplog.write_text("AVANT run_async\n", encoding="utf-8")
         # Capturer aussi les exceptions Textual silencieuses
         import sys as _sys_run
@@ -584,6 +586,7 @@ if __name__ == "__main__":
         import traceback
 
         traceback.print_exc()
+        sys.exit(1)  # un plantage n'est pas un succes : le superviseur lit le code de sortie
 
 
 # ── _after_wizard (extrait de Nokido.py) ──────────────────────────────

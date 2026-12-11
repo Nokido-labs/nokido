@@ -93,38 +93,58 @@ def _meilleur_vestige(intent_tokens: set[str], idx) -> tuple[dict | None, set[st
     return best, best_inter
 
 
+def _vestiges_lisibles() -> bool:
+    """archaeology.json (produit par forge_archaeology, phase 1) lu et parse : sans lui, ni VESTIGE ni NOT_FOUND ne se
+    concluent (G6, trois etats)."""
+    try:
+        with open(ARCH, encoding="utf-8") as fh:
+            json.load(fh)
+        return True
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
 def crosswalk() -> dict:
+    """G6 (NR test_archeologie_fenetre_git_nr) : IMPLEMENTED exige un commit dans [T, T+7 j] ; couvert hors fenetre =
+    TARDIF ; couvert + vestige retire = EROSION (heuristique >= 2 tokens) ; vestiges illisibles = DIT."""
     p3 = phase3_intentions()
     if not p3.get("ok"):
         return {"ok": False, "raison": p3.get("raison", "intent_miner KO")}
-    idx = _index_vestiges(_vestiges_non_bruit())
+    lisibles = _vestiges_lisibles()
+    idx = _index_vestiges(_vestiges_non_bruit()) if lisibles else []
 
     resultats = []
     for it in p3.get("intentions", []):
         cov = it.get("couverture_git", 0.0)
+        fen = it.get("couverture_fenetre")
         toks = _tokens(it.get("signature", "")) | _tokens(" ".join(it.get("exemples", [])))
-        if cov >= 0.8:
-            etat, vest, inter = "IMPLEMENTED", None, set()
+        vest, inter = _meilleur_vestige(toks, idx) if idx else (None, set())
+        if cov >= 0.5 and vest:
+            etat = "EROSION"
+        elif cov >= 0.8:
+            etat = "IMPLEMENTED" if (fen is None or fen >= 0.5) else "TARDIF"
         elif cov >= 0.5:
-            etat, vest, inter = "PARTIAL", None, set()
+            etat = "PARTIAL"
+        elif vest:
+            etat = "VESTIGE"
         else:
-            vest, inter = _meilleur_vestige(toks, idx)
-            etat = "VESTIGE" if vest else "NOT_FOUND"
+            etat = "NOT_FOUND" if lisibles else "NOT_FOUND_VESTIGES_ILLISIBLES"
         resultats.append({
             "signature": it.get("signature"), "occurrences": it.get("occurrences"),
-            "couverture_git": cov, "portee": it.get("portee"),
+            "couverture_git": cov, "couverture_fenetre": fen, "portee": it.get("portee"),
             "exemple": (it.get("exemples") or [""])[0],
             "etat": etat,
             "vestige": (f"{vest['depot']}:{vest['chemin']}" if vest else None),
             "vestige_etat": (vest.get("etat") if vest else None),
             "preuve_tokens": sorted(inter),
         })
-    ordre = {"VESTIGE": 0, "NOT_FOUND": 1, "PARTIAL": 2, "IMPLEMENTED": 3}
+    ordre = {"EROSION": 0, "VESTIGE": 1, "NOT_FOUND": 2, "NOT_FOUND_VESTIGES_ILLISIBLES": 2, "TARDIF": 3,
+             "PARTIAL": 4, "IMPLEMENTED": 5}
     resultats.sort(key=lambda r: (ordre.get(r["etat"], 9), -(r["occurrences"] or 0)))
     par_etat: dict = {}
     for r in resultats:
         par_etat[r["etat"]] = par_etat.get(r["etat"], 0) + 1
-    return {"ok": True, "tours_owner": p3.get("tours_owner"),
+    return {"ok": True, "tours_owner": p3.get("tours_owner"), "vestiges": "LU" if lisibles else "ILLISIBLE",
             "intentions": len(resultats), "resume": par_etat, "crosswalk": resultats}
 
 

@@ -325,16 +325,30 @@ def fetch_recent_anchors(limit: int = 8) -> list[dict]:
 
 
 def toggle_human_lock_via_webhub(locked: bool) -> dict:
-    """POST /api/opsec/lock → lock/unlock OPSEC humain via WebHub :7400."""
+    """POST /api/opsec/lock -> lock/unlock OPSEC humain via WebHub :7400, avec une SESSION du web hub.
+
+    Revue du 13/11 : depuis la liste fermee, /api/opsec/lock exige une session ; l'appel partait sans aucun jeton
+    et Ctrl+L echouait (401). La session vient de tui_adapters.session_webhub ; un refus se dit."""
+    try:
+        from tui_adapters import session_webhub as _sw  # meme forme que les autres adaptateurs (app/ sur le chemin)
+    except ImportError:
+        from app.tui_adapters import session_webhub as _sw
+    auth = _sw.entetes()
+    if not auth:
+        return {"ok": False, "error": ("session web hub impossible : " + _sw.derniere_raison)[:100]}
     try:
         body = json.dumps({"locked": locked, "reason": "TUI keystroke Ctrl+L"}).encode("utf-8")
         req = urllib.request.Request(
             "http://localhost:7400/api/opsec/lock",
             data=body,
             method="POST",
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth},
         )
         return json.loads(urllib.request.urlopen(req, timeout=2).read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            _sw.oublier()
+        return {"ok": False, "error": "refus du web hub (HTTP %s)" % e.code}
     except Exception as e:
         return {"ok": False, "error": str(e)[:100]}
 

@@ -1,7 +1,442 @@
 # Changelog
 
+## Réveil du graphe muet, campagne sur une seule page, échantillon déclaré de /docs (11/12)
+
+- `app/web_hub/service_intention.py::_run_wake_safe` : journalise l'issue du réveil (service, ok/refus, motif, durée) — INFO si ok, WARNING sinon ; un refus (valeur non ok ou exception) efface `_last_wake_ts` (le battement suivant retente) et le motif est rendu à la page dans `last_wake_error` (champ additif de `get_service_state`).
+- Cause cherchée par lecture : **PROUVÉ** — la campagne interceptait les POST `/api/services/intention/open` et `/heartbeat` pendant la passe de clics (`forge_ui_campaign.py` `ECRITURES_SURES` ne les listait pas, `est_ecriture_sure` → `_intercepter_ecriture` répond `{"intercepte": true}` sans joindre le hub) : le bail (15 s, `service_demand.js` battement 4 s) n'était plus renouvelé, donc plus de réveil ni de maintien. Corrigé : ces deux chemins sont déclarés sûrs (`/close` reste intercepté). **PROBABLE** : une page rechargée dans la fenêtre d'interception n'a jamais déclaré son bail. **INCONNU** : la cause de l'échec de `ensure`/`launcher.start` (aucun journal avant ce lot) ; le bail 15 s face au battement 4 s et la course endormissement/nouveau bail n'ont pas montré de défaut (grâce de 45 s, `declare_intention` l'annule).
+- `tools/forge_ui_campaign.py` : `--routes a,b` (diagnostic) — deux passes limitées à ces routes, sortie dans `sandbox/ui_campaign/diagnostic/`, registre des instables non touché, verdict `DIAGNOSTIC`, code 2, route inconnue refusée par son nom avant toute écriture.
+- `/docs` : au plus 20 boutons par type (« copier le chemin », « déplier », « autres »), répartis du début à la fin (`ECHANTILLONS_DECLARES`, seule route). Rapport (`couverture_clics.echantillons_declares`) et sortie disent « /docs : 20 sur N (type) » ; les autres : `skipped = "hors echantillon declare"`, jamais comptés comme testés. `_BUDGET_S` inchangé.
+- NR `tests/nr/test_reveil_diagnostic_echantillon_nr.py` (dans `PURE_TESTS`). Non vérifié : campagne réelle, typage des boutons Swagger réels (classes `copy-to-clipboard`/`opblock-summary-control` supposées), cause du refus de réveil en production.
+
+## Recharger une page de service à la demande n'éteint plus le service (11/12)
+
+- `app/web_hub/service_intention.py` : `release_intention` laisse un délai de grâce (`RELEASE_GRACE_S` = 45 s) avant l'extinction ; un nouveau bail du même service l'annule ; passé le délai sans porteur, `expire_intentions` endort le service. Appelant périodique vérifié : `app/web_hub/app.py:322-331` (`_sweep_expired_intentions`, toutes les 2 s). Services essentiels, `FORBIDDEN_SERVICES` et porteurs externes inchangés.
+- `tools/forge_ui_campaign.py` : après chaque navigation de la passe de clics (ouverture et rechargements), la page d'attente `#nk-service-demand` (`data-available="true"`) est attendue, plafond 30 s par route, comptée dans `attentes_s`. Plafond atteint : route NON JUGÉE, motif « service a la demande pas pret ». `data-available="false"` : jugée telle quelle. Préparation en échec : dite dans `prep_errors` / `routes_prep_errors`, non rejouée, boutons et route NON JUGÉS.
+- NR `tests/nr/test_graph_bail_rechargement_nr.py`. NR adaptés (exigeaient l'extinction immédiate) : `test_fermeture_explicite_relache_et_endort_si_dernier_porteur` et `test_flux_http_complet_...` dans `test_service_a_la_demande_nr.py`.
+- Non vérifié : campagne réelle et balayage réel du hub.
+
+## Reprise de preuve par le runner : lots 2 et 2 bis (11/12)
+
+- Lot 2 : le job `pytest-pur` passe `--env-lock` avec `--reprendre-preuve` ; le runner juge le lock runtime de la suite (celui de la preuve) et non son venv. Aucun critère de `reprenable` retiré.
+- Lot 2 bis : le checkout du runner est nettoyé à chaque job, donc `_poser_env_lock` ne retrouvait pas l'env sous `ROOT/sandbox/env_lock` et le reconstruisait (réseau). Le workflow déclare `NOKIDO_ENV_LOCK_RACINE` (arbre principal, comme `NOKIDO_PREUVES_PARTAGEES`). La variable ne change que l'emplacement, pas le mode certifiant. Env absent (ECHEC) ou divergent : aucune reprise, motif nommé, suite rejouée.
+- NR `tests/nr/test_reprise_runner_env_lock_nr.py` et `tests/nr/test_reprise_runner_env_racine_nr.py` (dans `PURE_TESTS`). Non vérifié hors du runner réel : que le compte du runner lise `sandbox/env_lock` de l'arbre principal et que l'env y soit CONFORME.
+
+## Passe de clics de ui-acceptance dans son budget (lot 3, run 48772431316)
+
+- `tools/forge_ui_campaign.py` : attentes fixes (0,5 + 1,0 + 1,2 s par clic) remplacées par des attentes sur condition (empreinte DOM et réponses reçues stables 0,3 s), l'ancienne valeur restant le plafond ; rechargement avant un clic seulement si le précédent a changé l'empreinte, émis une requête, produit une erreur ou échoué (toujours si la route a une préparation déclarée) ; plafond entier tenu si le clic a émis une requête. Dédoublonnage du menu hub commun disponible mais INACTIF par défaut (`LAFORGE_UI_MENU_DEDUP=1` l'active) : chaque transition entre vues reste cliquée.
+- Services à la demande : une page morte ne raccourcit plus le délai de grâce de 45 s dû à une page fermée, et un service endormi par le portail se rallume sans attendre la période réfractaire de 180 s (`clore_reveil`).
+- Contrôle de release : la page d'un composant optionnel (`@7430/`, `laforge-redteam`) est exemptée seulement si son absence est prouvée, et le rapport la dit non testée.
+- Borne du job GitHub `pytest-pur` : 60 -> 90 min (suite mesurée à 59 min 28).
+- Job GitHub `ui-acceptance` : sans coffre ni jeton, il échoue au lieu de sortir vert sans rien juger.
+- `_BUDGET_S` : 480 -> 900 s, sur mesure (11/12 : 39 routes non jugées à 480 s, environ 715 s nécessaires pour les 54 routes) ; borne du job GitHub `ui-acceptance` : 15 -> 20 min.
+- Rapport JSON : `durees_par_route` (pages, clics, nombre de clics, attentes, rechargements faits/évités) et `routes_plus_couteuses`, imprimées en fin de campagne.
+- `tools/ci_local.py` : le message et le témoin ne disent plus « le service répondait » (non prouvé à l'arrêt) : des pages ont été servies avant l'arrêt, l'état du service à l'arrêt n'est pas mesuré. Route non jugée = NON JUGÉE, gate bloquant.
+- NR `tests/nr/test_ui_clics_budget_nr.py` (dans `PURE_TESTS`).
+
+## ui-acceptance mesurable (run 48772431316)
+
+- `/reports/` : inventaire des journaux en un seul parcours du dossier (1,4 à 4,4 s par affichage ramenées à 0,16 s à chaud, 12 648 journaux) ; au plus 20 lignes par catégorie (les plus récentes), « N sur TOTAL » affiché, lien « Voir tout » ; `GET /api/reports/liste` accepte `categorie`, `q`, `offset`, `limit` (sans paramètre : contrat inchangé). Aucun journal supprimé.
+- `/rag` : une réponse de tokenize sans `tokens` ou `chars` s'affiche « Réponse inattendue », sans exception. `POST /api/rag/tokenize` (calcul pur, sans écriture : lu dans `wired_routes.py` et `nokido_hub.py`) rejoint `ECRITURES_SURES`.
+- `tools/ci_local.py` : le gate distingue « service injoignable » de « budget épuisé ou page figée (phase, route nommées, pages mesurées) » dans le message et le témoin ; bloquant dans les deux cas. `/reports/` et `/rag` toujours dans la campagne.
+- NR `tests/nr/test_ui_acceptance_mesurable_nr.py` (dans `PURE_TESTS`).
+
+## Rouges du rejeu 8908d1923
+
+- Suite pure sous l'env isolé du lock (venv Windows : un lanceur plus l'interpréteur de base) : le diagnostic de santé reconnaît l'interpréteur de base comme témoin ; le nettoyage des faux agents compte un agent et non ses deux processus ; la NR du veilleur de runner lance son arbre sans lanceur intermédiaire. `observed_head` absent : conséquence du gate rouge (aucune capture), pas un défaut distinct. NR vertes sous Python 3.12 (venvs réels compris), NON rejouées sous l'env isolé py3.14.4 (exécution non autorisée à l'exécuteur).
+
+## Rouges du rejeu 4d898603f
+
+- CI `--reference --env-lock` : l'enfant du worktree détaché reçoit la racine des envs isolés et le mode certifiant du parent (il lançait pip hors ligne : ECHEC / ILLISIBLE).
+- Cliquet secrets : `LAFORGE_CLAUDE_COUNT_TOKENS` déclaré interrupteur, pour `tools/forge_task_executor.py` seul.
+- Cliquet duplication : clone interne de `tools/forge_dist_publish.py` factorisé ; celui de `app/forge_pipelines_gate.py` gelé au socle (deux résolveurs de chemin, `app/` hors contrat de la tâche).
+- Capacités : deux documents disent désormais l'état des ports 5557 et 8100.
+- Campagne UI : une page figée alors qu'il reste du budget ne perd que sa route ; une coupure par le budget restant est dite comme telle.
+
+> Note : les SHA cités sont ceux du dépôt privé de développement (MIRROR.md).
+
 Une section par push, générée par `tools/forge_changelog.py` à partir des messages de
 commit (rien n'est reformulé). Le détail de chaque changement est dans son commit.
+
+<!-- changelog: 21f103aee..9d979afa6 -->
+## 2026-12-11 — alpha `21f103aee..9d979afa6` (21 commits)
+
+### Corrections
+- **ui-campaign** : attente entiere si requete emise, menu commun non dedoublonne par defaut (`8cb8c076d`)
+- **ui-campaign** : budget interne 480 -> 720 s sur mesure (owner 11/12), job GitHub borne a 15 min (`71f9cd1e9`)
+- **reports** : 20 journaux recents par categorie (owner 11/12) ; changelog des lots ui-acceptance et reprise de preuve (`cc7b708f7`)
+- **ui-campaign** : preparation de /graph/ alignee sur la page (karate_club), etape bornee a 4 s, attente fondee sur les reponses recues (`15c7fd146`)
+- **ui-campaign** : page finale d'un service non relaye jugee telle quelle ; NR du bail dans la suite pure (`8231d0d13`)
+- **ui-campaign** : navigation interrompue reprise une fois, route non ouverte aux clics interdit le vert (`0f3e3556d`)
+- **webhub** : service a la demande ni eteint trop tot par une page morte, ni refuse au reveil apres sommeil volontaire (`e4115bddf`)
+- **ui-campaign** : le registre ne fait plus revisiter une page retiree du programme (@7420/) (`ca31f9048`)
+- **tests** : rouges du run 48821622405 independants du poste ; release : page optionnelle 7430 exemptee si absence prouvee ; pytest-pur 90 min (`2d33facaa`)
+- **ci** : ui-acceptance echoue sans coffre ni jeton au lieu de sortir vert sans juger (`9d979afa6`)
+
+### Performance
+- **reports** : inventaire des journaux en un seul parcours (1,4-4,4 s -> 0,16 s par affichage) (`7922bb660`)
+
+### Maintenance
+- **ui-campaign** : cause des 137 s de /graph/ rectifiee (page d'attente, pas la valeur karate) (`2753fd1bc`)
+- **ui-acceptance** : budget interne 900 s et borne du job 20 min, sur mesure (owner 11/12) (`0b76fea1a`)
+- **etat** : consentements owner au tray (LM Studio 09/12, Codex 10/12), ecrits par le tray et jamais commites (`a4efc4235`)
+- **release** : 0.22.0 (`59a35271e`)
+
+### Autres
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): lot 1 ui-acceptance mesurable : reports borne, tokenize incomplet, cause nommee (reconcilie 56eb653b8, fichiers nommes seuls) (`1df32023c`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): lot 2 le runner reprend la preuve sous le lock de la suite (--env-lock) (reconcilie 1cd3ced74, fichiers nommes seuls) (`4594ec8bf`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): lot 3 passe de clics : attentes sur condition, rechargement conditionnel, durees par route (reconcilie 349208340, fichiers nommes seuls) (`f6f3f5be1`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): lot 2 bis le runner reutilise l'environnement du lock de l'arbre principal (reconcilie e6eb4056e, fichiers nommes seuls) (`ae44dde5e`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): recharger une page de service a la demande n'eteint plus le service, la campagne attend la vraie page (reconcilie a18fd2a60, fichiers nommes seuls) (`831b16dd9`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): campagne UI : reveil de service non intercepte et journalise, --routes diagnostic, echantillon /docs (reconcilie f16f3d948, fichiers nommes seuls) (`04bb5701c`)
+
+<!-- changelog: 8e1eca385..448a6d8bc -->
+## 2026-12-11 — alpha `8e1eca385..448a6d8bc` (3 commits)
+
+### Corrections
+- **ci** : CHANGELOG bloquant avant la certification ; une passe partielle n'accuse plus un test stable (`448a6d8bc`)
+
+### Autres
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): T1 du rejeu 8 hermetique au basetemp de bloc herite (cause prouvee job_f04b7fc695d7) (reconcilie c33a29803, fichiers nommes seuls) (`e70e32de6`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): garde-pure du push jouee avant la certification (sans la comparaison d'environnement, hors candidat) (reconcilie e9d7ff188, fichiers nommes seuls) (`4b73e0c01`)
+
+## 2026-12-10 — non poussé : contre-revue du pair sur les rouges
+
+- **tests** : les faux dépôts des pytest internes portent leur frontière (`pytest.ini`, `-c`/`--confcutdir`) ; B2 mesuré par `config.inipath` (ancien montage : `pyproject.toml` réel ; corrigé : faux dépôt).
+- **ui-campagne** : lancement et fermeture du navigateur bornés par le budget restant, pré-contrôle et sonde sans attente après annulation, pilote tué si la fermeture ne répond pas.
+- **banc SNN** : NR, l'import n'exécute aucune recette.
+- **WinError 2 du rejeu `3d9b52fbd`** : cas B (pytest démarre, échoue en collecte). Le pytest interne de `test_le_gate_decoupe_en_blocs_et_agrege` avait pris le `pyproject.toml` du dépôt principal et `lstat` un temporaire voisin disparu (`lean_verify_*`) : même cause que B2.
+
+<!-- changelog: c860a34bc..740175962 -->
+## 2026-12-10 — alpha `c860a34bc..740175962` (1 commit)
+
+### Corrections
+- **ci** : les 56 NR en attente tournent enfin ; un journal de piles inaccessible ne tue plus les taches (`740175962`)
+
+<!-- changelog: 3d9b52fbd..c860a34bc -->
+## 2026-12-10 — alpha `3d9b52fbd..c860a34bc` (12 commits)
+
+### Corrections
+- **ci** : ligne env-lock attribuable (role, certifiant, racine) pour prouver l'enfant --reference (`4801bd35e`)
+- **ci** : audit des capacites, un non mesure sans divergence sort en 2 (NON MESURE), jamais 0 (`8f5f7e4fd`)
+- **merge-gate** : verrou d'integration dans le git commun, jamais dans l'arbre (sous-module, worktree) (`91c788fef`)
+- **merge-gate** : verrou fichier indisponible journalise, attentes et fermeture marquees muet-ok (`c7cf18c50`)
+- **memoire** : une erreur repetee est reconnue toute la journee, pas dans la seule minute (`c860a34bc`)
+
+### Maintenance
+- **nr** : plafond journalier hermetique, surcharge datee du poste neutralisee (`a1cc1ef08`)
+- **nr** : env-lock transmis au worktree de reference, NR comportementaux (sans lecture de source) (`f4a1cd4aa`)
+- **audit** : rapport pip-audit deporte du 10/12 versionne (282 paquets, 2 vulnerabilites) (`8908d1923`)
+
+### Autres
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE rouges du rejeu 3d9b52fbd lot et revue grille du pair (reconcilie 4dba30bd2, fichiers nommes seuls) (`d901bb6e9`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE contre-revue du pair NR jumeau isole B2 prouve faux depots bornes (reconcilie e60a630e6, fichiers nommes seuls) (`4d898603f`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE rouges du rejeu 4d898603f env lock du worktree cliquets interface par route sans NR lisant la source (reconcilie e571f60c9, fichiers nommes seuls) (`cf435a4be`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE rouges du rejeu 8908d1923 lanceur de venv Windows et interpreteur de base (reconcilie 77dd523b9, fichiers nommes seuls) (`7f0fca394`)
+
+<!-- changelog: ee90f60d4..3d9b52fbd -->
+## 2026-12-10 — alpha `ee90f60d4..3d9b52fbd` (1 commit)
+
+### Autres
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE trous avant GO audit paquet saute illisible releve advisor changelog voie officielle (reconcilie 38b2c962a, fichiers nommes seuls) (`3d9b52fbd`)
+
+<!-- changelog: 7b35bc3d5..ee90f60d4 -->
+## 2026-12-10 — alpha `7b35bc3d5..ee90f60d4` (245 commits)
+
+### Nouveautés
+- **ui-campagne** : catalogue des endpoints visibles par route + doc-organes jugee ; liens directs vers /hub (`b3cf863fc`)
+- **ui-campagne** : le menu est la source des routes jugees (12 pages du menu n'etaient jugees par personne) (`ada049ce0`)
+- **pre-push** : cliquet d'audit securite deterministe (diff x findings OUVERT du registre), non bloquant (`3a238f89c`)
+- **job_watch** : --battement S -- decompte (heure, ecoule depuis le depart du job, derniere ligne) (`46b6ff7d9`)
+- **secrets** : migrate_secrets_to_wcm --depuis-coffre-machine ; fix: le dry-run n'affiche plus de prefixe de valeur (`58bc0bc3e`)
+- **secrets** : coffre UTILISATEUR sous Windows (DPAPI portee utilisateur), lu par le magasin personnel (`cbe6471c4`)
+- **secrets** : prereglages trusted/owner des noms reserves (`608577b7a`)
+- **ci** : blocs de la suite pure en shards paralleles isoles (paralleles=N) (`08732614e`)
+- **ci** : --turbo execute la suite pure en shards isoles ; xdist sur NOKIDO_CI_TURBO_XDIST=1 (`ef37d00b3`)
+- **ingest** : forge_ingest_github_repo lit les notebooks .ipynb (`083884461`)
+- **executeur** : plafond API Claude releve par surcharge datee, lue a chaque lancement (`810cea0af`)
+- **bancs** : banc evaluation detecteur UI NPU et audit licence OmniParser (`b542a1d83`)
+- **gouvernance** : pipelines officiels incontournables, registre et garde (reprise de 51b93ec09 sans sandbox/cache) (`2dd6c8ab8`)
+- **registry** : refus a l'assignation d'un document cite non servi (`50760d337`)
+- **admission** : rss_cap_mb transmis par les deux voies run_job (CI-RAM-ADMISSION-004) (`ca2ec3fcf`)
+- **pair** : RAG des pairs ouvert selon le ring (lecons + fiches memoire pour ring <= 2) (`8c4f52437`)
+- **ci** : preflight de certification en lecture seule + reprise jugee sur l'env qui servira (`53799e410`)
+- **executor** : le headless Claude peut lancer des sous-agents (outil Agent) (`2b9bd2925`)
+
+### Corrections
+- **postal** : session expiree dite (401 -> se reconnecter), pair a etiquette auto-declaree NON_RELIE (`10c5e09db`)
+- **ui-campagne** : rouges /reports/ (capture pleine page -> repli zone visible, dit) et /dashboard (contrat aligne sur /hub) (`3e33bf75e`)
+- **ui-campagne** : catalogue en liste blanche (taille non annoncee = INCONNUE) ; lien « ouvrir » des organes direct vers /hub (`a74666e6e`)
+- **ui-campagne** : flux SSE ranges a part ; « ouvrir » des organes direct meme sur une origine sans chemin (`220480505`)
+- **ui-campagne** : nom de capture valide sous Windows (route a query) ; corps de page sans le menu commun (`4e0572890`)
+- **push** : garde-pure ne bloque plus un depot sans NR ajoute (push du parent) (`5d3a34560`)
+- **secrets** : un nom reserve FERME ne se lit plus dans os.environ (interrupteur observe) (`77fc701ad`)
+- **admission** : aucun job admis pendant une CI sur ce poste (runner GitHub auto-heberge) (`b169ae52c`)
+- **ci** : plafond de silence absolu du veilleur de suite -- un controleur xdist fige sans worker mort est tue et NOMME (`f099803c8`)
+- **admission** : un ci_local orphelin est NOMME (age, parent mort) dans le motif de refus (`042a88b87`)
+- **ci** : l'arbre de ci_local meurt avec lui, et ci_local meurt avec son runner (Job Object + veilleur) (`51e99772d`)
+- **gate** : run action=python avec un chemin .py signale (rien ne s'y execute, sortie vide sans erreur) (`80bf54ee2`)
+- **hub** : les routes run refusent une page d'un autre site, meme par le loopback (audit secu 08/12) (`08498244a`)
+- **vectorisation** : la campagne Kaggle se regle sur le tier chaud, le chaud non exporte a une voie locale bornee (`ef3a71362`)
+- **hub** : une route admin sans portee exige un JWT admin:*, jamais un JWT etroit (audit secu 08/12) (`c2b79859b`)
+- **hub** : jetons d'agents relus au coffre toutes les 60 s, en place (audit secu 08/12) (`86323c58b`)
+- **takehome** : registre ancre hors du fichier, verdict rattache au registre, modele non nomme = inconnu (`de9ea5a87`)
+- **agent_proxy** : import du SDK google.genai hors de la boucle (gel du hub 4,1 s prouve) (`f691e1217`)
+- **tests** : COF-1 etendu -- le coffre factice pytest simule aussi les 6 noms reserves en transition (`16c7e9515`)
+- **hub** : relecture des jetons d'agents HORS de la boucle (thread, une seule en vol, jamais de table vide) (`b8d774f77`)
+- **secrets** : migrate_secrets_to_wcm utilise le keyring que lit get_secret (accesseur retire -> AttributeError) (`58cc07f65`)
+- **secrets** : l'interrupteur coffre_bloquant illisible n'est plus avale en silence (`5bc98e086`)
+- **secrets** : repli coffre utilisateur quand keyring refuse l'ecriture (`b371eaaa5`)
+- **secrets** : l'echec de migration dit le code Windows, jamais le message (`d28d7d90d`)
+- **secrets** : le BILAN compte le repli coffre utilisateur comme succes (`0c52a019e`)
+- **sandbox** : trusted_script charge le profil du compte pour une liste blanche (`3deb5c99c`)
+- **bash_guard** : le texte d'un message git n'est pas une lecture de fichier (`9946787f6`)
+- **secrets** : un observateur qui leve ne casse plus get_secret (`9ca4976df`)
+- **tests** : la suite n'arme jamais les metriques OTel (gel de fin de suite) (`64b21891f`)
+- **vitals** : serialiser tout appel natif PDH partage entre fils (`558223e91`)
+- **vitals** : un refus PDH ne se cache plus derriere le volume libre psutil (`bb6ae9bcd`)
+- **audit** : _callers sans inspect.stack ; NR crawl sans reveil Docker reel (`f0417b527`)
+- **ci** : un silence prolonge est attribue par les journaux de vol avant de renoncer a la reprise (`93cb1ac57`)
+- **ci** : shards plafonnes par la RAM, pic memoire par shard ; preuve sans double compte ni rachat sur le fusionne (`e881dd32c`)
+- **tests** : doublures de fournisseur conformes au contrat lu par ask() (name), NR AST du contrat (`53e67fd42`)
+- **dist** : manifestes rescelles sur requirements.txt (change par c78c286a7 sans rescellement) (`de08d0b60`)
+- **ci** : --impacte ne confie plus a testmon un diff qui touche un fichier global (`b545fd365`)
+- **hygiene** : 8 gardes statiques du lot CI hygiene (recupere du worktree delegue) (`d37c6b07b`)
+- **executeur** : les delegues claude -p peuvent lire leurs tests (pipes de lecture permis) (`6200d9e50`)
+- **tests** : NR proxy RAG hermetique + drapeau --incremental teste par cablage AST et comportement (`60cad36a2`)
+- **tests** : NR alerte 996 hermetique (modele statique et sonde :8099 doubles) ; realerte selon le delai owner du 26/11 (`089a3810c`)
+- **web_hub** : les echecs du balayeur d'intentions ne sont plus muets (`e5ba9623a`)
+- **ingest** : forge_ingest_github_repo accepte une balise (--ref refs/tags/<nom>) (`f50cc6177`)
+- **crypto** : cles HMAC < 32 octets refusees hors du hub (forge_auth_jwt, forge_persona_tpm), RFC 7518 3.2 (`358955940`)
+- **coffre** : source_sha lu sous un compte non proprietaire (safe.directory), echec git dit (`4bb4e6078`)
+- **docker_keeper** : sonde sans faux mort (reprise de ae574cced, code seul) (`049d9df82`)
+- **oauth** : preinscrire le client MCP de LM Studio (`3b2c448f2`)
+- **executor** : une date n'est pas une preuve de commit (`b995af6e3`)
+- **executor** : subprocess git en utf-8 errors=replace (`dacb463f2`)
+- **hooks** : budget de volume interactif ne bloque plus les taches deleguees (`0fca1f0ec`)
+- **secrets** : le BLOQUE de l'interrupteur du coffre n'est plus avale par get_secret (fail-open latent) (`29adc8d22`)
+- **tests** : registre des surfaces indisponibles vierge par test ; CLA vers blob/main (`595392357`)
+- **tests** : 5 NR en retard sur le code vivant (rejeu ca2ec3fcf, lot L5) (`a089f074b`)
+- **docs** : l'index des docs ne liste que les docs suivis par git (`e86238f89`)
+- **ci** : 6 rouges du rejeu e86238f89 (shards paralleles, ordre, cliquets) (`0188b03bc`)
+- **roadmap** : 2 chemins d'erreur muets du gardien (gate recidive) (`19bce8d41`)
+- **executeur** : confiner le pytest du rejeu RED a son worktree jetable (`f05be0913`)
+- **lats** : confiner le pytest du bac (--rootdir/--confcutdir = le bac) (`82efb5e6d`)
+- **ci** : hermetisme des NR en worktree propre + scripts executes a l'import (`fefc95473`)
+- **deps** : monter 4 paquets vulnerables du lock distribue (36 CVE corrigeables) (`ff2f9d7ac`)
+- **deps** : filelock 4.3.0 et soupsieve 4.0.0 (CVE restantes du lock distribue) (`29743c370`)
+- **ci** : le mode certifiant atteint assurer_env (require-hashes, lock sans hash = ECHEC) (`be3f16ed2`)
+
+### Performance
+- **mcp** : catalogue allege 9690 -> 8534 tokens sous le cliquet 8691, snapshot de structure realigne (`192f78cc8`)
+
+### Documentation
+- **securite** : 16 candidats de l'audit quick du 08/12 au registre (A VERIFIER, aucun confirme) (`a097022d4`)
+- **securite** : hub/anonymous-run-routes confirme puis corrige, constat apres restart (401 cross-site) (`4d0bfff49`)
+- **securite** : cors-star-anonymous-read PARTIEL (config confirmee, route sensible gardee, inventaire GET anonymes a faire) (`257f1d697`)
+- **veilles** : fiche methodes transferables des harnais tiers vers le banc take-home (livraison 222fd5600) (`fd758bdf7`)
+- **securite** : admin-jwt-no-scope et agent-tokens-no-reload en production (restart-hub 08/12 20:13) (`14d7849f0`)
+- **securite** : CRITIQUE -- 6 secrets reserves en transition lisibles par le bac via le coffre machine (mesure + plan accorde) (`c3b40af60`)
+- **securite** : secrets reserves lisibles par le bac = trou n1 du chantier P0 courtage du 02/12 ; appelants du bac mesures (job_3e77fe9d55ba) (`3a11140ca`)
+- **ci** : matrice, P0-B integre (aecbf29cf) et ligne lock alignee sur P0-C (`4e0c6ec4a`)
+- **regles** : evolution importante = specification verifiable + code vivant + preuve d'effet (`24d0ca1e5`)
+- **ci** : exigences PROOF-* PASS sur preuve rejouee (9fb6f58c1, job_ef9940a8cab6) (`406f23b73`)
+- **ci** : R9, portee des statuts Met (alpha) face au badge qui juge le depot public (`a3ad3232f`)
+- **audit** : §3 ter echantillon documentaire par organe (30 modules, mesure job_4b63ff991eba) (`e571fdd7d`)
+- **ci** : R9 pointe vers l'audit Passing public, repo_interim UNMET corrige R9.3 (`7986a1f8e`)
+- **ci** : R9 reflete l'audit Passing lot 3 (37/3/26/1) (`fec87dda2`)
+- **ci** : release_notes_vulns N/A justifie (dependances hors perimetre, 0 vuln publique du projet) (`7e561603b`)
+- **ci** : R10 exigences verifiables (voie publique intermediaire, longueur cles HMAC, coffre Obsidian, notes de release) (`39afa6f72`)
+- **ci** : CRYPTO-HMAC-ROT-001 PASS (cle persona absente au coffre, fichier 32 octets ; mesure owner) (`e2f438633`)
+- **ci** : CRYPTO-HMAC-ROT-001 UNKNOWN : cle persona non servie au compte owner != absente du coffre reserve (SYSTEM) (`d7c263381`)
+- **ci** : PUB-INTERIM-001/002 relus contre forge_dist_publish (delta deja reel, ecart = pas de voie sans tag) (`c01bdcdc9`)
+- **ci** : R11 reaffectation de tache = acte trace, lie, chaine (DELEG-REAFF-001..004) ; REL-NOTES et LIENS mis a jour (`e578c8e22`)
+- **ci** : R11 DELEG-REAFF-001/004 PASS (code, 73c9b966f), 003 PARTIEL (chaine non signe) (`d05e7b893`)
+- **ci** : rapport rejeu, troncature au bloc 5/16 = arret voulu (job_kill, decision owner), pas une panne (`aa4c0ac76`)
+- **ci** : reconciliation, e05295582 ABANDONNE (v1 rejetee, remplacee par 7385f8a5e) (`9a0e016ee`)
+- **ci** : matrice, coffre PREUVE/VUES : effet mesure apres regeneration (job_5ee8ad1d0d28) (`2ec5e2c13`)
+- **ci** : matrice, DOC-COFFRE-PREUVE-001 repasse FAIL (VERIFIED = test mentionne, pas test reussi) (`a0eb61e23`)
+- **ci** : reconciliation, decisions owner 09/12 (docs critere strict, banc prive hors depot, rings = ring par effet de bord) (`3fd3967fb`)
+- **ci** : SLSA-GEN-CHOIX-001, trois candidats et test EXTPARAM (generateur archive constate 2026-12-02) (`89e363ef1`)
+- **audits** : erratum mesure RAM, journal des refus existe (117 refus 02-09/12) (`c89b3ca9a`)
+- **adr** : expurger le sujet prive des ADR 012, 015, 023 et de DECISIONS (`731989fa0`)
+- **ci** : matrice R14 -- hashes de distribution (FAIL) et audit des manifestes bloquant (`cefa04555`)
+- **ci** : INTEGRE P0-3a matrice mesuree (fusion 3 voies avec la section PROV) (`ee90f60d4`)
+
+### Maintenance
+- **ci** : 3 NR du 08/12 dans PURE_TESTS (gate run python, hub cross-site, Kaggle tier chaud) (`6c32988cc`)
+- **ci** : NR admin JWT + jetons d'agents rafraichis dans PURE_TESTS (`7f80d8db8`)
+- **ci** : NR take-home registre/modele dans PURE_TESTS ; muet-ok qualifies (garde recidive) (`8a93536c3`)
+- **ci** : NR import SDK hors boucle dans PURE_TESTS (`73ebf6b61`)
+- **nr** : la provenance trusted_script tolere le PYTHONPATH racine (`100cbd97a`)
+- **nr** : sortie du garde lue avec errors=replace (`e006dfc7d`)
+- **ci** : declarer les 3 NR purs du 08/12 dans PURE_TESTS (`87cf3b4ef`)
+- **web_hub** : /dashboard est un alias 308 du portail unique, tester le renderer (`9b1f284d9`)
+- **postal** : exiger l'echappement de m.from/m.to, pas un litteral (`45865a561`)
+- **style** : /dashboard/diag rend une carte par etat, ne plus figer 4 KPI (`c7f261c5b`)
+- **nr** : gardien ollama -- attente 60 s et liste des vrais processus neutralisees (`4445a0f00`)
+- **nr** : crawl 429 garantit aucun reveil Docker, temoin que la garantie mord (`816a0730c`)
+- **selfhosted** : cancel-in-progress false -- une mesure en cours n'est plus sacrifiee au push suivant (`59df34666`)
+- **hub** : NR comportementaux du cablage accord owner et ordres bureau ; retrait des NR de migration du 26/09 (`496bc2345`)
+- **hub** : retire les 2 scripts de migration elicitation/ordres_bureau, moteur de patch dans le patcher SSE (`7e7366f67`)
+- **ci** : decisions turbo pures et NR comportementaux, fin des sous-chaines du source (`0d9b75fac`)
+- **ui** : doublure CONFORME de /dashboard alignee sur la page reelle (`898b82017`)
+- **inventaires** : retrait des 2 patchers supprimes par 7e7366f67 (`f0b71085f`)
+- **ci** : NR P0-A3 verifie un repertoire temporaire de session, pas hors depot (`b8dfc13a2`)
+- **nr** : chemin absolu hors worktree, hermetique (faux depot) et aligne sur la regle anti-evasion (`65809d58a`)
+- **etat** : ecritures d'organes jamais commitees (consentements tray, liens de veille, apport OmniRoute, campagne UI, exception V:) (`8bd08fa5e`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_0068ae1a_1796701367_oauth_nkc_nb_cvt (`e0fe6f02b`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_03343118_1796701943_oauth_nkc_nb_cvt (`18095d475`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_07323fc8_1796701946_oauth_nkc_nb_cvt (`f966b0c2a`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_0068ae1a_1796701367_oauth_nkc_nb_cvt (`841c383d3`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_03343118_1796701943_oauth_nkc_nb_cvt (`113099d0a`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_07323fc8_1796701946_oauth_nkc_nb_cvt (`1c0b1e4df`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_0b233ea0_1796698869_oauth_nkc_nb_cvt (`eadea28c8`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_15cb5bf5_1796701500_oauth_nkc_nb_cvt (`dc27ba4fa`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_15cb5bf5_1796701500_oauth_nkc_nb_cvt (`527f860d6`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_36f008af_1795373303_oauth_nkc_nb_cvt (`1e24cb591`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_36f008af_1795373303_oauth_nkc_nb_cvt (`fa71932fe`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_50cc5f34_1795440056_oauth_nkc_nb_cvt (`6d3810fba`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_50cc5f34_1795440056_oauth_nkc_nb_cvt (`d5e1bdaa2`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_88fea7cc_1795220039_oauth_nkc_nb_cvt (`b019357fe`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_963693f1_1796688119_oauth_nkc_nb_cvt (`7a760fd8d`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_a35d8a2d_1796701942_oauth_nkc_nb_cvt (`ca3ae1860`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_a35d8a2d_1796701942_oauth_nkc_nb_cvt (`d844e8e34`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_a703d08f_1796703302_oauth_nkc_nb_cvt (`08227b490`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_a703d08f_1796703302_oauth_nkc_nb_cvt (`8b3c435a3`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_cb26fdc6_1796696756_oauth_nkc_nb_cvt (`03e95f776`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_cb26fdc6_1796696756_oauth_nkc_nb_cvt (`7b041f3e7`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_d58bd48b_1796701499_oauth_nkc_nb_cvt (`e24c8a5df`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_d58bd48b_1796701499_oauth_nkc_nb_cvt (`1dee6c5d2`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_df604b89_1796701502_oauth_nkc_nb_cvt (`d1801d36c`)
+- **CLAUDE_HEADLESS_OAUTH** : livraison de la tache job_df604b89_1796701502_oauth_nkc_nb_cvt (`cae10fe40`)
+- **veille** : NR isolation de create_job contre pollution de la base de production (`f2c421b08`)
+- **agy** : RED -- feat(bancs): banc evaluation detecteur UI NPU et audit licence OmniParser (`b36611b4c`)
+- **CLAUDE_HEADLESS** : livraison de la tache job_4bc20acf_1796843296_oauth_nkc_nb_cvt (`f6899843e`)
+- **CLAUDE_HEADLESS_OAUTH** : RED -- chore(CLAUDE_HEADLESS_OAUTH): livraison de la tache job_6ca16bb2_1796688097_oauth_nkc_nb_cvt (`977de1e93`)
+- **services** : NokidoTaskExecutor LAFORGE_TASK_PARALLEL=5 (choix owner 10/12) (`077a1d7e3`)
+- **nr** : subprocess texte avec errors=replace (gate firehose) (`7ff1c512f`)
+- **deps** : re-figer le lock runtime sur l'env laforge_py314 (281 paquets) (`e279e94d7`)
+- **lock** : role certification-suite et index torch cpu dans le lock py314 (`f9034d0b4`)
+- **lock** : empreintes sha256 des deux locks (CI-LOCK-HASH-001) (`273c87046`)
+
+### Autres
+- integre(CLAUDE_HEADLESS): test(ci): lot tray_mrtr, tests alignes sur le repli tray du 03/12 (reconcilie 523b51de5, fichiers nommes seuls) (`c9b266428`)
+- integre(CLAUDE_HEADLESS): test(ci): lot dispatch_cout, statique a42ad089e isole + LEXICAL_DEGRADE (reconcilie 01eba6d1d, fichiers nommes seuls) (`e0ca74c66`)
+- integre(CLAUDE_HEADLESS): test(ci): lot publication, dist_publish sans appel au hub reel (reconcilie 69510d46c, fichiers nommes seuls) (`6786dcc35`)
+- integre(CLAUDE_HEADLESS): test(ci): lot alertes_regulation, tests isoles de l'etat machine (sans test_alerte, corrige a part) (reconcilie 6ad76c2ef, fichiers nommes seuls) (`a2e38692d`)
+- integre(CLAUDE_HEADLESS): docs(ci): matrice de conformite CI/CD (DORA, SRE, SLSA 1.2, 12-factor, contrat de preuve), lot convergence 1/2 (reconcilie 1007278ba, fichiers nommes seuls) (`6d5acd198`)
+- integre(CLAUDE_HEADLESS): docs(ci): etude d'ecart du depot public (contribution, provenance SLSA 1.2, multiplateforme), lot convergence 2/2 (reconcilie 1ae2f1557, fichiers nommes seuls) (`29bbfae3f`)
+- integre(CLAUDE_HEADLESS): fix(ci): P0-A le verdict TIMEOUT vient du delai mesure par le lanceur, jamais d'un texte imprime par un test (reconcilie 5c5d84490, fichiers nommes seuls) (`42916ff53`)
+- integre(CLAUDE_HEADLESS): fix(ci): P0-C sans verrou de dependances la preuve n'est pas certifiante (liste blanche) (reconcilie 7b7726a1d, fichiers nommes seuls) (`3fff92ff8`)
+- integre(CLAUDE_HEADLESS): test(ci): P0-D tout job pull_request_target reste sur (pas de checkout de PR, permissions, actions epinglees) (reconcilie 1ddd44e77, fichiers nommes seuls) (`48d15ba02`)
+- integre(CLAUDE_HEADLESS): fix(ci): P0-B test absent jamais vert par test, skip execute, verdict recalcule par bloc, arbre exact (reconcilie 76bb8dfde, fichiers nommes seuls) (`aecbf29cf`)
+- integre(CLAUDE_HEADLESS): docs(ci): matrice = registre SLSA v1.2 exigence par exigence, priorites corrigees (L2 hebergee) (reconcilie 7e3eca717, fichiers nommes seuls) (`eea01ec48`)
+- integre(CLAUDE_HEADLESS): docs(ci): matrice, contrat cible 8 domaines, etat reel, NR positif et negatif, correspondance (reconcilie 6d97369c3, fichiers nommes seuls) (`f0311b54e`)
+- integre(CLAUDE_HEADLESS): fix(ci): P0-A3 sous pytest jamais le vrai repertoire de preuve (conftest force, ecrivain refuse) (reconcilie 098baf59d, fichiers nommes seuls) (`8ee8a8fc8`)
+- integre(CLAUDE_HEADLESS): docs(ci): matrice en referentiel d'exigences RFC 2119, Build L3 et profil L4-ready (reconcilie 7286a2dc6, fichiers nommes seuls) (`9fb6f58c1`)
+- integre(CLAUDE_HEADLESS): docs(ci): matrice, referentiel croise R8 (3 qualifications, 6 domaines, 26 citations NIST verifiees) (reconcilie 414ad018a, fichiers nommes seuls) (`dd042bfe0`)
+- integre(CLAUDE_HEADLESS): docs(ci): matrice, exigences in-toto et TUF, auto-evaluation OpenSSF Passing et OSPS Baseline (reconcilie cc1337b6b, fichiers nommes seuls) (`659216959`)
+- integre(CLAUDE_HEADLESS): docs(ci): audit OpenSSF Passing, 67 criteres, repo_interim UNMET, 53 UNKNOWN faute de lecture publique (reconcilie acf10967f, fichiers nommes seuls) (`2a18ed29e`)
+- integre(CLAUDE_HEADLESS): docs: audit de maturite documentaire (partiel, limites declarees, echantillon par organe a faire) (reconcilie 9e0b0383d, fichiers nommes seuls) (`72beaf12a`)
+- integre(CLAUDE_HEADLESS): docs(ci): audit Passing sur copie publique, 24 MET / 1 UNMET / 42 UNKNOWN, ecarts exacts §5 (reconcilie 8fc738563, fichiers nommes seuls) (`17b98f499`)
+- integre(CLAUDE_HEADLESS): docs(ci): audit Passing lot 3, 37 MET / 3 UNMET / 26 UNKNOWN / 1 N/A, crypto et releases relus (reconcilie ebfab2087, fichiers nommes seuls) (`720c3e163`)
+- integre(CLAUDE_HEADLESS): docs: audit documentaire lot 2, docsets et coffre Obsidian mesures, plan reordonne (reconcilie d279d64b4, fichiers nommes seuls) (`40705734c`)
+- integre(OPENCODE_GPTOSS): docs(ci): brouillons des notes de 7 releases v0.20.10 a v0.21.0 (REL-NOTES-001), relus (reconcilie 3e22aec2e, fichiers nommes seuls) (`030ff6cb1`)
+- integre(CLAUDE_HEADLESS): feat(task): reaffectation explicite, liee et chainee (DELEG-REAFF-001/003/004) (reconcilie 925541cb9, fichiers nommes seuls) (`73c9b966f`)
+- integre(CLAUDE_HEADLESS): fix(pair): deliberation sur grand modele (non latent), capsule sans chemin prive, client vide refuse, repondu trace (reconcilie f88c6c56b, fichiers nommes seuls) (`dae67c7a0`)
+- integre(CLAUDE_HEADLESS): feat(R11): tache remplacee (superseded) ne livre pas -- executeur et merge gate refusent (DELEG-REAFF-002) (reconcilie ebd10e8c1, fichiers nommes seuls) (`16a87d8e2`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 5e018deb0, fichiers nommes seuls) (`7933850c3`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 855196609, fichiers nommes seuls) (`1443c97ce`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 125399ae0, fichiers nommes seuls) (`4c01fce69`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 764a2e29f, fichiers nommes seuls) (`c24ddf405`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 6e3641046, fichiers nommes seuls) (`36c92d7eb`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie df28ef6f9, fichiers nommes seuls) (`92fafd2fa`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 2b6f38dd9, fichiers nommes seuls) (`8b920cdca`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 791069909, fichiers nommes seuls) (`7385f8a5e`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie df096ec3c, fichiers nommes seuls) (`b5be53e48`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 20d863ebb, fichiers nommes seuls) (`3f59686cf`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie a545c12ac, fichiers nommes seuls) (`be13a7708`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 678c0065b, fichiers nommes seuls) (`c818c7e8c`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 1fb10e1eb, fichiers nommes seuls) (`30f0c4a99`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 36080f945, fichiers nommes seuls) (`9e069a313`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 16fa0f54f, fichiers nommes seuls) (`5525eb747`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie c58cea058, fichiers nommes seuls) (`c6efa483c`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie cabadbee2, fichiers nommes seuls) (`adb8c0488`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 68ff9eaf2, fichiers nommes seuls) (`c918cc3e0`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie c9b26901e, fichiers nommes seuls) (`fba64fbeb`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie ef7ba64d5, fichiers nommes seuls) (`9ea92b357`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 5c9975f90, fichiers nommes seuls) (`8ddfaa908`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 896a84c5f, fichiers nommes seuls) (`f11ee2899`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie d3fc8c659, fichiers nommes seuls) (`7488abd81`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie b0afcfe20, fichiers nommes seuls) (`97b94b53c`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 716a7fa59, fichiers nommes seuls) (`0d08a1472`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 7899453fc, fichiers nommes seuls) (`a9cf4e6cf`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie df2311e1e, fichiers nommes seuls) (`7828aa720`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie cbcd3a238, fichiers nommes seuls) (`1ab950cbc`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie a705b1832, fichiers nommes seuls) (`58a295105`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 4d10c9b9c, fichiers nommes seuls) (`3b248bb3f`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 7ede349d8, fichiers nommes seuls) (`1c49a0d2d`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 7d05048b8, fichiers nommes seuls) (`043fce9b8`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 7f142eb8f, fichiers nommes seuls) (`dbb746d47`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 666f152b5, fichiers nommes seuls) (`387d932c6`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie cfed6b9d6, fichiers nommes seuls) (`358fbc5de`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie c20799e08, fichiers nommes seuls) (`cd24ad383`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie cca191fa6, fichiers nommes seuls) (`44ab39a0f`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 4f861d2d2, fichiers nommes seuls) (`957d84cba`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 95f170403, fichiers nommes seuls) (`5e951499f`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie bb1b69c64, fichiers nommes seuls) (`29883f964`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): fix(ci): rouges rejeu 10/12 -- basetemp de bloc reconnu par le juge de preuve + 3 NR a jour (reconcilie b4c6ed1ae82f9c4c0b963af1e84a527db6036ed2, fichiers nommes seuls) (`631e57d04`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): fix(tests): rouges rejeu 10/12 lot A -- organe declare, demarrage isole, cartouches, schemas MCP (reconcilie 5248499b8, fichiers nommes seuls) (`ce251b23b`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): fix(tests): rouges rejeu 10/12 lot L2 -- racine des donnees (equivalente sur clone), plafonds mesures, socle suite pure (reconcilie 8af7faf79, fichiers nommes seuls) (`cdd32c3be`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): fix(tests): rouges rejeu 10/12 lot L3 partiel -- verdict du juge, jeton de garde (reconcilie 8067aa783, fichiers nommes seuls) (`6e2c5d71d`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): docs adr rattrapage ADR 004 a 029 et DECISIONS lot 7d9397a1 sans la 023 (reconcilie 1484b6922, fichiers nommes seuls) (`72e8113b9`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): docs index et llms-full regeneres depuis l arbre suivi (reconcilie f128f6f7b, fichiers nommes seuls) (`0eae94466`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): feat ci reference raccordee au preflight env lock et preuves partagees P0-1 (reconcilie afc77e187, fichiers nommes seuls) (`0cfb6cbe6`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): docs ci contrat des locks et env de certification P0-2 (reconcilie cd9ed8f4c, fichiers nommes seuls) (`27204783f`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE C2 env-lock certifie par le lock runtime py314 et roles des locks (reconcilie 05f1c88b9, fichiers nommes seuls) (`eeea1440c`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE C1 trace advisor et cache par tache et invite de consultation stable (reconcilie 58e12928c, fichiers nommes seuls) (`d309a3bfc`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE C3 empreintes sha256 des locks et require-hashes en mode certifiant (reconcilie 7697c17f5, fichiers nommes seuls) (`8e5527709`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE contrat de provenance continue document seul (reconcilie 50e503b9e, fichiers nommes seuls) (`928892388`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): INTEGRE P0-3a env certifiant construit preflight mesure couverture des NR hors matrice (reconcilie a0126fa7a, fichiers nommes seuls) (`d0b0e830c`)
+
+
+<!-- changelog: 5b3edac0a..296946277 -->
+## 2026-12-08 — alpha `5b3edac0a..296946277` (7 commits)
+
+### Nouveautés
+- **veille-versions** : flux releases MCP/A2A/ACP pour confronter versions servies et publiees (`f82df0471`)
+- **doc-organes** : chaque ligne d'organe documentee + versions publiees mesurees (`a11b3d505`)
+
+### Corrections
+- **doc-organes** : une passe partagee, prechauffage, perime servi -- plus de lignes figees au chargement a froid (`105b4ce46`)
+- **wiki-modules** : premiere phrase sans banniere, en-tete CONTRAINTE ni mojibake (`61a2741d9`)
+
+### Documentation
+- **wiki** : 20-Modules-Reference regeneree (extracteur durci : 1817/2623 documentes) (`057dcbb06`)
+- **hub** : docstring de tete lisible (mojibake irreparable, definition reelle) (`bd66569be`)
+- **readme** : logos reels sur les pastilles (slugs Simple Icons prouves par rendu shields.io) (`296946277`)
+
+<!-- changelog: 1bc23dd5e..a9c836ef8 -->
+## 2026-12-08 — alpha `1bc23dd5e..a9c836ef8` (2 commits)
+
+### Nouveautés
+- **doc-organes** : exposition par perimetre RBAC et protocoles MCP/A2A/ACP/M2M (`a9c836ef8`)
+
+### Corrections
+- **securite,doc** : failles du partage fail-closed + doc par organe vivante (`02c696e5c`)
+
+<!-- changelog: 11ff2f7fa..1bc23dd5e -->
+## 2026-12-08 — rattrapage 11ff2f7fa..1bc23dd5e (3431 commits, branche alpha)
+
+Le journal n'était plus alimenté depuis 11ff2f7fa. Résumé par rubrique (décision owner 08/12) ; le détail commit par
+commit se lit par `git log 11ff2f7fa..1bc23dd5e`. À partir d'ici, une section par push.
+
+- **Corrections** : 1380 commits — portées les plus touchées : veille (133), executeur (63), executor (58), docker (34), ci (30), tests (26), securite (26), agy (25)
+- **Maintenance** : 854 commits — portées les plus touchées : CLAUDE_HEADLESS (145), CLAUDE_HEADLESS_OAUTH (143), agy (127), nr (82), ci (21), local (12), OPENCODE_DEFAUT2 (12), veille (12)
+- **Nouveautés** : 631 commits — portées les plus touchées : veille (73), oauth (26), bancs (22), executor (18), rsi (17), hub (14), soif (14), moltbook (13)
+- **Autres** : 297 commits — portées les plus touchées : client OAuth (identifiant masqué) (117), ANTIGRAVITY (57), sans portée (23), CLAUDE_HEADLESS_OAUTH (19), OPENCODE_GLM (13), OPENCODE_GPTOSS (8), OPENCODE_DEFAUT3 (6), MISTRAL (5)
+- **Documentation** : 253 commits — portées les plus touchées : rapports (27), audit (23), veille (17), veilles (15), specs (13), enquete (13), nod (13), readme (9)
+- **Performance** : 16 commits — portées les plus touchées : mcp (4), agy (2), introspect (1), acp (1), executeur-agy (1), executor (1), vibe (1), cli (1)
 
 <!-- changelog: 6c1692ccc..11ff2f7fa -->
 ## 2026-10-26 — alpha `6c1692ccc..11ff2f7fa` (14 commits)
@@ -179,6 +614,7 @@ commit (rien n'est reformulé). Le détail de chaque changement est dans son com
 - **ci_local** : le pre-controle reproduit le profil de la CI de reference des qu'un fichier d'infra est touche (methode B) (`1d70e55fa`)
 - **snapshot** : plan de la phase 0 du raffinage (archive externe sur E:) en SIMULATION, --plan-phase0 (`e9032818e`)
 - **savoir_census** : atlas des donnees, premiere livraison -- six statuts distincts par magasin (--atlas) (`9a03b9529`)
+- **bench** : juge anti-triche du banc take-home Anthropic (pilote du cycle conseil, GO owner 24/10) (`693ed0c83`)
 - **vibe** : cle Mistral HYBRIDE sans clair sur disque -- injection coffre au lancement + trousseau Windows (owner 24/10) (`82bcd63b4`)
 - **garde** : budget d'etapes SQLite par requete sur embeddings.db dans le preambule run (`373f46451`)
 - **matrice** : QUOTA_EPUISE avec echeance, voie gelee jamais notee 0.0 (`54fc79122`)
@@ -446,6 +882,7 @@ commit (rien n'est reformulé). Le détail de chaque changement est dans son com
 - integre(CLAUDE_HEADLESS): resource_manager -- llama-server non justifies auto-regules (liste blanche des lanceurs Nokido, etranger jamais tue), runners ollama decharges (keep_alive=0) (`16fc78c07`)
 - integre(CLAUDE_HEADLESS): quality gate CLOS cote moteur d'etat + contrat canonique lu + NR --plan isole (`e1896ff36`)
 - integre(CLAUDE_HEADLESS): garde CLOS branchee sur l'ecrivain reel du tableau noir (observation) + safe.directory (`7754f30e8`)
+- integre(CLAUDE_HEADLESS): stats README par mesure bornee entre marqueurs + juge take-home qui diagnostique (`610ba4adb`)
 - integre(ANTIGRAVITY): arret Docker VERIFIE -- etat reel ARRETE / ENCORE_VIVANT / ILLISIBLE apres arret demande (`72fabe685`)
 - integre(CLAUDE_HEADLESS): coupe-circuit OpenCode -- une boucle sans progres est une panne (cliquet + NR chemin reel) (`71411d858`)
 - integre(CODEX,MISTRAL): cliquet liste blanche llama-server + inventaire source des leviers Codex/Copilot/Cline (`e053be44a`)
@@ -1071,9 +1508,12 @@ commit (rien n'est reformulé). Le détail de chaque changement est dans son com
 - **swarm** : RED phase REDUCE deterministe (forge_swarm_reducer, decision owner 18/10) (`eb780d081`)
 - **anatomie** : forge_roadmap_verif_appliquer declare l'organe du keeper (census : 0 module non classe) (`631c2e878`)
 - **veille** : RED rejeu des releases perdues C_06b-4 (anti-doublon par phrase FTS, illisible = refus, dry-run sans ecriture) (`583d3ff87`)
+- **juge** : RED contrat de metrique (valeur, bruit, sens MIN/MAX), correction eliminatoire -- chantier 1 du takehome (`dd849efa9`)
 - **rsi** : RED L1 juge une dimension a minimiser (orientation MIN/MAX, inconnue = ecart) (`0ab2bad48`)
+- **juge** : RED capsule d'autopsie tracable et bornee, extrait des echecs garde par mesurer (takehome chantier 2) (`f512859a7`)
 - **juge** : RED chaque sortie de juger_module_avec_gain porte sa capsule (MEURT compris) (`55c791034`)
 - **mutation** : RED la capsule d'autopsie est reinjectee au tour suivant de MutationCycle (`e800079eb`)
+- **merge-gate** : RED oracle gele -- worktree isole au SHA, tests proteges, verdicts PASS/FAIL/INVALID/UNKNOWN, promotion = correction + gain (takehome chantier 5) (`3a4831719`)
 - **executor** : RED le travail d'une session en echec est preserve (commit INACHEVE sur la branche agent) (`429b931f8`)
 - **rsi** : RED ratio REM (gains valides / jetons + CPU), inconnu != 0, ralentir sur 3 fenetres connues ; convergence lit l'orientation (`37baf061c`)
 - **coeur** : RED capteur d'effort LLM relatif a la mediane 24 h et adrenaline graduee TTL 180 s (`61b996477`)
@@ -1445,9 +1885,12 @@ commit (rien n'est reformulé). Le détail de chaque changement est dans son com
 - **swarm** : RED phase REDUCE deterministe (forge_swarm_reducer, decision owner 18/10) (`eb780d081`)
 - **anatomie** : forge_roadmap_verif_appliquer declare l'organe du keeper (census : 0 module non classe) (`631c2e878`)
 - **veille** : RED rejeu des releases perdues C_06b-4 (anti-doublon par phrase FTS, illisible = refus, dry-run sans ecriture) (`583d3ff87`)
+- **juge** : RED contrat de metrique (valeur, bruit, sens MIN/MAX), correction eliminatoire -- chantier 1 du takehome (`dd849efa9`)
 - **rsi** : RED L1 juge une dimension a minimiser (orientation MIN/MAX, inconnue = ecart) (`0ab2bad48`)
+- **juge** : RED capsule d'autopsie tracable et bornee, extrait des echecs garde par mesurer (takehome chantier 2) (`f512859a7`)
 - **juge** : RED chaque sortie de juger_module_avec_gain porte sa capsule (MEURT compris) (`55c791034`)
 - **mutation** : RED la capsule d'autopsie est reinjectee au tour suivant de MutationCycle (`e800079eb`)
+- **merge-gate** : RED oracle gele -- worktree isole au SHA, tests proteges, verdicts PASS/FAIL/INVALID/UNKNOWN, promotion = correction + gain (takehome chantier 5) (`3a4831719`)
 - **executor** : RED le travail d'une session en echec est preserve (commit INACHEVE sur la branche agent) (`429b931f8`)
 - **rsi** : RED ratio REM (gains valides / jetons + CPU), inconnu != 0, ralentir sur 3 fenetres connues ; convergence lit l'orientation (`37baf061c`)
 - **coeur** : RED capteur d'effort LLM relatif a la mediane 24 h et adrenaline graduee TTL 180 s (`61b996477`)

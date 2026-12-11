@@ -12,6 +12,8 @@ Anti-dup : zéro nouvelle donnée — pur agrégateur des registres existants.
 """
 from __future__ import annotations
 
+import logging
+
 __FORGE_COLOR__ = "GREEN"
 
 
@@ -56,8 +58,11 @@ def providers_for(use_case: str, free_only: bool = False, include_edges: bool = 
 
 
 def reachable_providers_for(use_case: str, free_only: bool = False) -> list[str]:
-    """providers_for ∩ slots réellement disponibles (best-effort, peut être lent).
-    Si l'introspection des slots échoue, retombe sur providers_for (non filtré)."""
+    """providers_for ∩ slots réellement disponibles (peut être lent).
+
+    Owner 27/11 (audit ChatGPT vérifié) : une introspection qui échoue ou ne trouve aucun slot disponible rendait la
+    liste DÉCLARÉE -- fausse disponibilité. Elle rend désormais [] (rien de PROUVÉ joignable) ; la cause est
+    journalisée (UNKNOWN, jamais NO ni OUI)."""
     base = providers_for(use_case, free_only=free_only)
     try:
         from nokido_agent.app.forge_llm_router import LLMRouter
@@ -65,9 +70,14 @@ def reachable_providers_for(use_case: str, free_only: bool = False) -> list[str]
         slots = getattr(LLMRouter(), "_slots", {})
         avail = {name for name, s in slots.items() if getattr(s, "is_available", False)}
         filtered = [p for p in base if p in avail]
-        return filtered or base
-    except Exception:
-        return base
+        if not filtered:
+            logging.getLogger(__name__).info("joignabilite %s : aucun slot disponible parmi %d declares", use_case,
+                                             len(base))
+        return filtered
+    except Exception as e:  # noqa: BLE001 - illisible : dit, sans disponibilite inventee
+        logging.getLogger(__name__).warning("joignabilite %s ILLISIBLE (%s) : aucune voie affirmee", use_case,
+                                            type(e).__name__)
+        return []
 
 
 def summary() -> dict:

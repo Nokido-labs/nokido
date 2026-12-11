@@ -187,6 +187,7 @@ class CliHarness:
 
     def __init__(self, cmd, cwd=None, env=None, backend="auto", stdin_devnull=False):
         self.cmd = cmd
+        self.env = env
         if backend == "pty" and _winpty is not None:
             self._b = _WinPtyBackend(cmd, cwd, env)
         else:
@@ -250,7 +251,7 @@ class CliHarness:
 
 # `claude_api` = `claude -p` headless : le MEME binaire que `claude` -- ce n'est pas un autre programme, c'est une
 # AUTRE IDENTITE (celle qui porte la cle API, voir _SECRETS_PAR_AGENT).
-_BIN_REEL = {"claude_api": "claude"}
+_BIN_REEL = {"claude_api": "claude", "claude_abo": "claude"}
 
 
 def agent_bin(name):
@@ -261,7 +262,7 @@ def agent_bin(name):
     name = (name or "").lower()
     reel = _BIN_REEL.get(name, name)   # `claude_api` parle au MEME binaire que `claude`
     envk = {"codex": "LAFORGE_CODEX_BIN", "claude": "LAFORGE_CLAUDE_BIN",
-            "claude_api": "LAFORGE_CLAUDE_BIN",
+            "claude_api": "LAFORGE_CLAUDE_BIN", "claude_abo": "LAFORGE_CLAUDE_BIN",
             "gemini": "LAFORGE_GEMINI_BIN", "copilot": "LAFORGE_COPILOT_BIN",
             "vibe": "LAFORGE_VIBE_BIN"}.get(name)
     if envk and os.environ.get(envk):
@@ -295,6 +296,7 @@ _SECRETS_PAR_AGENT = {
     # interactif, connexion Max) n'est PAS dans cette table : il ne recoit jamais de cle API.
     "claude_api": {"ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY_ORG",
                    "FORGE_TOKEN_CLAUDE_HEADLESS": "FORGE_TOKEN_CLAUDE_HEADLESS"},
+    "claude_abo": {"FORGE_TOKEN_CLAUDE_HEADLESS_OAUTH": "FORGE_TOKEN_CLAUDE_HEADLESS_OAUTH"},
 }
 
 
@@ -348,6 +350,44 @@ def _agent_env(agent=None):
     return env
 
 
+_JOURNAL_AUTH = Path(__file__).resolve().parent.parent / "sandbox" / "harness_auth.jsonl"
+_VARS_AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "MISTRAL_API_KEY",
+              "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY")
+
+
+def _journaliser_auth(agent, env) -> None:
+    """15/11 (owner : « le hub devrait pouvoir te repondre ») : une ligne par lancement -- agent, mode
+    (cle_api | abonnement | inconnu), NOMS des variables d'authentification presentes, profil. JAMAIS une valeur.
+    Journal non inscriptible : dit au journal du module, le lancement part quand meme."""
+    try:
+        presentes = sorted(k for k in _VARS_AUTH if (env or {}).get(k))
+        profil = (env or {}).get("CLAUDE_CONFIG_DIR")
+        if any(k.endswith("_API_KEY") for k in presentes):
+            mode = "cle_api"
+        elif "CLAUDE_CODE_OAUTH_TOKEN" in presentes or profil:
+            mode = "abonnement"
+        else:
+            mode = "inconnu"
+        ligne = {"ts": time.time(), "agent": str(agent), "mode": mode, "variables_auth": presentes,
+                 "profil": profil}
+        Path(_JOURNAL_AUTH).parent.mkdir(parents=True, exist_ok=True)
+        with open(_JOURNAL_AUTH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ligne, ensure_ascii=False) + "\n")
+    except (OSError, ValueError, TypeError):
+        __import__("logging").getLogger(__name__).debug("journal d'authentification non ecrit", exc_info=True)
+
+
+def _profil_connexion_max() -> str | None:
+    """Profil dedie de `claude -p` (CLAUDE_CONFIG_DIR) lu dans le fichier d'interrupteurs ; absent ou illisible ->
+    None (le profil courant reste, rien d'invente)."""
+    try:
+        cfg = json.loads(Path(_CONFIG_CLAUDE_HEADLESS).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    profil = cfg.get("profil_connexion_max") if isinstance(cfg, dict) else None
+    return str(profil) if isinstance(profil, str) and profil.strip() else None
+
+
 def _interrupteur_headless(cle: str) -> bool:
     """Vrai SEULEMENT si l'interrupteur versionne `cle` vaut vrai. Fichier absent, illisible ou faux -> faux :
     UNKNOWN n'est pas OUI. Lecteur unique des deux interrupteurs (cliquet clones 31/10)."""
@@ -356,6 +396,19 @@ def _interrupteur_headless(cle: str) -> bool:
     except (OSError, ValueError, TypeError):
         return False
     return isinstance(cfg, dict) and cfg.get(cle) is True
+
+
+def api_claude_interdite() -> bool:
+    """Vrai si l'API Claude a cle est interdite par politique owner (DISABLED_BY_POLICY).
+    Fail-closed : fichier absent, illisible, ou cle absente/non-False -> True (INTERDIT).
+    Seul `api_claude_interdite: false` explicite dans config/claude_headless.json autorise la cle."""
+    try:
+        cfg = json.loads(Path(_CONFIG_CLAUDE_HEADLESS).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return True
+    if not isinstance(cfg, dict):
+        return True
+    return cfg.get("api_claude_interdite") is not False
 
 
 def _repli_connexion_max_autorise() -> bool:
@@ -377,6 +430,11 @@ def _verifier_cle_api_obligatoire(agent, env) -> None:
     pas une panne. Aucun autre agent n'est concerne (le `claude` interactif ne recoit jamais de cle)."""
     if (agent or "").strip().lower() != "claude_api":
         return
+    if api_claude_interdite():
+        raise SecretObligatoireAbsent(
+            ("[harness] politique owner (DISABLED_BY_POLICY) : API Claude a cle interdite (api_claude_interdite) ; "
+             "bascule : passer api_claude_interdite a false dans %s." % Path(_CONFIG_CLAUDE_HEADLESS).name)
+        )
     if (env or {}).get("ANTHROPIC_API_KEY"):
         return
     if _repli_connexion_max_autorise() or _connexion_max_forcee():
@@ -385,6 +443,29 @@ def _verifier_cle_api_obligatoire(agent, env) -> None:
     raise SecretObligatoireAbsent(
         "[harness] politique owner (DISABLED_BY_POLICY) : sans cle API, `claude -p` consommerait le quota Max de "
         "l'owner ; pour l'autoriser, passer repli_connexion_max a true dans %s." % nom)
+
+
+def _poser_telemetrie(agent_norm, env) -> None:
+    """Export OTel des compteurs des `claude -p` headless vers OpenObserve (consigne 08/12). La surface suit
+    l'authentification REELLE de l'enfant. Contenus coupes ; coffre illisible = rien n'est active."""
+    if agent_norm not in ("claude_api", "claude_abo"):
+        return
+    if str(os.environ.get("OTEL_SDK_DISABLED", "")).strip().lower() == "true":
+        return
+    try:
+        from nokido_agent.tools import forge_claude_otel as _co
+
+        if not _co.collecteur_present():
+            return  # OpenObserve eteint : pas d'export vers un port mort (bruit dans la sortie du CLI)
+        surface = "headless_api" if env.get("ANTHROPIC_API_KEY") else "headless_oauth"
+        ajout = _co.env_telemetrie(surface, _co._secret())
+        if ajout:
+            env.pop("ENABLE_BETA_TRACING_DETAILED", None)  # le tracage detaille porte des contenus
+            env.pop("BETA_TRACING_ENDPOINT", None)
+            env.update(ajout)
+    except Exception as exc:  # noqa: BLE001 - l'observation ne fait jamais echouer un lancement, et c'est dit
+        __import__("logging").getLogger(__name__).warning("[harness] telemetrie OTel non posee (%s)",
+                                                          type(exc).__name__)
 
 
 def harness_for(agent, args=None, interactive=False, cwd=None, stdin_devnull=False,
@@ -401,14 +482,33 @@ def harness_for(agent, args=None, interactive=False, cwd=None, stdin_devnull=Fal
     l'instance). Elles vont au SEUL ENFANT -- jamais dans l'environnement du lanceur, jamais un
     argument de ligne de commande."""
     env = _agent_env(agent)
-    if (agent or "").strip().lower() == "claude_api" and _connexion_max_forcee():
+    agent_norm = (agent or "").strip().lower()
+    if agent_norm == "claude_api" and _connexion_max_forcee():
         # la cle est retiree du SEUL enfant claude_api : `claude -p` lit alors la connexion Max du profil owner
         env.pop("ANTHROPIC_API_KEY", None)
+        # Owner 15/11 (« profil connecte dedie », patron d'AGY et de son profil agy_exec) : le profil Max de
+        # l'executeur est le SIEN, connecte une fois par l'owner (/login), jamais le profil interactif de l'owner.
+        profil = _profil_connexion_max()
+        if profil:
+            env["CLAUDE_CONFIG_DIR"] = profil
+    elif agent_norm == "claude_abo":
+        profil = _profil_connexion_max()
+        if not profil:
+            raise SecretObligatoireAbsent(
+                "[harness] profil_connexion_max absent ou illisible pour claude_abo : "
+                "refus (aucun repli sur le profil interactif ni sur la cle API).")
+        env["CLAUDE_CONFIG_DIR"] = profil
     _verifier_cle_api_obligatoire(agent, env)
     for k, v in (env_extra or {}).items():
         if v is None:
             continue
         env[str(k)] = str(v)
+    if agent_norm == "claude_abo":
+        # `env` est une copie isolee pour ce seul processus enfant (aucun impact sur os.environ ni les autres agents).
+        for k in [k for k in env if k.startswith("ANTHROPIC_") or k == "CLAUDE_API_KEY"]:
+            env.pop(k, None)
+    _poser_telemetrie(agent_norm, env)
+    _journaliser_auth(agent, env)
     cmd = [binaire or agent_bin(agent)] + list(args or [])
     backend = "pty" if interactive else "auto"
     return CliHarness(cmd, cwd=cwd or r"C:\tmp", env=env, backend=backend,

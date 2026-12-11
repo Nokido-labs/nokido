@@ -120,9 +120,11 @@ def test_le_bonus_du_non_vectorise_tient_toujours(tmp_path):
     con = sqlite3.connect(db)
     con.executescript("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, source TEXT, domain TEXT, text TEXT, embedding BLOB, active INTEGER, access_count INTEGER);"
                       "CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id UNINDEXED, text);")
+    # Textes DISTINCTS a longueur egale (meme bm25) : depuis le 19/11, deux textes identiques sont fondus en un resultat.
     for cid, source, emb in (("a", "src/avec", b"x"), ("b", "src/sans", None)):
-        con.execute("INSERT INTO rag_chunks VALUES (?,?,?,?,?,1,0)", (cid, source, "test", MOT + " meme contenu", emb))
-        con.execute("INSERT INTO rag_fts(chunk_id, text) VALUES (?,?)", (cid, MOT + " meme contenu"))
+        texte = MOT + " meme contenu " + cid
+        con.execute("INSERT INTO rag_chunks VALUES (?,?,?,?,?,1,0)", (cid, source, "test", texte, emb))
+        con.execute("INSERT INTO rag_fts(chunk_id, text) VALUES (?,?)", (cid, texte))
     con.commit()
     con.close()
     rendu = _fonction_reelle()(_Registre(db), MOT, 10)

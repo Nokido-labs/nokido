@@ -1,13 +1,13 @@
 # 01 — Schema : bases et contrats MCP mesures
 
-> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `bffa9f1a0`, 2026-11-11 01:34. Ne pas editer : relancer l'extracteur.
+> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `ca2ec3fcf`, 2026-12-10 01:48. Ne pas editer : relancer l'extracteur.
 
 
 <!-- nokido:dynamique -->
 ## Bases (organe proprietaire : `forge_db_path`)
 
 ### rag (db_path) = bareme (authority_path) = journal conversation_log
-`%NOKIDO_DATA%\embeddings.db` -- journal `wal`, 130 table(s), 269 objet(s)
+`%NOKIDO_DATA%\embeddings.db` -- journal `wal`, 134 table(s), 280 objet(s)
 
 ```sql
 CREATE INDEX idx_agent_messages_corr ON agent_messages(correlation_id);
@@ -98,6 +98,7 @@ CREATE INDEX idx_promcp_tool_ts ON promcp_tool_metrics(tool, ts);
 CREATE INDEX idx_provider_scores_status ON provider_scores(status);
 CREATE INDEX idx_query_log_query ON query_log(query_text);
 CREATE INDEX idx_query_log_ts ON query_log(timestamp);
+CREATE INDEX idx_rag_chunk_deps_hyp ON rag_chunk_deps(hypothese_id);
 CREATE INDEX idx_rag_chunks_active ON rag_chunks(active);
 CREATE INDEX idx_rag_chunks_hash ON rag_chunks(hash);
 CREATE INDEX idx_rag_chunks_ingested_at ON rag_chunks(ingested_at);
@@ -566,6 +567,12 @@ CREATE TABLE darwinian_candidates (
         meta             TEXT NOT NULL
     );
 CREATE TABLE delivery_integrity_findings (id TEXT PRIMARY KEY, kind TEXT, target TEXT, severity TEXT, detail TEXT, created_at TEXT, acked_at TEXT, ack_motif TEXT);
+CREATE TABLE docker_releases (
+            chain_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'pending',
+            requested_at TEXT,
+            released_at TEXT
+        );
 CREATE TABLE dsl_templates (
         template_id TEXT PRIMARY KEY,
         dsl         TEXT NOT NULL,
@@ -957,6 +964,12 @@ CREATE TABLE qdrant_sync_pending (
     queued_at REAL
 );
 CREATE TABLE query_log (id INTEGER PRIMARY KEY, query_text TEXT NOT NULL, filters_json TEXT, retrieved_chunks_ids TEXT, selected_chunk_id INTEGER, latency_ms INTEGER, timestamp TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%f','now')));
+CREATE TABLE rag_alias_source(empreinte TEXT NOT NULL, source TEXT NOT NULL, domain TEXT, chunk_id TEXT, vu_le TEXT, PRIMARY KEY(empreinte, source));
+CREATE TABLE rag_chunk_deps (
+    dependant_id TEXT NOT NULL,
+    hypothese_id TEXT NOT NULL,
+    PRIMARY KEY (dependant_id, hypothese_id)
+) WITHOUT ROWID;
 CREATE TABLE rag_chunks (
     id          TEXT PRIMARY KEY,
     text        TEXT NOT NULL,
@@ -1063,6 +1076,7 @@ CREATE VIRTUAL TABLE rag_chunks_fts USING fts5(
         content='rag_chunks',
         content_rowid='rowid'
     );
+CREATE TABLE rag_chunks_fts_attente(slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT, rid INTEGER, text TEXT, source TEXT, domain TEXT);
 CREATE TABLE 'rag_chunks_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID;
 CREATE TABLE 'rag_chunks_fts_data'(id INTEGER PRIMARY KEY, block BLOB);
 CREATE TABLE 'rag_chunks_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB);
@@ -1098,14 +1112,13 @@ CREATE TABLE rag_chunks_polluted_bak_20260528_214857(
   retraction_status TEXT,
   embedding_model TEXT
 );
-CREATE VIRTUAL TABLE "rag_fts"
-            USING fts5(chunk_id UNINDEXED, text, source UNINDEXED, domain UNINDEXED);
+CREATE TABLE rag_contenu(empreinte TEXT PRIMARY KEY, porteur_id TEXT NOT NULL, premier_vu TEXT);
+CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id UNINDEXED, text, source UNINDEXED, domain UNINDEXED, content='v_rag_fts', content_rowid='rid');
+CREATE TABLE rag_fts_attente(slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT, rid INTEGER, chunk_id TEXT, text TEXT, source TEXT, domain TEXT);
 CREATE TABLE rag_fts_cibles_20260823 ( rid INTEGER PRIMARY KEY, motif TEXT);
 CREATE TABLE 'rag_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID;
-CREATE TABLE 'rag_fts_content'(id INTEGER PRIMARY KEY, c0, c1, c2, c3);
 CREATE TABLE 'rag_fts_data'(id INTEGER PRIMARY KEY, block BLOB);
 CREATE TABLE 'rag_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB);
-CREATE TABLE rag_fts_fantomes_20260823 ( chunk_id TEXT, text TEXT, source TEXT, domain TEXT, motif TEXT, archived_at TEXT);
 CREATE TABLE 'rag_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID;
 CREATE TABLE rag_fts_manquants_20260824 (id TEXT PRIMARY KEY);
 CREATE TABLE rag_graph_edges (
@@ -1423,13 +1436,14 @@ CREATE TABLE task_queue ( id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT 
 ```
 
 ### m2m (m2m_path)
-`%NOKIDO_ROOT%\sandbox\m2m.db` -- journal `wal`, 2 table(s), 10 objet(s)
+`%NOKIDO_ROOT%\sandbox\m2m.db` -- journal `wal`, 2 table(s), 11 objet(s)
 
 ```sql
 CREATE INDEX idx_agent_messages_corr ON agent_messages(correlation_id);
 CREATE INDEX idx_agent_messages_created_at ON agent_messages(created_at);
 CREATE INDEX idx_agent_messages_from_agent ON agent_messages(from_agent);
 CREATE INDEX idx_agent_messages_method ON agent_messages(method);
+CREATE INDEX idx_agent_messages_nonlus ON agent_messages(to_agent) WHERE status='unread';
 CREATE INDEX idx_agent_messages_status ON agent_messages(status);
 CREATE INDEX idx_agent_messages_to ON agent_messages(to_agent, status);
 CREATE INDEX idx_locks_owner ON locks_state(owner_agent);
@@ -1483,7 +1497,7 @@ CREATE TABLE token_usage ( id TEXT PRIMARY KEY, ts TEXT DEFAULT (datetime('now')
 <!-- nokido:statique -->
 ## Outils MCP (`tests/schemas_mcp_structure.json`)
 
-58 outil(s) dans l'instantane de la CI. Ring minimal lu dans `forge_tools` (petit = plus de privilege ; -99 = outil coupe) .
+59 outil(s) dans l'instantane de la CI. Ring minimal lu dans `forge_tools` (petit = plus de privilege ; -99 = outil coupe) .
 
 | Outil | Requis | Parametres | Ring min | Actif |
 |---|---|---|---|---|
@@ -1492,13 +1506,14 @@ CREATE TABLE token_usage ( id TEXT PRIMARY KEY, ts TEXT DEFAULT (datetime('now')
 | `agy_add_dir` | path | 2 | repli code | ? |
 | `agy_config` | action, key | 4 | repli code | ? |
 | `agy_run` | command | 3 | repli code | ? |
-| `ask` | message, provider | 6 | 3 | True |
+| `ask` | message, provider | 7 | 3 | True |
 | `auto_ingest` | action | 2 | repli code | ? |
 | `auto_test` | filepath | 2 | 3 | True |
 | `biblio` | action | 8 | 3 | True |
 | `blackboard_propose_fact` | fact, zone_name | 6 | repli code | ? |
 | `blackboard_read_zone` | zone_name | 6 | repli code | ? |
 | `bundle` | calls | 2 | repli code | ? |
+| `conseiller` | question | 4 | repli code | ? |
 | `crawl` | url | 3 | 3 | True |
 | `cross_platform_fs` | action, dest, src | 5 | repli code | ? |
 | `delegate_to_local_scout` | path, prompt | 3 | repli code | ? |
@@ -1512,7 +1527,7 @@ CREATE TABLE token_usage ( id TEXT PRIMARY KEY, ts TEXT DEFAULT (datetime('now')
 | `forge_trigger_audit` | target_files | 4 | repli code | ? |
 | `get_file_skeleton` | file_path | 4 | repli code | ? |
 | `get_function_dependencies` | function_name | 3 | repli code | ? |
-| `github` | repo | 6 | repli code | ? |
+| `github` | -- | 19 | repli code | ? |
 | `governed_edit` | path | 5 | 3 | True |
 | `graph_cve_propagate` | cve_id, entry_module | 4 | repli code | ? |
 | `graph_edge_score` | dst, src | 5 | repli code | ? |
@@ -1536,7 +1551,7 @@ CREATE TABLE token_usage ( id TEXT PRIMARY KEY, ts TEXT DEFAULT (datetime('now')
 | `read_function_body` | file_path, function_name | 5 | repli code | ? |
 | `research_agent` | objective | 6 | 3 | True |
 | `route_task` | payload, task_type | 4 | 3 | True |
-| `run` | action | 17 | 3 | True |
+| `run` | action | 36 | 3 | True |
 | `search_local_file` | path, pattern | 4 | repli code | ? |
 | `secret` | action | 3 | repli code | ? |
 | `skill` | action | 5 | 3 | True |

@@ -20,11 +20,11 @@ Voie prouvée de bout en bout le 14/10 (`job_92340852…`, `job_53238598…`). *
 ## Déléguer
 
 ```
-task action=assign agent=ANTIGRAVITY intent=HANDOFF_NEXT description="RESERVE A ANTIGRAVITY ..."
+task action=assign agent=ANTIGRAVITY intent=HANDOFF_NEXT description="taille: S ..."
 ```
 
 La description dit, dans cet ordre :
-1. `RESERVE A ANTIGRAVITY` en tête (sinon réaffectable), puis `taille: S|M|L` (effort bas sauf L) ;
+1. `taille: S|M|L` en tête (effort bas sauf L). JAMAIS « RESERVE A » : règle owner 3/11, refusée par le garde (elle empêche la réaffectation quand l'exécuteur est hors service) ; l'agent se choisit par `agent=` seul. `agent=AUTO` route sans contrôle (18/11 : parti sur AGY, quota payé) ;
 2. **quoi lire** : `read` / `read_function_body` du hub, chemins ABSOLUS, fonctions et lignes nommées, jamais un fichier entier ; jamais de shell (refusé sous `--sandbox`, AGY s'arrête sans livrer) ; « si un outil t'est refusé, écris quand même ce que tu as pu lire » ;
 3. **quoi produire** : un artefact à chemin relatif dans son worktree ; pour un avis, « lecture seule sauf ton fichier de réponse » ;
 4. **dernière ligne** : `{"intent":"OK_DONE","pointer_ref":"<chemin de l'artefact>"}`.

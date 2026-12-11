@@ -146,7 +146,23 @@ def test_registre_illisible_refus_jamais_ouverture(registre, monkeypatch, tmp_pa
     assert d["autorise"] is False
 
 
-def test_jeton_signe_par_un_autre_secret_refus(registre):
+def test_jeton_ed25519_d_une_cle_non_enregistree_refus(registre):
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    t = int(time.time())
+    faux = jwt.encode({"sub": "user", "iat": t, "nbf": t, "exp": t + 600, "jti": "x", "aud": wa._AUDIENCE},
+                      Ed25519PrivateKey.generate(), algorithm=wa._ALG_ED, headers={"kid": "cle-inconnue"})
+    d = az.autoriser_mutation_ui(_requete(origin="http://127.0.0.1:8766", cookie=faux), "veille:creer")
+    assert d["autorise"] is False
+
+
+def test_jeton_signe_par_un_autre_secret_refus(registre, monkeypatch):
+    # Cle du portail enregistree sur le poste (runner, 11/12) : issue_token signe en EdDSA et ignore le secret du test,
+    # le « faux » jeton etait donc un VRAI. On force la voie HS256, la seule que ce test juge.
+    monkeypatch.setattr(wa, "_cle_privee_portail", lambda: None)
     faux = wa.issue_token(_cfg(secret=b"z" * 48), subject="user")
     d = az.autoriser_mutation_ui(_requete(origin="http://127.0.0.1:8766", cookie=faux), "veille:creer")
     assert d["autorise"] is False

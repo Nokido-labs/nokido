@@ -25,6 +25,35 @@ fcp = importlib.import_module("forge_ci_proof")
 CTX = {"proof_root": "/un/worktree", "head": "e5ab874eb3afeb55", "entrees": 0}
 
 
+def _basetemp_hors_gettempdir(monkeypatch, tmp_path, avec_variable):
+    """Condition MESUREE du rejeu 10/12 (bloc 3, 9 rouges) : un bloc de suite pure tourne avec SON --basetemp, hors de
+    tempfile.gettempdir() ; le tmp_path d'un test n'est alors plus reconnu comme temporaire."""
+    import tempfile
+    autre = tmp_path / "gettempdir_ailleurs"
+    autre.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(autre))
+    if avec_variable:
+        monkeypatch.setenv("NOKIDO_PYTEST_BASETEMP", str(tmp_path))
+    else:
+        monkeypatch.delenv("NOKIDO_PYTEST_BASETEMP", raising=False)
+    monkeypatch.delenv("NOKIDO_PROOF_DIR", raising=False)
+    monkeypatch.setattr(cl, "_PROOF_DIR", str(tmp_path / "preuve"))
+    (tmp_path / "preuve").mkdir()
+    monkeypatch.setattr(cl, "_ETAT_SUITE", "SUITE_COMPLETE")
+    cl._ecrire_ci_proof("CAPTURED", ctx=CTX, target_sha="e5ab874eb3afeb55", execution_id="ci-reference-abc")
+    return (tmp_path / "preuve" / "ci_proof.json").is_file()
+
+
+def test_bloc_a_basetemp_propre_le_manifeste_s_ecrit(monkeypatch, tmp_path):
+    assert _basetemp_hors_gettempdir(monkeypatch, tmp_path, avec_variable=True), \
+        "CI-PROOF-BASETEMP : sous le basetemp du bloc, le tmp_path du test est temporaire -> le manifeste s'ecrit"
+
+
+def test_sans_basetemp_declare_le_garde_tient(monkeypatch, tmp_path):
+    assert not _basetemp_hors_gettempdir(monkeypatch, tmp_path, avec_variable=False), \
+        "hors gettempdir et sans basetemp declare, le garde P0-A3 doit refuser (jamais le vrai repertoire)"
+
+
 def _ecrire(monkeypatch, tmp_path, etat, process_state="CAPTURED", ctx=CTX):
     # `NOKIDO_PROOF_DIR` PRIME sur `_PROOF_DIR` dans le juge : sans ce retrait,
     # un environnement de CI qui la pose ferait ecrire le manifeste ailleurs et

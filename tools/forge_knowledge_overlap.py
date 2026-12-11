@@ -254,13 +254,15 @@ def candidats_lexicaux(
     if not q:
         return []
     try:
-        return conn.execute(
+        from nokido_agent.app.forge_rag_truth import executer_fts_classe  # repli sans rang (03/12)
+        return executer_fts_classe(
+            conn,
             "SELECT c.id, c.source, c.embedding, c.embedding_model, c.text "
             "FROM rag_chunks c WHERE c.id IN ("
             "  SELECT chunk_id FROM rag_fts WHERE rag_fts MATCH ?"
             "  ORDER BY bm25(rag_fts) LIMIT ?)",
             (q, k),
-        ).fetchall()
+        )
     except sqlite3.Error:
         return []
 

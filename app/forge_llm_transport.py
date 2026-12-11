@@ -174,6 +174,14 @@ class LLMTransport:
     def call_ollama(self, model: str, prompt: str, host: str = "http://127.0.0.1:11434", **kwargs) -> Optional[str]:
         """Appel API Ollama locale."""
         t0 = time.time()
+        caller_id = kwargs.get("caller_id") or os.path.basename(sys.argv[0] or "unknown")
+        reason = kwargs.get("reason") or kwargs.get("intent") or "llm_transport.call_ollama"
+        keep_alive_s = float(kwargs.get("keep_alive_s", 300.0))
+        try:
+            from nokido_agent.app.forge_resource_manager import declare_ollama_intent
+            declare_ollama_intent(model=model, caller_id=caller_id, reason=reason, keep_alive_s=keep_alive_s)
+        except Exception:
+            pass
         url = f"{host}/api/generate"
         payload = {
             "model": model,

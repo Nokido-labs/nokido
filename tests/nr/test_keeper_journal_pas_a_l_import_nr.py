@@ -43,6 +43,44 @@ def test_importer_le_keeper_n_ouvre_pas_son_journal():
     assert "OUVERTURES=0" in r.stdout, r.stdout[-500:]
 
 
+@pytest.mark.timeout(150)
+def test_importer_le_keeper_n_impose_pas_son_format_racine():
+    """NR 20/11 : `logging.basicConfig(format="... [docker_keeper] ...")` tournait a l'import. L'agent de veille,
+    importeur (claim_docker), etiquetait TOUTES ses lignes [docker_keeper] : le crawl d'une page GitHub par la veille
+    se lisait « Docker a cherche cette page » (owner 20/11). Chemin reel : processus neuf, import seul."""
+    code = (
+        "import logging, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import forge_docker_keeper\n"
+        "fmts = [getattr(h.formatter, '_fmt', '') or '' for h in logging.getLogger().handlers]\n"
+        "print('RACINE_KEEPER=%d' % sum('[docker_keeper]' in f for f in fmts))\n"
+    )
+    env = dict(os.environ, PYTHONNOUSERSITE="1")
+    r = subprocess.run([sys.executable, "-c", code, str(RACINE / "tools")], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=120, env=env, cwd=str(RACINE))
+    assert r.returncode == 0, r.stderr[-1500:]
+    assert "RACINE_KEEPER=0" in r.stdout, r.stdout[-500:]
+
+
+def test_le_service_garde_son_format(monkeypatch):
+    """Le service, lui, garde son etiquette : main() configure le logging avant tout."""
+    import forge_docker_keeper as K
+
+    class Arret(Exception):
+        pass
+
+    def _stop(*_a, **_k):
+        raise Arret()
+
+    formats = []
+    monkeypatch.setattr(K.logging, "basicConfig", lambda **k: formats.append(k.get("format", "")))
+    monkeypatch.setattr(K, "_journal_fichier", lambda: None)
+    monkeypatch.setattr(K.log, "info", _stop)
+    with pytest.raises(Arret):
+        K.main()
+    assert any("[docker_keeper]" in f for f in formats), "main() demarre sans son format de journal"
+
+
 def test_le_service_ouvre_toujours_son_journal(monkeypatch):
     """Le keeper reste bavard : main() ouvre le journal, sinon le correctif le rendrait muet (mesure du 5/09)."""
     import forge_docker_keeper as K

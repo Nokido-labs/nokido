@@ -80,7 +80,10 @@ def test_reranker_muet_pose_l_intention_et_nomme_la_dependance(base, monkeypatch
     cov = ev.coverage_dense("comment fonctionne le coffre DPAPI de nokido")
     assert cov["ok"] is False and cov["error"].startswith("rerank KO")
     assert cov["dependance"] == "reranker :8100" and cov["intention_posee"] is True
-    assert poses == ["rerank.wanted"]
+    # 19/11 (f83aabd35) : un appel dense REUSSI entretient embed.wanted (cooldown 300 s) —
+    # reveil voulu, couvert par test_embed_router_tient_intention_au_travail_nr — puis le
+    # rerank muet pose la sienne.
+    assert poses == ["embed.wanted", "rerank.wanted"]
 
 
 def _demon():

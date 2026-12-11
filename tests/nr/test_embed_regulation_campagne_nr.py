@@ -61,6 +61,28 @@ def test_absence_de_campagne_laisse_le_drain_travailler(tmp_path, monkeypatch):
     assert T.campagne_cloud_active() is False
 
 
+# Mesure 2026-11-19 (NokidoEmbedTrigger.log, 07:58:33) : le battement porte depuis le 17/11 un ts ISO
+# ('2026-11-17T10:22:59'). `float(ts)` levait ValueError a la passe 1 -> « DEFAUT NON REPRIS, arret
+# volontaire », et le keeper lisait cet arret comme « dette resorbee » : 705 502 chunks figes alors
+# que :8099 repondait. Le routeur avait ete corrige (_campagne_cloud_bat), pas ce lecteur-ci.
+def test_ts_iso_perime_ne_plante_pas_le_drain(tmp_path, monkeypatch):
+    _battement(tmp_path, monkeypatch, ts="2026-11-17T10:22:59")
+    assert T.campagne_cloud_active() is False
+
+
+def test_ts_iso_frais_abstient_encore_le_drain(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    _battement(tmp_path, monkeypatch, ts=datetime.now().isoformat(timespec="seconds"))
+    assert T.campagne_cloud_active() is True
+
+
+def test_ts_illisible_ne_gele_ni_ne_plante(tmp_path, monkeypatch):
+    # Illisible = la campagne ne couvre rien : le drain poursuit, il ne s'arrete pas.
+    _battement(tmp_path, monkeypatch, ts="pas-une-date")
+    assert T.campagne_cloud_active() is False
+
+
 def test_pas_de_reclamation_de_l_embedder_pendant_une_campagne(tmp_path, monkeypatch):
     """LE point qui a coute 12 Go : reclamer un pilier dont un autre chemin fait
     deja le travail n'est pas une intention, c'est du bruit."""

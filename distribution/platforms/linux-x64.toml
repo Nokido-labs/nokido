@@ -43,8 +43,8 @@ id = "dependances-python"
 description = "Dependances Python de base (specification pip ; les roues ne sont pas encore hachees)"
 source = "depot"
 chemin = "requirements.txt"
-sha256 = "bf32f43caa24416dbdf86048f443d460513954780b6ffd50e357d70fc921cab3"
-taille = 5093
+sha256 = "0ef7287be338bce7abb6598c7d137d582e2aadc7ad3026367adaae47d1042132"
+taille = 5508
 licence = "AGPL-3.0-or-later"
 obligatoire = true
 

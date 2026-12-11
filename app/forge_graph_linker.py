@@ -287,20 +287,30 @@ class GraphLinker:
         self.db_path = db_path or str(DB)
         self.root = root_path or ROOT
         self.index = SourceIndex(self.db_path)
+        self.erreurs_lecture = 0                                 # lectures d'aretes qui ont LEVE (jamais « 0 voisin »)
+        self.dernier_etat_ppr: dict = {"etat": "UNKNOWN", "motif": "aucun PPR calcule"}
 
     # --- PPR & Expansion ---
 
     @lru_cache(maxsize=512)  # noqa: B019 -- linker is singleton, no leak risk
-    def get_neighbors(self, node_id: str) -> List[Tuple[str, float, str]]:
-        """Voisins sortants (dst, weight, type). LRU cached."""
+    def _lire_voisins(self, node_id: str) -> tuple:
+        """Voisins sortants (dst, weight, type), ou LEVE. Seule une lecture REUSSIE entre dans le cache."""
+        conn = sqlite3.connect(self.db_path)
         try:
-            conn = sqlite3.connect(self.db_path)
-            cur = conn.cursor()
-            cur.execute("SELECT dst, weight, rel_type FROM rag_graph_edges WHERE src = ?", (node_id,))
-            res = cur.fetchall()
+            return tuple(conn.execute(
+                "SELECT dst, weight, rel_type FROM rag_graph_edges WHERE src = ?", (node_id,)).fetchall())
+        finally:
             conn.close()
-            return res
-        except Exception:
+
+    def get_neighbors(self, node_id: str) -> List[Tuple[str, float, str]]:
+        """Voisins sortants (dst, weight, type). `[]` = aucun voisin OU lecture ratee : dans le second cas
+        `erreurs_lecture` monte et un avertissement est journalise (19/11 : l'erreur etait avalee, et mise en cache)."""
+        try:
+            return list(self._lire_voisins(node_id))
+        except Exception as exc:  # noqa: BLE001 - signature conservee pour les appelants, mais l'erreur se DIT
+            self.erreurs_lecture += 1
+            logging.getLogger(__name__).warning(
+                "[graph_linker] rag_graph_edges illisible pour %r (%s: %s)", node_id, type(exc).__name__, exc)
             return []
 
     def edge_weight(self, src_id: str, dst_id: str, trust_weight: float = 1.0) -> float:
@@ -335,29 +345,39 @@ class GraphLinker:
 
     def personalized_pagerank(self, seed_nodes: list[str], alpha: float = 0.85, max_iter: int = 20) -> dict[str, float]:
         """Calcul PPR pour re-ranking et découverte de contexte."""
+        # 19/11 (NR test_graph_linker_ppr_delegue_nr) : ce moteur avait sa propre iteration. Il fournit desormais les
+        # ARETES (voisinage borne des graines) et delegue le calcul a `forge_graph_ppr.ppr_multi`. `alpha` garde son
+        # sens ici = part qui SUIT les aretes. Une lecture ratee rend {} ET `dernier_etat_ppr` = ILLISIBLE.
         if not seed_nodes:
             return {}
-        scores = {node: 1.0 / len(seed_nodes) for node in seed_nodes}
-        teleport = {node: 1.0 / len(seed_nodes) for node in seed_nodes}
+        graines = sorted({str(s) for s in seed_nodes})
+        graphe: dict = {g: {} for g in graines}
+        frontiere, max_noeuds = list(graines), 5000
+        try:
+            for _saut in range(4):
+                suivants: list = []
+                for n in frontiere:
+                    for dst, w, _type in self._lire_voisins(n):
+                        aretes = graphe.setdefault(n, {})
+                        aretes[dst] = aretes.get(dst, 0.0) + max(0.0, float(w if w is not None else 1.0))
+                        if dst not in graphe and len(graphe) < max_noeuds:
+                            graphe[dst] = {}
+                            suivants.append(dst)
+                frontiere = suivants
+                if not frontiere:
+                    break
+        except Exception as exc:  # noqa: BLE001 - illisible n'est pas « aucun voisin »
+            self.erreurs_lecture += 1
+            self.dernier_etat_ppr = {"etat": "ILLISIBLE",
+                                     "motif": "rag_graph_edges illisible (%s: %s)" % (type(exc).__name__, exc)}
+            logging.getLogger(__name__).warning("[graph_linker] PPR abandonne : %s", self.dernier_etat_ppr["motif"])
+            return {}
+        from nokido_agent.app.forge_graph_ppr import ppr_multi  # noqa: PLC0415
 
-        for _ in range(max_iter):
-            new_scores = {}
-            for node, score in scores.items():
-                neighbors = self.get_neighbors(node)
-                if not neighbors:
-                    for s, t in teleport.items():
-                        new_scores[s] = new_scores.get(s, 0.0) + (score * t)
-                    continue
-                sum_w = sum(w for _, w, _ in neighbors)
-                for dst, w, _ in neighbors:
-                    new_scores[dst] = new_scores.get(dst, 0.0) + (score * alpha * (w / sum_w))
-                for s, t in teleport.items():
-                    new_scores[s] = new_scores.get(s, 0.0) + (score * (1 - alpha) * t)
-            scores = new_scores
-            total = sum(scores.values())
-            for n in scores:
-                scores[n] /= total
-        return scores
+        r = ppr_multi(graphe, graines, propagation_probability=alpha, max_iter=max(1, int(max_iter)))
+        self.dernier_etat_ppr = {"etat": r["etat"], "motif": r["motif"], "noeuds": len(graphe),
+                                 "converge": r["converge"], "iterations": r["iterations"]}
+        return {n: s for n, s in r["scores"].items() if s > 0.0}
 
     async def graph_ppr_search(self, query: str, top_k: int = 10) -> List[Dict[str, Any]]:
         """Expansion sémantique + Rerank PPR."""

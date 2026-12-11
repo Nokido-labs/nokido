@@ -7,6 +7,7 @@
  "/ui/auto/critical-events": 1,
  "/ui/auto/services-status": 1,
  "/ui/auto/veille-summary": 1,
+ "@7420/": 1,
  "@8766/": 1,
  "@8766/forge/debate": 1,
  "@8766/forge/graph": 1,

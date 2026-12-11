@@ -63,6 +63,10 @@ def test_une_tache_deja_close_n_est_pas_rouverte(tmp_path, monkeypatch):
 
 
 def test_la_branche_de_contention_reporte_au_lieu_de_clore():
+    """15/11 (a47ce7db6, « attente propre sans report ni reaffectation ») : l'owner a remplace le report COMPTE
+    (`_reporter`, reaffectation au-dela de _MAX_REPORTS) par une remise en file SANS compteur (`_remettre_en_file`) --
+    mesure : 2d35b629 detournee vers MISTRAL apres attente d'un verrou tenu par notre propre executeur. L'invariant
+    d'origine tient toujours : la contention ne CLOT jamais la tache en echec."""
     src = (ROOT / "tools" / "forge_task_executor.py").read_text(encoding="utf-8", errors="replace")
     arbre = ast.parse(src)
     fn = next(n for n in ast.walk(arbre) if isinstance(n, ast.FunctionDef) and n.name == "_delegate_to_agy")
@@ -70,4 +74,22 @@ def test_la_branche_de_contention_reporte_au_lieu_de_clore():
     i = corps.find("if not _jeton_wd:")
     assert i >= 0, "branche de contention introuvable"
     branche = corps[i:corps.find("except", i)]
-    assert "_reporter(" in branche and "_fin(False" not in branche, branche
+    assert "_remettre_en_file(" in branche and "_fin(False" not in branche, branche
+    assert "_reporter(" not in branche and "_reaffecter(" not in branche, branche
+
+
+def test_la_remise_en_file_ne_compte_ni_ne_reaffecte(tmp_path, monkeypatch):
+    chemin = tmp_path / "tasks.db"
+    con = sqlite3.connect(chemin)
+    con.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, agent TEXT, status TEXT, description TEXT, result TEXT)")
+    con.execute("INSERT INTO tasks VALUES ('t1', 'ANTIGRAVITY', 'running', 'x', NULL)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(E, "_db", lambda: sqlite3.connect(chemin))
+    monkeypatch.setattr(E, "_reaffecter", lambda task, motif: (_ for _ in ()).throw(AssertionError("pas de reaffectation")))
+    assert E._remettre_en_file({"id": "t1", "agent": "ANTIGRAVITY"}, "workdir agy deja tenu") == "EN_ATTENTE"
+    con = sqlite3.connect(chemin)
+    try:
+        assert con.execute("SELECT agent, status FROM tasks WHERE id='t1'").fetchone() == ("ANTIGRAVITY", "pending")
+    finally:
+        con.close()

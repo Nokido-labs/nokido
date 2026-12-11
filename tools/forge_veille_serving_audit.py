@@ -31,6 +31,7 @@ TROIS ETATS, jamais deux :
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -90,12 +91,62 @@ def _termes(question: str) -> str:
     return " OR ".join('"%s"' % m for m in mots[:8])
 
 
+_FTS_ECHANTILLON = 30  # fragments verifies dans rag_fts par source ; au-dela, fiche["fts_echantillon"] le DIT
+_OCTETS_VECTEUR = 1024 * 4  # BGE-M3 1024D float32 : un BLOB d'une autre taille n'est pas exploitable par le dense
+
+
+def _eligible_dense(source: str, domaines) -> bool | None:
+    """Politique de tier (forge_tier_policy.is_hot_tier) : True eligible, False exclu VOLONTAIREMENT, None illisible.
+    forge_vec_coverage mesure la couverture GLOBALE ; ici, par source, avec l'epreuve dense reelle."""
+    try:
+        from forge_tier_policy import is_hot_tier  # noqa: PLC0415
+        return any(is_hot_tier(source, d or "") for d in domaines)
+    except Exception:  # noqa: BLE001 - politique illisible : UNKNOWN, jamais « exclu »
+        return None
+
+
+def _representation(fiche: dict, eligible, lexical, dense) -> str:
+    """04/12 (NR test_veille_representation_nr) : comment Nokido peut RETROUVER la source, par liste blanche."""
+    if not fiche["chunks"]:
+        return "UNKNOWN"
+    if fiche["vecteurs_valides"] < fiche["chunks"]:
+        if eligible is None:
+            return "UNKNOWN"
+        if eligible is False and not fiche["vecteurs_valides"]:
+            return "REFUSED_BY_POLICY"
+        return "DENSE_PENDING"
+    if dense is None:
+        return "UNKNOWN"
+    if dense and lexical:
+        return "HYBRID_SERVABLE"
+    if dense:
+        return "DENSE_SERVABLE"
+    if lexical:
+        return "LEXICAL_ONLY"
+    return "UNKNOWN" if lexical is None else "NON_RECUPERABLE"
+
+
+def _dense_par_defaut(question: str, k: int = 50) -> list:
+    """Epreuve DENSE reelle, en client HTTP : embedder local :8099 puis sidecar :8098 /search. Jamais RAGEngine."""
+    from forge_embed_router import _llama8099_call  # noqa: PLC0415
+    from forge_faiss_sidecar import search_remote  # noqa: PLC0415
+    # 04/12 (job_a61353fda912) : _llama8099_call prend une LISTE de textes ; une chaine embeddait chaque CARACTERE
+    # et Qdrant refusait le paquet (« Conversion between multi and regular vectors failed ») : 96/96 epreuves UNKNOWN.
+    vecs = _llama8099_call([question], timeout=60.0)
+    if not vecs or len(vecs) != 1:
+        raise RuntimeError("embedder :8099 sans vecteur (%d rendu(s) pour 1 texte)" % len(vecs or []))
+    return [cid for cid, _ in search_remote(vecs[0], k=k, port=8098, timeout=10.0)]
+
+
 def auditer_source(source: str, db_path: str | None = None,
-                   question: str | None = None) -> dict:
-    """Verdict de SERVABILITE d'une source, avec ses manques nommes."""
+                   question: str | None = None, dense_fn=None) -> dict:
+    """Verdict de SERVABILITE d'une source, avec ses manques nommes, et sa REPRESENTATION (04/12) :
+    l'epreuve historique est LEXICALE (rag_fts MATCH) ; dense_fn(question) -> chunk_ids rend l'epreuve DENSE."""
     fiche: dict = {"source": source, "verdict": "INDETERMINE", "manques": [],
                    "chunks": 0, "vectorises": 0, "fts": 0,
-                   "age_j": None, "classe": "INCONNUE", "recuperable": None}
+                   "age_j": None, "classe": "INCONNUE", "recuperable": None,
+                   "vecteurs_valides": 0, "eligible_dense": None, "recuperable_dense": None,
+                   "representation": "UNKNOWN"}
     conn = _conn(db_path)
     if conn is None:
         fiche["manques"].append("base absente ou illisible -- rien n'a pu etre verifie")
@@ -119,6 +170,8 @@ def auditer_source(source: str, db_path: str | None = None,
         return fiche
 
     fiche["vectorises"] = sum(1 for r in lignes if r[1] is not None)
+    fiche["vecteurs_valides"] = sum(1 for r in lignes if r[1] is not None and len(r[1]) == _OCTETS_VECTEUR)
+    fiche["eligible_dense"] = _eligible_dense(source, {r[2] for r in lignes})
     if fiche["vectorises"] < len(lignes):
         manques.append("embedding manquant sur %d chunk(s) sur %d -- le dense ne les "
                        "rendra jamais" % (len(lignes) - fiche["vectorises"], len(lignes)))
@@ -128,17 +181,26 @@ def auditer_source(source: str, db_path: str | None = None,
                        "sans provenance n'est pas remontable a sa source")
 
     ids = [r[0] for r in lignes]
+    # 04/12 (NR test_serving_audit_sans_balayage_fts_nr) : `source` est UNINDEXED dans rag_fts ; un filtre
+    # `WHERE source = ?` balayait toute la table FTS a chaque source. Presence verifiee PAR FRAGMENT (phrase de
+    # mots contigus + chunk_id), sur un echantillon borne et DIT.
+    echantillon = lignes[:_FTS_ECHANTILLON]
+    marques = set()
     try:
-        marques = {r[0] for r in conn.execute(
-            "SELECT chunk_id FROM rag_fts WHERE source = ?", (source,)).fetchall()}
+        for r in echantillon:
+            mots = re.findall(r"[^\W_]+", r[5] or "")[:6]
+            if mots and conn.execute("SELECT 1 FROM rag_fts WHERE rag_fts MATCH ? AND chunk_id = ? LIMIT 1",
+                                     ('"%s"' % " ".join(mots), r[0])).fetchone():
+                marques.add(r[0])
     except sqlite3.Error as exc:
-        marques = set()
         manques.append("index lexical illisible (%s)" % type(exc).__name__)
     fiche["fts"] = len(marques)
-    if len(marques) < len(ids):
-        manques.append("index lexical desynchronise : %d chunk(s) sur %d absents du "
-                       "FTS -- BM25 ne les retrouvera pas" % (len(ids) - len(marques),
-                                                              len(ids)))
+    fiche["fts_echantillon"] = len(echantillon)
+    if len(marques) < len(echantillon):
+        manques.append("index lexical desynchronise : %d chunk(s) sur %d verifies absents du "
+                       "FTS -- BM25 ne les retrouvera pas" % (len(echantillon) - len(marques),
+                                                              len(echantillon)))
+    # echantillon < chunks : DIT par fiche["fts_echantillon"], pas un manque (la source n'en est pas moins servie)
 
     ages = [a for a in (_age_jours(r[4]) for r in lignes) if a is not None]
     if ages:
@@ -165,6 +227,13 @@ def auditer_source(source: str, db_path: str | None = None,
                            % type(exc).__name__)
 
     conn.close()
+    if question and dense_fn is not None:
+        try:
+            fiche["recuperable_dense"] = bool(set(ids) & set(dense_fn(question) or []))
+        except Exception as exc:  # noqa: BLE001 - epreuve dense impossible : DITE, verdict UNKNOWN
+            manques.append("epreuve dense impossible (%s: %s)" % (type(exc).__name__, str(exc)[:80]))
+    fiche["representation"] = _representation(fiche, fiche["eligible_dense"], fiche["recuperable"],
+                                              fiche["recuperable_dense"])
     fiche["verdict"] = "NON_SERVABLE" if manques else "SERVABLE"
     return fiche
 

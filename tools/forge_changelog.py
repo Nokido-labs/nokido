@@ -207,6 +207,8 @@ def main(argv=None) -> int:
         if reste:
             print("[changelog] %d commit(s) a pousser sans section : lancer tools/forge_changelog.py --ecrire"
                   % len(reste))
+            for sha, sujet in reste:
+                print("  sans section : %s %s" % (sha, sujet))
             return 1
         print("[changelog] tout ce qui part est couvert")
         return 0

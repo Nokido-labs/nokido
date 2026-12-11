@@ -50,11 +50,38 @@ _CACHE: Dict[str, Dict[str, Any]] = {}
 _ETAT: Dict[str, Dict[str, Any]] = {}
 
 
+def repli_bloque() -> bool:
+    """Decision unique de repli statique : True si NOKIDO_JOB_SUBJECT_TOKEN est present
+    ET que l'interrupteur bloquant (genre 'identite') est actif dans forge_secrets.
+    Lit forge_secrets._lire_interrupteur_bloquant() a CHAQUE appel, jamais en cache."""
+    if not jeton_sujet_du_job():
+        return False
+    try:
+        try:
+            from nokido_agent.app import forge_secrets as _fs
+        except ImportError:
+            from app import forge_secrets as _fs
+        genres, etat = _fs._lire_interrupteur_bloquant()
+        if etat != "actif":
+            return False
+        if genres is not None and "identite" not in genres:
+            return False
+        return True
+    except Exception:  # noqa: BLE001 -- muet-ok : interrupteur illisible = observation (eteint)
+        return False
+
+
 def _statique(agent: str) -> str:
     """Le credential permanent au coffre. Jamais presente sur le fil si on peut
-    l'eviter -- il sert a en obtenir un court."""
+    l'eviter -- il sert a en obtenir un court. Bloque si NOKIDO_JOB_SUBJECT_TOKEN
+    est present ET l'interrupteur bloquant est actif."""
+    if repli_bloque():
+        return ""
     try:
-        from nokido_agent.app.forge_secrets import get_secret
+        try:
+            from nokido_agent.app.forge_secrets import get_secret
+        except ImportError:
+            from app.forge_secrets import get_secret
 
         return get_secret("FORGE_TOKEN_%s" % agent.upper()) or ""
     except Exception:  # noqa: BLE001
@@ -322,8 +349,13 @@ def jeton_hub(agent: str) -> str:
     propre = jeton_pour(agent)
     if propre:
         return propre
+    if repli_bloque():
+        return ""
     try:
-        from nokido_agent.app.forge_secrets import get_secret
+        try:
+            from nokido_agent.app.forge_secrets import get_secret
+        except ImportError:
+            from app.forge_secrets import get_secret
 
         maitre = get_secret("FORGE_MCP_TOKEN") or ""
     except Exception:  # noqa: BLE001
@@ -372,6 +404,13 @@ def jeton_pour(agent: str) -> str:
         if injecte:
             return injecte
         if _ETAT.get(cle, {}).get("mode") == "INJECTE_EXPIRE":
+            return ""
+        if repli_bloque():
+            _ETAT[cle] = {
+                "mode": "SUJET_INJECTE",
+                "motif": "appel perdu – repli bloqué (NOKIDO_JOB_SUBJECT_TOKEN present, interrupteur actif)",
+                "ts": time.time(),
+            }
             return ""
 
         secret = _statique(cle)

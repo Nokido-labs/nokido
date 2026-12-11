@@ -105,6 +105,10 @@ def classer(chemin: str, racine: Path = None) -> tuple:
         return ("VIVANT", "")
     if _est_exemple(chemin):
         return ("EXEMPLE", "placeholder pedagogique")
+    # 01/12 (NR test_docs_chemins_morts_ellipse_nr) : `.../brain/...` -- sous Windows exists() ignore les points finaux
+    # et repond vrai, puis iterdir() levait WinError 3 : le scan entier plantait.
+    if any(seg in ("...", "…") for seg in chemin.replace("\\", "/").split("/")):
+        return ("EXEMPLE", "ellipse")
     base = chemin.rsplit("/", 1)[-1]
     for z in _ZONES_RECHERCHE:
         if (racine / z / base).exists():
@@ -112,8 +116,12 @@ def classer(chemin: str, racine: Path = None) -> tuple:
     dossier = (racine / chemin).parent
     if dossier.exists():
         prefixe = base[:max(4, len(base) - 3)]
-        voisins = sorted(f.name for f in dossier.iterdir()
-                         if f.name.startswith(prefixe) and f.name != base)
+        try:
+            voisins = sorted(f.name for f in dossier.iterdir()
+                             if f.name.startswith(prefixe) and f.name != base)
+        except OSError as exc:
+            # trois etats : un dossier qu'on n'a pas pu lister ne prouve ni COQUILLE ni MORT
+            return ("ILLISIBLE", "dossier parent illisible (%s)" % type(exc).__name__)
         if voisins:
             return ("COQUILLE", ", ".join(voisins[:3]))
     if chemin.startswith(_ZONES_RUNTIME):
@@ -156,7 +164,7 @@ def main(argv=None) -> int:
         print("[chemins] dossier ABSENT : %s — NON MESURE, pas un succes" % cible)
         return 0
     res = scanner(cible)
-    ordre = ("MORT", "COQUILLE", "DEPLACE", "RUNTIME", "EXEMPLE")
+    ordre = ("MORT", "COQUILLE", "DEPLACE", "RUNTIME", "ILLISIBLE", "EXEMPLE")
     total = sum(len(res["par_etat"].get(e, ())) for e in ordre)
     print("[chemins] %d page(s) lue(s), %d illisible(s), %d reference(s) a instruire"
           % (res["pages"], len(res["illisibles"]), total))

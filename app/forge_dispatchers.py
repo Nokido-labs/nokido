@@ -211,14 +211,7 @@ async def _rag_ingest(params: Dict[str, Any]) -> Dict[str, Any]:
                     "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM rag_chunks WHERE id = ?)",
                     (cid, ch, "trajectory_dispatch", domain, blob, int(_t.time()), "TRAJ", cid),
                 )
-                conn.execute(
-                    # `id` n'est PAS une colonne de rag_fts (chunk_id, text, source,
-                    # domain) : chaque insertion levait "no such column: id", et le
-                    # `except Exception` en dessous l'avalait. Ce chemin n'a donc JAMAIS
-                    # rien indexe depuis son ecriture, sans que rien ne le signale.
-                    "INSERT OR IGNORE INTO rag_fts(chunk_id, source, text) VALUES (?,?,?)",
-                    (cid, "trajectory_dispatch", ch),
-                )
+                # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
                 n += 1
             except Exception:
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_dispatchers.py', 220, exc_info=True)

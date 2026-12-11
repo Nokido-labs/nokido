@@ -58,6 +58,13 @@ def test_red_retroactif_bilan_has_red_and_green(tmp_path):
     tools_dir.mkdir(parents=True)
     mod = tools_dir / "dummy_mod.py"
     mod.write_text("# v1\n", encoding="utf-8")
+    # borne : tmp_path est sous le depot en CI ; commite en v1 pour survivre au checkout HEAD~1
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    # preuve : chaque pytest interne (RED puis GREEN) consigne son ini, HORS du depot
+    vus = tmp_path / "inipaths.txt"
+    (repo / "conftest.py").write_text(
+        "def pytest_configure(config):\n    open(%r, 'a', encoding='utf-8').write(str(config.inipath) + '\\n')\n"
+        % str(vus), encoding="utf-8")
 
     _git(repo, "add", ".", env=env)
     _git(repo, "commit", "-m", "v1", env=env)
@@ -99,6 +106,8 @@ def test_red_retroactif_bilan_has_red_and_green(tmp_path):
         env=env,
     )
     out = res.stdout + "\n" + res.stderr
+    lus = vus.read_text(encoding="utf-8").splitlines()
+    assert [Path(x).resolve() for x in lus] == [(repo / "pytest.ini").resolve()] * 2, lus
     assert "BILAN" in out, out
     m = re.search(r"BILAN red=(\d+) green=(\d+)", out)
     assert m, out

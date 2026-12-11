@@ -87,6 +87,52 @@ def test_la_surveillance_d_un_job_reste_hors_budget(tmp_path, monkeypatch):
     assert G.verdict_volume(_pre(t), "Bash", {"command": "ls"})[0] is True
 
 
+def _refus(uid, nom="Grep"):
+    """Forme REELLE d'un refus PreToolUse dans la transcription (mesure 23/11)."""
+    return [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": uid, "name": nom, "input": {}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": uid, "is_error": True,
+                                                  "content": "PreToolUse:%s hook error: BUDGET_VOLUME: 77932 "
+                                                             "caracteres rendus" % nom}]}},
+    ]
+
+
+def test_consigner_en_memoire_apres_un_refus_rouvre_la_fenetre(tmp_path):
+    """Owner 23/11 : « qu'une fois cette limite atteinte ce soit automatique sans que j'aie a taper continue »."""
+    t = _transcription(tmp_path, [
+        _demande("une"), *_appel("a", "Read", {"file_path": "a"}, 900), *_refus("r"),
+        *_appel("m", "Edit", {"file_path": MEMOIRE}, 50),
+        *_appel("b", "Read", {"file_path": "b"}, 100),
+    ])
+    assert G.volume_demande(t) == 100 + 2
+
+
+def test_une_ecriture_memoire_sans_refus_ne_rouvre_rien(tmp_path):
+    t = _transcription(tmp_path, [
+        _demande("une"), *_appel("a", "Read", {"file_path": "a"}, 900),
+        *_appel("m", "Write", {"file_path": MEMOIRE}, 50),
+        *_appel("b", "Read", {"file_path": "b"}, 100),
+    ])
+    assert G.volume_demande(t) == 1000 + 2 * 2
+
+
+def test_une_lecture_memoire_apres_refus_ne_rouvre_rien(tmp_path):
+    t = _transcription(tmp_path, [
+        _demande("une"), *_appel("a", "Read", {"file_path": "a"}, 900), *_refus("r"),
+        *_appel("m", "Read", {"file_path": MEMOIRE}, 50),
+        *_appel("b", "Read", {"file_path": "b"}, 100),
+    ])
+    assert G.volume_demande(t) > 900
+
+
+def test_le_refus_dit_de_consigner_puis_continuer_jamais_de_rendre_la_main(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAFORGE_VOLUME_PLAFOND", "500")
+    t = _transcription(tmp_path, [_demande("une"), *_appel("a", "Read", {"file_path": "a"}, 600)])
+    bloque, raison = G.verdict_volume(_pre(t), "Read", {"file_path": "a.py"})
+    assert bloque and "BUDGET_VOLUME" in raison
+    assert "rendre la main" not in raison and "continue" in raison.lower()
+
+
 def test_au_dela_du_plafond_le_point_d_entree_refuse(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("LAFORGE_VOLUME_PLAFOND", "500")
     t = _transcription(tmp_path, [_demande("une"), *_appel("a", "Read", {"file_path": "a"}, 600)])

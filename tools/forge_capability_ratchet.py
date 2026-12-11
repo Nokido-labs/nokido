@@ -109,7 +109,13 @@ _CHAMPS_CONDITIONNELS = {
     "text": "governed_edit / run : seulement quand un texte d'accompagnement existe",
     "progress": "run job_status : seulement si le job ecrit un .progress.json",
     "task_id": "run run_job : selon la voie de depot (tache ou job direct)",
+    # 2/12 : premier avis (`note`) puis rappel abrege (`deja_dit`) -- l'un OU l'autre selon l'historique de l'appelant.
+    "note": "governed_edit : seulement au premier avis d'une session",
+    "deja_dit": "governed_edit : a la place de `note` quand l'avis a deja ete donne",
 }
+# Fenetre de la matrice : forge_regression_matrix ne garde que les 8 premieres cles TRIEES (`cles[:8]`). Une forme a 8
+# cles est donc possiblement TRONQUEE : ce qui trie apres sa derniere cle n'est pas observable.
+_CAP_CLES = 8
 
 
 def _cles_obj(forme) -> "set | None":
@@ -145,6 +151,14 @@ def _meme_forme(a, b) -> bool:
         cond = set(_CHAMPS_CONDITIONNELS)
         if ka - cond == kb - cond:
             return True  # seuls des champs CONDITIONNELS different : meme contrat
+        # 2/12 (NR tests/nr/test_ratchet_forme_tronquee_nr.py) : un contrat se CASSE quand une cle figee disparait, pas
+        # quand une cle s'AJOUTE. Et une cle figee qui trie apres la fenetre d'une forme observee tronquee n'est pas
+        # perdue, elle est hors de vue (job_status : err_fichier/err_tail/fin ajoutes ont pousse rc/started/status
+        # dehors -- 5 faux BLOCK, ratchet REGRESSION 238 cycles). Toute perte DANS la fenetre reste un changement.
+        perdues = (kb - cond) - ka
+        if len(ka) >= _CAP_CLES and ka:
+            perdues = {k for k in perdues if k < max(ka)}
+        return not perdues
     return False
 
 

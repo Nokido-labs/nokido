@@ -100,9 +100,19 @@ textarea:focus { outline: none; border-color: var(--purple);
 <script>
 async function load(){
   const r=await fetch('/api/rag/stats'),d=await r.json();
-  const vec=d.total-d.no_embedding,pct=Math.round(vec*100/Math.max(d.total,1));
   document.getElementById('tk-badge').textContent=d.tiktoken_ok?'v0.8.0 OK':'absent';
   document.getElementById('tk-badge').className='badge '+(d.tiktoken_ok?'ok':'warn');
+  if(d.motif){
+    document.getElementById('cards').innerHTML=
+      card('non mesuré','Chunks total')+
+      card('non mesuré','Vectorises')+
+      card('non mesuré','Sans embedding')+
+      card('non mesuré',d.domaines_partiels?'Domaines (top)':'Domaines')+
+      card(d.motif,'Mesure');
+    document.getElementById('bars').innerHTML='<div style="opacity:.7">'+d.motif+'</div>';
+    return;
+  }
+  const vec=d.total-d.no_embedding,pct=Math.round(vec*100/Math.max(d.total,1));
   document.getElementById('cards').innerHTML=
     card(d.total.toLocaleString(),'Chunks total')+
     card(pct+'%','Vectorises')+
@@ -110,19 +120,21 @@ async function load(){
     card(d.domains.length,d.domaines_partiels?'Domaines (top)':'Domaines')+
     // Age de la mesure : une valeur dont on ignore la fraicheur se lirait comme de l'instant (25/09).
     card(d.age_s==null?'?':(d.age_s<120?d.age_s+' s':Math.round(d.age_s/60)+' min'),
-         d.source?('Age · '+d.source):'Age');
+         d.source?('Age · '+esc(d.source)):'Age');
   const mx=Math.max(...d.domains.map(x=>x.chunks));
   document.getElementById('bars').innerHTML=d.domains.map(x=>{
     const lf=x.name.startsWith('laforge');
     const w=Math.round(x.chunks*100/mx);
     const mb=x.chars?(x.chars/1e6).toFixed(1)+'M':'';
     return `<div class="row">
-      <span class="nm" title="${x.name}">${x.name}</span>
+      <span class="nm" title="${esc(x.name)}">${esc(x.name)}</span>
       <div class="bar${lf?' lf':''}" style="width:${w}%;max-width:220px"></div>
       <span class="cnt">${x.chunks.toLocaleString()} <span style="color:#8b949e">${mb}</span></span>
     </div>`;
   }).join('');
 }
+// Une page qui insere du HTML n'a pas a croire sa source (revue du 13/11) : tout champ recu est echappe.
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function card(v,l){return`<div class="card"><div class="val">${v}</div><div class="lbl">${l}</div></div>`;}
 async function tokenize(){
   const t=document.getElementById('tk-in').value;
@@ -131,7 +143,9 @@ async function tokenize(){
   const r=await fetch('/api/rag/tokenize',{method:'POST',
     headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})});
   const d=await r.json();
-  if(d.error){document.getElementById('tk-res').textContent='Erreur: '+d.error;return;}
+  if(d&&d.error){document.getElementById('tk-res').textContent='Erreur: '+d.error;return;}
+  if(!d||typeof d.tokens!=='number'||typeof d.chars!=='number'){
+    document.getElementById('tk-res').textContent='Réponse inattendue (tokens/chars absents)';return;}
   const ratio=d.tokens?(d.chars/d.tokens).toFixed(2):'—';
   document.getElementById('tk-res').innerHTML=
     `<b>${d.tokens.toLocaleString()}</b> tokens`+

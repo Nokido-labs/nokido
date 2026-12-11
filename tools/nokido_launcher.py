@@ -583,7 +583,7 @@ def _action_mode():
     input(f"\n  {DIM}[Entrée pour continuer]{R} ")
 
 
-def _action_restart_hub():
+def _action_restart_hub(requete_http=None, sonde=None, pause=None):
     """Redemarre le SEUL hub :8766, sans toucher au reste de la stack.
 
     Le menu n'offrait que du full-stack : 26 services, Docker et Ollama arretes,
@@ -596,6 +596,9 @@ def _action_restart_hub():
     SANS elevation ; l'appel `sc.exe` via `-Verb RunAs` ne sert qu'en repli et
     demande l'UAC. On DIT laquelle a servi : un repli silencieux ferait passer
     une elevation pour une fatalite.
+
+    Trois points d'injection (NR, aucun reseau ni attente reelle) : `requete_http`
+    (l'appel au superviseur), `sonde` (le hub est-il revenu), `pause` (l'attente).
     """
     print(f"\n  {OR}Restart du hub seul (NokidoMCP :8766)...{R}")
     avant = _hub_status()
@@ -603,37 +606,53 @@ def _action_restart_hub():
     # sans lui ce geste echouait TOUJOURS, et le disait « superviseur muet ».
     jeton = _supervisor_token()
     entetes = {"Authorization": f"Bearer {jeton}"} if jeton else {}
-    voie = None
-    refus = None
-    for etape in ("stop", "start"):
-        try:
+    # 02/12 : l'ordre se NOMME (restart du hub par le tray journalise « ? » a 22:21:30Z).
+    entetes["LaForge-Agent-Name"] = "TRAY_LAUNCHER"
+
+    if requete_http is None:
+        def requete_http(etape):
             req = urllib.request.Request(
                 f"{SUPERVISOR_URL}/supervisor/service/{etape}/NokidoMCP",
                 data=b"", method="POST", headers=entetes)
             urllib.request.urlopen(req, timeout=20)
-            voie = "superviseur :8765 (sans UAC)"
-        except urllib.error.HTTPError as exc:
-            # Il a REPONDU : un refus n'est pas un silence.
-            refus = (etape, exc.code)
-            voie = None
-            break
-        except Exception as exc:
-            print(f"  {DIM}superviseur indisponible sur '{etape}' ({type(exc).__name__}){R}")
-            voie = None
-            break
-        time.sleep(2)
+    if pause is None:
+        pause = time.sleep
+    if sonde is None:
+        def sonde():
+            try:
+                return bool(_hub_status().get("up"))
+            except Exception:
+                return False
 
-    if refus:
-        etape, code = refus
+    def _refus_superviseur(etape, code):
+        # Il a REPONDU : un refus n'est pas un silence. UN SEUL bloc pour l'annonce,
+        # quel que soit l'etape (stop ou start) ou le chemin qui l'a rencontre.
         cause = "jeton refuse" if jeton else "aucun jeton lisible dans le coffre"
         print(f"  {RE}Superviseur :8765 a REFUSE '{etape}' (HTTP {code}) : {cause}.{R}")
         if etape == "start":
             print(f"  {RE}Le hub est ARRETE et n'a pas ete relance : menu du tray 'Restart full-stack', "
                   f"ou icone 'Nokido' du Bureau.{R}")
         input(f"\n  {DIM}[Entree pour continuer]{R} ")
-        return
 
-    if voie is None:
+    voie = None
+    refus = None
+    stop_ok = False
+
+    # --- stop ---------------------------------------------------------------
+    try:
+        requete_http("stop")
+        voie = "superviseur :8765 (sans UAC)"
+        stop_ok = True
+        pause(2)
+    except urllib.error.HTTPError as exc:
+        refus = ("stop", exc.code)
+    except Exception as exc:
+        print(f"  {DIM}superviseur indisponible sur 'stop' ({type(exc).__name__}){R}")
+
+    if refus:
+        _refus_superviseur(*refus)
+        return
+    if not stop_ok:
         # PAS de repli sur `Restart-Service NokidoMCP` (retire le 2026-09-06) : le
         # service NSSM NokidoMCP est arrete PAR DESIGN, le hub :8766 est un ENFANT du
         # superviseur. Le relancer par NSSM ouvrirait un second hub sur le meme port
@@ -641,6 +660,42 @@ def _action_restart_hub():
         # muet = la stack est a relancer par le lanceur du Bureau, on le DIT.
         print(f"  {RE}Superviseur :8765 muet : le hub ne se relance pas seul. "
               f"Relancer la stack : menu du tray 'Restart full-stack', ou icone 'Nokido' du Bureau.{R}")
+        input(f"\n  {DIM}[Entree pour continuer]{R} ")
+        return
+
+    # --- start : premiere tentative, puis 2 nouvelles, espacees de 3 s -------
+    start_exc = None
+    for tentative in range(3):
+        if tentative:
+            pause(3)
+        try:
+            requete_http("start")
+            voie = "superviseur :8765 (sans UAC)"
+            start_exc = None
+            break
+        except urllib.error.HTTPError as exc:
+            refus = ("start", exc.code)
+            break
+        except Exception as exc:
+            start_exc = exc
+            voie = None
+
+    if refus:
+        _refus_superviseur(*refus)
+        return
+
+    # --- start toujours sans reponse : sonder le hub (30 s au plus) ----------
+    if start_exc is not None:
+        revenu = False
+        for _ in range(30):
+            if sonde():
+                revenu = True
+                break
+            pause(1)
+        if revenu:
+            print(f"  {GR}Hub de retour (start sans reponse, sonde OK).{R}")
+        else:
+            print(f"  {RE}stop fait, start sans réponse, hub toujours muet après 30 s : relancer par le menu du tray{R}")
         input(f"\n  {DIM}[Entree pour continuer]{R} ")
         return
 
@@ -921,6 +976,38 @@ def _journal_gardien_ollama(entree: dict) -> None:
         print("[gardien-ollama] journal NON ecrit (%s)" % type(exc).__name__)
 
 
+def _lister_appli_bureau_ollama() -> list:
+    import psutil
+    return [p for p in psutil.process_iter(["name"]) if (p.info.get("name") or "").lower() == "ollama app.exe"]
+
+
+def _arreter_appli_bureau_ollama(attente_s: float = 0, pas_s: float = 2, lister=None, dormir=None) -> dict:
+    """05/12 (owner : « c'est une prothese, tu devrais pouvoir la gouverner ») : NokidoOllama est SEUL maitre du
+    serveur ; l'appli de bureau `ollama app.exe` le ressuscite 1 s apres chaque sommeil superviseur (12:15:10 ->
+    12:15:11). Arrete l'appli si elle tourne, guette son apparition TARDIVE pendant `attente_s` (l'installeur la lance
+    apres sa propre fin : 04/12 15:13:43), puis RELIT (REQUESTED != ACHIEVED). Liste illisible = survit None, dit.
+    NR tests/nr/test_gardien_ollama_appli_gouvernee_nr.py."""
+    lister = lister or _lister_appli_bureau_ollama
+    dormir = dormir or time.sleep
+    r: dict = {"vues": 0, "arretees": 0, "survit": False}
+    tours = 1 + (int(attente_s // pas_s) if pas_s > 0 else int(attente_s))
+    try:
+        for i in range(tours):
+            for p in lister():
+                r["vues"] += 1
+                try:
+                    p.kill()
+                    r["arretees"] += 1
+                except Exception as e:  # noqa: BLE001 -- refus d'arret : DIT, la relecture tranche
+                    r.setdefault("refus", []).append("%s %s" % (getattr(p, "pid", "?"), type(e).__name__))
+            if i < tours - 1:
+                dormir(pas_s)
+        r["survit"] = bool(lister())
+    except Exception as e:  # noqa: BLE001 -- processus illisibles : ILLISIBLE, jamais « arretee »
+        r.update(illisible=type(e).__name__, survit=None)
+    return r
+
+
 def _action_ollama_maj() -> bool:
     """Agit puis RELIT (REQUESTED != ACHIEVED). True = moteur present (ou rien a faire)."""
     entree = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "gestes": []}
@@ -948,6 +1035,8 @@ def _action_ollama_maj() -> bool:
             entree["demarrage_auto"] = "retire"
     except OSError as e:
         entree["demarrage_auto"] = "NON retire (%s)" % type(e).__name__
+    # 05/12 : a CHAQUE passage, la prothese est gouvernee -- l'appli de bureau, si elle tourne, est arretee et relue.
+    entree["appli_bureau"] = _arreter_appli_bureau_ollama()
     if v not in ("reparer", "installer"):
         entree["verdict_final"] = v
         _journal_gardien_ollama(entree)
@@ -960,6 +1049,8 @@ def _action_ollama_maj() -> bool:
     subprocess.run([str(OLLAMA_SETUP), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=900,
                    creationflags=sans)
     entree["gestes"].append("installation silencieuse")
+    # 05/12 : l'installeur lance l'appli APRES sa propre fin ; on la guette 60 s au lieu d'un arret immediat a vide.
+    entree["appli_bureau_apres_installation"] = _arreter_appli_bureau_ollama(attente_s=60)
     subprocess.run(["taskkill", "/IM", "ollama app.exe", "/F"], capture_output=True, text=True, errors="replace",
                    timeout=30,
                    creationflags=sans)

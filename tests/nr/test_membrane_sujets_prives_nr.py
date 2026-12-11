@@ -28,6 +28,9 @@ SUJETS = {"chemins": ["docs/projetfictif/*", "**/projetfictif_*"], "mots": ["pro
 def sujets(monkeypatch):
     monkeypatch.setattr(M, "_lire_sujets", lambda: SUJETS)
     monkeypatch.setattr(M, "_cle_sujets", lambda: object())
+    # 20/11 : le ring du registre fait foi (ring <= 1 sans filtre, test_membrane_ring1_sans_filtre_nr). Ici on teste les
+    # regles PAR NOM : le registre reel est coupe, sinon OPENCODE_GLM (ring 1) ne serait plus un agent expose type.
+    monkeypatch.setattr(M, "_ring_registre", lambda nom: None)
 
 
 @pytest.fixture
@@ -47,7 +50,8 @@ def test_le_mode_de_reconnaissance_masque_aussi(membrane):
     assert "projet fictif" not in membrane.wrap("le projet fictif avance").content
 
 
-@pytest.mark.parametrize("agent", ["OPENCODE_GLM", "opencode_nemotron", "VIBE_HEADLESS", "MISTRAL", "CODEX", "agt_cline", "OAUTH_nkc_inconnu"])
+# 19/11 : CODEX retire de cette liste sur decision owner (« Lever entierement ») ; tenu par test_membrane_codex_sans_filtre_nr.
+@pytest.mark.parametrize("agent", ["OPENCODE_GLM", "opencode_nemotron", "VIBE_HEADLESS", "MISTRAL", "agt_cline", "OAUTH_nkc_inconnu"])
 def test_agents_exposes(agent):
     assert M.agent_expose(agent)
 
@@ -59,7 +63,9 @@ def test_agents_non_exposes(agent):
 
 @pytest.mark.parametrize("agent,ring,attendu", [
     ("IDENTITE_INCONNUE", 4, True), ("IDENTITE_INCONNUE", 3, True), ("IDENTITE_INCONNUE", 2, False), ("IDENTITE_INCONNUE", None, False),
-    ("POST_COMMIT", 3, False), ("CLAUDE", 3, False), ("CLAUDE_HOOK", 4, False), ("OPENCODE_GLM", 1, True),
+    # 20/11 (choix owner « tout le ring 1, sans exception ») : un ring 1 n'est plus expose, prefixe ou non.
+    ("POST_COMMIT", 3, False), ("CLAUDE", 3, False), ("CLAUDE_HOOK", 4, False), ("OPENCODE_GLM", 1, False),
+    ("OPENCODE_GLM", 3, True),
 ])
 def test_le_ring_expose_une_identite_inconnue_jamais_un_service(agent, ring, attendu):
     """Mesure du 6/11 : `read` et `rag` s'ouvrent aux rings 3 et 4, le filtre ne visait que des noms connus. Liste blanche : un
@@ -181,7 +187,8 @@ def test_un_retrait_impossible_leve(executeur, tmp_path, monkeypatch):
 
 def test_le_retrait_precede_le_travail_de_l_agent():
     corps = _source_fonction("tools/forge_task_executor.py", "_avec_worktree_tache")
-    assert "agent_expose(agent)" in corps
+    # 20/11 : la decision passe par _garder_fichiers_prives (par TACHE, test_worktree_tache_moindre_exposition_nr).
+    assert "_garder_fichiers_prives(" in corps
     assert corps.index("_retirer_fichiers_prives_worktree(") < corps.index("_WT_TACHE.set(wt)")
 
 

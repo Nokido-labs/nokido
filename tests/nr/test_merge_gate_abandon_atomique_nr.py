@@ -45,7 +45,7 @@ def _journal_arene_isole(tmp_path):
 
 
 def _faux_git(appels, commit_rc=0, checkout_rc=0, cause_sur_stdout=False, deja=False):
-    def faux(args, cwd=None):
+    def faux(args, cwd=None, **_kw):  # env= depuis 3ff8b2a1b (canal RECONCILE)
         appels.append(list(args))
         if args[:3] == ["diff", "--cached", "--quiet"]:
             return (0 if deja else 1), "", ""

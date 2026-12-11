@@ -107,16 +107,19 @@ TAVILY_PLAFOND = int(os.environ.get("LAFORGE_TAVILY_MOIS") or 1000)
 
 
 def sujet_prive(query: str) -> bool:
-    """La requete touche-t-elle un sujet prive (config/sujets_prives.txt) ? Liste illisible = OUI (fail-closed)."""
+    """La requete touche-t-elle un sujet d'exposition (config/sujets_prives.txt) ? Liste illisible = OUI (fail-closed)."""
     try:
-        from nokido_agent.app.forge_git_egress import sujets_prives
+        from nokido_agent.app.forge_git_egress import sujets_exposition
     except ImportError:
         try:
-            from forge_git_egress import sujets_prives
+            from forge_git_egress import sujets_exposition
         except ImportError:
             return True
     try:
-        return any(re.search(m, query, re.I) for m in sujets_prives().get("mots") or [])
+        sp = sujets_exposition()
+        if not isinstance(sp, dict) or sp.get("erreurs"):
+            return True
+        return any(re.search(m, query, re.I) for m in sp.get("mots") or [])
     except Exception:  # noqa: BLE001 - liste illisible : on n'envoie pas
         return True
 
@@ -166,6 +169,30 @@ def _tavily_diag(query: str, max_results: int) -> tuple:
     except ImportError:
         from forge_web_search import search_tavily_diag
     return asyncio.run(search_tavily_diag(query, cle, max_results))
+
+
+def tavily_garde(query: str, max_results: int) -> tuple:
+    """Etage Tavily GOUVERNE, unique pour tous ses appelants : (resultats, erreurs, alertes).
+
+    Coupure globale LAFORGE_WEB_TAVILY (coupee dans les NR), sujet prive jamais envoye, budget mensuel + compteur,
+    pare-feu et coffre (_tavily_diag). Extrait de _cascade le 01/12 pour servir aussi la veille (« repli si SearXNG
+    pauvre », choix owner) sans dupliquer les gardes. NR tests/nr/test_veille_repli_tavily_nr.py."""
+    if os.environ.get("LAFORGE_WEB_TAVILY", "1") == "0":
+        return [], [], []
+    if sujet_prive(query):
+        return [], ["tavily: sujet prive, rien n'est envoye"], []
+    ok, motif, alerte = _tavily_budget()
+    if not ok:
+        return [], [motif], []
+    _tavily_compter()
+    alertes: List[str] = []
+    if alerte:
+        alertes.append(alerte)
+        logger.warning("[web] %s", alerte)
+    res, err = _tavily_diag(query, max_results)
+    for r in res or []:
+        r["_source"] = "tavily"
+    return list(res or []), ([err] if err else []), alertes
 
 
 def _primaires_diag(query: str, max_results: int) -> tuple:
@@ -302,26 +329,11 @@ async def _cascade(query: str, max_results: int = 5) -> Dict:
         return {"results": fusion[: max_results * 2], "erreurs": erreurs, "source": "searxng", "alertes": alertes}
     # Interrupteurs GLOBAUX lus a chaque appel (comme LAFORGE_WEB_OLLAMA) : coupes par defaut dans les NR (aucun
     # reseau en test), allumes en production.
-    if os.environ.get("LAFORGE_WEB_TAVILY", "1") == "0":
-        pass
-    elif sujet_prive(query):
-        erreurs.append("tavily: sujet prive, rien n'est envoye")
-    else:
-        ok, motif, alerte = _tavily_budget()
-        if not ok:
-            erreurs.append(motif)
-        else:
-            _tavily_compter()
-            if alerte:
-                alertes.append(alerte)
-                logger.warning("[web] %s", alerte)
-            res, err = await loop.run_in_executor(None, _tavily_diag, query, max_results)
-            if err:
-                erreurs.append(err)
-            if res:
-                for r in res:
-                    r["_source"] = "tavily"
-                return {"results": res, "erreurs": erreurs, "source": "tavily", "alertes": alertes}
+    res_t, errs_t, alertes_t = await loop.run_in_executor(None, tavily_garde, query, max_results)
+    erreurs.extend(errs_t)
+    alertes.extend(alertes_t)
+    if res_t:
+        return {"results": res_t, "erreurs": erreurs, "source": "tavily", "alertes": alertes}
     res, errs = ([], []) if os.environ.get("LAFORGE_WEB_PRIMAIRES", "1") == "0" else \
         await loop.run_in_executor(None, _primaires_diag, query, max_results)
     erreurs.extend(errs)

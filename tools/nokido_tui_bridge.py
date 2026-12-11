@@ -2,7 +2,7 @@
 """
 tools/nokido_tui_bridge.py - Launcher du bridge TUI web.
 
-Sert la TUI Nokido (app/LaForge.py) dans le navigateur via textual-serve :
+Sert la vitrine TUI (tools/forge_tui_textual.py --vitrine) dans le navigateur via textual-serve :
 xterm.js + WebSocket + subprocess Textual. Zero code PTY custom, zero dep
 supplementaire (textual-serve deja installe).
 
@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 DEFAULT_PORT = int(os.environ.get("LAFORGE_TUI_PORT", "7440"))
-DEFAULT_CMD = f'"{sys.executable}" "{ROOT / "app" / "Nokido.py"}"'
+# La vitrine (owner 08/12). app/Nokido.py reste lancable : --command "python app/Nokido.py".
+DEFAULT_CMD = f'"{sys.executable}" "{ROOT / "tools" / "forge_tui_textual.py"}" --vitrine'
 
 
 def main() -> int:
@@ -36,7 +37,7 @@ def main() -> int:
     parser.add_argument(
         "--command",
         default=DEFAULT_CMD,
-        help="Commande Textual a wrapper (default: app/LaForge.py)",
+        help="Commande Textual a wrapper (default: tools/forge_tui_textual.py --vitrine)",
     )
     parser.add_argument("--title", default="Nokido TUI", help="Titre de la page")
     parser.add_argument("--debug", action="store_true", help="Mode debug textual-serve")

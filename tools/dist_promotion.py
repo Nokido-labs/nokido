@@ -139,7 +139,8 @@ def certifications_pour(sha: str, herite_de=None, racine: Path = PREUVES, depot:
 
 
 def verdict_audit(rapports: dict) -> dict:
-    """Verdict de conformite des manifestes livres selon la regle du tag (release.yml)."""
+    """Verdict de conformite des manifestes livres : regle du tag (release.yml) pour les failles, PLUS STRICTE qu'elle
+    sur un paquet saute (`skip_reason` = illisible), que release.yml ignore encore."""
     bloquants, avertis, illisibles = [], [], []
     r = rapports if isinstance(rapports, dict) else {}
     for f in MANIFESTES_LIVRES:
@@ -152,6 +153,11 @@ def verdict_audit(rapports: dict) -> dict:
                 continue
             nom = dep.get("name")
             version = dep.get("version")
+            if "skip_reason" in dep:   # saute = jamais audite : UNKNOWN n'est pas NO
+                illisibles.append("%s NON AUDITE : %s (%s)" % (nom, dep.get("skip_reason"), f))
+                continue
+            if dep.get("audite_comme"):
+                version = "%s audite_comme %s" % (version, dep["audite_comme"])
             for v in (dep.get("vulns") or []):
                 if not isinstance(v, dict):
                     continue
@@ -167,6 +173,51 @@ def verdict_audit(rapports: dict) -> dict:
         "avertis": avertis,
         "illisibles": illisibles,
     }
+
+
+def _nom_canonique(nom) -> str:
+    return re.sub(r"[-_.]+", "-", str(nom)).lower()
+
+
+def _auditer_versions_publiques(f: str, rapport, cmd: list, td: str, executer) -> None:
+    """Paquet saute a etiquette locale PEP 440 (torch 2.13.0+cpu) : re-audit sous nom==version_publique.
+
+    L'entree n'est remplacee (en place, donc persistee) que si le paquet y est REELLEMENT audite ; tout echec
+    la laisse telle quelle, donc illisible."""
+    deps = rapport.get("dependencies") if isinstance(rapport, dict) else None
+    for i, dep in enumerate(deps or []):
+        if not isinstance(dep, dict) or "skip_reason" not in dep:
+            continue
+        nom = str(dep.get("name") or "")
+        version = dep.get("version")
+        if not version:
+            m = re.search(r"\(([^()\s]+)\)\s*$", str(dep.get("skip_reason") or ""))
+            version = m.group(1) if m else ""
+        # nom et version viennent d'un rapport : formes strictes avant de les ecrire dans un fichier d'exigences
+        m = re.fullmatch(r"([0-9][0-9A-Za-z.!]*)\+[0-9A-Za-z.]+", str(version))
+        if not m or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", nom):
+            continue
+        publique = m.group(1)
+        comme = "%s==%s" % (nom, publique)
+        entree = Path(td) / ("repli_%d_%s" % (i, f))
+        sortie = Path(td) / ("repli_%d_%s.json" % (i, f))
+        entree.write_text(comme + "\n", encoding="utf-8")
+        cmd_repli = list(cmd)
+        cmd_repli[cmd_repli.index("-r") + 1] = str(entree)
+        cmd_repli[cmd_repli.index("-o") + 1] = str(sortie)
+        try:
+            executer(cmd_repli, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+            with open(sortie, encoding="utf-8") as h:
+                audites = json.load(h)["dependencies"]
+            trouve = next(d for d in audites
+                          if _nom_canonique(d.get("name")) == _nom_canonique(nom) and "skip_reason" not in d
+                          and d.get("version") == publique and isinstance(d.get("vulns"), list))
+        except Exception as e:  # noqa: BLE001 -- dit : repli non concluant, le paquet reste illisible
+            print("audit %s : repli %s NON concluant (%s: %s)" % (f, comme, type(e).__name__, str(e)[:200]),
+                  flush=True)
+            continue
+        deps[i] = {"name": nom, "version": version, "audite_comme": comme, "vulns": trouve["vulns"]}
+        print("audit %s : %s %s audite_comme %s" % (f, nom, version, comme), flush=True)
 
 
 def auditer_snapshot(snapshot, executer=subprocess.run, rapports_sortie=None) -> dict:
@@ -223,6 +274,7 @@ def auditer_snapshot(snapshot, executer=subprocess.run, rapports_sortie=None) ->
                         rapports[f] = json.load(h)
                 except (OSError, ValueError):
                     rapports[f] = None
+                _auditer_versions_publiques(f, rapports[f], cmd, td, executer)
             else:
                 rapports[f] = None
     v = verdict_audit(rapports)

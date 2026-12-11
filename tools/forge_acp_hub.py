@@ -20,7 +20,12 @@ from pathlib import Path
 __FORGE_COLOR__ = "systeme_nerveux/client hub du worker ACP (jobs signes)"
 
 ROOT = Path(__file__).resolve().parents[1]
-JOBS = ROOT / "sandbox" / "acp_jobs"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees(), repli sur la racine du code
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    def _racine_donnees():
+        return ROOT
+JOBS = _racine_donnees() / "sandbox" / "acp_jobs"
 EPINGLE_NOM = "FORGE_ACP_JOB_PUB"  # coffre PERSONNEL de l'owner : {"kid", "x"} (cle publique, non secrete)
 ALG = "EdDSA"
 TTL_S = 120.0
@@ -182,6 +187,32 @@ def empreinte(pub_brute: bytes) -> str:
     return hashlib.sha256(pub_brute).hexdigest()
 
 
+def _reveiller_worker(_ouvrir=None) -> str:
+    """Reveille NokidoAcpWorker par la route de la regulation (/service/start), comme la veille reveille son
+    consommateur. 27/11 : battement fige a 20:48:03Z apres un redemarrage de pile, demandes restees REQUESTED puis
+    refusees « job perime » au retour du worker (NR test_acp_depot_reveille_worker_nr). Jamais fatal : le job est
+    deja depose. Sous pytest sans `_ouvrir` : jamais le vrai superviseur."""
+    if _ouvrir is None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return "SAUTE_SOUS_TEST"
+        import urllib.request as _ur
+
+        from nokido_agent.app import forge_resource_manager as _rm
+
+        def _ouvrir(url):
+            with _ur.urlopen(_ur.Request(url, method="POST", headers=_rm._supervisor_auth_headers("ACP_HUB")),
+                             timeout=4):
+                pass
+        url = _rm._url_reveil("NokidoAcpWorker")
+    else:
+        url = "reveil:NokidoAcpWorker"
+    try:
+        _ouvrir(url)
+        return "DEMANDE"
+    except Exception as e:  # noqa: BLE001 - le job reste depose ; l'echec est rendu, jamais avale
+        return "ECHEC (%s)" % type(e).__name__
+
+
 def deposer(op, /, *, _dossier=None, _cle=None, **params) -> str:
     cle = _cle if _cle is not None else cle_signature()
     if not cle:
@@ -193,6 +224,8 @@ def deposer(op, /, *, _dossier=None, _cle=None, **params) -> str:
     tmp = d / (jid + ".tmp")
     tmp.write_text(jws, encoding="ascii")
     os.replace(tmp, d / (jid + ".json"))  # le worker ne voit jamais un job a moitie ecrit
+    if _dossier is None:
+        _reveiller_worker()  # sinon un worker endormi laisse le job REQUESTED jusqu'a peremption
     return jid
 
 

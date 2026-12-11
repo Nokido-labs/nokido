@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -604,15 +605,16 @@ def _query_inbox(agent_id: str, limit: int = 10) -> list:
 
 
 def _docker_state() -> str:
-    """Get docker containers state via WSL Debian."""
+    """État des conteneurs du démon de Docker Desktop (CLI docker, npipe).
+
+    Jamais `wsl -d Debian docker ps` (NR test_rescue_docker_state_sans_wsl_nr, 16/11) : c'est le dockerd
+    PROPRE à Debian, un autre démon, et l'appel réveille la distribution que la régulation a arrêtée.
+    Docker est dynamique : un moteur éteint est un état normal, dit tel quel.
+    """
     try:
         r = subprocess.run(
             [
-                "wsl",
-                "-d",
-                "Debian",
-                "--",
-                "docker",
+                shutil.which("docker") or "docker",
                 "ps",
                 "-a",
                 "--format",
@@ -624,6 +626,11 @@ def _docker_state() -> str:
             errors="replace",
             timeout=10,
         )
+        if r.returncode != 0:
+            err = (r.stderr or "").strip()
+            if "pipe" in err.lower() or "cannot find the file" in err.lower() or "daemon" in err.lower():
+                return "[docker arrêté : moteur éteint (dynamique, réveil à la demande)]"
+            return f"[docker err rc={r.returncode}: {err[:200]}]"
         return r.stdout.strip() or "[no containers]"
     except Exception as e:
         return f"[docker err: {e}]"

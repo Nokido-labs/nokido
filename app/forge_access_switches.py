@@ -21,7 +21,7 @@ TABLE access_switches :
 """
 
 from __future__ import annotations
-import ast, fnmatch, logging, os, sqlite3, threading, time
+import asyncio, ast, fnmatch, logging, os, sqlite3, threading, time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -202,10 +202,14 @@ _rules_cache: list = []
 _cache_version: int = -1
 
 
-def _get_db_version(conn: sqlite3.Connection) -> int:
+def _get_db_version(conn: sqlite3.Connection):
+    """Empreinte du CONTENU des regles, pas MAX(version) : chaque ligne naissait version=1, MAX restait 1 et un DENY
+    pose par un autre processus n'etait jamais vu (NR test_access_switches_cache_nr, 07/12). Nombre de lignes +
+    somme des versions (expirer_switch l'incremente) + derniere modification."""
     try:
-        row = conn.execute("SELECT MAX(version) FROM access_switches").fetchone()
-        return row[0] or 0
+        row = conn.execute("SELECT COUNT(*), COALESCE(SUM(version), 0), COALESCE(MAX(updated_at), '') "
+                           "FROM access_switches").fetchone()
+        return tuple(row)
     except Exception:
         return 0
 
@@ -228,19 +232,56 @@ def _load_rules_snapshot(db_path: str) -> list:
         conn.close()
 
 
-def _get_rules(db_path: str) -> list:
-    """Retourne les règles depuis le cache LRU ou recharge si version changée."""
-    global _rules_cache, _cache_version
+# 21/11 (alerte coagulation 895) : appelé DANS la boucle du hub, la lecture de version bloquait (1959 ms).
+# Dans une boucle, cache chaud -> on sert le cache et la relecture part sur l'exécuteur ; une version
+# changée est donc vue au plus tard après _VERSION_TTL_S (+ durée de relecture). Fenêtre volontairement
+# courte : une règle retirée ne reste pas appliquée au-delà. Hors boucle : synchrone, inchangé.
+_VERSION_TTL_S = 1.0
+_cache_db: Optional[str] = None
+_last_check: float = 0.0
+_refresh_en_cours = False
+
+
+def _get_rules_sync(db_path: str) -> list:
+    global _rules_cache, _cache_version, _cache_db, _last_check
     conn = sqlite3.connect(db_path, timeout=3)
     try:
         cur_ver = _get_db_version(conn)
     finally:
         conn.close()
     with _cache_lock:
-        if cur_ver != _cache_version:
+        if cur_ver != _cache_version or _cache_db != db_path:  # cache PROPRE a une base (07/12)
             _rules_cache, _cache_version = _load_rules_snapshot(db_path)
+            _cache_db = db_path
             logger.debug(f"[Switches] cache rechargé v={_cache_version} n={len(_rules_cache)}")
+        _last_check = time.time()
         return list(_rules_cache)
+
+
+def _rafraichir_rules(db_path: str) -> None:
+    global _refresh_en_cours
+    try:
+        _get_rules_sync(db_path)
+    except Exception:  # noqa: BLE001
+        logger.warning("[Switches] relecture hors boucle échouée", exc_info=True)
+    finally:
+        _refresh_en_cours = False
+
+
+def _get_rules(db_path: str) -> list:
+    """Retourne les règles depuis le cache LRU ou recharge si version changée."""
+    global _refresh_en_cours
+    try:
+        boucle = asyncio.get_running_loop()
+    except RuntimeError:
+        boucle = None
+    if boucle is not None and _cache_version != -1 and _cache_db == db_path:
+        # sans _cache_lock : un verrou tenu par une relecture en fil figerait la boucle
+        if time.time() - _last_check >= _VERSION_TTL_S and not _refresh_en_cours:
+            _refresh_en_cours = True
+            boucle.run_in_executor(None, _rafraichir_rules, db_path)
+        return list(_rules_cache)
+    return _get_rules_sync(db_path)
 
 
 # ── Évaluateur principal ─────────────────────────────────────────────────────
@@ -263,7 +304,10 @@ def check_access(
     3. Défaut : deny si aucune règle ne match
     """
     db = db_path or DEFAULT_DB_PATH
-    rules = _get_rules(db)
+    # Expiration evaluee A CHAQUE controle, pas seulement au chargement du cache : un ALLOW temporaire restait
+    # accorde tant que le cache vivait (NR test_access_switches_cache_nr, 07/12).
+    maintenant = datetime.now(tz=timezone.utc).isoformat()
+    rules = [r for r in _get_rules(db) if not r.get("expires_at") or str(r["expires_at"]) > maintenant]
 
     ctx = EvalContext(agent=agent, resource=resource, action=action, ring=ring)
 
@@ -365,6 +409,27 @@ def create_switch(
         flush=True,
     )
     return {"id": switch_id, "allowed": allowed, "expires_at": expires_at}
+
+
+def expirer_switch(switch_id: str, par: str, db_path: str = None) -> dict:
+    """Retire l'effet d'un switch en l'EXPIRANT maintenant (rien n'est supprime en base : la ligne et son motif
+    restent, tracee « expire par X »). version incrementee : les autres processus le voient au prochain controle."""
+    db = db_path or DEFAULT_DB_PATH
+    maintenant = datetime.now(tz=timezone.utc).isoformat()
+    conn = sqlite3.connect(db, timeout=5)
+    try:
+        cur = conn.execute(
+            "UPDATE access_switches SET expires_at = ?, updated_at = ?, version = version + 1, "
+            "grant_reason = grant_reason || ? WHERE id = ?",
+            (maintenant, maintenant, " [expire par %s le %s]" % (par, maintenant), switch_id))
+        conn.commit()
+        n = cur.rowcount
+    finally:
+        conn.close()
+    global _cache_version
+    with _cache_lock:
+        _cache_version = -1
+    return {"ok": n == 1, "id": switch_id, "expire_le": maintenant if n == 1 else None}
 
 
 def init_db(db_path: str = None) -> None:

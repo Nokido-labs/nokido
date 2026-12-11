@@ -59,9 +59,24 @@ def _isoler_pouls(monkeypatch, tmp_path):
     monkeypatch.setattr(_FH, "beat_daemon", lambda nom, **extra: True)
 
 
+def _neutraliser_fond(TE, monkeypatch):
+    """Lot 1B-ter : run_loop lance le reconciliateur en FOND via `_etape_de_fond` (fil non demon, jamais attendu).
+    Sans ceci, le test depend de l'interrupteur sandbox/reconciliateur_boucle.switch et de l'etat des worktrees de
+    la machine (pytest fils, jusqu'a 300 s). Le double ne fait rien et compte ses appels ; aucun fil n'est lance."""
+    appels = []
+
+    def double_etape_de_fond(nom, fn, si_ko):
+        appels.append(nom)
+        return True  # ne lance ni fn ni fil
+
+    monkeypatch.setattr(TE, "_etape_de_fond", double_etape_de_fond)
+    return appels
+
+
 def test_delegations_paralleles_et_limite(tmp_path, monkeypatch):
     """2 délégations tournent en même temps, la 3e n'est pas réclamée tant que la limite est atteinte."""
     TE = _charger_executor()
+    appels_fond = _neutraliser_fond(TE, monkeypatch)
 
     db_path = tmp_path / "tasks.db"
     conn = sqlite3.connect(str(db_path))
@@ -141,11 +156,13 @@ def test_delegations_paralleles_et_limite(tmp_path, monkeypatch):
     event_release.set()
     t_loop.join(timeout=10)
     assert not t_loop.is_alive(), "run_loop ne s'est pas terminée proprement"
+    assert appels_fond.count("reconcilier_orphelins_boucle") >= 1, "l'étape de fond du réconciliateur n'a pas été appelée"
 
 
 def test_exception_delegation_ne_tue_pas_la_boucle(tmp_path, monkeypatch):
     """Une exception dans un thread de délégation ne tue pas la boucle principale."""
     TE = _charger_executor()
+    appels_fond = _neutraliser_fond(TE, monkeypatch)
 
     db_path = tmp_path / "tasks_exc.db"
     conn = sqlite3.connect(str(db_path))
@@ -181,6 +198,62 @@ def test_exception_delegation_ne_tue_pas_la_boucle(tmp_path, monkeypatch):
     TE._pool_delegations.shutdown(wait=True)  # la delegation tourne dans le pool : attendre sa fin
 
     assert appels_preparer, "la delegation n'a jamais ete lancee : le test passerait a vide"
+    assert appels_fond.count("reconcilier_orphelins_boucle") >= 1, "l'étape de fond du réconciliateur n'a pas été appelée"
     # Le compteur de délégations en vol doit être retombé à 0
     with TE._lock_delegations:
         assert TE._delegations_en_vol == 0
+
+
+def test_hermetique_interrupteur_allume_ni_pytest_ni_fil_de_fond(tmp_path, monkeypatch):
+    """Hermétisme : interrupteur du réconciliateur ALLUMÉ (simulé sous tmp_path), un tour de run_loop passe en
+    moins de 5 s, le double de l'étape de fond est appelé, et aucun pytest fils n'est lancé."""
+    import subprocess
+    import time as _time
+
+    TE = _charger_executor()
+    appels_fond = _neutraliser_fond(TE, monkeypatch)
+
+    # Interrupteur allumé, sous tmp_path (jamais l'arbre partage)
+    racine_simulee = tmp_path / "racine"
+    (racine_simulee / "sandbox").mkdir(parents=True)
+    interrupteur = racine_simulee / "sandbox" / "reconciliateur_boucle.switch"
+    interrupteur.write_text("on", encoding="utf-8")
+    monkeypatch.setattr(TE, "ROOT", racine_simulee)
+    assert interrupteur.exists()
+
+    # Garde-fou : tout appel subprocess contenant pytest fait échouer le test
+    def garde(orig):
+        def f(args, *a, **k):
+            if "pytest" in str(args):
+                raise AssertionError(f"pytest fils lancé malgré le double : {args}")
+            return orig(args, *a, **k)
+        return f
+
+    monkeypatch.setattr(subprocess, "run", garde(subprocess.run))
+    monkeypatch.setattr(subprocess, "Popen", garde(subprocess.Popen))
+
+    db_path = tmp_path / "tasks_vide.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(SCHEMA_TASKS)
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(TE, "TASKS_DB", db_path)
+    monkeypatch.setattr(TE, "LAFORGE_TASK_PARALLEL", 2)
+    monkeypatch.setattr(TE, "_load_token", lambda: "fake_token")
+    monkeypatch.setattr(TE, "_hb_file", lambda ag: tmp_path / "hb")
+    _isoler_pouls(monkeypatch, tmp_path)
+    monkeypatch.setattr(TE, "reclaim_expired", lambda: {"reprises": 0, "abandonnees": 0, "abstenues": []})
+    monkeypatch.setattr(TE, "requalifier_orphelines", lambda ag: {"requalifiees": [], "abstenues": []})
+    monkeypatch.setattr(TE, "_palier_pression", lambda: "CALME")
+    monkeypatch.setattr(TE, "_reclamation_permise", lambda palier: True)
+    monkeypatch.setattr(TE, "_peut_lancer_agy", lambda: (True, "disponible"))
+    monkeypatch.setattr(TE, "_executeur_suspendu", lambda ag: None)
+
+    debut = _time.monotonic()
+    TE.run_loop(agent_filter="ANTIGRAVITY", once=True)
+    duree = _time.monotonic() - debut
+
+    assert duree < 5, f"le tour a pris {duree:.1f} s : le test n'est pas hermétique"
+    assert appels_fond, "le double de l'étape de fond n'a jamais été appelé"
+    assert set(appels_fond) == {"reconcilier_orphelins_boucle"}, f"appels inattendus : {appels_fond}"

@@ -159,6 +159,59 @@ def _dernieres_lignes(transcript: Path, n: int = 400, budget: int = 8 << 20) -> 
     return lignes[-n:]
 
 
+# --- Garde « commande owner hors tray » (owner 01/12 : « ou est la commande a coller, elle n'est pas au tray !!!
+# reflexe systematique, ancre-le ») : une ligne que l'owner doit lancer, donnee dans un bloc de code shell de la
+# reponse, exige `hub demander_ordre ordre=commande-deposer` dans le MEME tour. BLOQUANTE par defaut (demande
+# explicite d'ancrage) ; NOKIDO_GARDE_COMMANDE_TRAY=observation la ramene a la seule journalisation.
+# NR tests/nr/test_stop_commande_hors_tray_nr.py.
+_RX_BLOC_CODE = re.compile(r"```([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```", re.S)
+_LANGAGES_SHELL = {"", "powershell", "ps1", "pwsh", "ps", "bash", "sh", "cmd", "bat", "console", "shell"}
+_RX_LIGNE_OWNER = re.compile(
+    r"(?im)^\s*(\$env:|Set-Location\b|&\s*[\"']|pip\s+install\b|python(\.exe)?\s+-m\s+pip\b|npx\s|npm\s+i|winget\s|"
+    r"choco\s|claude\b|agy\b|powershell\b|nssm\s|schtasks\s|git\s+(push|pull|clone)\b|maturin\s)")
+CONSIGNE_TRAY = ("Commande a lancer par l'owner ecrite dans la reponse SANS depot au tray (%s). Reflexe ancre par "
+                 "l'owner le 01/12 : hub action=demander_ordre ordre=commande-deposer texte=<ligne executable SEULE>, "
+                 "dans le meme tour, puis citer l'id cmd-... dans la reponse.")
+
+
+def depots_tray_du_tour(transcript: Path) -> int:
+    """Nombre de `demander_ordre ordre=commande-deposer` appeles depuis la derniere parole de l'owner."""
+    n = 0
+    for ligne in _dernieres_lignes(transcript):
+        try:
+            entree = json.loads(ligne)
+        except ValueError:  # muet-ok : derniere ligne en cours d'ecriture
+            continue
+        role = (entree.get("message") or {}).get("role") or entree.get("type")
+        contenu = (entree.get("message") or {}).get("content")
+        parole = isinstance(contenu, str) or (isinstance(contenu, list) and any(
+            isinstance(b, dict) and b.get("type") == "text" for b in contenu) and not any(
+            isinstance(b, dict) and b.get("type") == "tool_result" for b in contenu))
+        if role == "user" and parole:
+            n = 0
+        elif role == "assistant" and isinstance(contenu, list):
+            for b in contenu:
+                if not (isinstance(b, dict) and b.get("type") == "tool_use"):
+                    continue
+                nom, args = str(b.get("name") or ""), b.get("input") or {}
+                if (nom == "hub" or nom.endswith("__hub")) and args.get("action") == "demander_ordre" \
+                        and args.get("ordre") == "commande-deposer":
+                    n += 1
+    return n
+
+
+def decider_commande_hors_tray(texte: str, depots: int) -> str | None:
+    """Raison de l'ecart, ou None : commande owner dans un bloc de code shell, aucun depot au tray dans le tour."""
+    if not texte or depots:
+        return None
+    for langage, corps in _RX_BLOC_CODE.findall(texte):
+        if langage.lower() in _LANGAGES_SHELL:
+            m = _RX_LIGNE_OWNER.search(corps)
+            if m:
+                return CONSIGNE_TRAY % m.group(0).strip()[:60]
+    return None
+
+
 def outils_du_tour(transcript: Path) -> list:
     """Noms des outils appeles par l'agent depuis la derniere parole de l'owner."""
     noms: list = []
@@ -197,6 +250,91 @@ def dernier_message(transcript: Path) -> str:
         elif role == "assistant" and isinstance(contenu, list):
             textes += [b.get("text", "") for b in contenu if isinstance(b, dict) and b.get("type") == "text"]
     return "\n".join(t for t in textes if t)[-4000:]
+
+
+# Owner 23/11 : « la consultation devrait être un réflexe systématique, et sur tous les ring 1 ! ». Payé le jour
+# même : une absence affirmée (« pas d'outil éprouvé ») alors que l'étude et l'audit existaient dans le dépôt.
+_ABSENCE = re.compile(
+    r"(?i)\b(pas d['’]outil|aucun (outil|organe|module|moyen|rapport)|n['’]existe (pas|plus|aucun)|"
+    r"rien n['’]existe|pas (encore )?(d['’]outil|de moyen|de module|d['’]organe)|"
+    r"pas [ée]prouv[ée]|jamais (été )?(fait|ingéré|étudié|construit))")
+_CONSULTATION = ("introspect", "rag", "forge_deep_explore", "forge_local_explore", "query", "recherche_rag",
+                 "chercher_code", "point_ssot", "Grep", "Glob", "blackboard_read_zone")
+CONSIGNE_ABSENCE = ("Absence affirmee (%r) sans AUCUNE consultation dans ce tour. Consulter d'abord : introspect, "
+                    "puis rag / tools/forge_retrieval_sweep.py <terme> / fiches memoire du domaine ; une absence non "
+                    "consultee est ILLISIBLE, jamais NON. Corrige la reponse apres consultation.")
+
+
+def decider_absence_non_consultee(texte, outils):
+    """Raison du refus, ou None : une absence affirmee exige une consultation dans le meme tour."""
+    if not texte:
+        return None
+    if any(n.endswith(c) or n.rsplit("__", 1)[-1] == c for n in (outils or []) for c in _CONSULTATION):
+        return None
+    m = _ABSENCE.search(texte)
+    return CONSIGNE_ABSENCE % m.group(0) if m else None
+
+
+MAX_RELANCES_ABSENCE = 3
+ETAT_ABSENCE = Path(__file__).resolve().parents[1] / "sandbox" / "hook_absence_consultation.json"
+JOURNAL_ABSENCE = Path(__file__).resolve().parents[1] / "sandbox" / "logs" / "hook_absence_consultation.jsonl"
+
+
+def _alerter_owner(message):
+    """Plafond atteint : jamais avale. Journal dedie + stderr (le hook n'a pas d'autre canal sans le hub)."""
+    try:
+        JOURNAL_ABSENCE.parent.mkdir(parents=True, exist_ok=True)
+        with JOURNAL_ABSENCE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.time(), "alerte": message}, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print("[absence_consultation] journal non ecrit (%s)" % type(exc).__name__, file=sys.stderr)
+    print("[absence_consultation] ALERTE OWNER : %s" % message, file=sys.stderr)
+
+
+def relance_absence(session, texte, outils, stop_hook_active=False):
+    """INCONTOURNABLE (owner 23/11) : tant qu'aucune consultation n'a eu lieu, l'arret est refuse, y compris au
+    second arret (`stop_hook_active` ne libere plus). Plafond de MAX_RELANCES_ABSENCE, puis liberation SIGNALEE."""
+    raison = decider_absence_non_consultee(texte, outils)
+    try:
+        etat = json.loads(ETAT_ABSENCE.read_text(encoding="utf-8")) if ETAT_ABSENCE.is_file() else {}
+    except (OSError, ValueError):  # muet-ok : etat illisible = on repart de zero, le refus reste juge sur le texte
+        etat = {}
+    cle = str(session or "?")
+    if not raison:
+        etat.pop(cle, None)
+    else:
+        etat[cle] = int(etat.get(cle, 0)) + 1
+        if etat[cle] > MAX_RELANCES_ABSENCE:
+            etat.pop(cle, None)
+            _alerter_owner("absence affirmee sans consultation malgre %d relances (session %s)"
+                           % (MAX_RELANCES_ABSENCE, cle))
+            raison = None
+    try:
+        ETAT_ABSENCE.parent.mkdir(parents=True, exist_ok=True)
+        ETAT_ABSENCE.write_text(json.dumps(etat), encoding="utf-8")
+    except OSError as exc:
+        print("[absence_consultation] etat non ecrit (%s)" % type(exc).__name__, file=sys.stderr)
+    return raison
+
+
+def relance_budget(chemin, deja_relance):
+    """Owner 23/11 : « qu'une fois cette limite atteinte ce soit automatique sans que j'aie a taper continue, et sur
+    toutes les surfaces ». Un arret sur refus BUDGET_VOLUME non consigne est relance UNE fois (stop_hook_active) :
+    l'agent consigne, la fenetre se rouvre (hook_tool_budget_gate._parcourir), le travail continue. FAIL-OPEN."""
+    if deja_relance:
+        return None
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import hook_tool_budget_gate as _gate
+        en_attente = _gate.refus_en_attente(str(chemin))
+    except Exception:  # noqa: BLE001 - muet-ok : sans le garde, pas de relance ; jamais un blocage de l'arret
+        return None
+    if not en_attente:
+        return None
+    # ASCII pur, comme les autres raisons de ce hook (encodage du tube variable)
+    return ("BUDGET_VOLUME atteint et non consigne : ecris l'etat dans la fiche memoire de reprise "
+            "(Edit/Write memory/*.md), la fenetre se rouvre aussitot, puis CONTINUE le travail. Ne rends la main que "
+            "pour une decision owner, un geste irreversible ou le refus d'un autre garde.")
 
 
 def main() -> int:
@@ -244,6 +382,23 @@ def main() -> int:
         if (not raison and not charge.get("stop_hook_active")
                 and os.environ.get("NOKIDO_GARDE_DECISION_PROSE", "").lower() == "bloquant"):
             raison = prose
+    tray = decider_commande_hors_tray(texte, depots_tray_du_tour(Path(chemin)))
+    if tray:
+        try:
+            JOURNAL.parent.mkdir(parents=True, exist_ok=True)
+            with (JOURNAL.parent / "stop_commande_hors_tray.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": time.time(), "session": charge.get("session_id"), "raison": tray},
+                                    ensure_ascii=False) + "\n")
+        except OSError as exc:
+            print("[stop_commande_tray] journal non ecrit (%s)" % type(exc).__name__, file=sys.stderr)
+        if (not raison and not charge.get("stop_hook_active")
+                and os.environ.get("NOKIDO_GARDE_COMMANDE_TRAY", "bloquant").lower() != "observation"):
+            raison = tray
+    if not raison:
+        raison = relance_budget(chemin, bool(charge.get("stop_hook_active")))
+    if not raison:
+        raison = relance_absence(charge.get("session_id"), texte, outils_du_tour(Path(chemin)),
+                                 bool(charge.get("stop_hook_active")))
     if raison:
         try:
             JOURNAL.parent.mkdir(parents=True, exist_ok=True)

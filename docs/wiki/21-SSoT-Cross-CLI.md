@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 21 — SSoT Cross-CLI
-status: draft
+status: deprecated
 resource: repo://docs/wiki/21-SSoT-Cross-CLI.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: a5a607370e80e683
 ---
 
 # 21 — SSoT Cross-CLI

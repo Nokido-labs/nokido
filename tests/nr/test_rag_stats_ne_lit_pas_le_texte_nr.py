@@ -114,26 +114,26 @@ def test_la_colonne_texte_fait_perdre_le_covering_index(tmp_path):
 # ────────────  LE CHEMIN PAR DEFAUT NE LIT PLUS LE TEXTE  ─────────────────
 
 def test_le_chemin_par_defaut_du_hub_ne_lit_pas_la_colonne_texte():
-    """LE COEUR. Au moins une requete du handler doit grouper SANS toucher
-    `text` : c'est le chemin emprunte quand l'appelant ne demande rien."""
+    """LE COEUR. Le chemin emprunte quand l'appelant ne demande rien ne lit pas `text`.
+
+    Depuis le 2026-11-13, il ne lit plus RIEN de la base : le handler sert l'instantane de
+    la phase health (RULES_SHARED, owner 24/10 : aucun balayage du RAG, « ni pour
+    mesurer »). Garde complete : tests/nr/test_hub_rag_stats_sans_balayage_nr.py."""
     sqls = _sql_du_handler()
-    assert sqls, "aucune requete `rag_chunks` dans le handler : re-mesurer"
-    groupes = [s for s in sqls if "GROUP BY" in s.upper()]
-    assert groupes, "le handler ne groupe plus par domaine : re-mesurer"
-    sans_texte = [s for s in groupes if "LENGTH(TEXT)" not in s.upper()]
-    assert sans_texte, (
-        "toutes les requetes groupees du handler lisent `text` : le chemin par "
-        "defaut refait le scan de 87 s mesure le 2026-09-21 -- %r" % groupes)
+    assert not [s for s in sqls if "LENGTH(TEXT)" in s.upper()], sqls
+    assert not sqls, "le handler interroge de nouveau `rag_chunks` : %r" % sqls
 
 
-def test_le_calcul_couteux_reste_atteignable_explicitement():
-    """On ne supprime pas une mesure parce qu'elle est chere. Contre-epreuve du
-    test precedent : sans elle, le correctif serait un DECLASSEMENT."""
-    sqls = _sql_du_handler()
-    couteuses = [s for s in sqls if "LENGTH(TEXT)" in s.upper()]
-    assert couteuses, (
-        "`SUM(LENGTH(text))` a DISPARU du handler : la capacite a ete "
-        "supprimee au lieu d'etre rendue optionnelle -- un declassement")
+def test_le_calcul_couteux_n_est_plus_servi_et_le_dit():
+    """Contre-epreuve d'origine (2026-09-21) : « on ne supprime pas une mesure parce
+    qu'elle est chere ». RENVERSEE le 2026-11-13 par la regle owner du 24/10 : la base
+    RAG ne se parcourt jamais en entier, « ni pour mesurer », et `SUM(LENGTH(text))`
+    relisait chaque ligne (87 s mesures). Le declassement est VOULU ; il doit etre dit a
+    qui demande `?chars=1`, jamais silencieux."""
+    assert not [s for s in _sql_du_handler() if "LENGTH(TEXT)" in s.upper()]
+    textes = [n.value for n in ast.walk(_handler_rag_stats())
+              if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    assert any("non servi" in t for t in textes), "le refus de `?chars=1` n'est plus dit a l'appelant"
 
 
 def test_une_valeur_non_mesuree_n_est_jamais_rendue_comme_zero():

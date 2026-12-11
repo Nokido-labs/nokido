@@ -109,12 +109,15 @@ def test_le_delestage_epargne_une_intention_fraiche_hors_critique():
     (`_intention_voulue` : sandbox/<drapeau>, TTL 900 s, illisible = pas d'intention)."""
     src = _sans_commentaires((CORE / "supervisor.ts").read_text(encoding="utf-8"))
     bloc = src.split("sleeping non-essential services", 1)[1].split("Sleeping ${state.def.name}", 1)[0]
-    assert "_intentionFraiche(" in bloc, "le delestage ne lit pas l'intention declaree"
-    assert re.search(r"!critique\s*&&[^;{]*_intentionFraiche\(", bloc), "l'epargne doit ceder au seuil critique"
+    assert "intentionFraiche(" in bloc, "le delestage ne lit pas l'intention declaree"
+    assert re.search(r"!critique\s*&&[^;{]*intentionFraiche\(", bloc), "l'epargne doit ceder au seuil critique"
     assert re.search(r"Epargne \$\{", bloc), "un service epargne doit etre DIT au journal"
-    helper = src.split("function _intentionFraiche", 1)[1].split("\n}\n", 1)[0]
-    assert 'join(ROOT, "sandbox"' in helper and "DEP_INTENT[" in helper, "meme drapeau, meme dossier que l'ecrivain"
-    assert re.search(r"INTENTION_TTL_MS\s*=\s*900_?000", src), "TTL aligne sur le keeper (900 s)"
+    helper_src = _sans_commentaires((CORE / "supervisor_intention.ts").read_text(encoding="utf-8"))
+    helper = helper_src.split("function intentionFraiche", 1)[1].split("\n}\n", 1)[0]
+    assert 'join(root, "sandbox"' in helper and "DEP_INTENT[" in helper, "meme drapeau, meme dossier que l'ecrivain"
+    # 05/12 : 3e argument optionnel (nom du service, drapeau SERVICE_INTENT) : on fige la racine, pas l'arite.
+    assert re.search(r"intentionFraiche\(state\.def\.port,\s*ROOT\b", bloc), "la racine active doit être celle du superviseur"
+    assert re.search(r"INTENTION_TTL_MS\s*=\s*900_?000", helper_src), "TTL aligne sur le keeper (900 s)"
     assert "catch" in helper, "illisible = pas d'intention (n'autorise rien, ne bloque rien)"
 
 

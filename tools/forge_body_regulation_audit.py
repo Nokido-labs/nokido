@@ -677,19 +677,8 @@ def _index_fts(conn, cid: str, text: str, source: str, ancien: str | None = None
     soir a 22 h (NREM1) et hub fige (mesure 2026-09-27).
     NR : tests/nr/test_audit_regulation_fts_sans_scan_nr.py
     """
-    try:
-        if ancien is not None:
-            from nokido_agent.app.forge_db_path import purger_fts
-
-            _n, laissees = purger_fts(conn, [(cid, ancien)])
-            for c in laissees:
-                print(f"[FTS] {c} : ancien texte sans mot exploitable -> ligne laissee a "
-                      "purge_rag_fts_fantomes", flush=True)
-        conn.execute("INSERT INTO rag_fts (chunk_id, text, source, domain)"
-                     " VALUES (?,?,?,?)", (cid, text, source, "laforge"))
-    except Exception as e:  # noqa: BLE001
-        print(f"[FTS] ECHEC index {cid} : {e} — chunk ecrit mais NON cherchable en lexical",
-              flush=True)
+    # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+    return
 
 
 def ingest_rag(rows: list, by_organ: dict, by_status: dict) -> int:

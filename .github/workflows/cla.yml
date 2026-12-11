@@ -1,0 +1,107 @@
+name: CLA Assistant
+
+# Auto-block PRs from contributors who haven't signed the Nokido ICLA.
+# Uses contributor-assistant/github-action -- the de-facto standard, used by
+# SAP, Microsoft, many large foundations. Signatures recorded in
+# docs/CLA-signatures.md (auto-managed by the action).
+#
+# Workflow:
+#   1. Contributor opens a PR.
+#   2. This action checks docs/CLA-signatures.md for their GitHub username.
+#   3. If absent: bot posts a comment with the CLA text + URL, and marks the
+#      PR with status "cla-not-signed".
+#   4. Contributor replies "I have read and agree to the CLA" (verbatim).
+#   5. Bot records the signature in docs/CLA-signatures.md and clears the
+#      blocking status.
+#   6. PR can then be merged.
+#
+# Manual override: maintainer can label a PR `cla-not-required` to bypass
+# (e.g. typo fixes by trusted contributors).
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed, synchronize]
+
+# Allow the action to update PR status, post comments, and push to the
+# signatures file in a dedicated branch.
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  cla:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Skip on bot PRs (dependabot etc.) -- they have their own CLA exemption
+    if: >
+      (github.event.comment.body == 'I have read and agree to the CLA'
+       || github.event_name == 'pull_request_target')
+      && !contains(github.actor, '[bot]')
+    steps:
+      - name: CLA Assistant
+        # Fork souverain (owner 02/12) : contributor-assistant/github-action est ARCHIVEE (mars 2026, Apache-2.0) ;
+        # meme commit, epingle par sha, dans Nokido-labs/cla-action.
+        uses: Nokido-labs/cla-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # Path within THIS repo where the action stores signatures.
+          path-to-signatures: 'docs/CLA-signatures.md'
+          # Path to the CLA document users are asked to agree to.
+          # Le depot public ne publie que `main` (forge_dist_publish.push_remotes : HEAD:main + tag) :
+          # un lien /blob/alpha/ y rend 404 (branches publiques mesurees 02/12 : main, stats).
+          path-to-document: 'https://github.com/Nokido-labs/nokido/blob/main/docs/CLA.md'
+          # Branch where the action commits new signatures.
+          # Using a dedicated branch keeps the main history clean.
+          branch: 'cla-signatures'
+          # Repo to manage signatures (default: same repo).
+          # remote-organization-name + remote-repository-name optional if
+          # you want a separate dedicated repo for signatures.
+
+          # Allow trusted reviewers to label a PR as not-requiring-CLA
+          # (typo fixes, doc-only changes, etc.).
+          allowlist: bot*,dependabot*
+
+          # Comment text shown to first-time contributors.
+          custom-pr-sign-comment: |
+            ## Contributor License Agreement — required
+
+            Thanks for the contribution !
+
+            Before this PR can be merged, you need to agree to the **Nokido
+            Individual Contributor License Agreement (ICLA)**. This is a
+            one-time agreement that covers all your future contributions to
+            this project.
+
+            **Why ?** Nokido uses a **dual-licensing model** (AGPLv3 +
+            commercial). For the maintainer to be able to offer commercial
+            licenses to companies that can't comply with AGPLv3, the project
+            must hold a broad license on every contribution. Your code is
+            not transferred -- you keep copyright -- but you grant the
+            maintainer the right to relicense it.
+
+            **Read the CLA** : <https://github.com/Nokido-labs/nokido/blob/main/docs/CLA.md>
+
+            **To agree**, reply on this PR with exactly :
+
+            > I have read and agree to the CLA
+
+            Your signature will be recorded in
+            [`docs/CLA-signatures.md`](https://github.com/Nokido-labs/nokido/blob/cla-signatures/docs/CLA-signatures.md)
+            with your GitHub username, timestamp, and this PR number.
+
+            Questions before signing ? Open a Discussion in this repository
+            titled `[Nokido CLA Question]` : the maintainers will answer there.
+
+          # Comment text when contributor successfully signs.
+          custom-notsigned-prcomment: |
+            ⏳ Awaiting CLA signature -- reply with the agreement comment
+            above to unblock the merge.
+
+          # Allowlist for organizational PRs already covered by CCLA.
+          # Format: github org names whose members are exempt. Empty by default.
+          allowlist-organization: ''

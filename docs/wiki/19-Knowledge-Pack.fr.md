@@ -1,22 +1,31 @@
 ---
 type: guide
 title: 19 — Knowledge Pack
-status: draft
+status: stable
 resource: repo://docs/wiki/19-Knowledge-Pack.fr.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: e92a4fdf2380b374
 ---
 
 # 19 — Knowledge Pack
 
-<!-- revu-le: 2026-10-07 -->
-> Mise à jour : 2026-10-07
+<!-- revu-le: 2026-11-26 -->
+> Mise à jour : 2026-11-26
 
 > 🌐 [English](19-Knowledge-Pack.md) · **Français**
 
-> **État (2026-10-07)** : les outils d'export / import fonctionnent sur un fichier local et le
-> constructeur de release produit désormais le pack ; **aucun pack n'a encore été publié**
-> (aucune GitHub Release n'en porte).
+> **État (2026-11-26)** : chaque release depuis la série 0.20.x porte, en **assets de release** (hors git), le
+> knowledge pack `nokido_knowledge_pack_<version>.npz` et les packs documentaires `nokido_pack_docset-*`
+> (dépendances : python, typescript, rust, sqlite…, plus RFC et anatomie). Les télécharger depuis la page Releases
+> du dépôt public ou d'un miroir ([`MIRROR.md`](../../MIRROR.md)), puis **vérifier d'abord** :
+> `sha256sum -c SHA256SUMS.txt`.
+>
+> | Asset | Apport | Outil |
+> |---|---|---|
+> | `nokido_knowledge_pack_*.npz` | mémoire pré-vectorisée du code Nokido (BGE-M3 1024D) | section import ci-dessous |
+> | `nokido_pack_docset-*` | connaissance hors ligne des dépendances | `tools/forge_docset_ingest.py` (usage dans sa docstring) |
+>
+> Ordre : knowledge pack d'abord (l'anti-duplication du code marche aussitôt), docsets ensuite.
 
 Le **Nokido Knowledge Pack** est un instantané optionnel, pré-vectorisé, des chunks du code
 source de Nokido (modules `forge_*.py`, docs, skills sélectionnés), livré en un seul fichier

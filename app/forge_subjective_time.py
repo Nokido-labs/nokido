@@ -51,6 +51,7 @@ def felt_duration(objective_s: float, tempo: float) -> float:
 def _live_inputs() -> dict:
     """Arousal/engagement/fatigue depuis le corps vivant (mood/endocrine/circadian)."""
     arousal = engagement = fatigue = 0.0
+    melatonine = 0.0
     reasons = []
     try:
         from nokido_agent.app import forge_endocrine as fe
@@ -58,6 +59,10 @@ def _live_inputs() -> dict:
         for r in fe.scan():
             if any(k in r.name.lower() for k in ("cortisol", "adrenaline", "threat", "stress")):
                 lv = max(lv, float(r.level))
+            elif r.name.lower() == "melatonin":
+                # 02/12 (owner « lui cabler un vrai lecteur ») : melatonin (forge_glymphatic_gc, entree en sommeil)
+                # module la FATIGUE -- une sensibilite bornee [0,1], jamais un ordre.
+                melatonine = max(melatonine, _clamp(float(r.level), 0, 1))
         arousal = max(arousal, lv)
         if lv:
             reasons.append(f"hormone_stress={lv:.2f}")
@@ -75,6 +80,10 @@ def _live_inputs() -> dict:
             reasons.append("idle")
     except Exception:
         engagement = 0.4
+    if melatonine:
+        # apres l'humeur : son calcul de fatigue ne doit pas effacer le signal endocrine
+        fatigue = max(fatigue, melatonine)
+        reasons.append(f"melatonine={melatonine:.2f}")
     circ = 1.0
     try:
         from nokido_agent.app import forge_circadian as fc

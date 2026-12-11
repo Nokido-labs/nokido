@@ -162,6 +162,13 @@ DEFAULT_HALF_LIVES = {
     # Palier de pression RAM publie par Hamilton (owner 24/10, bareme a 4 paliers) ; re-emis toutes les 60 s,
     # le recepteur tient un signal de plus de 300 s pour PERIME (INCONNU, jamais CALME).
     "NORADRENALINE_PRESSION_RAM": 600,  # 10 min
+    # 18/11 (B1c, B0 ChatGPT contre-verifie) : emises SANS declaration (releve_lecture_seule). Demi-vie = le repli de
+    # release() qu'elles subissaient deja (1800 s) : on les DECLARE sans changer leur decroissance.
+    "CORTISOL_EPISTEMIC": 1800,  # ressenti d'une lacune mesuree (forge_epistemic_veille), TTL 6 h a l'emission
+    "adrenaline": 1800,  # bus forge_hormones (pics SNN, forge_resource_manager), recopiee ici par le dual-write
+    "melatonin": 1800,  # bus forge_hormones (forge_glymphatic_gc), recopiee ici par le dual-write
+    "threat_salience": 120,  # salience de menace amygdale (app/forge_amygdala.py:publish, ttl_s=120)
+    "reward_salience": 120,  # salience de recompense amygdale (meme emetteur, meme ttl_s=120) ; PPR-2 20/11
 }
 
 # ── RÉCEPTEURS : qui CONSOMME chaque hormone ─────────────────────────────────
@@ -204,27 +211,38 @@ __FORGE_HOMOLOGUE__ = {
 SATURATION_CEILING = 1.0
 
 RECEPTORS: dict[str, tuple[str, ...]] = {
-    "INSULIN_VECTORIZATION": ("app/forge_rag_warmup.py",),
+    # PPR-3 : lecteurs REELS (rag_warmup.batch_module ; pluripotent_workers._action_rag_warmer lit l'insuline).
+    "INSULIN_VECTORIZATION": ("app/forge_rag_warmup.py", "app/forge_pluripotent_workers.py"),
     "TSH_VECTORIZATION": ("app/forge_rag_warmup.py", "app/forge_pluripotent_workers.py"),
     "CORTISOL_QUOTA_CLOUD": ("app/forge_internal_sampling.py", "app/forge_endocrine.py"),
     "LEPTIN_MAILBOX_FULL": ("app/forge_pluripotent_workers.py",),
     "DOPAMINE_SUCCESS": ("app/forge_persona_engine.py", "app/forge_pluripotent_workers.py"),
-    "CORTISOL_FRUSTRATION": ("app/forge_novelty_search.py", "app/forge_persona_engine.py"),
-    "ADRENALINE_HUB_PRESSURE": (),
+    # PPR-3 : lecteurs REELS ; forge_orchestration_gate.learn_adjust (seuil de reaffectation vers un autre executant).
+    # forge_organ_pulse EMET cette hormone : pas declare lecteur (autocrine non bornee).
+    "CORTISOL_FRUSTRATION": ("app/forge_orchestration_gate.py", "app/forge_novelty_search.py",
+                             "app/forge_persona_engine.py"),
+    # 02/12 : lecteur REEL non declare jusqu'ici -- forge_subjective_time lit par scan() tout nom contenant
+    # « adrenaline » (L59, arousal) ; la meme regle le declare deja pour CORTISOL_EPISTEMIC et « adrenaline ».
+    "ADRENALINE_HUB_PRESSURE": ("app/forge_subjective_time.py",),
     "DIALOGUE_SATISFACTION": (),
     "NORADRENALINE_PRESSION_RAM": ("tools/forge_task_executor.py",),
     # 3/11 (owner) : transe de guerison du RSI. Emise a TTL par forge_self_patcher.transe_de_guerison (clairance : une
     # transe qui plante ne reste pas active), eteinte en sortie ; lue par la soif (lethargie) et par le RSI (mutation).
     "CYTOKINE_RSI": ("app/forge_epistemic_veille.py", "tools/forge_self_patcher.py"),
+    # 18/11 (B1c) : lecteurs du REGISTRE mesures. forge_cardiac_node : CHRONOTROPES via scan() ;
+    # forge_subjective_time : arousal sur tout nom contenant cortisol/adrenaline/threat/stress, via scan().
+    "CORTISOL_EPISTEMIC": ("app/forge_subjective_time.py",),
+    "adrenaline": ("app/forge_cardiac_node.py", "app/forge_subjective_time.py"),
+    # 02/12 (owner) : lecteur REEL cable -- forge_subjective_time._live_inputs, melatonin -> fatigue (sensibilite bornee).
+    "melatonin": ("app/forge_subjective_time.py",),
+    "threat_salience": ("app/forge_homeostasis_orchestrator.py",),  # FlowRegulator._endocrine_factor (L229)
+    # PPR-2 20/11 : module la SENSIBILITE (plancher de publication de recompense) de l'amygdale, jamais un ordre.
+    "reward_salience": ("app/forge_amygdala.py",),  # forge_amygdala.sensibilite_recompense
 }
 
 # Une absence de récepteur ASSUMÉE doit être motivée, sinon on ne distingue pas
 # « personne n'écoute, c'est voulu » de « personne n'écoute, on ne l'a pas vu ».
 NO_RECEPTOR_REASON: dict[str, str] = {
-    "ADRENALINE_HUB_PRESSURE":
-        "émise par forge_coagulation_cascade ; aucun consommateur VÉRIFIÉ. "
-        "Délibérément non câblée : brancher un effecteur sur un signal dont on n'a "
-        "pas mesuré l'effet, c'est fabriquer une régulation qui ne régule rien.",
     "DIALOGUE_SATISFACTION":
         "déclarée dans DEFAULT_HALF_LIVES mais JAMAIS émise (mesure 2026-07-26) — "
         "vocabulaire réservé pour l'AXE 8, conservé volontairement.",
@@ -551,20 +569,58 @@ def read(hormone: str) -> float:
     return r.level if r else 0.0
 
 
+_COLONNES_LECTURE = ("hormone, level, released_at, ttl_s, half_life_s, source, reason, "
+                     "episode_start, renew_count")
+
+
 def read_full(hormone: str) -> Optional[HormoneReading]:
     """Lecture détaillée avec metadata."""
     conn = _conn()
     _ensure_schema(conn)
     row = conn.execute(
-        "SELECT hormone, level, released_at, ttl_s, half_life_s, source, reason, "
-        "episode_start, renew_count "
-        "FROM endocrine_signals WHERE hormone = ?",
+        "SELECT %s FROM endocrine_signals WHERE hormone = ?" % _COLONNES_LECTURE,
         (hormone,),
     ).fetchone()
     conn.close()
     if not row:
         return None
+    return _lecture_depuis_ligne(row)
 
+
+def releve_lecture_seule(limite: int = 40) -> dict:
+    """Relevé des hormones ÉMISES (table vivante) en LECTURE SEULE (mode=ro : ni PRAGMA ni schéma) : niveau décru,
+    source, âge, expiration, chronicité, et si l'hormone est DÉCLARÉE (demi-vie) et REÇUE (récepteurs).
+
+    18/11 (B0 ChatGPT, contre-vérifié) : orphans() ne parcourt que les déclarées -> un signal émis jamais déclaré
+    (CORTISOL_EPISTEMIC) lui échappait, et aucun pair ne lisait les niveaux vivants. Base illisible = ILLISIBLE,
+    jamais une liste vide (UNKNOWN != NO)."""
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % Path(DB).as_posix(), uri=True, timeout=5)
+        try:
+            lignes = c.execute("SELECT %s FROM endocrine_signals ORDER BY released_at DESC"
+                               % _COLONNES_LECTURE).fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error as e:
+        return {"ok": False, "etat": "ILLISIBLE", "motif": type(e).__name__}
+    hormones, expirees = [], []
+    for row in lignes:
+        r = _lecture_depuis_ligne(row)
+        if r.expired:
+            expirees.append(r.name)
+            continue
+        hormones.append({"hormone": r.name, "niveau": round(r.level, 3), "niveau_emis": round(r.fresh_level, 3),
+                         "age_s": r.age_s, "ttl_s": r.ttl_s, "source": r.source[:80], "chronique": r.chronic,
+                         "declaree": r.name in DEFAULT_HALF_LIVES, "recepteurs": len(receptors(r.name))})
+    emises = [r[0] for r in lignes]
+    return {"ok": True, "hormones": hormones[:limite], "expirees": expirees[:limite],
+            "emises_non_declarees": sorted({h for h in emises if h not in DEFAULT_HALF_LIVES}),
+            "emises_sans_recepteur": sorted({h for h in emises if not receptors(h)})}
+
+
+def _lecture_depuis_ligne(row) -> HormoneReading:
+    """Ligne de endocrine_signals -> HormoneReading (décroissance, expiration, épisode). Sans accès base."""
+    hormone = row[0]
     fresh_level = float(row[1])
     released_at = row[2]
     ttl_s = int(row[3])

@@ -66,7 +66,7 @@ def test_bloc_present_dans_les_trois_fichiers(tmp_path, monkeypatch):
         assert "# Memoire de travail (Nokido)" in t
         assert "MARQUEUR_MEMOIRE_XYZ" in t
         # le bloc vient APRES le contexte allege
-        assert t.index("Regles permanentes") < t.index("# Memoire de travail (Nokido)")
+        assert t.index("La consigne de l'executeur fait foi") < t.index("# Memoire de travail (Nokido)")
     # la description de la tache est bien l'intention ; budget serre
     assert vus and vus[0][0] == "tache de test : ajouter la memoire"
     assert all(b == 1200 for _, b in vus)
@@ -97,4 +97,4 @@ def test_projeter_qui_leve_dit_illisible_et_ecrit_quand_meme(tmp_path, monkeypat
         assert "Memoire de travail (Nokido)" in t
         assert "ILLISIBLE (TypeError)" in t
         # les fichiers sont quand meme ecrits avec le contexte allege
-        assert "Regles permanentes" in t
+        assert "contexte allege" in t and "La consigne de l'executeur fait foi" in t

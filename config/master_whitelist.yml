@@ -1,0 +1,10 @@
+# Noms autorises a se presenter avec le jeton maitre (aucune valeur de jeton ici).
+# Mode : LAFORGE_MASTER_LISTE_BLANCHE=enforce (refus) ; sinon observation (journal seul).
+whitelist:
+  - OWNER
+  - CLAUDE
+  - SUPERVISOR
+  - WEBHUB
+  - POST_COMMIT
+  - FORGE_SERVICE
+  - LAFORGE

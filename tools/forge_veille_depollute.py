@@ -15,7 +15,8 @@ POURQUOI, mesure a l'appui : l'ancien `_step_ingest` prefixait chaque chunk de
 
 Le backfill (`forge_veille_backfill.py`) depollue au passage, mais seulement les
 sources qu'il re-crawle. Ici on traite TOUT le corpus historique sans reseau : on coupe
-l'en-tete, on re-embedde, on re-synchronise rag_fts. La provenance n'est pas perdue :
+l'en-tete, on re-embedde. rag_fts suit par les triggers rag_fts_* (docs/
+PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) : plus de resync manuel. La provenance n'est pas perdue :
 elle vit dans les colonnes `source` / `role_hint` / `author`.
 
 Idempotent (ne touche que les textes contenant encore le marqueur), dry-run par defaut.
@@ -54,8 +55,6 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="ecrire (defaut: dry-run)")
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--domain", default="watch_veille")
-    ap.add_argument("--resync-fts", action="store_true",
-                    help="resynchronise les entrees FTS dont le texte differe du chunk")
     args = ap.parse_args()
 
     try:
@@ -66,40 +65,14 @@ def main() -> int:
 
     # Writer au pattern prouve (autocommit + WAL + busy_timeout) : permet de tourner
     # EN PARALLELE du backfill au lieu d'attendre son tour. Cf. forge_db_path.open_writer.
-    from nokido_agent.app.forge_db_path import open_writer, purger_fts
+    # purger_fts : sans objet apres la migration rag_fts (triggers rag_fts_*)
+    from nokido_agent.app.forge_db_path import open_writer
 
     conn = open_writer(timeout=60.0)
     conn.row_factory = sqlite3.Row
 
-    # RESYNC FTS : `rag_fts` n'a pas de clef qui declenche un remplacement, donc un
-    # `INSERT OR IGNORE` laissait l'ANCIEN texte en place quand un chunk etait reecrit
-    # (mesure 2026-07-25 : 106 entrees servaient encore l'en-tete depolluee). Le
-    # lexical PRIME, il ne doit jamais etre un cache perime. Sans reseau ni embedding.
-    if args.resync_fts:
-        rows = conn.execute(
-            "SELECT c.id, c.text, c.source, f.text AS ftext FROM rag_fts f JOIN rag_chunks c"
-            " ON c.id = f.chunk_id WHERE c.domain=? AND f.text <> c.text",
-            (args.domain,)).fetchall()
-        print(f"[resync-fts] {len(rows)} entree(s) lexicale(s) obsolete(s)", flush=True)
-        if args.apply:
-            for r in rows:
-                # Purge par MATCH sur le texte FTS OBSOLETE (lu dans la jointure), jamais
-                # `WHERE chunk_id=?` : chunk_id est UNINDEXED -> balayage complet sous
-                # verrou, une fois PAR ligne (2026-09-27, forge_db_path.purger_fts).
-                purger_fts(conn, [(r["id"], r["ftext"])])
-                conn.execute(
-                    "INSERT INTO rag_fts (chunk_id, text, source, domain)"
-                    " VALUES (?,?,?,?)", (r["id"], r["text"], r["source"], args.domain))
-            conn.commit()
-            reste = conn.execute(
-                "SELECT COUNT(*) FROM rag_fts f JOIN rag_chunks c ON c.id = f.chunk_id"
-                " WHERE c.domain=? AND f.text <> c.text", (args.domain,)).fetchone()[0]
-            print(f"[resync-fts] resynchronise — reste {reste}", flush=True)
-        else:
-            print("[resync-fts] DRY-RUN : rien ecrit (--apply pour agir)", flush=True)
-        conn.close()
-        return 0
-
+    # rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) ;
+    # le resync manuel du lexical est sans objet apres la migration.
     rows = conn.execute(
         "SELECT id, text, source FROM rag_chunks WHERE domain=? AND text LIKE ?"
         " ORDER BY rowid LIMIT ?", (args.domain, f"%{MARKER}%", args.limit)).fetchall()
@@ -133,14 +106,9 @@ def main() -> int:
             # depollue avec un vecteur pollue -> incoherence silencieuse.
             unchanged += 1
             continue
-        try:
-            # L'ancien texte FTS = le texte du chunk AVANT l'UPDATE (lu par le SELECT).
-            purger_fts(conn, [(r["id"], r["text"] or "")])
-            conn.execute(
-                "INSERT OR IGNORE INTO rag_fts (chunk_id, text, source, domain)"
-                " VALUES (?,?,?,?)", (r["id"], body, r["source"], args.domain))
-        except Exception:  # noqa: BLE001
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_veille_depollute.py', 142, exc_info=True)
+        # rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+        # (le trigger rag_fts_au suit l'UPDATE de rag_chunks ci-dessus) ;
+        # 0 ligne FTS ecrite ici, indexe par les triggers rag_fts_*.
         changed += 1
     if args.apply:
         conn.commit()

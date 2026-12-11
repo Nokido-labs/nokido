@@ -23,7 +23,9 @@ def _bloc(debut: str) -> str:
 def test_une_seule_fonction_cree_l_etat_a_la_demande():
     assert "function etatALaDemande(name: string, exigeLlmPool: boolean)" in SRC
     f = _bloc("function etatALaDemande(")
-    assert "SERVICES.find(" in f and "exigeLlmPool && !def.llmPool" in f
+    # 10/12 : la recherche passe par chercherServiceCatalogue (service_loader.ts, profil light : retrouve aussi les
+    # services du catalogue complet). L'invariant -- UNE fonction cree l'etat, sous le garde exigeLlmPool -- est intact.
+    assert ("SERVICES.find(" in f or "chercherServiceCatalogue(" in f) and "exigeLlmPool && !def.llmPool" in f
 
 
 def test_llm_activate_reveille_puis_borne_le_pool_avant_de_demarrer():

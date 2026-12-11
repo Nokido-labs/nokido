@@ -307,6 +307,13 @@ class _GoldenVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+# Les COMMANDES FTS5 de la forme `rag_fts(rag_fts) VALUES('rebuild'|'optimize'|'integrity-check'|...)` restent valides
+# apres la migration (elles relisent la vue) : exemptees (17/11, lot 3). La commande 'delete' porte des colonnes
+# (`rag_fts(rag_fts, rowid, ...)`) : c'est une ecriture manuelle, elle reste signalee.
+_RE_ECRIT_RAG_FTS = re.compile(r"(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|UPDATE)\s+\"?rag_fts(?![_a-zA-Z0-9])"
+                               r"(?!\s*\(\s*rag_fts\s*\))", re.I)
+
+
 def _scan_text(rel: str, src: str) -> list[dict]:
     """Regles textuelles : le SQL vit dans des chaines, l'AST n'y voit rien."""
     out: list[dict] = []
@@ -335,6 +342,16 @@ def _scan_text(rel: str, src: str) -> list[dict]:
                                "desindexe l'id existant AVANT que l'insertion soit ignoree -- "
                                "tester l'existence par cle primaire (marqueur "
                                "`existence-verifiee`) ou ecrire par forge_db_path.ecrire_chunk"})
+    # Migration rag_fts -> contenu externe (owner 17/11, docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md) : l'index sera
+    # tenu par les triggers rag_fts_* sur rag_chunks ; une ecriture manuelle y creerait une entree au rowid FAUX.
+    # ERROR depuis l'integration de la migration (18/11) : les ~42 ecrivains recenses sont a zero ; avant,
+    # WARNING le temps de les migrer (gate neuf non bloquant).
+    if rel.replace("\\", "/") != "tools/forge_rag_fts_migration.py":
+        for m in _RE_ECRIT_RAG_FTS.finditer(src):
+            out.append({"rule": "laforge-ecriture-manuelle-rag-fts", "severity": "ERROR",
+                        "path": rel, "line": src.count("\n", 0, m.start()) + 1,
+                        "message": "ecriture manuelle dans l'index lexical autonome : apres la migration en contenu "
+                                   "externe, ce sont les triggers sur rag_chunks qui l'alimentent -- retirer ce site"})
     for m in _RE_LIKE_ON_RAG.finditer(src):
         out.append({"rule": "laforge-raw-sql-like-on-rag", "severity": "WARNING",
                     "path": rel, "line": src.count("\n", 0, m.start()) + 1,

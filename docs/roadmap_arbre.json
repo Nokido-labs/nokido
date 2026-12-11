@@ -1,16 +1,569 @@
 {
-  "genere_le": "2026-10-31T12:02:32+00:00",
-  "total": 280,
+  "genere_le": "2026-11-13T22:30:40+00:00",
+  "total": 288,
   "par_etat": {
-    "CLOS": 189,
-    "PARTIEL": 61,
-    "OUVERT": 18,
-    "DECISION_OWNER": 0,
-    "OWNER_PLANIFIE": 6,
+    "CLOS": 192,
+    "PARTIEL": 69,
+    "OUVERT": 17,
+    "DECISION_OWNER": 1,
+    "OWNER_PLANIFIE": 3,
     "GELE": 1,
     "SANS_MARQUEUR": 5
   },
   "items": [
+    {
+      "cle": "chantier_jeton_maitre_passe_partout_20261022",
+      "etat": "DECISION_OWNER",
+      "etat_affiche": "DECISION_OWNER",
+      "priorite": "",
+      "reste": "DECISION : etapes 1-2 (liste blanche de noms + identite OWNER fixe pour le maitre) ? seule borne en place : app/forge_videur.py:742 LAFORGE_MASTER_BORNE",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_docker_macos_runner_mesure_20261020",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : Ne pas mesurer qemu TCG (emulation trop lente et peu representative) et documenter la mesure sur Mac reel. ; Mesure deja citee dans forge_install",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "p1_raffinage_inventaire_2026-10-14",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : phase 0 sur E: avec archive verifiee (decision owner du 19/10), purge restant une decision owner ulterieure ; phase 0 sur E: (archive verifiee) p",
+      "decision": false,
+      "cite": [
+        "p1_raffinage_toute_la_base_2026-10-14"
+      ]
+    },
+    {
+      "cle": "p1_raffinage_toute_la_base_2026-10-14",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : phase 0 sur E: avec archive verifiee (decision owner du 19/10), purge restant une decision owner ulterieure ; phase 0 sur E: (archive verifiee) p",
+      "decision": false,
+      "cite": [
+        "p1_digestion_conversations_avancement_2026-10-14"
+      ]
+    },
+    {
+      "cle": "roadmap_p2_priorite_hamilton_deux_boucles",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : GO mesure d'abord: instrumenter la latence du hot-path ByteRouter (base puis flood reel) puis trancher l'architecture ; Decision d'architecture H",
+      "decision": false,
+      "cite": [
+        "executif_a_priorites_hamilton_20261016"
+      ]
+    },
+    {
+      "cle": "decision_owner_partage_travail_agents_20261016",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "?",
+      "decision": false,
+      "cite": [
+        "p2_agy_autonome_repond_par_groq_et_relais_hors_sujet_2026-10-14",
+        "roadmap_p1_methode_dev_par_couches_20261016"
+      ]
+    },
+    {
+      "cle": "P1_contexte_p1c_instructions_residentes_20261020",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "?",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_contexte_p1b_hygiene_session_20261020",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "?",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_audit_analogie_corps_apres_ci_20261020",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "?",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "moisson_veille_relance_accord_owner_2026-09-24",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "",
+      "reste": "Remesurer le critere 601/821 pages sans phrase de corps (le texte interdit de clore sur le rc du job). La moisson corrigee (cc0f85a01) doit etre relancee en fenetre calme; critere de succes mesure: pa",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_p2_sources_de_rel_hors_ci_20261026",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Mesurer d'abord le debit des REL de la CI baseline (d810283fd) avant d'ajouter des sources. Nouvelles sources prevues: (a) capteur d'echecs reels Runtime Shadow REL; (b) mineur d'ecarts de contrat doc",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_p2_convergence_census_matrice_20261015",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Profiling (latence/debit de forge_endpoint_profiling) a consommer par la matrice; la matrice mesuree le 15/10 (4 j) a re-mesurer. Constat code: census deja consomme (test_matrice_consomme_census_nr en",
+      "decision": false,
+      "cite": [
+        "roadmap_p2_convergence_sondes_plan_20261015"
+      ]
+    },
+    {
+      "cle": "p2_turbo_worker_mort_sans_trace_2026-10-14",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Lancer la prochaine CI de reference avec --trace-import pyarrow, lire sandbox/trace_import.jsonl, nommer le test fautif, rejouer. Le traceur (tools/forge_trace_import.py) et son temoin d'armement sont",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_p1_retenu_du_collage_hassabis_lean_20261017",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "REPL Lean persistant (lean4-repl absent du depot), garde d'emission des payloads d'AGENT en mode observer, R3 anti reward-hacking, seuil de signification fixe avant dans forge_darwinian_arena.evaluate",
+      "decision": false,
+      "cite": [
+        "roadmap_p1_quatre_correctifs_prets_apres_ci_20261017"
+      ]
+    },
+    {
+      "cle": "bug_hamilton_oscillation_sleep_wake_20261019",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "",
+      "reste": "(1) prouver que les vecteurs AVANCENT: compter le corpus physiologie vectorise (0/4577 au 20/10) PAR INDEX seulement, EXPLAIN d'abord, a deux instants separes d'au moins un cycle --watch 3600; (2) Nok",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_p2_lora_retrieval_2026-09-27",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Accumuler le signal (effet au redemarrage du hub), cabler la verite terrain (citations), puis reranker, embedder cote requete et routeur dans l'ordre recommande. Constat code: palier 1 citations prese",
+      "decision": false,
+      "cite": [
+        "lora_signal_usage_cause_2026-10-02"
+      ]
+    },
+    {
+      "cle": "roadmap_p2_hamilton_suite_mesuree_20261013",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Implémenter la porte temporelle composable (fiche V9) pour l'admission réutilisant le second observateur RAM, formaliser les tables de reprise par phases (fiche V8), valider le repli LLM sur un cycle ",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_p2_convergence_sondes_plan_20261015",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Faire converger forge_provider_catalogue, forge_tool_call_probe et forge_free_tier_census vers forge_endpoint_commun (lire/catalogue), poser le cliquet interdisant l'appel direct a urllib.request.urlo",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_p2_benchmarks_harness_lift_20261016",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Identifier le sous-ensemble SCB v2, vérifier la faisabilité GPU de 2 tâches TB, puis première campagne (décision owner : coût API)",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "p2_agy_autonome_repond_par_groq_et_relais_hors_sujet_2026-10-14",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Filtrer le sujet dans pat_m2m_debate_relay et éliminer le double consommateur concurrent sur la boîte ANTIGRAVITY (session interactive acquittant sans claim) ; régler l'invite UAC (--sandbox) selon dé",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "lora_signal_usage_cause_2026-10-02",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Ecrire l'extracteur de citations qui appelle marquer_cite (vérité terrain), journaliser le repli BM25, puis l'entraînement",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_supersession_rag_dette_60j_20261024",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P2",
+      "reste": "Purger ou archiver les chunks périmés de plus de 60 jours",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_snn_mesures_20261021",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Identifier le sous-ensemble SCB v2, vérifier la faisabilité GPU de 2 tâches TB, puis première campagne (décision owner : coût API)",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_rsi_elargissement3_candidats_l1_20261018",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Construire un instrument par réglage avant toute déclaration L1",
+      "decision": false,
+      "cite": [
+        "p1_l9_rsi_etat_2026-10-15"
+      ]
+    },
+    {
+      "cle": "P2_paliers_internes_cli_veille_20261017",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Implémenter d'abord le routage par difficulté entre exécuteurs distincts (P1_routage_executeur_par_difficulte_20261017) avant d'instancier des sous-paliers propres à chaque CLI. ; premier geste : Trai",
+      "decision": false,
+      "cite": [
+        "P1_essai_mesure_sous_agents_claude_20261017",
+        "P1_routage_executeur_par_difficulte_20261017"
+      ]
+    },
+    {
+      "cle": "p1_toute_la_surface_regulable_2026-10-14",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "reponse graduee des neverSleep (encore exclus des candidats, forge_resource_manager.py:4034), canal d'acquisition pour run_job, et politique d'armement pilotee par le corps ; premier geste : implement",
+      "decision": false,
+      "cite": [
+        "executif_a_priorites_hamilton_20261016",
+        "p2_bail_priorite_403_depuis_un_job_2026-10-14"
+      ]
+    },
+    {
+      "cle": "p1_skills_declenchement_au_moment_2026-10-14",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "derogation outil memory (forge_mcp_registry), --apply des 8 autres jetons, client_configs, sort de forge-core, silos specialises, push + CI (GO owner 19/10 en cours) ; premier geste : terminer forge_s",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "p1_digestion_conversations_avancement_2026-10-14",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "lancer le gel retroactif sur les sessions encore sur disque (requete par PLAGE de source, tours epures ensuite) et lire la mesure par motif de la tache 03:00 (conv_indexer_dernier.json) ; premier gest",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "p1_auto_amelioration_boucle_non_fermee",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "construire ces modules (ou dater les docs) pour que les dossiers passent RESOLU, porte armee + PARAMS_L1 (owner) pour une 1re experience PROMUE ; premier geste : construire ou dater la documentation d",
+      "decision": false,
+      "cite": [
+        "P2_ecarts_doc_code_a_construire_20261018",
+        "p1_l9_rsi_etat_2026-10-15"
+      ]
+    },
+    {
+      "cle": "methodes_adoptees_apres_veille_20261016",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "cabler les 3 Amigos/ATDD (critere d'acceptation executable avant le code) et la theorie des contraintes (goulot CI ~27 min + hub lent) ; premier geste : creer un test d'acceptation executable minimal ",
+      "decision": false,
+      "cite": [
+        "decision_owner_seuils_methodes_20261016"
+      ]
+    },
+    {
+      "cle": "avis_externes_echecs_mesure_convergence_20261024",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "appliquer les remedes convergents aux 16 echecs de mesure (statuts explicites, temoins +/-, OK_DONE != DELIVERED) ; premier geste : inventorier les 16 echecs de mesure (audit externe) et verifier pour",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_next_20261015",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "",
+      "reste": "submit() renomme en ecrire_plan (813021211, 4cecac5c7) et plan_route appelle ecrire_plan (cc3ac38b0, 37d9a0d11) traites ; RESTENT non verifies : correctifs workflow d'AGY (chainage pipeline, verdicts ",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "mesure_bancs_proxy_gratuits_20261024",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "",
+      "reste": "correctif assainissement traite : reponse d'erreur du proxy = erreur hors denominateur, unite toute en erreur INDISPONIBLE jamais 0.0, invalidation des faux zeros sans suppression (e72474756, 6575ccd0",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "mesure_bancs_gratuits_force_specialite_20261024",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "",
+      "reste": "persistance au census, chemins relatifs a la racine, banc code durci (18 items), vibe nomme et cible local:ollama 7b traites (e9442e497) ; RESTE : table de paliers (forge_palier_effort) envoie encore ",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_muets_registre_50_sites",
+      "etat": "SANS_MARQUEUR",
+      "etat_affiche": "SANS_MARQUEUR",
+      "priorite": "P2",
+      "reste": "cloture annoncee sans double preuve (sha dans alpha ET test present)",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_distribution_winget_npm_20261021",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P2",
+      "reste": "Decide par l'owner le 21/10, rien de construit. Reste : winget installeur Windows autonome (EXE/MSI asset GitHub Release, manifeste NokidoLabs.Nokido a chaque release via wingetcreate) ; npm amorces `",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_construire_event_mesh_accelerator_voice_20261019",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P2",
+      "reste": "Rien de construit (reclasse 20/10). Reste : forge_event_mesh (enveloppe unifiee sur forge_event_stream, debit < 100 ev/s, pas d'Actor) ; forge_accelerator_router (branche dans forge_dispatchers._embed",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_organe_recherche_unique_20261110",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "P1 bloque_par_dependance (GLM job_841d7897) ; T2a cascade SearXNG it -> generalistes cadences -> Tavily repli budgete -> GitHub sans jeton/PyPI dans forge_web_fallback ; T2b veille branchee sur l'organe ; 4 chemins en facades (forge_web_search, forge_web, forge_watch_agent._searxng, forge_source_discovery) ; MAJ image SearXNG si pas curl_cffi ; extraction HTTP furtif curl_cffi avant Crawl4AI ; llms.txt/sitemap/1 saut ; banc parite 30 cas avant/apres. Contraintes : compte GitHub jamais expose, gitingest :9200 intouchable, Docker dynamique.",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "roadmap_next_20261013",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "Ingestion des surfaces CLI retablie (conv_indexer surfaces, d104e2295). Reste : retrouver les exports statiques Claude Desktop et Gemini Web (deplaces/supprimes, UNKNOWN), miner les consignes owner vi",
+      "decision": false,
+      "cite": [
+        "roadmap_p1_ingestion_surfaces_20261013"
+      ]
+    },
+    {
+      "cle": "roadmap_crawl4ai_maj_et_doc_20261110",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "notre conteneur laforge-crawl4ai-1 = unclecode/crawl4ai:latest du 2026-07-10 ; derniere v0.9.4 ; depuis 0.9.0 le serveur EXIGE un jeton (sinon repond seulement dans le conteneur) et notre client (app/forge_crawl_tool.py, tools/forge_docker_keeper.py) n'en envoie aucun -> MAJ = jeton au coffre (forge_secrets) + env du conteneur + en-tete Authorization cote client + NR + test reel de crawl, retour arriere sur l'ancien digest. Doc : ingestion CHANGELOG + docker-deployment + deep-crawling + parameters (veille job_5ceda7e8ec0f), puis veille periodique des releases (consigne owner 20/08 : verifier ce qui est nouveau a chaque MAJ).",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_site_utilisateur_masque_env_certifie_20261021",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "Etape 1 livree (base miniforge masquee ; py314/ryzen volontairement non masques). Reste : inventaire complet du site utilisateur de laforge_py314 (77 paquets ONLY_USER + 47 versions plus anciennes) et",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_passeport_appel_3_axes",
+      "etat": "SANS_MARQUEUR",
+      "etat_affiche": "SANS_MARQUEUR",
+      "priorite": "P1",
+      "reste": "",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_modulation_effort_modele_par_palier_20261023",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : vérifier les configurations ; mettre à jour la modulation de l'effort des modèles ; premier geste : vérifier les configurations actuelles de modu",
+      "decision": false,
+      "cite": [
+        "P1_routage_executeur_par_difficulte_20261017"
+      ]
+    },
+    {
+      "cle": "P1_installeur_cli_gouvernance_propagee_20261024",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : vérifier les configurations ; mettre à jour l'installeur de Nokido pour inclure les configurations de gouvernance ; premier geste : vérifier les ",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_contexte_p0_mesure_p1a_diete_hooks_20261020",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : ajouter des logs de mesure ; mesurer et réduire les injections de hooks ; premier geste : ajouter des logs de mesure des injections de hooks",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_conformite_mcp_20260728_identite_standard_20261024",
+      "etat": "OUVERT",
+      "etat_affiche": "OUVERT",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : vérifier les configurations ; mettre à jour les configurations de conformité MCP ; premier geste : vérifier les configurations actuelles de confo",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_claim_enforce_identite_executeurs",
+      "etat": "SANS_MARQUEUR",
+      "etat_affiche": "SANS_MARQUEUR",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : vérifier la configuration ; vérifier et mettre à jour les configurations de LAFORGE_CLAIM_ENFORCE ; premier geste : vérifier la configuration act",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_atlas_des_donnees_20261021",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : ajouter des champs de statut ; étendre le registre des magasins de données ; premier geste : ajouter des champs de statut et de fraicheur au regi",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "reprise_session_22_10_matin_pilotage",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P0",
+      "reste": "option recommandee retenue (mandat owner 2026-11-13) : mesurer le temps de relachement ; mesurer le temps de relachement du keeper pour NokidoLlamaReranker ; premier geste : ajouter un log de mesure d",
+      "decision": false,
+      "cite": [
+        "bug_homeostat_freine_au_lieu_de_liberer_20261022"
+      ]
+    },
+    {
+      "cle": "roadmap_cli_coder_nokido_deport_local",
+      "etat": "SANS_MARQUEUR",
+      "etat_affiche": "SANS_MARQUEUR",
+      "priorite": "P2",
+      "reste": "(1) renommer la commande `laforge` (Nokido Coder CLI, :8091) en `nokido` partout : lanceur, raccourcis, aide, docs, alias de transition annonce, NR sur les cibles des raccourcis ; a croiser avec le chantier renommage profond (branche nokido-deep-rename). (2) renforcer son role de deport LOCAL des petites taches, calibre sur la puissance mesuree de son modele : classer la tache (taille S, sans outils vers le prive), router vers le CLI local quand le modele suffit, sinon remonter ; mesurer le taux de reussite par classe de tache avant d'elargir. Demande owner 10/11, apres release.",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_modulation_effort_modele_par_palier_20261023__decisions",
+      "etat": "CLOS",
+      "etat_affiche": "CLOS",
+      "priorite": "P1",
+      "reste": "",
+      "decision": false,
+      "cite": [
+        "P1_modulation_effort_modele_par_palier_20261023",
+        "bug_ring_enforcement_agy_message_security_20261024"
+      ]
+    },
+    {
+      "cle": "P1_moelle_usage_optimal_llm_orchestration_20261024",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "phases B (moelle par theme x surface) et C (config/profils_usage_llm.json absent d'alpha)",
+      "decision": false,
+      "cite": [
+        "P1_conseiller_souverain_executeur_escalade_20261024",
+        "P1_doc_surfaces_ingeree_et_comprise_20261024"
+      ]
+    },
+    {
+      "cle": "P1_harness_worker_relance_nocturne_session_owner_20261027",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "(1) mesurer la session 3 la nuit ; (2) RESOURCE_UNAVAILABLE sans spam (absent de app/forge_sandbox_exec.py)",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P0_jetons_clients_coffre_seul_rfc_20261024",
+      "etat": "CLOS",
+      "etat_affiche": "CLOS",
+      "priorite": "P0",
+      "reste": "",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P2_reparer_modele_nvidia_nemotron_super_20261030",
+      "etat": "CLOS",
+      "etat_affiche": "CLOS_SANS_PREUVE",
+      "priorite": "P2",
+      "reste": "",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_soif_et_auto_amelioration_productives_20261025",
+      "etat": "PARTIEL",
+      "etat_affiche": "PARTIEL",
+      "priorite": "P1",
+      "reste": "(1) OBSERVER au prochain cycle les enquetes de code deposees pour les lacunes internes (journal du demon « lacune INTERNE ... -> enquete de code deposee », taches OPENCODE_GLM) et leur production ; (2",
+      "decision": false,
+      "cite": []
+    },
+    {
+      "cle": "P1_defi_anthropic_performance_takehome_20261027",
+      "etat": "CLOS",
+      "etat_affiche": "CLOS_SANS_PREUVE",
+      "priorite": "P1",
+      "reste": "",
+      "decision": false,
+      "cite": []
+    },
     {
       "cle": "P1_conseiller_souverain_executeur_escalade_20261024",
       "etat": "CLOS",
@@ -35,15 +588,6 @@
       "etat_affiche": "OUVERT",
       "priorite": "P1",
       "reste": "DECISION OWNER (advisor = API Claude PAYANTE, a l'arrivee du quota API) puis 3-5 taches S tirees du doc, deployer phases 2 et 3 de l'advisor SQL et du batch processing d'appels",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P2_reparer_modele_nvidia_nemotron_super_20261030",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P2",
-      "reste": "remplacer au routeur (app/forge_llm_router.py, entree nvidia_nemotron_super, models nvidia/nemotron-3-super-120b-a12b) l'identifiant retire chez NVIDIA (404 « Function ... Not Found ») par un modele L",
       "decision": false,
       "cite": []
     },
@@ -109,6 +653,17 @@
       "reste": "transposer worktree-de-tache + modele/effort par taille a OpenCode/Codex/Vibe/Claude headless (verifier ACP session/new cwd), tester never en reel sur Vibe, statuer sur Codex/Copilot/Cline et usurpati",
       "decision": false,
       "cite": []
+    },
+    {
+      "cle": "P1_preparation_takehome_anthropic_20261018",
+      "etat": "CLOS",
+      "etat_affiche": "CLOS_SANS_PREUVE",
+      "priorite": "P1",
+      "reste": "",
+      "decision": false,
+      "cite": [
+        "P1_defi_anthropic_performance_takehome_20261027"
+      ]
     },
     {
       "cle": "P1_essai_mesure_sous_agents_claude_20261017",
@@ -200,15 +755,6 @@
       ]
     },
     {
-      "cle": "bug_hamilton_oscillation_sleep_wake_20261019",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "",
-      "reste": "(1) prouver que les vecteurs AVANCENT : compter le corpus physiologie vectorise (0/4577 au 20/10) PAR INDEX seulement, EXPLAIN d'abord, a deux instants separes d'au moins un cycle --watch 3600 ; (2) N",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "P2_benchmark_nokido_vs_claude_md_statique_20261026",
       "etat": "OUVERT",
       "etat_affiche": "OUVERT",
@@ -225,15 +771,6 @@
       "etat_affiche": "PARTIEL",
       "priorite": "P1",
       "reste": "brancher la regle d'or validate_payload(agentique=True) (app/core/payload_validator.py:58, aucun appelant agentique=True) en OBSERVER sur les VRAIS emetteurs agentiques -- forge_handoff (_llm_round), ",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P0_jetons_clients_coffre_seul_rfc_20261024",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P0",
-      "reste": "MESURER en sandbox ce que Codex desktop sait lire (bearer_token_env_var seul ? commande/helper ?) AVANT de toucher HKCU, puis retirer FORGE_TOKEN_CODEX de HKCU seulement quand les 2 voies sont prouvee",
       "decision": false,
       "cite": []
     },
@@ -281,24 +818,6 @@
       "etat_affiche": "CLOS",
       "priorite": "P2",
       "reste": "rien",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "roadmap_p2_sources_de_rel_hors_ci_20261026",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P2",
-      "reste": "mesurer d'abord le debit des REL de la CI baseline (d810283fd) avant d'ajouter des sources",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P1_soif_et_auto_amelioration_productives_20261025",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "1re PRODUCTION EXPLOITABLE : 0 depuis le 25/10 15 h (0 tache de la soif, 0 SURVIT, 0 REL) -- examen de la soif demande 26/10 ~18 h 30 (--examiner), observe ; puis taux de pertinence (3b0138227) sur le",
       "decision": false,
       "cite": []
     },
@@ -474,6 +993,7 @@
       "reste": "",
       "decision": false,
       "cite": [
+        "P1_preparation_takehome_anthropic_20261018",
         "P1_utilitarisme_hedoniste_recompense_par_resultat_20261018"
       ]
     },
@@ -521,18 +1041,6 @@
       "reste": "",
       "decision": false,
       "cite": []
-    },
-    {
-      "cle": "P1_moelle_usage_optimal_llm_orchestration_20261024",
-      "etat": "SANS_MARQUEUR",
-      "etat_affiche": "SANS_MARQUEUR",
-      "priorite": "P1",
-      "reste": "phases B (synthese PAR PAGE) et C (profils consommes)",
-      "decision": false,
-      "cite": [
-        "P1_conseiller_souverain_executeur_escalade_20261024",
-        "P1_doc_surfaces_ingeree_et_comprise_20261024"
-      ]
     },
     {
       "cle": "P1_etaler_veilles_paralleles_anti_saturation_ram_20261024",
@@ -825,24 +1333,6 @@
       "cite": []
     },
     {
-      "cle": "P2_supersession_rag_dette_60j_20261024",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P2",
-      "reste": "purger ou archiver les chunks perimes de plus de 60 jours",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "avis_externes_echecs_mesure_convergence_20261024",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P1",
-      "reste": "appliquer les remedes convergents aux 16 echecs de mesure (statuts explicites, temoins +/-, OK_DONE != DELIVERED)",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "P1_migration_phase_b_primitive_mesure_20261024",
       "etat": "OUVERT",
       "etat_affiche": "OUVERT",
@@ -919,33 +1409,6 @@
       "cite": []
     },
     {
-      "cle": "mesure_bancs_proxy_gratuits_20261024",
-      "etat": "SANS_MARQUEUR",
-      "etat_affiche": "SANS_MARQUEUR",
-      "priorite": "",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P1_installeur_cli_gouvernance_propagee_20261024",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P1_conformite_mcp_20260728_identite_standard_20261024",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "constat_demon_gemini_client_mort_actif_20261024",
       "etat": "SANS_MARQUEUR",
       "etat_affiche": "SANS_MARQUEUR",
@@ -955,27 +1418,6 @@
       "cite": []
     },
     {
-      "cle": "mesure_bancs_gratuits_force_specialite_20261024",
-      "etat": "SANS_MARQUEUR",
-      "etat_affiche": "SANS_MARQUEUR",
-      "priorite": "",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P1_modulation_effort_modele_par_palier_20261023__decisions",
-      "etat": "SANS_MARQUEUR",
-      "etat_affiche": "SANS_MARQUEUR",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": [
-        "P1_modulation_effort_modele_par_palier_20261023",
-        "bug_ring_enforcement_agy_message_security_20261024"
-      ]
-    },
-    {
       "cle": "enquete_plafond_claude_headless_20261024",
       "etat": "CLOS",
       "etat_affiche": "CLOS",
@@ -983,17 +1425,6 @@
       "reste": "",
       "decision": false,
       "cite": []
-    },
-    {
-      "cle": "P1_modulation_effort_modele_par_palier_20261023",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": [
-        "P1_routage_executeur_par_difficulte_20261017"
-      ]
     },
     {
       "cle": "P1_utilitarisme_hedoniste_recompense_par_resultat_20261018",
@@ -1039,17 +1470,6 @@
       "reste": "AUCUN GAIN MESURE : rejouer tools/forge_contexte_par_source.py avant/apres P1a (et un filtre de sortie rtk-like) sur une transcription ; non clos. Rapports : sandbox/workspace/rapport_P0_veille_outils",
       "decision": false,
       "cite": []
-    },
-    {
-      "cle": "reprise_session_22_10_matin_pilotage",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P0",
-      "reste": "",
-      "decision": false,
-      "cite": [
-        "bug_homeostat_freine_au_lieu_de_liberer_20261022"
-      ]
     },
     {
       "cle": "bug_double_none_rend_none_au_lieu_d_importerror_20261022",
@@ -1168,29 +1588,11 @@
       "cite": []
     },
     {
-      "cle": "P1_contexte_p0_mesure_p1a_diete_hooks_20261020",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "P0_audit_dist_publique_mesure_20261020",
       "etat": "PARTIEL",
       "etat_affiche": "PARTIEL",
       "priorite": "P0",
       "reste": "(a) Windows/macOS chiffrement NON_TESTE -> provisionnement CI e7888a61c a publier ; (b) Docker conteneurs VIVANTS + liaison WSL sous Windows ; (c) etape « RAG livre » (couverture par domaine) ; (d) le",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P2_distribution_winget_npm_20261021",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P2",
-      "reste": "",
       "decision": false,
       "cite": []
     },
@@ -1213,15 +1615,6 @@
       "cite": [
         "P2_snn_mesures_20261021"
       ]
-    },
-    {
-      "cle": "P1_atlas_des_donnees_20261021",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
     },
     {
       "cle": "p1_racine_donnees_hors_paquet_2026-10-13",
@@ -1253,15 +1646,6 @@
       "cite": []
     },
     {
-      "cle": "P2_snn_mesures_20261021",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "banc forge_snn_router vs regle simple sur les routages REELS avec jeu tenu a part ; unification surrogate ; attribution du docstring (Neftci 2019 / SpikingJelly) a sourcer.",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "P1_roadmap_chronologie_20261021",
       "etat": "PARTIEL",
       "etat_affiche": "PARTIEL",
@@ -1289,15 +1673,6 @@
       "cite": []
     },
     {
-      "cle": "P1_site_utilisateur_masque_env_certifie_20261021",
-      "etat": "OUVERT",
-      "etat_affiche": "OUVERT",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "P2_rag_fts_optimize_mesure_20261021",
       "etat": "OUVERT",
       "etat_affiche": "OUVERT",
@@ -1317,15 +1692,6 @@
         "P1_sauvegardes_en_clair_hors_volume_chiffre_20261021",
         "P2_db_backup_controle_fts_muet_20261021"
       ]
-    },
-    {
-      "cle": "P2_docker_macos_runner_mesure_20261020",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "",
-      "decision": false,
-      "cite": []
     },
     {
       "cle": "bug_docker_stop_moteur_non_atteint_20261020",
@@ -1366,45 +1732,9 @@
       ]
     },
     {
-      "cle": "P1_audit_analogie_corps_apres_ci_20261020",
-      "etat": "OWNER_PLANIFIE",
-      "etat_affiche": "OWNER_PLANIFIE",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "P2_methode_C_cliquets_hygiene_tests_20261020",
       "etat": "OWNER_PLANIFIE",
       "etat_affiche": "OWNER_PLANIFIE",
-      "priorite": "P2",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P1_contexte_p1c_instructions_residentes_20261020",
-      "etat": "OWNER_PLANIFIE",
-      "etat_affiche": "OWNER_PLANIFIE",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P1_contexte_p1b_hygiene_session_20261020",
-      "etat": "OWNER_PLANIFIE",
-      "etat_affiche": "OWNER_PLANIFIE",
-      "priorite": "P1",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "P2_construire_event_mesh_accelerator_voice_20261019",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
       "priorite": "P2",
       "reste": "",
       "decision": false,
@@ -1467,15 +1797,6 @@
       "cite": []
     },
     {
-      "cle": "p2_turbo_worker_mort_sans_trace_2026-10-14",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "temoin positif d'armement (ligne de session ecrite a l'armement) puis attendre une mort de worker reelle -- silence != resolu",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "decision_owner_hamilton_arene_vibe_capture_20261016",
       "etat": "CLOS",
       "etat_affiche": "CLOS",
@@ -1514,15 +1835,6 @@
       ]
     },
     {
-      "cle": "p1_skills_declenchement_au_moment_2026-10-14",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "derogation outil memory (forge_mcp_registry), --apply des 8 autres jetons, client_configs, sort de forge-core, silos specialises, push + CI (GO owner 19/10 en cours)",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "P1_orchestration_executeurs_defauts_mesures_20261018",
       "etat": "CLOS",
       "etat_affiche": "CLOS_SANS_PREUVE",
@@ -1549,66 +1861,6 @@
       "etat_affiche": "CLOS_SANS_PREUVE",
       "priorite": "P1",
       "reste": "constater task_running au miroir apres relance des executeurs",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "roadmap_next_20261015",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "",
-      "reste": "verifier les blocs du registre MCP (fichier critique, derogation owner) et le banc de l'intelligence cumulative",
-      "decision": true,
-      "cite": []
-    },
-    {
-      "cle": "p1_raffinage_toute_la_base_2026-10-14",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "phase 0 sur E: (archive verifiee) puis politique par domaine en observation avec held-out ; purge = decision owner",
-      "decision": true,
-      "cite": [
-        "p1_digestion_conversations_avancement_2026-10-14"
-      ]
-    },
-    {
-      "cle": "p1_raffinage_inventaire_2026-10-14",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "phase 0 sur E: (archive verifiee) puis politique par domaine en observation avec held-out ; purge = decision owner",
-      "decision": true,
-      "cite": [
-        "p1_raffinage_toute_la_base_2026-10-14"
-      ]
-    },
-    {
-      "cle": "roadmap_p2_benchmarks_harness_lift_20261016",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "identifier le sous-ensemble SCB v2, faisabilite GPU de 2 taches TB, lancer la campagne gratuite",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "roadmap_p2_convergence_census_matrice_20261015",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "re-mesurer matrice ET profiling (reseau, leger, hors CI), puis faire consommer le DEBIT (tok/s, seul apport propre du profiling)",
-      "decision": false,
-      "cite": [
-        "roadmap_p2_convergence_sondes_plan_20261015"
-      ]
-    },
-    {
-      "cle": "lora_signal_usage_cause_2026-10-02",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "palier 2 (noter() dans _rag_bm25_search + [chunk:id",
       "decision": false,
       "cite": []
     },
@@ -1716,18 +1968,6 @@
       "cite": []
     },
     {
-      "cle": "p1_auto_amelioration_boucle_non_fermee",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "construire ces modules (ou dater les docs) pour que les dossiers passent RESOLU, porte armee + PARAMS_L1 (owner) pour une 1re experience PROMUE",
-      "decision": false,
-      "cite": [
-        "P2_ecarts_doc_code_a_construire_20261018",
-        "p1_l9_rsi_etat_2026-10-15"
-      ]
-    },
-    {
       "cle": "p1_coeur_suit_effort_llm_20261013",
       "etat": "CLOS",
       "etat_affiche": "CLOS",
@@ -1809,17 +2049,6 @@
       ]
     },
     {
-      "cle": "P2_rsi_elargissement3_candidats_l1_20261018",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "construire un instrument par reglage avant toute declaration L1",
-      "decision": false,
-      "cite": [
-        "p1_l9_rsi_etat_2026-10-15"
-      ]
-    },
-    {
       "cle": "decision_owner_debat_anatomie_A_D_20261015",
       "etat": "PARTIEL",
       "etat_affiche": "PARTIEL",
@@ -1836,17 +2065,6 @@
       "reste": "rejouer le rejugement qualifie sur des paires de sources DISTINCTES pour une vraie mesure de corroboration",
       "decision": false,
       "cite": []
-    },
-    {
-      "cle": "roadmap_p2_priorite_hamilton_deux_boucles",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "poser la couche reflexe Hamilton sur le ByteRouter (pas sur EventStream), flood sur ce canal, puis taus sur mesure ; decision d'architecture a soumettre a l'owner avant tout code",
-      "decision": false,
-      "cite": [
-        "executif_a_priorites_hamilton_20261016"
-      ]
     },
     {
       "cle": "p2_veille_clone_garde_disque_timeout_2026-10-14",
@@ -2015,15 +2233,6 @@
       "cite": []
     },
     {
-      "cle": "roadmap_p2_hamilton_suite_mesuree_20261013",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "Implémenter la porte temporelle composable (fiche V9) pour l'admission réutilisant le second observateur RAM, formaliser les tables de reprise par phases (fiche V8), valider le repli LLM sur un cycle ",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "p1_runner_environnement_divergent_2026-10-14",
       "etat": "CLOS",
       "etat_affiche": "CLOS",
@@ -2041,15 +2250,6 @@
       "etat_affiche": "CLOS",
       "priorite": "P2",
       "reste": "?",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "p2_agy_autonome_repond_par_groq_et_relais_hors_sujet_2026-10-14",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "Filtrer le sujet dans pat_m2m_debate_relay et éliminer le double consommateur concurrent sur la boîte ANTIGRAVITY (session interactive acquittant sans claim) ; régler l'invite UAC (--sandbox) selon dé",
       "decision": false,
       "cite": []
     },
@@ -2081,40 +2281,6 @@
       "cite": []
     },
     {
-      "cle": "P2_paliers_internes_cli_veille_20261017",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "Implémenter d'abord le routage par difficulté entre exécuteurs distincts (P1_routage_executeur_par_difficulte_20261017) avant d'instancier des sous-paliers propres à chaque CLI.",
-      "decision": false,
-      "cite": [
-        "P1_essai_mesure_sous_agents_claude_20261017",
-        "P1_routage_executeur_par_difficulte_20261017"
-      ]
-    },
-    {
-      "cle": "roadmap_next_20261013",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "Retrouver les chemins des exports statiques Claude Desktop et Gemini Web (déplacés/supprimés), miner les consignes owner (forge_intent_miner + forge_intent_verifier) et clore le SSoT sur le corpus com",
-      "decision": false,
-      "cite": [
-        "roadmap_p1_ingestion_surfaces_20261013"
-      ]
-    },
-    {
-      "cle": "roadmap_p1_retenu_du_collage_hassabis_lean_20261017",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "REPL Lean persistant (lean4-repl absent), garde d'émission sur les payloads d'agent (orchestrate, exécuteurs, A2A) en mode observer, seuil de signification fixé avant dans forge_darwinian_arena.evalua",
-      "decision": false,
-      "cite": [
-        "roadmap_p1_quatre_correctifs_prets_apres_ci_20261017"
-      ]
-    },
-    {
       "cle": "p1_miroirs_publics_systematiques_ci_dist_2026-10-14",
       "etat": "PARTIEL",
       "etat_affiche": "PARTIEL",
@@ -2122,27 +2288,6 @@
       "reste": "Constater un 1er run réussi synchronisant les 4 miroirs publics (Codeberg, GitLab, SourceForge, Hugging Face Spaces) lors de la prochaine publication de version.",
       "decision": false,
       "cite": []
-    },
-    {
-      "cle": "roadmap_p2_convergence_sondes_plan_20261015",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "Faire converger forge_provider_catalogue, forge_tool_call_probe et forge_free_tier_census vers forge_endpoint_commun (lire/catalogue), poser le cliquet interdisant l'appel direct à urllib.request.urlo",
-      "decision": false,
-      "cite": []
-    },
-    {
-      "cle": "decision_owner_partage_travail_agents_20261016",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "Finir les roadmaps partielles restantes et organiser le partage du travail inter-agents (tâches AGY autonome, paires claude.ai, créneaux courts Codex) selon les enseignements de la veille méthodes de ",
-      "decision": false,
-      "cite": [
-        "p2_agy_autonome_repond_par_groq_et_relais_hors_sujet_2026-10-14",
-        "roadmap_p1_methode_dev_par_couches_20261016"
-      ]
     },
     {
       "cle": "roadmap_current_push_9d11208bd_20261015",
@@ -2194,38 +2339,6 @@
       "cite": []
     },
     {
-      "cle": "methodes_adoptees_apres_veille_20261016",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "cabler les 3 Amigos/ATDD (critere d'acceptation executable avant le code) et la theorie des contraintes (goulot CI ~27 min + hub lent)",
-      "decision": false,
-      "cite": [
-        "decision_owner_seuils_methodes_20261016"
-      ]
-    },
-    {
-      "cle": "p1_toute_la_surface_regulable_2026-10-14",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "reponse graduee des neverSleep (encore exclus des candidats, forge_resource_manager.py:4034), canal d'acquisition pour run_job, et politique d'armement pilotee par le corps",
-      "decision": false,
-      "cite": [
-        "executif_a_priorites_hamilton_20261016",
-        "p2_bail_priorite_403_depuis_un_job_2026-10-14"
-      ]
-    },
-    {
-      "cle": "p1_digestion_conversations_avancement_2026-10-14",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P1",
-      "reste": "lancer le gel retroactif sur les sessions encore sur disque (requete par PLAGE de source, tours epures ensuite) et lire la mesure par motif de la tache 03:00 (conv_indexer_dernier.json)",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "p1_wiki_sourceforge_quota",
       "etat": "PARTIEL",
       "etat_affiche": "PARTIEL",
@@ -2233,17 +2346,6 @@
       "reste": "a partir du ~20/10 (quota Allura de 50 operations epuise) : creations 22-24-fr, 20 reecritures EN (liens (X.fr)->(X-fr)) et les 4 pages modifiees par 0.20.12 (06-Hub-API-Reference, 20-Modules-Referenc",
       "decision": false,
       "cite": []
-    },
-    {
-      "cle": "roadmap_p2_lora_retrieval_2026-09-27",
-      "etat": "PARTIEL",
-      "etat_affiche": "PARTIEL",
-      "priorite": "P2",
-      "reste": "accumuler le signal ( effet au redemarrage du hub), cabler la verite terrain (citations), puis reranker, embedder cote requete et routeur dans l'ordre recommande",
-      "decision": false,
-      "cite": [
-        "lora_signal_usage_cause_2026-10-02"
-      ]
     },
     {
       "cle": "roadmap_p1_orchestration_par_nokido_20261017",
@@ -2530,15 +2632,6 @@
       "cite": []
     },
     {
-      "cle": "moisson_veille_relance_accord_owner_2026-09-24",
-      "etat": "CLOS",
-      "etat_affiche": "CLOS",
-      "priorite": "",
-      "reste": "",
-      "decision": false,
-      "cite": []
-    },
-    {
       "cle": "decision_owner_codex_autonome_apres_0212_20261015",
       "etat": "CLOS",
       "etat_affiche": "CLOS",
@@ -2643,6 +2736,7 @@
     }
   ],
   "etats_globaux_exclus": [
+    "CURRENT_roadmap_20261103",
     "CURRENT_objectif_clotures_65pct",
     "CURRENT_resolution_parallele_20261021",
     "CURRENT_release_0214_20261021",

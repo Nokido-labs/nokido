@@ -6,7 +6,8 @@ absents) ; les 3 comptages de `_rag_db_stats` coutaient 0,09 + 6,72 + 10,67 s a 
 ecrit deja ces valeurs dans sandbox/health_diagnostic.json.
 
 Garde : le chemin lu EST celui du producteur ; avec un instantane, la route ne touche PAS la base
-et rend source + age ; sans instantane, le repli se DECLARE « comptage direct ».
+et rend source + age ; sans instantane, le repli se DECLARE (« aucune mesure » depuis le 13/11 : _rag_db_stats ne
+compte plus rien en ligne, l'ancienne etiquette « comptage direct » annoncait une mesure qui n'avait pas lieu).
 """
 from __future__ import annotations
 
@@ -54,4 +55,4 @@ def test_sans_instantane_le_repli_se_declare(monkeypatch, tmp_path):
     monkeypatch.setattr(wr, "_INSTANTANE_HEALTH", tmp_path / "absent.json")
     monkeypatch.setattr(wr, "_rag_db_stats", lambda: {"total": 3, "no_embedding": 1, "domains": [], "tiktoken_ok": False})
     d = _appeler()
-    assert d["total"] == 3 and d["source"].startswith("comptage direct")
+    assert d["total"] == 3 and d["source"].startswith("aucune mesure") and d["age_s"] is None

@@ -48,7 +48,7 @@ def banc(tmp_path, monkeypatch):
     monkeypatch.setattr(T, "_jeton_opencode_instance", lambda i: "tok")
     monkeypatch.setattr(T, "_committer_pour_agent", lambda *a, **k: "")
     clos = {}
-    monkeypatch.setattr(T, "_clore_delegation", lambda tid, tok, ok, d, intent=None: clos.update(ok=ok, d=d))
+    monkeypatch.setattr(T, "_clore_delegation", lambda tid, tok, ok, d, intent=None, workdir=None, *, verdict=None: clos.update(ok=ok, d=d))
     efs = {}
     monkeypatch.setattr(T, "_finaliser_effet", lambda tid, ok, effet: efs.update(effet=effet) or ok)
     appels = []

@@ -156,7 +156,7 @@ def appelant_sans_jeton(monkeypatch):
     srv = HTTPServer(("127.0.0.1", 0), _Hub)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setattr(hc, "_BASE_URL", "http://127.0.0.1:%d" % srv.server_address[1])
-    monkeypatch.setattr(hc, "entetes_organe", lambda _agent: {
+    monkeypatch.setattr(hc, "entetes_organe", lambda _agent, *_a, **_k: {
         "Content-Type": "application/json", "Authorization": "Bearer NR-organe",
         "LaForge-Agent-Name": "NR"})
     monkeypatch.setattr(rm, "_supervisor_auth_headers",
@@ -167,6 +167,7 @@ def appelant_sans_jeton(monkeypatch):
         "_free_now": lambda: 1.0,
         "run_reclaimers": lambda *_a, **_k: local.append("reclaimers") or {"ok": False},
         "ollama_loaded_models": lambda: [],
+        "_rendre_runners_ollama_orphelins": lambda **_k: [],
         "get_active_intents": lambda: {},
         "llamacpp_native_status": lambda: {"verdict": "MORT", "port_listening": False},
         "_heavy_evictable_services": lambda **_k: [],

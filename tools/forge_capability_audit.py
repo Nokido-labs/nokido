@@ -427,6 +427,9 @@ _FAMILLES = {
     "openrouter": "OpenRouter", "openai": "OpenAI", "sambanova": "SambaNova",
     "xai": "xAI Grok", "cerebras": "Cerebras", "groq": "Groq",
     "deepseek": "DeepSeek", "perplexity": "Perplexity",
+    # 08/12 (CI 48078755048) : slot `cloudflare_workers_ai` route, cartouche presente au README, mais la famille
+    # manquait ici -> le nom brut du slot etait compare aux cartouches et le garde criait a faux.
+    "cloudflare": "Cloudflare Workers AI",
 }
 
 
@@ -944,7 +947,12 @@ def main() -> int:
         if c[INDETERMINE]:
             print("Les NON MESURES ne comptent pas comme alignes : un controle "
                   "qui ne mesure rien ne prouve rien.")
-    return 1 if rapport.get("compte", {}).get(DIVERGE) else 0
+    # Revue du pair (10/12) : un INDETERMINE n'est pas un succes. Divergence -> 1 ; non mesure sans divergence -> 2,
+    # que le gate de ci_local lit comme NON MESURE (rc_non_mesure=(2,)) ; tout aligne -> 0.
+    compte = rapport.get("compte", {})
+    if compte.get(DIVERGE):
+        return 1
+    return 2 if compte.get(INDETERMINE) else 0
 
 
 if __name__ == "__main__":

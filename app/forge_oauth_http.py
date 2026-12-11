@@ -17,11 +17,13 @@ from __future__ import annotations
 
 __FORGE_COLOR__ = "membrane/autorisation-clients-oauth-http : routes OAuth du hub, couche mince sur l'autorite"
 
+import contextvars
+import hashlib
 import html
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -40,6 +42,8 @@ _VERROU = threading.Lock()
 _ATTENTE: Dict[str, Dict[str, Any]] = {}          # demande -> {cree, decision_url|None}
 _AUTORITE: List[Optional[Callable]] = [None]
 _NOTIFIER: List[Optional[Callable]] = [None]
+_EMETTEUR: List[str] = ["http://127.0.0.1:8766"]
+_VERIF_REQUETE: contextvars.ContextVar = contextvars.ContextVar("nokido_oauth_dpop_verif", default=None)
 
 
 def _bearer_seul() -> JSONResponse:
@@ -74,12 +78,64 @@ def entetes_defi_401(emetteur: str, auth_presente: bool) -> Dict[str, str]:
                                                          erreur="invalid_token" if auth_presente else None)}
 
 
+def poser_verification_requete(jeton: str, charge: Dict[str, Any]) -> contextvars.Token:
+    """Pose le resultat DPoP verifie une seule fois pour cette requete HTTP (evite faux rejeu jti)."""
+    h = hashlib.sha256(jeton.encode("utf-8")).hexdigest()
+    return _VERIF_REQUETE.set((h, charge))
+
+
+def verifier_requete_client(
+    jeton: str,
+    schema: str,
+    dpop_headers: List[str],
+    methode: str,
+    uri: str,
+    emetteur: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], Dict[str, str]]:
+    """Verifie un appel /mcp pour un jeton OAuth client (DPoP §7.1, observation ou bascule client `exiger_dpop`)."""
+    if not _R.clients_oauth_armes():
+        return None, "clients OAuth desarmes", {}
+    if _AUTORITE[0] is None:
+        return None, "autorite OAuth non montee", {}
+    autorite = _AUTORITE[0]()
+    base = (emetteur or _EMETTEUR[0]).rstrip("/")
+    if len(dpop_headers) > 1:
+        return None, "invalid_dpop_proof:plusieurs en-tetes DPoP", {
+            "WWW-Authenticate": _R.defi_www_authenticate(base, "/mcp", erreur="invalid_dpop_proof", schema="DPoP"),
+        }
+    dpop_preuve = dpop_headers[0] if dpop_headers else None
+    charge, motif = autorite.verifier_acces(
+        jeton, dpop_preuve=dpop_preuve, methode=methode, uri=uri, schema=schema
+    )
+    if charge is not None:
+        extra = {"DPoP-Nonce": autorite.generer_nonce()} if getattr(autorite, "use_dpop_nonce", False) else {}
+        return charge, None, extra
+    motif_s = motif or "invalid_token"
+    if motif_s.startswith("use_dpop_nonce"):
+        hdrs = {
+            "WWW-Authenticate": _R.defi_www_authenticate(base, "/mcp", erreur="use_dpop_nonce", schema="DPoP"),
+            "DPoP-Nonce": autorite.generer_nonce(),
+        }
+        return None, motif_s, hdrs
+    if motif_s.startswith("invalid_dpop_proof"):
+        hdrs = {
+            "WWW-Authenticate": _R.defi_www_authenticate(base, "/mcp", erreur="invalid_dpop_proof", schema="DPoP"),
+        }
+        return None, motif_s, hdrs
+    return None, motif_s, {
+        "WWW-Authenticate": _R.defi_www_authenticate(base, "/mcp", erreur="invalid_token", schema="Bearer"),
+    }
+
+
 def verifier_jeton_client(jeton: str):
     """E5 : (charge, None) ou (None, motif) pour un jeton d'acces OAuth presente a /mcp.
 
     Interrupteur eteint ou autorite non montee = REFUS dit (jamais une acceptation par defaut). La verification
     complete (signature ES256, iss, aud, exp, jti/famille revoques) est celle de l'autorite, sans recopie.
     """
+    cached = _VERIF_REQUETE.get()
+    if cached is not None and cached[0] == hashlib.sha256((jeton or "").encode("utf-8")).hexdigest():
+        return cached[1], None
     if not _R.clients_oauth_armes():
         return None, "clients OAuth desarmes"
     if _AUTORITE[0] is None:
@@ -93,6 +149,7 @@ def routes(fournir_autorite: Callable, emetteur: str, delegue_jeton: Callable,
     _AUTORITE[0] = fournir_autorite
     _NOTIFIER[0] = notifier
     base = emetteur.rstrip("/")
+    _EMETTEUR[0] = base
 
     async def decouverte_ressource(request: Request) -> Response:
         if not _R.clients_oauth_armes():
@@ -136,6 +193,18 @@ def routes(fournir_autorite: Callable, emetteur: str, delegue_jeton: Callable,
             return HTMLResponse("<h1>Demande OAuth refusee</h1><p>%s</p>" % html.escape(err), status_code=400)
         with _VERROU:
             _ATTENTE[ident] = {"cree": time.time(), "decision_url": None}
+        _dem = fournir_autorite().demande(ident) or {}
+        _cli = fournir_autorite().client(_dem.get("client_id", "")) or {}
+
+        def _propre(val: Any, n: int = 200) -> str:
+            return str(val)[:n].replace("\n", " ").replace("\r", " ") if val is not None else "-"
+
+        _LOG.warning(
+            "[oauth] demande %s OUVERTE (client=%s redirect=%s resource=%s scope=%s state_len=%d)",
+            ident, _propre(_cli.get("client_name") or _dem.get("client_id"), 60),
+            _propre(_dem.get("redirect_uri")), _propre(_dem.get("resource")),
+            _propre(_dem.get("scope"), 120), len(str(params.get("state") or "")),
+        )
         if _NOTIFIER[0]:
             try:
                 _NOTIFIER[0](ident, fournir_autorite().demande(ident) or {})
@@ -163,10 +232,31 @@ def routes(fournir_autorite: Callable, emetteur: str, delegue_jeton: Callable,
 
     async def jeton(request: Request) -> Response:
         if _R.clients_oauth_armes():
+            # Le corps est LU UNE FOIS et MEMORISE par Starlette : le delegue RFC 8693 (`delegue_jeton`) le relit
+            # par `request.body()`. Sans ce prechargement, `request.form()` ci-dessous consommait le flux et le
+            # delegue levait RuntimeError("Stream consumed") -> 500 server_error pour TOUT echange (mesure 02/12,
+            # job_3c02242d7d34 ; sandbox/logs/oauth_token_erreurs.jsonl). La cause se lisait comme un refus de
+            # portee cote client.
+            # NR tests/nr/test_hub_client_echange_refuse_nr.py.
+            await request.body()
             form = dict(await request.form())
             if form.get("grant_type") in ("authorization_code", "refresh_token"):
-                statut, corps = fournir_autorite().jeton(form)
-                return JSONResponse(corps, status_code=statut, headers=_SANS_CACHE)
+                dpop_hdrs = request.headers.getlist("dpop")
+                if len(dpop_hdrs) > 1:
+                    return JSONResponse(
+                        {"error": "invalid_dpop_proof", "error_description": "plusieurs en-tetes DPoP"},
+                        status_code=400, headers=_SANS_CACHE,
+                    )
+                dpop_preuve = dpop_hdrs[0] if dpop_hdrs else None
+                autorite = fournir_autorite()
+                if hasattr(autorite, "jeton_reponse"):
+                    statut, corps, extra = autorite.jeton_reponse(
+                        form, dpop_preuve=dpop_preuve, methode=request.method, url=str(request.url)
+                    )
+                else:
+                    statut, corps = autorite.jeton(form)
+                    extra = {}
+                return JSONResponse(corps, status_code=statut, headers=dict(_SANS_CACHE, **extra))
         return await delegue_jeton(request)
 
     async def revocation(request: Request) -> Response:

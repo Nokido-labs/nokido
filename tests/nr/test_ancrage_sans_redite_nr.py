@@ -23,6 +23,7 @@ Hermetique : base SQLite temporaire, `_DB` du module redirige.
 
 from __future__ import annotations
 
+import datetime as _datetime
 import sqlite3
 import sys
 import types
@@ -39,6 +40,16 @@ if str(ROOT / "app") not in sys.path:
     sys.path.insert(0, str(ROOT / "app"))
 
 SC = pytest.importorskip("forge_self_correction")
+
+
+class _Horloge(_datetime.datetime):
+    """Horloge du module, reglee par le test : un verdict ne depend pas de l'heure du mur."""
+
+    instant = _datetime.datetime(2026, 12, 10, 10, 37, 59)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.instant
 
 
 @pytest.fixture
@@ -67,6 +78,11 @@ def base(tmp_path, monkeypatch):
     con.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, text TEXT, source TEXT, "
                 "domain TEXT, role_hint TEXT, meta TEXT, embedding BLOB, created_at REAL)")
     con.execute("CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id, text, source, domain)")
+    import importlib.util as _ilu  # rag_fts en contenu externe (2026-11-18)
+    _sp = _ilu.spec_from_file_location("forge_rag_fts_migration", Path(__file__).resolve().parents[2] / "tools" / "forge_rag_fts_migration.py")
+    _mig = _ilu.module_from_spec(_sp)
+    _sp.loader.exec_module(_mig)
+    assert _mig.migrer_base_factice(con).get("ok")
     con.commit()
     con.close()
     # LES DEUX INSTANCES, PAS UNE. Ce module est atteignable sous deux noms --
@@ -95,7 +111,9 @@ def base(tmp_path, monkeypatch):
         monkeypatch.setattr(_mod, "_DB", db, raising=False)
         monkeypatch.setattr(_mod, "_LESSONS", tmp_path / "lessons.md", raising=False)
         monkeypatch.setattr(_mod, "_zmq_nudge_brain", lambda *a, **k: None, raising=False)
+        monkeypatch.setattr(_mod, "_dt", _Horloge)
         _patchees += 1
+    monkeypatch.setattr(_Horloge, "instant", _datetime.datetime(2026, 12, 10, 10, 37, 59))
     assert _patchees, "aucune forme du module n'a pu etre redirigee : le test ecrirait dans la vraie base"
     return db
 
@@ -176,6 +194,24 @@ def test_erreur_repetee_ne_duplique_pas(base):
     r = SC.anchor_error("timeout provider", "contexte", domain="autonomous")
     assert r.get("deja_connue") is True
     assert _compte(base) == 1
+
+
+def test_erreur_repetee_a_la_minute_suivante_ne_duplique_pas(base, monkeypatch):
+    """Rejeu certifiant c7cf18c50 : second ancrage a HH:MM:00 pile, `deja_connue` absent. Le texte d'erreur etait
+    date a la MINUTE, et l'empreinte porte sur le texte : la redite n'etait reconnue que dans la meme minute."""
+    SC.anchor_error("timeout provider", "contexte", domain="autonomous")
+    monkeypatch.setattr(_Horloge, "instant", _datetime.datetime(2026, 12, 10, 10, 38, 0))
+    r = SC.anchor_error("timeout provider", "contexte", domain="autonomous")
+    assert r.get("deja_connue") is True
+    assert _compte(base) == 1
+
+
+def test_erreur_du_lendemain_est_bien_ecrite(base, monkeypatch):
+    """Une recurrence un AUTRE jour est une information : elle s'ecrit, comme pour les solutions."""
+    SC.anchor_error("timeout provider", "contexte", domain="autonomous")
+    monkeypatch.setattr(_Horloge, "instant", _datetime.datetime(2026, 12, 11, 10, 38, 0))
+    assert not SC.anchor_error("timeout provider", "contexte", domain="autonomous").get("deja_connue")
+    assert _compte(base) == 2
 
 
 def test_erreur_differente_est_bien_ecrite(base):

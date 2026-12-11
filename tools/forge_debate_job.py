@@ -17,6 +17,8 @@ JAMAIS le Workflow cloud (subagents payants) — orchestration 100% souveraine.
 
 API ajoutee depuis le 2026-09-22 (premiere ligne de la docstring de chaque symbole) :
 - `capsule_en_texte` — Rendu COURT pour une boite noire (Claude, agy) : sections fixes, borne.
+- `combinaisons` — 3 a 5 combinaisons de debat sur les seuls providers ELIGIBLES mesures (juge compris).
+- `cout_estime` — Cout ESTIME (plafond de sortie). Un prix absent rend le total INCONNU, jamais 0.
 - `cristalliser` — Capsule cognitive d'un resultat de `run_debate`.
 - `ecrire_capsule` — Ecrit la capsule a cote du resultat (`x.json` -> `x.capsule.json`), qu'elle pointe.
 """
@@ -429,8 +431,140 @@ def panel_pour(objectif: str, frais_s: float = FRAICHEUR_MAX_S) -> tuple:
     return parts, pf
 
 
+ARRETS = {
+    "tours_fixes": "joue tous les tours demandes",
+    "consensus": "s'arrete apres le premier tour ou au moins QUORUM_MIN positions sont "
+                 "structurees (lignes AXE:) et TOUTES admises",
+}
+
+
+def consensus_au_tour(textes: list) -> bool:
+    """Critere d'arret `consensus` (section K, 23/11) : >= QUORUM_MIN tours STRUCTURES
+    dans le tour, et aucune position `candidat`/`rejete`. Un silence ne vaut pas accord."""
+    statuts, structures = [], 0
+    for t in textes:
+        axes = [l.strip()[4:] for l in (t or "").splitlines() if l.strip().upper().startswith("AXE:")]
+        if axes:
+            structures += 1
+        for a in axes:
+            morceaux = [m.strip().lower() for m in a.split("|")]
+            statuts.append(morceaux[1] if len(morceaux) > 1 else "")
+    return structures >= QUORUM_MIN and bool(statuts) and all(s == "admis" for s in statuts)
+
+
+# ── EFFORT, COUT ESTIME, COMBINAISONS PROPOSEES (consigne 2026-12-08) ─────────
+# `moyen` = le comportement d'avant (520 tokens, 150 mots). La limite de mots du prompt suit
+# l'effort : sans elle, un max_tokens plus grand resterait decoratif.
+EFFORTS = {
+    "bas": {"tours": 1, "max_tokens": 260, "mots": 90},
+    "moyen": {"tours": 2, "max_tokens": 520, "mots": 150},
+    "haut": {"tours": 3, "max_tokens": 1000, "mots": 300},
+}
+EFFORT_DEFAUT = "moyen"
+JUGE_MAX_TOKENS = 950
+PROMPT_MOYEN_TOKENS = 1200  # HYPOTHESE (role + objectif + RAG + transcript), pas une mesure
+FORMULE_COUT = (
+    "tokens = tours x participants x (%d prompt moyen suppose + max_tokens) + juge (%d + %d) ; "
+    "USD = tokens entree x prix entree + tokens sortie x prix sortie (forge_provider_specs)"
+    % (PROMPT_MOYEN_TOKENS, PROMPT_MOYEN_TOKENS, JUGE_MAX_TOKENS))
+
+
+def cout_estime(providers: list, juge: str, tours: int, max_tokens: int, specs: dict) -> dict:
+    """Cout ESTIME (plafond de sortie). Un prix absent rend le total INCONNU, jamais 0."""
+    appels = [(p, tours, max_tokens) for p in providers] + [(juge, 1, JUGE_MAX_TOKENS)]
+    tokens, usd = 0, 0.0
+    inconnus, quotas, payants = [], [], []
+    for prov, n, sortie in appels:
+        tokens += n * (PROMPT_MOYEN_TOKENS + sortie)
+        spec = specs.get(prov) or {}
+        tier = spec.get("tier")
+        pin, pout = spec.get("cost_usd_per_1m_in"), spec.get("cost_usd_per_1m_out")
+        if tier == "subscription_quota":
+            quotas.append(prov)
+        elif tier in ("local", "free"):
+            continue
+        elif tier == "paid_api" and pin is not None and pout is not None:
+            payants.append(prov)
+            usd += n * (PROMPT_MOYEN_TOKENS * pin + sortie * pout) / 1e6
+        else:
+            inconnus.append(prov)
+    quota = " + quota abonnement (%s)" % ", ".join(sorted(set(quotas))) if quotas else ""
+    if inconnus:
+        statut, montant = "inconnu", None
+        libelle = "coût INCONNU (prix absent : %s)%s" % (", ".join(sorted(set(inconnus))), quota)
+    elif payants:
+        statut, montant = "usd", usd
+        libelle = "≈ %.4f $%s" % (usd, quota)
+    elif quotas:
+        statut, montant = "quota", None
+        libelle = "quota abonnement (%s), pas de facturation au token" % ", ".join(sorted(set(quotas)))
+    else:
+        statut, montant = "gratuit", 0.0
+        libelle = "0 $ (local / gratuit)"
+    return {"statut": statut, "usd": montant, "tokens": tokens, "libelle": libelle,
+            "formule": FORMULE_COUT}
+
+
+def combinaisons(preflight: dict, specs: dict) -> dict:
+    """3 a 5 combinaisons de debat sur les seuls providers ELIGIBLES mesures (juge compris)."""
+    elig = [d["provider"] for d in preflight.get("eligibles") or []]  # deja tries par ttft
+    indisponibles = [{"provider": d["provider"], "raison": d.get("motif") or d["etat"]}
+                     for d in preflight.get("detail") or [] if d.get("etat") != "ELIGIBLE"]
+    if len(elig) < QUORUM_MIN:
+        return {"combinaisons": [], "indisponibles": indisponibles,
+                "raison": "%d provider(s) ELIGIBLE(S) pour un quorum de %d"
+                          % (len(elig), QUORUM_MIN)}
+    consignes = dict(_ROLES)
+
+    def _spec(p):
+        return specs.get(p) or {}
+
+    def _force(p):  # « grand modele » : prix de sortie declare, puis fenetre de contexte
+        return (_spec(p).get("cost_usd_per_1m_out") or 0.0, _spec(p).get("context") or 0)
+
+    def _combo(nom, intention, providers, roles, juge, effort, arret):
+        e = EFFORTS[effort]
+        return {
+            "nom": nom, "intention": intention, "juge": juge, "arret": arret, "effort": effort,
+            "tours": e["tours"],
+            "participants": [{"provider": p, "nom": r, "role": consignes[r],
+                              "modele": _spec(p).get("model")} for p, r in zip(providers, roles)],
+            "cout": cout_estime(providers[:len(roles)], juge, e["tours"], e["max_tokens"], specs),
+        }
+
+    gratuits = [p for p in elig if _spec(p).get("tier") in ("local", "free")]
+    fort = max(elig, key=_force)
+    autres = [p for p in elig if p != fort]
+    if len(autres) < QUORUM_MIN:
+        autres = elig
+    out = []
+    if len(gratuits) >= QUORUM_MIN:
+        out.append(_combo("Gratuit rapide", "gratuit rapide : les plus prompts sans facture",
+                          gratuits[:2], ["Proposeur", "Analyste"], gratuits[0], "bas", "tours_fixes"))
+    out.append(_combo("Contradictoire diversifié",
+                      "contradictoire diversifié : un provider différent par rôle",
+                      elig[:4], ["Proposeur", "Sentinelle", "Analyste", "Mesureur"], elig[0],
+                      "moyen", "tours_fixes"))
+    out.append(_combo("Grand modèle juge",
+                      "grand modèle juge : synthèse au plus fort déclaré (prix, puis contexte)",
+                      autres[:3], ["Proposeur", "Analyste", "Sentinelle"], fort,
+                      "moyen", "tours_fixes"))
+    out.append(_combo("Consensus approfondi",
+                      "réponses longues, arrêt dès que toutes les positions sont admises",
+                      elig[:3], ["Proposeur", "Analyste", "Mesureur"], fort, "haut", "consensus"))
+    out.append(_combo("Duel éclair", "proposeur contre sentinelle, un seul tour court",
+                      elig[:2], ["Proposeur", "Sentinelle"], elig[0], "bas", "tours_fixes"))
+    return {"combinaisons": out[:5], "indisponibles": indisponibles, "raison": None}
+
+
 async def run_debate(objective: str, constraint: str, participants: list, rounds: int,
-                     latent: bool = False) -> dict:
+                     latent: bool = False, juge: str = "router", arret: str = "tours_fixes",
+                     effort: str = EFFORT_DEFAUT) -> dict:
+    juge = (juge or "router").strip() or "router"
+    effort = effort if effort in EFFORTS else EFFORT_DEFAUT
+    max_tokens, mots = EFFORTS[effort]["max_tokens"], EFFORTS[effort]["mots"]
+    arret = arret if arret in ARRETS else "tours_fixes"
+    tours_joues = 0
     # VERROU 1 — le panel vient de la MESURE, et le quorum se verifie AVANT de bruler
     # du quota : decouvrir en plein debat qu'il n'y a qu'un intervenant coute des
     # appels payants pour un resultat qu'on sait deja non concluant.
@@ -440,6 +574,7 @@ async def run_debate(objective: str, constraint: str, participants: list, rounds
     if len(participants) < QUORUM_MIN:
         return {
             "objective": objective, "rounds": rounds, "mode": "aucun",
+            "juge": juge, "arret": arret, "tours_joues": 0,
             "verdict": "NEEDS_MEASUREMENT",
             "verdict_motif": "quorum d'eligibles NON atteint : %d participant(s) "
                              "mesure(s) disponible(s) pour un minimum de %d — un avis "
@@ -500,6 +635,8 @@ async def run_debate(objective: str, constraint: str, participants: list, rounds
 
     for rnd in range(1, rounds + 1):
         etat_rejouable["tour"] = rnd
+        tours_joues = rnd
+        debut_tour = len(transcript)
         for name, provider, role in participants:
             if latent:                                   # relais latent self-model (local)
                 role_aug = f"Tu es {name}. {role}"       # role-augmente : identite injectee dans le seed
@@ -519,17 +656,20 @@ async def run_debate(objective: str, constraint: str, participants: list, rounds
                 f"{role}\n\n## OBJECTIF DU DÉBAT\n{objective}\n\n## CONTRAINTE\n{constraint}\n\n"
                 f"## CONTEXTE RAG (nokido_code, PII-filtré)\n{safe_ctx}\n\n"
                 f"## TRANSCRIPT (round {rnd}/{rounds})\n{_tr()}\n\n"
-                f"## TON TOUR — {name}\nRéponds en 150 mots max, argumenté, mécanique concrète. "
+                f"## TON TOUR — {name}\nRéponds en {mots} mots max, argumenté, mécanique concrète. "
                 f"Si tu proposes une action Nokido, mets-la sur une ligne préfixée 'ACTION:'. "
                 f"Si tu prends position sur un axe, ajoute une ligne "
                 f"'AXE: <nom_axe> | candidat|admis|rejete | <pourquoi>' — c'est ce qui "
                 f"donne à ta position une filiation rejouable."
             )
-            text, ok = await _turn(provider, prompt)
+            text, ok = await _turn(provider, prompt, max_tokens=max_tokens)
             transcript.append((name, provider, text, ok))
             # Le tour est trace MEME en echec : un agent qui n'a pas repondu doit
             # rester visible au rejeu, sinon son silence devient invisible.
             _tracer(name, text)
+        if arret == "consensus" and rnd < rounds and consensus_au_tour(
+                [t for _n, _p, t, ok in transcript[debut_tour:] if ok]):
+            break
 
     # VERROU 2 — RESPONDED n'est pas STRUCTURED. Un tour qui repond poliment sans
     # prendre position ne laisse ni filiation ni desaccord : il vaut un silence.
@@ -561,10 +701,15 @@ async def run_debate(objective: str, constraint: str, participants: list, rounds
         synthesis = await asyncio.to_thread(
             lat.gen_text, synth_prompt, "Tu es le secretaire neutre du debat.", 320)
     else:
-        synthesis, _ok = await _turn("router", synth_prompt, max_tokens=950)
+        synthesis, _ok = await _turn(juge, synth_prompt, max_tokens=JUGE_MAX_TOKENS)
     result = {
         "objective": objective,
+        "effort": effort,
         "rounds": rounds,
+        "tours_joues": tours_joues,
+        "arret": arret,
+        # en mode latent la synthese est LOCALE : le juge demande n'a pas ete appele, on le dit
+        "juge": "self-model-0.5B" if (latent and lat is not None) else juge,
         "verdict": verdict,
         "verdict_motif": motif,
         "preflight": preflight,

@@ -249,7 +249,10 @@ cmd = "${OLLAMA_EXE}"
 args = ["serve"]
 cwd = "${OLLAMA_DIR}"
 port = 11434
-essential = true
+# Chantier RAM C (2026-11-26) : Ollama hors noyau essential (a la demande, idle-timeout 30 min
+# dans tools/nokido_homeostasis.py). Le reste du noyau essential et les 3 piliers RAG (capabilities)
+# sont inchanges (garde-fou incident 24/07).
+essential = false
 # OLLAMA_GPU_OVERHEAD = 1073741824 (1 GB) reserve compositeur Windows = cap
 # VRAM strict. RCA 2026-05-24 : driver Radeon 780M sature => BSOD VIDEO_SCHEDULER.
 # Sur APU iGPU partage VRAM systeme, JAMAIS laisser ollama bouffer > 80%.
@@ -440,6 +443,7 @@ env = { PYTHONIOENCODING = "utf-8", PYTHONUTF8 = "1" }
 # sur les llama-server CODER non protégés. Reload on-demand = start_llamacpp_native
 # (:8080) quand RAM <= RELOAD_OK. LlamaNative :8091 reste on-demand via wake --lite.
 name = "NokidoLlamaKeeper"
+intention = "regulation:pool_llm"  # owner 25/11 nuit : nait eveille (NR test_organes_vitaux_ont_intention_nr)
 logboot = true  # journal sans pipe (2026-10-01, extension apres pilotes)
 # 2026-09-05 mode sauvegarde : rallumait le coder (4,8 Go) sur llama.wanted pose en boucle par
 # forge_viable_system -> deadlock documente 19/08. 2026-09-25 (decision owner) : REARME en mode
@@ -639,6 +643,7 @@ heartbeat_tier = "fast"   # 5/30/90s — reactivite endocrinienne
 # donc DETECTE le wedge au lieu d'en mourir. Pas de deps=[8766] (doit tourner meme hub down).
 # Pouls 600s ; heartbeat 60s (frais malgre le pouls espace -> pas de restart-loop superviseur).
 name = "NokidoOrganPulse"
+intention = "interoception:pouls_organes"  # owner 25/11 nuit : nait eveille (NR test_organes_vitaux_ont_intention_nr)
 logboot = true  # journal sans pipe (2026-10-01, extension apres pilotes)
 # MODE SAUVEGARDE 2026-09-06 (P1 au blackboard) : ce pouls recompte le backlog
 # d'embedding par `SELECT COUNT(*) FROM rag_chunks WHERE embedding IS NULL AND
@@ -674,6 +679,7 @@ heartbeat_tier = "slow"
 # SOIGNE). armed=false par defaut (heals risques -> escalade humain, jamais restart solo).
 # Drain 300s ; heartbeat 60s. deps=[8766] (notify facteur).
 name = "NokidoCoagulation"
+intention = "immunite:integrite"  # owner 25/11 nuit : nait eveille (NR test_organes_vitaux_ont_intention_nr)
 logboot = true  # journal sans pipe (2026-10-01, extension apres pilotes)
 wave = 4
 cmd = "${PYTHON}"
@@ -787,6 +793,7 @@ env = { LAFORGE_DENO_HUB_PORT = "8769", LAFORGE_PERSIST_DIR = "${ROOT}/nokido_pe
 # ── VAGUE 3 : Sondes vitales & cervelet ────────────────────────────────
 [[service]]
 name = "NokidoHomeostasis"
+intention = "regulation:homeostasie"  # owner 25/11 nuit : nait eveille (NR test_organes_vitaux_ont_intention_nr)
 # JOURNAL SANS PIPE (2026-10-01, pilote) : tools/forge_logboot.py tient le journal, le superviseur ne pipe pas.
 logboot = true
 # REACTIVE le 2026-09-06 apres MESURE, l'accusation du 05/09 etant fausse sur son motif
@@ -1044,6 +1051,28 @@ heartbeat_max_s = 90
 env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8" }
 
 [[service]]
+name = "NokidoOpenObserve"
+# STOCKAGE OTLP (decision owner 24/11, decision_otlp_openobserve_python_trois_gardes) : metriques + traces de
+# forge_otel_export. Edition LIBRE AGPL-3.0 v1.1.2 (l'EE est sous EULA, ecartee). Binaire NON SIGNE et sans empreinte
+# publiee : reference TOFU exe sha256 560fb6641ac08a2cf3de885ef78280e7b9b71e812d142f80041ee0093e654500 (job_51faeebf75a0).
+# CONFINE (choix owner) : LaForgeSbxOffline (aucun egress -- mesure job_30bca43e6220 : pricing LLM et GeoIP tentes,
+# bloques), ecoute 127.0.0.1 seule (mesure : 5080/5081, rien hors loopback), donnees D: (ACL : bac M sur data, RX sur
+# bin). AUCUN secret en env : le compte root vit dans ses metadonnees (init unique), le mot de passe au coffre
+# (OPENOBSERVE_ROOT_PASSWORD), lu par l'exporteur du hub ; redemarrage sans secret prouve (job_1573ba67963d).
+# RAM au repos mesuree : 128 Mo RSS, 82 Mo prives. A la demande : demarre quand l'export OTLP est arme.
+intention = "observabilite:otlp"
+objectif = "listen"
+wave = 4
+disabled = true
+cmd = "D:/Nokido/openobserve/bin/openobserve.exe"
+args = []
+cwd = "D:/Nokido/openobserve/data"
+port = 5080
+essential = false
+runAs = "sandbox-offline"
+env = { ZO_DATA_DIR = "D:/Nokido/openobserve/data", ZO_HTTP_ADDR = "127.0.0.1", ZO_HTTP_PORT = "5080", ZO_GRPC_ADDR = "127.0.0.1", ZO_GRPC_PORT = "5081", ZO_TELEMETRY = "false", ZO_WEB_URL = "http://127.0.0.1:5080", ZO_LOCAL_MODE = "true", ZO_MMDB_DISABLE_DOWNLOAD = "true" }
+
+[[service]]
 # Terminaison TLS du hub : https://127.0.0.1:8443 -> reverse_proxy 127.0.0.1:8766
 # (cert local sandbox/tls). Tournait depuis le 2026-07-29 HORS supervision, lance
 # par un pid 19640 lui-meme disparu : orphelin de 9 h que rien n'aurait releve, et
@@ -1230,9 +1259,16 @@ cmd = "${LLAMA}"
 # REJETE : retour a A. (Ce 500 n'etait PAS propre a B : A le rend aussi, banc U512 du 08/10 --
 # la sonde du texte long n'avait ete ajoutee qu'apres la passe A.) (La comparaison de vecteurs A/B du banc n'est PAS valable : le lot
 # etait choisi relativement a MAX(rowid), qui avait bouge entre les deux passes.)
+# 2048 (owner 17/11). Mesures du jour : a 1024, 240 chunks chauds sur 256 (94 %) depassaient
+# 1 020 jetons (job_19a18d065f4a, max vu ~2 850) -> vecteur du seul debut. A 4096
+# (job_e3f2a5c47fcd) : 0 tronque mais 1,6 chunks/s, RSS 3,52 Go, RAM machine 86 % au pic et un
+# redemarrage du processus en cours de mesure (cause illisible). Compromis owner : 2048 (RSS
+# 2,13 Go au banc 08/10), les plus longs tronques et INSCRITS a la voie longue.
 args = ["-m", "${ROOT}/data/llm_models/bge-m3-Q8_0.gguf", "--embedding",
         "--pooling", "cls", "-ngl", "99", "--host", "127.0.0.1", "--port", "8099",
-        "-c", "2048", "-b", "2048", "--ubatch-size", "1024", "--parallel", "1", "--metrics"]
+        "-c", "4096", "-b", "4096", "--ubatch-size", "4096", "--parallel", "1", "--metrics"]
+# BANC 256 (owner 17/11) : 4096 = reference A du banc stratifie (Vulkan vs CPU GGUF vs ONNX
+# CPU/DML). La fenetre de production se decide sur le resultat du banc.
 cwd = "${ROOT}"
 port = 8099
 capabilities = ["embedding"]
@@ -1294,8 +1330,16 @@ type = "provider"
 cmd = ""
 args = []
 cwd = "${LMS_DIR}"
-startCmd = ["${LMS_EXE}", "daemon", "up"]
-stopCmd = ["${LMS_EXE}", "daemon", "down"]
+# 22/11 (choix owner ; boucle mesuree : 485 restarts « provider start timeout », quarantaines 1 h) : `lms daemon up`
+# demarre le DEMON sans ouvrir :1234 (documente depuis le 26/07 dans forge_llm_ondemand.lmstudio_up). Sequence
+# PROUVEE en deux etages (demon + `lms server start --port 1234`, journal de chaque tentative) reutilisee ici.
+# 22/11 bis (choix owner) : cause PROUVEE (C:/tmp/llm_ondemand.log) -- le superviseur tourne sous SYSTEM, LM Studio est
+# installe pour l'UTILISATEUR : `lms` -> « no valid installation could be found ». Jamais demarrable d'ici (489
+# restarts). HORS superviseur : reveil A LA DEMANDE depuis la session owner (lmstudio.wanted -> forge_llm_ondemand),
+# patron dynamique de Docker/llama. Reversible.
+disabled = true
+startCmd = ["${PYTHON}", "${NOKIDO_DEPOT}/tools/forge_llm_ondemand.py", "up", "lmstudio"]
+stopCmd = ["${PYTHON}", "${NOKIDO_DEPOT}/tools/forge_llm_ondemand.py", "down", "lmstudio"]
 port = 1234
 essential = false
 llmPool = true
@@ -1723,7 +1767,9 @@ args = ["tools/forge_task_executor.py"]
 cwd = "${ROOT}"
 deps = [8766]
 essential = false
-env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8" }
+# Choix owner 10/12 (« c'est lent ») : 5 delegations en vol au lieu de 2 (LAFORGE_TASK_PARALLEL, defaut 2 dans
+# tools/forge_task_executor.py:134) ; ~1,5 Go par delegation CLAUDE_HEADLESS mesure, la reservation CI garde la main.
+env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", LAFORGE_TASK_PARALLEL = "5" }
 heartbeat = "sandbox/task_executor.heartbeat"
 
 # Executeur DEDIE aux taches de code (WORKER_CODE). runAs=interactive OBLIGATOIRE,
@@ -1786,7 +1832,9 @@ heartbeat_tier = "slow"
 [[service]]
 name = "NokidoTaskExecutorAntigravity"
 logboot = true  # journal sans pipe (2026-10-01, extension apres pilotes)
-disabled = false
+# 08/12 owner « agy n'a pas de quota » : DESACTIVE jusqu'au 13/12 (f532eab63). Endormi a 05:51, re-reveille a 05:57
+# par une tache adressee a ANTIGRAVITY (job_8225cba1). Remettre false au 13/12 (retour seul, jamais re-auth).
+disabled = true
 wave = 5
 # CHEMINS ABSOLUS Nokido (2026-08-13) : ${ROOT} resolvait vers laforge-cowork,
 # une COPIE divergente du fichier sans le routage ANTIGRAVITY->vrai agy -> les
@@ -1803,8 +1851,35 @@ essential = false
 # Jeton court injecte + projete par le lanceur (2026-09-28) : meme identite TASK_EXECUTOR.
 # Owner 7/11 : profil agy distinct de l'interactif, et 1 session a la fois : des agy paralleles sur un meme profil
 # rejouent le meme jeton de renouvellement, et le hub revoque la famille (11:33 le 6/11, 00:11 le 7/11).
-env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR", LAFORGE_AGY_HOME = "%USERPROFILE%\\agy_exec", LAFORGE_TASK_PARALLEL = "1" }
+# 24/11 (choix owner AskUserQuestion « Neon high maintenant » ; hierarchie AGY : Neon > Carbon > Argon > Hydrogen) :
+# modele le plus FORT pour le take-home ; le niveau du nom impose --effort (forge_task_executor._effort_agy).
+# Retour au defaut = retirer la variable.
+env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR", LAFORGE_AGY_HOME = "%USERPROFILE%\\agy_exec", LAFORGE_TASK_PARALLEL = "1", TASK_EXEC_RELAY_TIMEOUT = "3600" }
+# 01/12 (owner, regression prouvee job_382f97f7eb2e) : plus de LAFORGE_AGY_MODEL ici -- modele DYNAMIQUE : table
+# forge_palier_effort par taille, ou `modele_agy: <id>` de la consigne (liste abonnement, garde dispo/quota).
 heartbeat = "sandbox/task_executor_antigravity.heartbeat"
+heartbeat_tier = "slow"
+
+[[service]]
+# 27/11 (choix owner « 2e executeur ANTIGRAVITY_GCP », profil dedie + 1 consentement) : meme voie agy que
+# NokidoTaskExecutorAntigravity, INSTANCE DISTINCTE -- seules les taches agent=ANTIGRAVITY_GCP y passent (agy ordinaire
+# intact). Slot `gcp` : profil sandbox/profils_headless/agy_gcp, client pre-inscrit nkc_agy_headless_gcp ; Vertex AI
+# par ADC comme l'alias owner `agy-gcp` (forge_task_executor._env_vertex_gcp : GOOGLE_APPLICATION_CREDENTIALS vise
+# %APPDATA%\gcloud du compte owner, APPDATA etant redirige). Pas de LAFORGE_AGY_HOME : la capacite se mesure sur le
+# profil du slot (absent avant consentement -> taches reaffectees, jamais un lancement a l'aveugle).
+# Projet GCP = identifiant (pas un secret). NR tests/nr/test_executeur_antigravity_gcp_nr.py.
+name = "NokidoTaskExecutorAntigravityGcp"
+logboot = true
+disabled = true   # COUPÉ 2026-12-01 par l'owner : free tier GCP à son terme (interrupteur config/agy_gcp.json)
+wave = 5
+cmd = "${PYTHON}"
+args = ["${NOKIDO_DEPOT}/tools/forge_task_executor.py", "--agent", "ANTIGRAVITY_GCP"]
+cwd = "${NOKIDO_DEPOT}"
+runAs = "interactive"
+deps = [8766]
+essential = false
+env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR", LAFORGE_AGY_SLOT = "gcp", LAFORGE_AGY_GCP_PROJECT = "project-10ed431b-a400-4bea-a79", LAFORGE_AGY_GCP_LOCATION = "global", LAFORGE_TASK_PARALLEL = "1", LAFORGE_AGY_MODEL = "gemini-4-neon-high", TASK_EXEC_RELAY_TIMEOUT = "3600" }
+heartbeat = "sandbox/task_executor_antigravity_gcp.heartbeat"
 heartbeat_tier = "slow"
 
 [[service]]
@@ -1859,7 +1934,7 @@ heartbeat_tier = "slow"
 # nokido_worktrees/claude_headless (branche agent/claude_headless) ; NokidoHarnessWorker relance pour charger claude_api.
 name = "NokidoTaskExecutorClaude"
 logboot = true
-disabled = false
+disabled = false  # owner 26/11 : politique vraie = celle du 24/11 (3be7024d6, API rallumee, plafond 10 $/j dans config/claude_headless.json) ; le disabled = true du 20/11 etait perime et faisait mentir l'avertissement de depot
 wave = 5
 cmd = "${PYTHON}"
 args = ["${NOKIDO_DEPOT}/tools/forge_task_executor.py", "--agent", "CLAUDE_HEADLESS"]
@@ -1869,6 +1944,41 @@ deps = [8766]
 essential = false
 env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR" }
 heartbeat = "sandbox/task_executor_claude_headless.heartbeat"
+heartbeat_tier = "slow"
+
+[[service]]
+# Executeur CLAUDE_HEADLESS_OAUTH : claude -p sous abonnement Max (profil dedie claude_exec, harness claude_abo),
+# sans cle API (ANTHROPIC_* et CLAUDE_API_KEY retirees de l'env de l'enfant).
+name = "NokidoTaskExecutorClaudeOAuth"
+logboot = true
+disabled = false  # owner 20/11 : active apres integration du branchement 1dc958aa8 (verifie job_2d63c2ea7126)
+wave = 5
+cmd = "${PYTHON}"
+args = ["${NOKIDO_DEPOT}/tools/forge_task_executor.py", "--agent", "CLAUDE_HEADLESS_OAUTH"]
+cwd = "${NOKIDO_DEPOT}"
+runAs = "interactive"
+deps = [8766]
+essential = false
+env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR" }
+heartbeat = "sandbox/task_executor_claude_headless_oauth.heartbeat"
+heartbeat_tier = "slow"
+
+[[service]]
+# Executeur MAMMOUTH_HEADLESS (decision owner 20/11 « ok 1 ») : Mammouth Code (fork d'OpenCode) multi-providers via ACP,
+# OPENCODE_CONFIG_DIR=config/clients/mammouth, couple <provider>/<modele> en -m ; provider payant `mammouth` seulement
+# sur demande explicite sous verifier_appel_mammouth ; garde tool_call (cache models.dev). Worktree mammouth_headless.
+name = "NokidoTaskExecutorMammouth"
+logboot = true
+disabled = false  # owner 22/11 ~20 h (choix multiple « revue seule tout de suite ») : REARME pour des taches de REVUE seules (contrat fichier = rapport), git status de l'arbre partage apres chaque rendu ; cause de l'incident en enquete (Vibe job_30900634). Historique : owner 21/11 23 h 45 : ARRETE jusqu'a preuve de la cause (ecriture dans l'arbre PARTAGE, bash_guard reecrit, job_b7ae261d ; memoire incident_delegue_ecrit_arbre_partage_bash_guard_2026-11-21) -- reversible ; avant : active 20/11 (GO owner service+worktree), model/small_model groq, enabled_providers ["groq","mammouth"]
+wave = 5
+cmd = "${PYTHON}"
+args = ["${NOKIDO_DEPOT}/tools/forge_task_executor.py", "--agent", "MAMMOUTH_HEADLESS"]
+cwd = "${NOKIDO_DEPOT}"
+runAs = "interactive"
+deps = [8766]
+essential = false
+env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR", LAFORGE_MAMMOUTH_HEADLESS_BIN = "%USERPROFILE%/.mammouth/bin/mammouth.exe" }
+heartbeat = "sandbox/task_executor_mammouth_headless.heartbeat"
 heartbeat_tier = "slow"
 
 # OPENCODE AUTONOME MULTI-MODELES (owner 17/10 : « double ou triple des opencode autonomes sur differents modeles en
@@ -1956,7 +2066,7 @@ heartbeat_tier = "slow"
 [[service]]
 name = "NokidoTaskExecutorOpencodeNemotron"
 logboot = true
-disabled = true  # owner 6/11 : une voie par modele gratuit ; doublon mistral/codestral de GPTOSS, reversible
+disabled = false  # owner 28/11 : rallume, modele distinct (nokido/nvidia/nemotron-3.5-super-vl-120b-a12b via passerelle :7777, 3e84fe81d) ; 6/11 coupe comme doublon mistral/codestral
 wave = 5
 cmd = "${PYTHON}"
 args = ["${NOKIDO_DEPOT}/tools/forge_task_executor.py", "--agent", "OPENCODE_NEMOTRON"]
@@ -2348,7 +2458,9 @@ wave = 6
 cmd = "${PYTHON}"
 args = ["tools/forge_watch_agent_worker.py"]
 cwd = "${ROOT}"
-deps = [8766, 8080]
+# 03/12 (owner) : 8080 RETIRE -- searxng n'est requis que par les etapes de recherche, que les chaines gerent deja
+# (bloque_par_dependance par noeud) ; en dep dure il tuait TOUT l'organe (digestion nocturne comprise) Docker eteint.
+deps = [8766]
 essential = false
 env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONUTF8 = "1", LAFORGE_SEARXNG_URL = "http://127.0.0.1:8080" }
 heartbeat = "sandbox/watch_agent_worker.heartbeat"
@@ -2597,6 +2709,7 @@ heartbeat_tier = "slow"
 # infiniment mieux qu'un surveillant absent dont l'absence, elle, ne dit rien.
 # `essential = false` : son echec ne doit pas empecher le reste de demarrer.
 name = "NokidoServiceCrashWatcher"
+intention = "vigilance:morts_de_services"  # owner 25/11 nuit : nait eveille (NR test_organes_vitaux_ont_intention_nr)
 logboot = true  # journal sans pipe (2026-10-01, extension apres pilotes)
 wave = 4
 cmd = "${PYTHON}"

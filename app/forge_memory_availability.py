@@ -120,7 +120,22 @@ def statut_vectoriel(a_un_vecteur: bool | None, source: str | None,
         return UNKNOWN
     if a_un_vecteur:
         return AVAILABLE
-    return PENDING if tier(source, domain) in VECTORISABLES else REFUSED_BY_POLICY
+    return PENDING if vectorisable(source, domain) else REFUSED_BY_POLICY
+
+
+def vectorisable(source: str | None, domain: str | None) -> bool:
+    """Palier chaud (miroir EXACT du trigger) ET hors docs de tiers non listees (decision owner 17/11).
+
+    L'exclusion vit dans forge_tier_policy.DOCS_FROIDS_SQL, appliquee a la SELECTION des vectoriseurs ; sans elle
+    ici, vector_pending compterait encore ces docs et le pouls verrait un arriere que personne ne drainera.
+    """
+    if tier(source, domain) not in VECTORISABLES:
+        return False
+    try:
+        from nokido_agent.tools.forge_tier_policy import doc_de_tiers_froide
+    except Exception:  # noqa: BLE001 # muet-ok : politique illisible -> miroir du trigger seul (etat anterieur)
+        return True
+    return not doc_de_tiers_froide(domain)
 
 
 def statuts_pour(ids, conn=None) -> dict:
@@ -336,10 +351,22 @@ def compteurs(conn=None) -> dict:
         avec = conn.execute(
             "SELECT count(*) FROM rag_chunks WHERE embedding IS NOT NULL").fetchone()[0]
         par_etat = {AVAILABLE: avec, PENDING: 0, REFUSED_BY_POLICY: 0}
-        for src, dom, n in conn.execute(
-                "SELECT source, domain, count(*) FROM rag_chunks "
-                "WHERE embedding IS NULL GROUP BY source, domain"):
-            etat = PENDING if tier(src, dom) in VECTORISABLES else REFUSED_BY_POLICY
+        # 17/11 : un fragment DESACTIVE (lier sans rapatrier : ~299 k retires) n'aura jamais de vecteur -- le compter
+        # PENDING faisait voir au pouls un embed_backlog que personne ne drainera. Compte a part : RETIRED.
+        # `+active` (jamais `active`) : l'index sur cette colonne quasi constante evincerait les bons (regle RAG).
+        a_active = "active" in {r[1] for r in conn.execute("PRAGMA table_xinfo(rag_chunks)")}
+        if a_active:
+            par_etat["RETIRED"] = 0
+            requete = ("SELECT source, domain, +active, count(*) FROM rag_chunks "
+                       "WHERE embedding IS NULL GROUP BY source, domain, +active")
+        else:
+            requete = ("SELECT source, domain, 1, count(*) FROM rag_chunks "
+                       "WHERE embedding IS NULL GROUP BY source, domain")
+        for src, dom, actif, n in conn.execute(requete):
+            if a_active and actif == 0:
+                par_etat["RETIRED"] += n
+                continue
+            etat = PENDING if vectorisable(src, dom) else REFUSED_BY_POLICY
             par_etat[etat] += n
         # Pour la PROPRIOCEPTION (mesure 2026-09-06) : elle recomptait ces deux
         # agregats a CHAQUE cycle sur la base de 24,9 Go (GROUP BY domain + AVG),

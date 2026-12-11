@@ -12,7 +12,7 @@ Long (24k chunks a ~31/s ≈ 13 min) + ressource partagee (la base RAG) : a lanc
 
 Etapes, dans UNE transaction de purge puis inserts :
   1. compter l'existant (traçabilite)
-  2. DELETE domain=sdk_gitingest (rag_chunks + rag_fts)
+  2. DELETE domain=sdk_gitingest (rag_chunks ; rag_fts suit par triggers rag_fts_*)
   3. reingerer les 14 dumps avec le parseur repare
   4. vectoriser les chunks neufs par lots via forge_embed_router
 """
@@ -50,10 +50,8 @@ def main() -> int:
 
         # 2. PURGE — remplacer, pas empiler (sinon nouveaux ids = doublons).
         con.execute("DELETE FROM rag_chunks WHERE domain='sdk_gitingest'")
-        try:
-            con.execute("DELETE FROM rag_fts WHERE domain='sdk_gitingest'")
-        except sqlite3.OperationalError:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_reingest_gitingest.py', 55, exc_info=True)
+        # rag_fts : indexé par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+        # (le trigger rag_fts_ad suit le DELETE de rag_chunks) ; 0 ligne FTS ecrite ici.
         con.commit()
         _log(f"purge : {avant} chunks retires")
     finally:

@@ -1,0 +1,22 @@
+{
+  "genere_le": "2026-11-23T08:44:29+00:00",
+  "total_items": 0,
+  "aretes": [],
+  "exclusifs": [],
+  "cycles_evites": [],
+  "cycles_residuels": [],
+  "cibles_inconnues": [],
+  "fils": {
+    "statut": "IGNORE",
+    "exploites": 0,
+    "raison": "fils indisponibles"
+  },
+  "sources": {
+    "%NOKIDO_ROOT%_worktrees\\taches\\opencode_defaut2_6abef9cd1e69\\sandbox\\roadmap_v2\\proposition_items.json": "absente"
+  },
+  "compte": {
+    "aretes": 0,
+    "exclusifs": 0,
+    "cycles_evites": 0
+  }
+}

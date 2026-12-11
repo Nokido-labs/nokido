@@ -11,6 +11,7 @@ lecture seule sans rien supprimer ; exécuté en script, applique purge et VACUU
 """
 import sqlite3
 import os
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -112,15 +113,19 @@ def run_cycle(dry_run: bool = True, do_vacuum: bool = False, dedup_chunks: bool 
             print(f"[renal] taille DB/WAL illisible, auto-compact non evalue : {exc}")
 
     if should_vacuum and not dry_run:
+        # PLUS DE VACUUM SUR PLACE (17/11) : sur embeddings.db (56 Go, V: 30 Go libres) il exigeait une copie de
+        # la base sur la meme partition (SQLITE_FULL) et tenait l'ecrivain pendant ~1 h, services en marche. Un
+        # seul chemin de compaction : tools/forge_maintenance_arret.py, a l'ARRET de la stack. On l'ARME (mesure,
+        # sans bascule) ; la bascule reste un choix owner (--armer --basculer).
         try:
-            conn = sqlite3.connect(db_path)
-            conn.execute("VACUUM;")
-            conn.commit()
-            conn.close()
-            res["vacuumed"] = True
-            print(f"🗜️ Auto-compact trigger : Base SQLite {db_path.name} compactée.")
-        except Exception as e:
-            res["vacuum_error"] = str(e)
+            from nokido_agent.tools.forge_maintenance_arret import DRAPEAU
+            if not DRAPEAU.exists():
+                DRAPEAU.parent.mkdir(parents=True, exist_ok=True)
+                DRAPEAU.write_text('{"arme_par": "forge_renal_clearance", "basculer": false}', encoding="utf-8")
+            res["vacuum_arme_a_l_arret"] = str(DRAPEAU)
+            print(f"🗜️ Auto-compact : {db_path.name} -> maintenance a l'arret armee ({DRAPEAU.name}), aucun VACUUM vivant.")
+        except (ImportError, OSError) as e:
+            res["vacuum_error"] = f"armement impossible : {e}"
 
     return res
 
@@ -194,30 +199,13 @@ class RenalClearance:
         (base absente, verrou) : trois états, jamais deux. La lecture se fait en
         `mode=ro`, donc sans prendre le moindre verrou d'écriture.
         """
-        if not self.db_path.exists():
-            return -1
-
-        try:
-            conn = sqlite3.connect(
-                f"file:{self.db_path}?mode=ro", uri=True, timeout=10.0
-            )
-            try:
-                row = conn.execute(
-                    "SELECT COUNT(*) - COUNT(DISTINCT text) FROM rag_chunks"
-                ).fetchone()
-            finally:
-                conn.close()
-        except sqlite3.Error as exc:
-            print(f"🧬 Clairance RAG : mesure ILLISIBLE ({exc}) — aucun verdict.")
-            return -1
-
-        en_trop = int(row[0]) if row and row[0] is not None else 0
-        if en_trop > 0:
-            print(
-                f"🧬 Clairance RAG : {en_trop} chunks redondants MESURÉS "
-                "(suppression = tools/forge_rag_dedup_hash.py --apply)"
-            )
-        return en_trop
+        # 17/11 : l'ancienne mesure `SELECT COUNT(*) - COUNT(DISTINCT text) FROM rag_chunks` = BALAYAGE de ~10 M
+        # lignes + tri du texte (regle owner 24/10 : jamais de balayage massif du RAG). Appelee au DEMARRAGE puis
+        # toutes les 12 h par tools/nokido_homeostasis.py. Plus aucune lecture ici : la mesure gouvernee est
+        # tools/forge_rag_dedup_hash.py (dry-run par defaut). ILLISIBLE, jamais 0.
+        print("🧬 Clairance RAG : mesure de redondance NON faite ici (balayage interdit) — "
+              "voir tools/forge_rag_dedup_hash.py (dry-run).")
+        return -1
 
     def score_relevance(self):
         """
@@ -244,5 +232,7 @@ class CognitiveServing:
 
 
 if __name__ == "__main__":
-    res = run_cycle(dry_run=False, do_vacuum=True, dedup_chunks=True)
+    # 17/11 : `python forge_renal_clearance.py` lancait dry_run=False + do_vacuum + dedup (balayage + VACUUM
+    # vivant de 56 Go). A blanc par defaut ; --apply pour purger les .bak et armer la maintenance a l'arret.
+    res = run_cycle(dry_run="--apply" not in sys.argv, do_vacuum="--apply" in sys.argv, dedup_chunks=False)
     print(f"✨ Le système est purifié : {res}")

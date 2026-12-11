@@ -1,0 +1,17 @@
+# Dossiers de dumps de veille HORS depot (lu par forge_veille_registre.dossiers_dumps).
+# Pose 2026-09-23 par CLAUDE, decision owner (option 2) : LaForgeSbxOnline ecrit ici,
+# LaForgeSbxOffline y relit (sondes job_a8598c019ca5 / job_46b6ef8f8d56).
+# DESARMER = supprimer ce fichier : les dumps retournent dans docs/, ceux d'ici ne sont plus vus.
+# BASCULE v3 2026-09-23 (6e, apres validation 6d : 336/336 invariants I1-I6). Les sources
+# E:\nokido_veille_dumps (v2) et docs/ (v1) restent GELEES, intactes. Lecture = copie la plus
+# RECENTE ; ecriture = DERNIER dossier inscriptible -> l'ordre ci-dessous est voulu (v3 en dernier).
+# 20 sorties v1 doublonnees masquees dans ...src_v1\_masques_par_v2 (v2 prime).
+# REVENIR EN ARRIERE = remplacer les deux lignes par : E:\nokido_veille_dumps
+# BASCULE H: 2026-11-25 (owner « ne surcharge pas V:, mets sur H: », SSD plus rapide) : copies verifiees de E:
+# (C:/tmp/copie_veilles_e_vers_h_20261125.json, job_c42f4d031e4d) ; E: reste GELE, intact. Ecriture = dossier neuf
+# H:\nokido_veille_dumps (dernier). REVENIR A E: = remplacer les trois lignes par les deux commentees ci-dessous.
+# E:\nokido_veille_dumps_v3_src_v1
+# E:\nokido_veille_dumps_v3
+H:\nokido_veille_dumps_v3_src_v1
+H:\nokido_veille_dumps_v3
+H:\nokido_veille_dumps

@@ -209,6 +209,27 @@ def lire(max_age_s: float | None = None) -> dict | None:
     return d
 
 
+def phase_courante() -> dict:
+    """AFFERENCE INTEROCEPTIVE : le battement en cours et la PHASE dans le cycle cardiaque, lus EN DIRECT.
+
+    Owner 18/11 (« synchro entre LLM », « ne reinvente pas la roue si la physiologie a deja ces mecanismes ») : le
+    cerveau ne lit pas la phase cardiaque dans un historique, il la recoit en direct (baroreceptions, vague, insula).
+    `phase_coeur` = temps ecoule depuis la systole / periode : 0 = systole, ~1 = battement suivant ; > 1 = le coeur est
+    EN RETARD (dit tel quel, jamais ramene modulo). Coeur muet, perime ou illisible -> {} : aucun battement fabrique."""
+    try:
+        p = lire()
+    except Exception:  # noqa: BLE001 - muet-ok : un coeur illisible se dit par l'absence de champ, jamais par un faux tick
+        return {}
+    if not isinstance(p, dict) or p.get("tick") is None:
+        return {}
+    try:
+        periode = float(p.get("periode_s") or PERIODE_INTRINSEQUE_S)
+        return {"tick_coeur": int(p["tick"]),
+                "phase_coeur": round(max(0.0, time.time() - float(p.get("ts") or 0.0)) / max(periode, 1e-6), 3)}
+    except (TypeError, ValueError):
+        return {}
+
+
 def boucle(rounds: int = 0) -> int:
     """Bat jusqu'a l'arret. `rounds > 0` borne le nombre de battements (tests)."""
     tick = 0

@@ -44,11 +44,10 @@ _RACINE_AMORCE = str(_Path_amorce(__file__).resolve().parent.parent)
 if _RACINE_AMORCE not in _sys_amorce.path:
     _sys_amorce.path.insert(0, _RACINE_AMORCE)
 
-logging.basicConfig(
-    format="%(asctime)s [docker_keeper] %(levelname)s %(message)s",
-    level=logging.INFO,
-    stream=sys.stdout,
-)
+# Format du SERVICE pose dans main(), pas a l'import (20/11) : chaque importeur (agent de veille, superviseur Docker,
+# ensure_service) heritait sinon de « [docker_keeper] » sur SON logger racine -- le crawl de la veille se lisait
+# « Docker a cherche cette page ». NR : test_keeper_journal_pas_a_l_import_nr.
+_FORMAT_SERVICE = "%(asctime)s [docker_keeper] %(levelname)s %(message)s"
 log = logging.getLogger("docker_keeper")
 
 
@@ -360,14 +359,54 @@ WANT_FLAG = ROOT / "sandbox" / "docker.wanted"
 WANT_TTL_S = float(os.environ.get("DOCKER_KEEPER_WANT_TTL_S", "900"))
 
 
+# Owner 27/11 (« quand je le quitte tu le rallumes ») : un bail pose AVANT que l'owner quitte Docker suffisait a le
+# relancer (bail de 475 s < TTL 900 s, relance 14:36:15Z). Un arret que le keeper n'a pas decide (owner, crash) est
+# date ; seuls les baux POSTERIEURS relancent. Le reveil a la demande reste entier : une demande neuve reveille.
+_etait_up = False        # le moteur repondait au tick precedent
+_relache_keeper = False  # ... et c'est le keeper qui l'a relache
+
+
+def _arret_externe_path():
+    return WANT_FLAG.parent / "docker.arret_externe"
+
+
+def _arret_externe_ts() -> float:
+    try:
+        return _arret_externe_path().stat().st_mtime
+    except OSError:  # muet-ok : pas de marque = aucun arret externe a respecter
+        return 0.0
+
+
+def _noter_arret_externe() -> None:
+    """Appele quand le moteur est DOWN : s'il repondait au tick precedent sans relache du keeper, dater l'arret."""
+    global _etait_up, _relache_keeper
+    if _etait_up and not _relache_keeper:
+        try:
+            p = _arret_externe_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(str(time.time()), encoding="utf-8")
+            _audit("arret_externe", "moteur tombe sans relache du keeper : seuls les baux posterieurs relancent")
+        except OSError as exc:
+            log.warning("marque d'arret externe non ecrite : %s", exc)
+    _etait_up = False
+    _relache_keeper = False
+
+
 def _docker_wanted() -> bool:
     """True si Docker est explicitement requis : autolaunch forcé OU un
-    consommateur a posé un flag de demande récent (< WANT_TTL_S)."""
-    if AUTO_LAUNCH or _crawl4ai_voulu():
+    consommateur a posé un flag de demande récent (< WANT_TTL_S), posterieur au dernier arret externe."""
+    if AUTO_LAUNCH:
         return True
+    seuil = _arret_externe_ts()
+    try:
+        if _crawl4ai_voulu() and CRAWL4AI_FLAG.stat().st_mtime > seuil:
+            return True
+    except OSError:  # muet-ok : drapeau disparu entre les deux lectures = pas de demande crawl4ai
+        pass
     try:
         if WANT_FLAG.exists():
-            return (time.time() - WANT_FLAG.stat().st_mtime) < WANT_TTL_S
+            m = WANT_FLAG.stat().st_mtime
+            return (time.time() - m) < WANT_TTL_S and m > seuil
     except OSError:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_docker_keeper.py', 331, exc_info=True)
     # ON-DEMAND STRICT : Docker n'est "voulu" QUE si un consommateur (exegol/searxng/sandbox) a
@@ -413,6 +452,114 @@ def _crawl4ai_voulu() -> bool:
         return CRAWL4AI_FLAG.exists() and (time.time() - CRAWL4AI_FLAG.stat().st_mtime) < WANT_TTL_S
     except OSError:
         return False
+
+
+# 04/12 (owner, choix multiple « Garder searxng-laforge (veilleur) ») : CONSOMMATEUR TIERS DECLARE.
+# n8n (conteneur hors Nokido) se sert de searxng-laforge (:8080), conteneur NOKIDO que la relache arrete et que le
+# budget de repos endort faute d'intention (docker.wanted, TTL WANT_TTL_S). Une presence quelconque ne vaut pas
+# demande (ON-DEMAND STRICT, _docker_wanted) ; un conteneur que l'owner a DECLARE consommateur, si : tant qu'il
+# tourne, le tick rafraichit docker.wanted et reveille NokidoSearxng si :8080 est ferme. Liste lue A CHAQUE TICK :
+# DOCKER_KEEPER_CONSOMMATEURS (noms exacts, virgules) ; "" = aucun. NR tests/nr/test_docker_consommateur_declare_nr.py.
+_CONSOMMATEURS_DEFAUT = "n8n"
+SEARXNG_PORT = 8080
+_REVEIL_SEARXNG_ANTI_RAFALE_S = 120.0
+_ETAT_CONSOMMATEURS: dict = {"dernier_reveil": float("-inf")}
+# 04/12 (choix owner « Intention ou sommeil ») : EN MARCHE ne vaut plus demande. Mesure du soir : le keeper relance
+# Docker apres un crash (21:08:18), unless-stopped fait renaitre n8n/Nod a 21:08:24, puis n8n en marche rafraichissait
+# docker.wanted -> Docker jamais relache (boucle). Un consommateur ne compte que s'il porte une INTENTION fraiche :
+# <nom>.wanted ecrit par le broker (forge_docker_agent.run_docker, start reussi ; stop/kill/rm la retire).
+INTENTIONS_CONSOMMATEURS = ROOT / "sandbox" / "consommateurs"
+
+
+def consommateur_ttl_s() -> float:
+    try:
+        return float(os.environ.get("DOCKER_KEEPER_CONSOMMATEUR_TTL_S", "14400"))
+    except ValueError:
+        return 14400.0
+
+
+def _intention_fraiche(nom: str) -> bool:
+    """Intention lisible et plus jeune que le TTL ; absente, illisible ou perimee -> False (jamais « demande »)."""
+    try:
+        ts = float((INTENTIONS_CONSOMMATEURS / ("%s.wanted" % nom)).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    return 0 <= time.time() - ts <= consommateur_ttl_s()
+
+
+def consommateurs_declares() -> tuple:
+    brut = os.environ.get("DOCKER_KEEPER_CONSOMMATEURS", _CONSOMMATEURS_DEFAUT)
+    return tuple(n.strip() for n in (brut or "").split(",") if n.strip())
+
+
+def _conteneurs_en_marche() -> "list | None":
+    """Noms des conteneurs EN MARCHE ; None = ILLISIBLE (jamais « aucun »)."""
+    try:
+        r = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=15)
+    except Exception:  # noqa: BLE001 - muet-ok : ILLISIBLE rendu a l'appelant
+        return None
+    if r.returncode != 0:
+        return None
+    return [n.strip() for n in (r.stdout or "").splitlines() if n.strip()]
+
+
+def _port_local_ouvert(port: int) -> bool:
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def _reveiller_searxng() -> None:
+    """Detache, voie gouvernee du superviseur (meme forme que _lancer_ensure_keeper)."""
+    subprocess.Popen(
+        [sys.executable, str(ROOT / "tools" / "forge_supervisor_ctl.py"), "ensure", "NokidoSearxng"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _tick_consommateurs(now: float, _ps=None, _port_ouvert=None, _reveiller=None) -> "dict | None":
+    """Consommateur tiers declare en marche -> docker.wanted rafraichi (+ reveil searxng si :8080 ferme).
+    None : rien de declare, ou aucun declare en marche. {"consommateurs": "ILLISIBLE"} : docker ps muet, RIEN
+    n'est rafraichi (l'absence de preuve ne vaut pas demande)."""
+    declares = consommateurs_declares()
+    if not declares:
+        return None
+    noms = (_ps or _conteneurs_en_marche)()
+    if noms is None:
+        return {"consommateurs": "ILLISIBLE"}
+    en_marche = set(noms)
+    presents = [n for n in declares if n in en_marche]
+    if not presents:
+        return None
+    actifs = [n for n in presents if _intention_fraiche(n)]
+    sans = [n for n in presents if n not in actifs]
+    if not actifs:
+        return {"consommateurs": [], "sans_intention": sans}
+    try:
+        WANT_FLAG.parent.mkdir(parents=True, exist_ok=True)
+        WANT_FLAG.write_text(str(time.time()), encoding="utf-8")
+    except OSError as exc:
+        log.warning("consommateur declare %s : docker.wanted non rafraichi (%s)", actifs, exc)
+        return {"consommateurs": actifs, "wanted": "non rafraichi"}
+    detail: dict = {"consommateurs": actifs}
+    if (_port_ouvert or _port_local_ouvert)(SEARXNG_PORT):
+        return detail
+    if now - _ETAT_CONSOMMATEURS["dernier_reveil"] < _REVEIL_SEARXNG_ANTI_RAFALE_S:
+        detail["searxng"] = "anti_rafale"
+        return detail
+    _ETAT_CONSOMMATEURS["dernier_reveil"] = now
+    try:
+        (_reveiller or _reveiller_searxng)()
+        detail["searxng"] = "reveil demande"
+        _audit("consommateur", "%s en marche, :%d ferme -> ensure NokidoSearxng" % (",".join(actifs), SEARXNG_PORT))
+    except Exception as exc:  # noqa: BLE001
+        detail["searxng"] = "reveil NON lance: %s" % type(exc).__name__
+    return detail
 
 
 def _docker_cli(args: list) -> tuple[int, str]:
@@ -503,6 +650,68 @@ def ensure_docker(anonyme: bool = True) -> None:
             _anonyme_path().write_text(str(time.time()), encoding="utf-8")
     except OSError as exc:
         log.warning("ensure_docker: flag write failed: %s", exc)
+    relever_keeper_si_mort()
+
+
+# 26/11 (owner « repare ca une fois pour toutes ») : le keeper est le SEUL lecteur de docker.wanted.
+# Mort 23 h (battement fige, pid absent, superviseur muet), toute demande tombait dans le vide :
+# ensure docker expirait, les veilles restaient `pending` sur :8080, et chaque session repartait
+# en enquete. La demande releve donc son consommateur : battement perime -> ensure du service.
+_KEEPER_PERIME_S = 120.0       # tick nominal <= 30 s : 4 ticks manques
+_RELEVE_ANTI_RAFALE_S = 120.0  # un seul relevement par fenetre, quel que soit le nombre d'appelants
+
+
+def _releve_marque_path() -> Path:
+    return ROOT / "sandbox" / "docker_keeper.releve"
+
+
+def age_battement_keeper(now: float | None = None) -> float | None:
+    """Age en s du battement du keeper ; None = ILLISIBLE (absent, corrompu, sans ts)."""
+    try:
+        d = json.loads(HEARTBEAT_PATH.read_text(encoding="utf-8", errors="replace"))
+        return (now if now is not None else time.time()) - float(d["ts"])
+    except Exception:  # noqa: BLE001 - muet-ok : ILLISIBLE rendu a l'appelant (None), jamais « vivant »
+        return None
+
+
+def _lancer_ensure_keeper() -> None:
+    """Detache : ensure_docker reste non bloquant. Voie gouvernee du superviseur (forge_supervisor_ctl)."""
+    subprocess.Popen(
+        [sys.executable, str(ROOT / "tools" / "forge_supervisor_ctl.py"), "ensure", "NokidoDockerKeeper"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def relever_keeper_si_mort(now: float | None = None, _lancer=None) -> str:
+    """Rend « vivant », « anti_rafale » ou « releve ». Battement ILLISIBLE = traite comme perime :
+    relever un keeper vivant coute un ensure idempotent, laisser mourir la demande coute une veille gelee.
+    NR : tests/nr/test_ensure_docker_releve_keeper_mort_nr.py."""
+    now = now if now is not None else time.time()
+    age = age_battement_keeper(now)
+    if age is not None and age <= _KEEPER_PERIME_S:
+        return "vivant"
+    marque = _releve_marque_path()
+    try:
+        if now - float(marque.read_text(encoding="utf-8").strip() or 0) < _RELEVE_ANTI_RAFALE_S:
+            return "anti_rafale"
+    except (OSError, ValueError):
+        pass  # muet-ok : marque absente ou illisible -> on releve
+    try:
+        marque.parent.mkdir(parents=True, exist_ok=True)
+        marque.write_text(str(now), encoding="utf-8")
+    except OSError as exc:
+        log.warning("relever_keeper_si_mort: marque non ecrite (%s) : anti-rafale inactif", exc)
+    etat = "ILLISIBLE" if age is None else "perime de %.0f s" % age
+    log.warning("ensure_docker: battement du keeper %s -> ensure NokidoDockerKeeper (seul lecteur de docker.wanted)",
+                etat)
+    _audit("releve_keeper", "battement %s : la demande releve son consommateur" % etat)
+    try:
+        (_lancer or _lancer_ensure_keeper)()
+    except Exception as exc:  # noqa: BLE001
+        log.error("relever_keeper_si_mort: ensure NokidoDockerKeeper NON lance (%s) : demande sans lecteur", exc)
+        return "echec"
+    return "releve"
 
 
 def _demande_anonyme_age() -> float | None:
@@ -533,8 +742,41 @@ def _ecrire_claims(claims: list) -> None:
         log.warning("claims write failed: %s", exc)
 
 
+# Owner 27/11 : apres l'arret owner (15:48:48), le hub a re-reclame Docker toutes les ~2 min (passerelle MCP Docker,
+# forge_docker_supervisor) ; claims vides a chaque lecture (reclame puis relache) -> appelant ILLISIBLE.
+_DERNIER_AUDIT_CLAIM: dict = {}
+_CADRES_BRUIT = ("forge_docker_keeper.py", "contextlib.py", "base_events.py", "events.py", "runners.py",
+                 "tasks.py", "threading.py", "selector_events.py", "proactor_events.py", "runpy.py")
+
+
+def _appelants_reclamation(n: int = 6) -> list:
+    """Pile d'appels de la reclamation, du plus lointain au plus proche, sans les cadres de l'asyncio ni d'ici."""
+    import traceback
+    out = []
+    for fr in traceback.extract_stack()[:-1]:
+        nom = os.path.basename(fr.filename)
+        if nom in _CADRES_BRUIT or nom.startswith("<"):
+            continue
+        out.append("%s:%s:%d" % (nom, fr.name, fr.lineno))
+    return out[-n:]
+
+
+def _auditer_reclamation(owner: str) -> None:
+    try:
+        app = _appelants_reclamation()
+        cle = (str(owner),) + tuple(app)
+        if time.time() - _DERNIER_AUDIT_CLAIM.get(cle, 0.0) < 600:
+            return
+        _DERNIER_AUDIT_CLAIM[cle] = time.time()
+        _audit("claim", "reclamation de %s" % owner,
+               **{"appelant_%d" % i: a for i, a in enumerate(app, 1)})
+    except Exception as exc:  # noqa: BLE001 - tracer ne doit jamais empecher de reclamer
+        log.debug("audit de reclamation non ecrit : %s", exc)
+
+
 def claim_docker(owner: str) -> None:
     """Une chaine reclame Docker EN SON NOM : compteur de reclamations + docker.wanted."""
+    _auditer_reclamation(owner)
     _ecrire_claims(_lire_claims() + [str(owner)])
     _annuler_release_at("reclamation de %s" % owner)
     ensure_docker(anonyme=False)
@@ -772,7 +1014,20 @@ def _docker_info_ok() -> tuple[bool, str]:
 # tuait un daemon sain, symptome vu cote owner : beaucoup de PID differents sur
 # le process Docker. 10 ticks = 300 s, aligne sur le budget de boot.
 STUCK_FAILS = int(os.environ.get("DOCKER_KEEPER_STUCK_FAILS", "10"))
-_DOCKER_PROC_NAMES = ("Docker Desktop.exe", "com.docker.backend.exe", "com.docker.service", "dockerd.exe", "vpnkit.exe")
+# 16/11 : com.docker.sailor.exe = VM du moteur Docker VMM (EngineTypeWindows=docker-vmm), qui remplace vmmemWSL.
+_DOCKER_PROC_NAMES = ("Docker Desktop.exe", "com.docker.backend.exe", "com.docker.service", "dockerd.exe", "vpnkit.exe",
+                      "com.docker.sailor.exe")
+_VM_VMM = "com.docker.sailor.exe"
+
+
+def _moteur_vmm() -> bool:
+    """La VM Docker VMM tourne-t-elle ? (presence mesuree, pas la config : le keeper ne lit pas le profil owner)"""
+    try:
+        import psutil
+        return any((p.info.get("name") or "").lower() == _VM_VMM for p in psutil.process_iter(["name"]))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("moteur Docker ILLISIBLE (%s)", type(exc).__name__)
+        return False
 
 
 def _docker_ready() -> tuple[bool, str]:
@@ -786,13 +1041,58 @@ def _docker_ready() -> tuple[bool, str]:
         )
         if r.returncode == 0:
             return True, "socket ok"
-        return False, (r.stderr or "docker ps rc!=0").strip()[:200]
+        return False, (r.stderr or "docker ps rc!=0").strip()[:600]  # la cause est en queue de message
     except subprocess.TimeoutExpired:
         return False, "docker ps timeout (socket stale ?)"
     except FileNotFoundError:
         return False, "docker CLI not in PATH"
     except Exception as exc:  # noqa: BLE001
         return False, f"{type(exc).__name__}: {exc}"
+
+
+# Second observateur (08/12, faux mort) : processus qui PORTENT le moteur. Pas « Docker Desktop.exe » (coquille qui
+# survit au moteur). NR tests/nr/test_docker_keeper_sonde_faux_mort_nr.py.
+_MOTEUR_PROCS = frozenset({_VM_VMM, "com.docker.backend.exe", "dockerd.exe"})
+
+
+def _moteur_vivant() -> "bool | None":
+    """True / False ; None = liste des processus ILLISIBLE (jamais « non »)."""
+    try:
+        import psutil
+        return any((p.info.get("name") or "").lower() in _MOTEUR_PROCS for p in psutil.process_iter(["name"]))
+    except Exception as exc:  # noqa: BLE001 - dit : None remonte en ILLISIBLE
+        log.warning("processus moteur ILLISIBLE (%s)", type(exc).__name__)
+        return None
+
+
+def _cause_sonde(erreur: str) -> str:
+    e = (erreur or "").lower()
+    if any(s in e for s in ("access is denied", "permission denied", "accès refusé", "acces refuse")):
+        return "acces refuse"
+    if "timeout" in e or "timed out" in e:
+        return "timeout"
+    if "cli not in path" in e:
+        return "CLI docker absent"
+    if any(s in e for s in ("cannot find the file", "no such file", "introuvable")):
+        return "pipe absent"
+    return "autre"
+
+
+def _etat_sonde_ko(erreur: str, moteur: "bool | None") -> dict:
+    """Stats d'une sonde en echec. TRANSPORT != APPLICATIF : daemon_up=False seulement si le pipe n'est pas la ET
+    qu'aucun processus moteur ne vit. Sinon daemon_up=None + sonde=ILLISIBLE (jamais une chaine : bool() la lirait
+    « vivant »)."""
+    cause = _cause_sonde(erreur)
+    stats: dict = {"daemon_up": False, "error": erreur, "sonde_cause": cause, "moteur_vivant": moteur}
+    if cause in ("acces refuse", "timeout", "CLI docker absent") or moteur is not False:
+        stats.update(daemon_up=None, sonde="ILLISIBLE")
+    return stats
+
+
+def _echec_compte_pour_recyclage(stats: dict) -> bool:
+    """Un refus d'acces (ou un CLI absent) ne dit rien du moteur : il n'arme pas le FORCE-RECYCLE. Pipe absent et
+    timeout restent comptes (signature « fige au demarrage », garde inchange)."""
+    return stats.get("sonde_cause") not in ("acces refuse", "CLI docker absent")
 
 
 def _docker_procs_present() -> bool:
@@ -815,7 +1115,7 @@ def _force_recycle_docker(motif: str = "process up mais daemon KO") -> bool:
     hung est encore présente (cf symptôme 'reste en starting / ne se coupe pas').
     `motif` : la raison REELLE du cycle, journalisee telle quelle (2026-10-13 : l'integration WSL cassee
     declenche aussi ce cycle, et le journal ne doit pas dire « STUCK starting » a sa place)."""
-    log.warning("docker FORCE-RECYCLE (kill + wsl shutdown + relaunch) : %s", motif)
+    log.warning("docker FORCE-RECYCLE (kill + relaunch VMM) : %s", motif)
     _audit("kill", "force-recycle: %s" % motif, procs=",".join(_DOCKER_PROC_NAMES))
     if sys.platform == "win32":
         for name in _DOCKER_PROC_NAMES:
@@ -825,7 +1125,7 @@ def _force_recycle_docker(motif: str = "process up mais daemon KO") -> bool:
             except Exception:  # noqa: BLE001
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_docker_keeper.py', 492, exc_info=True)
         time.sleep(3)
-    return _launch_docker_desktop()  # fait _wsl_shutdown() puis relance proprement
+    return _launch_docker_desktop()  # VMM : relance directe, sans wsl
 
 
 def _own_session_id() -> "int | None":
@@ -859,6 +1159,15 @@ def _active_console_session_id() -> "int | None":
         if sid != 0xFFFFFFFF:
             return sid
     return None
+
+
+def _ligne_lancement_detachee(exe_path: str, args: str = "") -> tuple[str, str]:
+    """(application, ligne) qui lance `exe_path` HORS de l'arbre du keeper : `cmd /c start` se termine aussitot,
+    l'app garde pour parent un pid mort. Mesure 27/11 : Desktop enfant direct du keeper (psutil 12584 <- 21992)
+    est mort avec lui au redemarrage de la pile ~20:45Z (backend muet sans arret propre, VM orpheline) ;
+    NR test_docker_desktop_hors_arbre_keeper_nr."""
+    cmd_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    return cmd_exe, ('"%s" /c start "" "%s" %s' % (cmd_exe, exe_path, args)).strip()
 
 
 def _launch_in_user_session(session_id: int, exe_path: str, args: str = "") -> None:
@@ -957,11 +1266,12 @@ def _launch_in_user_session(session_id: int, exe_path: str, args: str = "") -> N
         si.cb = ctypes.sizeof(si)
         si.lpDesktop = "winsta0\\default"
         pi = PROCESS_INFORMATION()
-        cmdline = ctypes.create_unicode_buffer((f'"{exe_path}" {args}').strip())
+        app, ligne = _ligne_lancement_detachee(exe_path, args)
+        cmdline = ctypes.create_unicode_buffer(ligne)
         flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW
 
         ok = adv.CreateProcessAsUserW(
-            hDup, exe_path, cmdline, None, None, False,
+            hDup, app, cmdline, None, None, False,
             flags, env_ptr, None, ctypes.byref(si), ctypes.byref(pi),
         )
         err = ctypes.get_last_error()
@@ -1091,8 +1401,11 @@ def mesurer_surcout_vm() -> tuple:
     vm = None
     try:
         import psutil
-        vm = sum(p.info["memory_info"].rss for p in psutil.process_iter(["name", "memory_info"])
-                 if (p.info["name"] or "").lower().startswith("vmmem")) / 1048576.0
+        # 16/11 : la VM Docker VMM (com.docker.sailor) compte aussi ; AUCUNE VM trouvee = None (illisible), pas 0 --
+        # une somme vide rendait 0 et le levier se taisait sans le dire (NR test_regulation_docker_sous_vmm_nr).
+        tailles = [p.info["memory_info"].rss for p in psutil.process_iter(["name", "memory_info"])
+                   if (p.info["name"] or "").lower().startswith("vmmem") or (p.info["name"] or "").lower() == _VM_VMM]
+        vm = sum(tailles) / 1048576.0 if tailles else None
     except Exception as exc:  # noqa: BLE001 - dit : None, jamais 0
         log.warning("vmmem ILLISIBLE (%s)", type(exc).__name__)
     try:
@@ -1110,6 +1423,10 @@ def _commande_vidage_cache() -> list:
 
 def _vider_cache_wsl() -> tuple:
     """Vidage dans la session OWNER (wsl est scope owner ; meme mecanisme que _wsl_shutdown), repli subprocess."""
+    if _moteur_vmm():
+        # 16/11 : sous Docker VMM, `wsl -d docker-desktop` reveillerait WSL pour une distro qui ne porte plus Docker ;
+        # aucun equivalent documente (Gordon, indice non source : VMM rend seul la memoire inutilisee a l'hote).
+        return 2, "sans objet sous Docker VMM : vidage du cache WSL non lance"
     cmd = _commande_vidage_cache()
     if sys.platform == "win32":
         try:
@@ -1264,6 +1581,49 @@ def _tick_vidage_cache(maintenant) -> dict:
     return r
 
 
+def _marqueur_lancement_keeper() -> Path:
+    """Fichier pose quand le KEEPER demarre Docker Desktop. Owner 24/11 : un Docker lance hors Nokido ne s'eteint pas."""
+    return Path(WANT_FLAG).parent / "docker.lance_par_keeper"
+
+
+def _marquer_lancement_keeper() -> None:
+    try:
+        _marqueur_lancement_keeper().write_text(str(time.time()), encoding="utf-8")
+    except OSError as exc:
+        log.warning("marqueur de lancement keeper non pose (%s) : ce Docker sera epargne", type(exc).__name__)
+
+
+# 30/11 (owner « ok », NR test_keeper_sauve_journaux_avant_relance_nr) : Docker Desktop REECRIT ses journaux host au
+# redemarrage -- les 4 morts de la nuit du 30/11 n'ont laisse aucune trace. Plafond de copies : au-dela, on n'en fait
+# plus (jamais de purge automatique : rien ne se supprime sans decision).
+_PLAFOND_COPIES_DOCKER = 30
+
+
+def _sauver_journaux_docker(motif: str = "relance", _dest_racine: Path | None = None) -> Path | None:
+    """Copie log/host/*.log de Docker Desktop sous logs/docker_crash/<horodatage>/ AVANT une relance. None = rien copie."""
+    import shutil
+    j = _journal_docker_desktop()
+    if j is None or not j.parent.is_dir():
+        return None
+    racine = _dest_racine or (Path(__file__).resolve().parents[1] / "logs" / "docker_crash")
+    racine.mkdir(parents=True, exist_ok=True)
+    if sum(1 for _ in racine.iterdir()) >= _PLAFOND_COPIES_DOCKER:
+        log.warning("journaux Docker NON sauves (%s) : plafond de %d copies atteint dans %s", motif,
+                    _PLAFOND_COPIES_DOCKER, racine)
+        return None
+    dest = racine / time.strftime("%Y%m%d_%H%M%S")
+    dest.mkdir(exist_ok=True)
+    n = 0
+    for f in j.parent.glob("*.log"):
+        try:
+            shutil.copy2(f, dest / f.name)
+            n += 1
+        except OSError as exc:  # muet-ok : fichier verrouille par Docker -> nomme dans le journal, on continue
+            log.warning("journal Docker %s non copie : %s", f.name, exc)
+    log.info("journaux Docker sauves avant %s : %d fichier(s) -> %s", motif, n, dest)
+    return dest
+
+
 def _launch_docker_desktop() -> bool:
     """Lance Docker Desktop dans la session user. Returns False si impossible.
 
@@ -1277,10 +1637,12 @@ def _launch_docker_desktop() -> bool:
         return False
 
     _audit("start", "keeper relance Docker Desktop")
+    try:
+        _sauver_journaux_docker("relance")
+    except Exception as exc:  # noqa: BLE001  # muet-ok : la preuve ne bloque jamais la relance, l'echec est nomme
+        log.warning("sauvegarde des journaux Docker en echec (%s) : relance quand meme", exc)
     if sys.platform == "win32":
-        _audit("wsl_shutdown", "pre-launch: re-monte l integration WSL")
-        _wsl_unmount()   # purge le verrou VHD (ALREADY_ATTACHED) sans tuer WSL
-        _wsl_shutdown()  # WSL propre avant launch -> ré-monte l'intégration (fix post-MAJ)
+        # Docker tourne en VMM (Hyper-V) : aucun appel wsl au demarrage (owner 25/11).
         own = _own_session_id()
         active = _active_console_session_id()
         if active is None:
@@ -1294,6 +1656,7 @@ def _launch_docker_desktop() -> bool:
             try:
                 _launch_in_user_session(active, DOCKER_DESKTOP_PATH)
                 log.info("Docker Desktop launched into session %s (WTS)", active)
+                _marquer_lancement_keeper()
                 return True
             except Exception as exc:
                 log.error("WTS launch into session %s failed: %s", active, exc)
@@ -1311,6 +1674,7 @@ def _launch_docker_desktop() -> bool:
             creationflags=creationflags,
         )
         log.info("Docker Desktop launch initiated (Popen, same session)")
+        _marquer_lancement_keeper()
         return True
     except Exception as exc:
         log.error("launch Docker Desktop failed: %s", exc)
@@ -1412,6 +1776,11 @@ def _release_docker() -> dict:
         # Un conteneur qui n'est pas a nous interdit d'eteindre le moteur.
         out["engine"] = "intact (conteneurs tiers presents)"
         return out
+    if not _marqueur_lancement_keeper().exists():
+        # Owner 24/11 : un Docker que le keeper n'a pas demarre a ete lance hors Nokido -- moteur epargne
+        # (nos conteneurs sont deja arretes). La relache reste entiere pour un Docker lance par Nokido.
+        out["engine"] = "intact (Docker lance hors Nokido : epargne)"
+        return out
     try:
         r = subprocess.run(["docker", "desktop", "stop"], capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=60)
@@ -1422,6 +1791,10 @@ def _release_docker() -> dict:
         out["engine"] = "indisponible: %s" % type(exc).__name__
     out["engine_verdict"] = _verifier_arret_moteur(out)
     out["etat_reel"] = verifier_etat_arret()
+    try:
+        _marqueur_lancement_keeper().unlink(missing_ok=True)
+    except OSError:
+        log.debug("marqueur de lancement keeper non retire", exc_info=True)
     return out
 
 
@@ -1656,9 +2029,38 @@ def relacher_substrat_sans_intention(now: float) -> dict:
     return {"relache": True, "motif": motif, "detail": detail}
 
 
+def _pid_vivant(pid) -> bool | None:
+    """Verifie si un PID est vivant. Retourne True (vivant), False (prouve mort), None (illisible/INCERTAIN)."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError as e:
+        if getattr(e, "winerror", None) == 87 or getattr(e, "errno", None) == 3:
+            return False
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _retient_docker(intents) -> bool:
     """4/11 : une chaine retient-elle Docker ? `forge_resource_manager.intention_docker` (intention PAR ETAPE :
-    search/crawl, anticipation) ; module sans elle (doublure, version anterieure) = lecture d'avant, chains_active."""
+    search/crawl, anticipation) ; module sans elle (doublure, version anterieure) = lecture d'avant, chains_active.
+    20/11 : une intention dont le processus est prouve mort (pid absent) ne retient plus Docker ;
+    pid illisible = INCERTAIN, ne relache pas."""
+    if isinstance(intents, dict) and "pid" in intents:
+        etat = _pid_vivant(intents.get("pid"))
+        if etat is False:
+            log.info("intention Docker a pid %s mort -> non retenue", intents.get("pid"))
+            return False
+        if etat is None:
+            log.warning("intention Docker a pid illisible (%r) -> INCERTAIN, conservee par prudence", intents.get("pid"))
+            return True
     try:
         from nokido_agent.app import forge_resource_manager as _rm
         juge = getattr(_rm, "intention_docker", None)
@@ -1908,9 +2310,10 @@ def _evaluer_integration_wsl(version: str | None = None) -> dict:
 
 
 def main() -> int:
-    global _iter, _consecutive_failures, _last_launch_ts
+    global _iter, _consecutive_failures, _last_launch_ts, _etait_up, _relache_keeper
     # Ici et pas a l'import (4/11) : chaque importeur tenait ce fichier ouvert, la rotation echouait en WinError 32
     # et le journal s'est fige a 2 Mo. NR : test_keeper_journal_pas_a_l_import_nr.
+    logging.basicConfig(format=_FORMAT_SERVICE, level=logging.INFO, stream=sys.stdout)
     _journal_fichier()
     log.info("docker_keeper start tick=%.0fs heartbeat=%s", TICK_S, HEARTBEAT_PATH)
     # Initial probe
@@ -1925,9 +2328,17 @@ def main() -> int:
         if ok:
             _consecutive_failures = 0
             iok, ver = _docker_info_ok()
+            # 04/12 : un consommateur tiers declare (n8n) renouvelle la demande AVANT la decision de relache.
+            try:
+                conso = _tick_consommateurs(time.monotonic())
+            except Exception as exc:  # noqa: BLE001 - jamais fatal pour la boucle
+                conso = {"consommateurs": "erreur: %s" % type(exc).__name__}
             # Docker tourne — quelqu'un le reclame-t-il encore ? La decision se
             # prend ICI, pas dans un minuteur : le tick ne fait qu'evaluer.
             relache = _tick_release_at(time.time()) or _maybe_release(time.monotonic())
+            _etait_up = True
+            if relache:
+                _relache_keeper = True
             crawl4ai = None if relache else _demarrer_crawl4ai(time.monotonic())
             cache_wsl = None if relache else _tick_vidage_cache(time.monotonic())
             integ = _surveiller_integration_wsl(ver if iok else None)
@@ -1941,6 +2352,7 @@ def main() -> int:
                     "consecutive_failures": 0,
                     **({"released": relache} if relache else {}),
                     **({"crawl4ai": crawl4ai} if crawl4ai else {}),
+                    **({"consommateurs": conso} if conso else {}),
                     **({"cache_wsl": cache_wsl} if cache_wsl else {}),
                     **integ,
                 },
@@ -1950,11 +2362,11 @@ def main() -> int:
             log.warning("docker info DOWN (#%d): %s", _consecutive_failures, info)
             health = "degraded"
             stats: dict = {
-                "daemon_up": False,
-                "error": info,
+                **_etat_sonde_ko(info, _moteur_vivant()),
                 "consecutive_failures": _consecutive_failures,
             }
             now = time.monotonic()
+            _noter_arret_externe()
             if not _docker_wanted():
                 # MONITOR-ONLY : personne ne demande Docker → ne pas le forcer.
                 # Docker reste down par design (on-demand). health=idle.
@@ -1981,6 +2393,13 @@ def main() -> int:
                 except Exception as exc:  # noqa: BLE001
                     log.warning("relache carcasse en echec : %s", exc)
                 _write_heartbeat("idle", stats)
+                time.sleep(TICK_S)
+                continue
+            if not _echec_compte_pour_recyclage(stats) and stats["moteur_vivant"] is not False:
+                # Illisible avec un moteur (peut-etre) vivant : ni fin de vie, ni relance, ni recyclage.
+                _consecutive_failures = 0
+                stats["consecutive_failures"] = 0
+                _write_heartbeat(health, stats)
                 time.sleep(TICK_S)
                 continue
             # Le daemon est DOWN alors qu'il etait reclame : une vie vient de
@@ -2051,6 +2470,8 @@ def main() -> int:
                         _consecutive_failures = 0
                         health = "ok"
                         stats["daemon_up"] = True
+                        for cle in ("sonde", "sonde_cause", "moteur_vivant", "error"):
+                            stats.pop(cle, None)
                         stats["server_version"] = what
                         log.info("docker daemon recovered (%s) en %.0fs", what, boot_dur)
                     else:

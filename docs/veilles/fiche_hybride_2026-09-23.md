@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille Hybride (v2 2026-09-27 ; v1 2026-09-23)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Corpus : `watch:hybride:` — 21 pages, 476 chunks actifs, 0 chunk `active=0` écarté
 (dossier `sandbox/workspace/veille_fiches_dossier_2026-09-27.md`, job `job_8a190f5556bb`).
 **Limite DITE** : PATTERNS = ce que chaque page annonce (extrait porteur lu, 900 caractères par page au plus) ;

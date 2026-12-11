@@ -78,10 +78,12 @@ SECRET_PATTERNS = [
         r"\bgit\b[^\n]*\bconfig\b[^\n]*--get\b[^\n]*\bremote\.",
         "git config --get remote.* imprime l'URL remote (PAT)",
     ),
+    # Lecture d'un fichier de VALEURS. `show` couvre `git show HEAD:.git/config`.
+    # `settings.local.json` est une valeur (NR 19/11) : bloque toujours.
     (
-        r"(cat|type|more|head|tail|get-content|select-string|findstr|grep|\bgc\b)"
+        r"(cat|type|more|head|tail|get-content|select-string|findstr|grep|show|\bgc\b)"
         r"\s+[^\n]*(\.env(\b|$)|\.git[\\/]config|\.mcp\.json|credentials\b|"
-        r"_token|_secret|\.key\b|\.pem\b|id_rsa)",
+        r"settings\.local\.json|_token|_secret|\.key\b|\.pem\b|id_rsa)",
         "lecture d'un fichier de secrets (.env / .git config / .mcp.json / cle)",
     ),
     (
@@ -105,8 +107,64 @@ SECRET_PATTERNS = [
         "gh auth status --show-token imprime le token GitHub",
     ),
 ]
+# Source suivie par le depot dont le NOM contient « secret » (.py/.md/.ts sous
+# scripts/, tools/, app/, tests/) : c'est du code, pas une valeur (NR 19/11).
+# Ces tokens sont neutralises AVANT la regle de lecture de fichiers de secrets
+# UNIQUEMENT. Les noms de valeurs (.env, .key, credentials, _token, id_rsa...)
+# ne sont jamais exemptes, meme sous ces dossiers. Hors de ces dossiers : rien.
+_SOURCE_SECRET_OK = re.compile(
+    r"(?<![\w.\-\\/])(?:\.[\\/])?(?:scripts|tools|app|tests)[\\/](?:[\w.\-]+[\\/])*"
+    r"(?![\w.\-]*(?:credentials|_token|\.key\b|\.pem\b|id_rsa|\.env|settings\.local))"
+    r"[\w.\-]*secret[\w.\-]*\.(?:py|md|ts)(?![\w.\-])"
+)
+_LECTURE_FICHIER_SECRET = SECRET_PATTERNS[3][0]
+
+
+def _source_suivie(chemin: str) -> bool:
+    """True seulement si `chemin` (relatif a ce depot) est SUIVI par git. Tout echec = False (ferme par defaut).
+
+    Revue du 19/11 : la FORME d'un chemin ne prouve pas une source. Un `tools/notes_secret.md` non suivi,
+    un chemin absolu qui se termine comme une source, une remontee `..` hors du depot restent bloques.
+    """
+    import os
+    import subprocess
+
+    racine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    relatif = chemin.replace("\\", "/")
+    if relatif.startswith("./"):
+        relatif = relatif[2:]
+    try:
+        r = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", racine, "ls-files", "--error-unmatch", "--",
+             ":(icase)" + relatif],
+            capture_output=True,
+            timeout=5,
+        )
+        return r.returncode == 0
+    except Exception:  # noqa: BLE001 -- git absent, delai, droits : pas de preuve, donc pas d'exemption
+        return False
+
+
+def _neutraliser_sources_suivies(texte: str) -> str:
+    """Retire du texte les seuls chemins de sources SUIVIES ; les autres restent visibles de la regle."""
+    return _SOURCE_SECRET_OK.sub(lambda m: " " if _source_suivie(m.group(0)) else m.group(0), texte)
+
+
+# 08/12 (NR test_bash_guard_message_commit_nr) : le TEXTE d'un message git (-m / --message) n'est pas une lecture de
+# fichier ; « journalise par type seul. NR test_..._get_secret » formait `type ... _secret` et refusait un commit.
+# Seuls les messages SANS substitution sont neutralises : guillemets simples (inertes), ou doubles sans `$` ni backtick.
+# `-m "$(cat <valeurs>)"` reste donc vu par la regle, meme couche 2 desarmee (mode dev).
+_MESSAGE_GIT_INERTE = re.compile(r"""(?<!\S)(-m|--message)(=|\s+)('[^']*'|"[^"$`]*")""")
+
+
+def _neutraliser_messages_git(texte: str) -> str:
+    """Remplace le contenu des messages git inertes par '' ; le reste de la commande reste visible de la regle."""
+    return _MESSAGE_GIT_INERTE.sub(lambda m: m.group(1) + m.group(2) + "''", texte)
+
 for rx, why in SECRET_PATTERNS:
-    if re.search(rx, low):
+    _texte = (_neutraliser_messages_git(_neutraliser_sources_suivies(low)) if rx == _LECTURE_FICHIER_SECRET
+              else low)
+    if re.search(rx, _texte):
         print(
             f"[bash_guard] BLOCKED - fuite de secret.\n"
             f"  Raison : {why}\n"
@@ -115,6 +173,51 @@ for rx, why in SECRET_PATTERNS:
             file=sys.stderr,
         )
         sys.exit(2)
+
+# ─────────────────────────────────────────────────────────────────────────
+# LAYER 1.2 — DENYLIST BIOS/UEFI (inconditionnelle, meme en dev_armed).
+# Consigne owner (CLAUDE.md 6.ter n°1) : aucun acces aux fonctions du BIOS
+# depuis Windows (sans exception, meme en lecture seule).
+# ─────────────────────────────────────────────────────────────────────────
+BIOS_PATTERNS = [
+    (r"\bwmic\s+bios\b", "wmic bios (acces BIOS/UEFI interdit)"),
+    (
+        r"\b(?:get-wmiobject|gwmi|get-ciminstance|gcim)\b[^\n]*\bwin32_bios\b",
+        "WMI/CIM Win32_BIOS (acces BIOS/UEFI interdit)",
+    ),
+    (r"\bbcdedit\b[^\n]*\{fwbootmgr\}", "bcdedit {fwbootmgr} (acces firmware interdit)"),
+    (r"\bshutdown\b[^\n]*(?:\s|^)/fw\b", "shutdown /fw (reboot vers firmware interdit)"),
+    (
+        r"\b(?:afuwin(?:x64)?|ez\s*flash|asus\s*update)\b",
+        "outil flash BIOS ASUS (AFUWIN / EZ Flash / ASUS Update interdit)",
+    ),
+    (r"\bmountvol\b[^\n]*(?:\s|^)/s\b", "mountvol /s (montage partition EFI interdit)"),
+    (r"\bset-firmware[a-z0-9_-]*\b", "Set-Firmware* (modification firmware interdite)"),
+    (
+        r"\b(?:set|get)firmwareenvironmentvariable(?:ex)?[aw]?\b",
+        "API variables UEFI (*FirmwareEnvironmentVariable) interdite",
+    ),
+]
+
+
+def check_bios_access(cmd: str) -> str | None:
+    """Retourne un message de refus si `cmd` vise le BIOS/UEFI, sinon None."""
+    cmd_low = (cmd or "").lower()
+    for rx, why in BIOS_PATTERNS:
+        if re.search(rx, cmd_low):
+            return (
+                f"[bash_guard] BLOCKED - acces BIOS/UEFI interdit.\n"
+                f"  Consigne owner (CLAUDE.md 6.ter n°1) : aucun acces aux fonctions du BIOS depuis Windows.\n"
+                f"  Raison : {why}\n"
+                f"  Cmd : {cmd[:200]}"
+            )
+    return None
+
+
+_bios_refus = check_bios_access(command)
+if _bios_refus:
+    print(_bios_refus, file=sys.stderr)
+    sys.exit(2)
 
 # ─────────────────────────────────────────────────────────────────────────
 # LAYER 1.5 — MONITOR. L'outil `Monitor` execute du shell NATIF et reveille la
@@ -151,7 +254,12 @@ _MONITOR_OK = re.compile(
     # sans lui le suivi gratuit d'une delegation etait refuse. « . » idem (intent « faux.py »). Toujours ni
     # `/`, `\` ni espace : sans separateur, un point ne designe aucun chemin.
     r"(?:--(?:job|task)\s+[A-Za-z0-9_:.]+|--pair(?:\s+[A-Za-z0-9][A-Za-z0-9-]*)?"
-    r"|--delegations(?:\s+--de\s+[A-Za-z0-9_]+)?|--hub-restart)"
+    # `--veille wj_..[,wj_..]` ajoute le 2026-11-16 (owner : « corrige ») : suivre les chaines de veille
+    # approfondie ; identifiants `wj_` hexadecimaux seulement, jamais un chemin ; meme script, lecture seule.
+    # `--listen` ajoute le 2026-12-08 (owner) : PUSH par subscriptions/listen, option SANS argument des seules
+    # delegations, meme script, lecture seule.
+    r"|--delegations(?:\s+--de\s+[A-Za-z0-9_]+)?(?:\s+--listen)?|--hub-restart"
+    r"|--veille\s+wj_[0-9a-f]+(?:,wj_[0-9a-f]+)*)"
     r"(?:\s+--(?:barriere|flux))?"
     r"(?:\s+--[a-z-]+\s+\d+)*\s*$"
 )
@@ -163,12 +271,20 @@ if (data.get("tool_name") or "").strip() == "Monitor":
             "  Monitor execute du shell natif : une seule forme est sanctionnee,\n"
             "  le CLI de surveillance git-tracke (lecture seule).\n"
             '  Forme : "<LAFORGE_PYTHON>" "<repo>/tools/forge_job_watch_cli.py" '
-            "--job <job_id> | --task <task_id> | --pair [client] | --delegations [--de AGENT] | --hub-restart "
+            "--job <job_id> | --task <task_id> | --pair [client] | --delegations [--de AGENT] [--listen] | --hub-restart "
+            "| --veille wj_a[,wj_b] "
             "[--barriere | --flux] [--gel-s N] [--max-s N] [--intervalle N]\n"
             f"  Cmd : {command[:200]}",
             file=sys.stderr,
         )
         sys.exit(2)
+    sys.exit(0)
+
+# 25/11 nuit (owner : « j'autorise le passthrough etroit » ; NR test_bash_guard_monitor_nom_outil_nr) : le CLI en
+# service presente l'outil Monitor aux hooks avec tool_name='Bash' (mesure : refus « Outil : 'Bash' »), si bien que
+# le bloc ci-dessus ne se declenchait plus. La forme CLOSE deja sanctionnee passe donc quel que soit le nom d'outil :
+# meme regex, meme refus de substitution ; aucun chainage possible (regex ancree ^...$).
+if not re.search(r"\$\(|`", command) and _MONITOR_OK.match(command):
     sys.exit(0)
 
 # Si dev-mode arme : Layer 1 (secrets) a passe, on saute Layer 2 (routing).
@@ -335,6 +451,10 @@ if all(segment_ok(seg) for seg in segments):
 _PASSTHROUGHS = ["curl vers :8766", "git (sans push)", "gh (lecture)", "schtasks /tn Nokido-*"] + list(ALLOWED_RECOVERY)
 print(
     "[bash_guard] BLOCKED - execution directe interdite.\n"
+    # 25/11 nuit : le tool_name RECU est affiche. Mesure : la forme Monitor sanctionnee passe avec
+    # tool_name="Monitor" (rejeu job_48df33d6abd8) mais le CLI en service la refusait -> il envoie un AUTRE nom ;
+    # sans l'afficher, le bloc Monitor ne pouvait pas etre recale sur le nom reel. Affichage seul, aucune regle changee.
+    f"  Outil : {str(data.get('tool_name'))[:60]!r}\n"
     f"  Cmd : {command[:300]}\n"
     "  Regle : toute execution passe par le hub :8766 "
     "(outil MCP `run` du hub, action=shell/python).\n"

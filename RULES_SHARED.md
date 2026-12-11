@@ -60,6 +60,17 @@ mesurer », ni dans un script délégué. Payé le 24/10 : NVMe saturé deux foi
 - Toute consigne déléguée qui touche le RAG porte cet interdit EXPLICITEMENT.
 - Instancier `RAGEngine` dans un script ou un job = balayage : `_load_embeddings` lit tout `rag_chunks` (payé le 7/11 : 6,28 Go, détresse RAM, 2 tâches interrompues, consigne qui interdisait pourtant le balayage). Interroger le pipeline par l'outil `rag` du hub ou `POST :8098/search` du sidecar, en client HTTP.
 
+## Évolution importante = spécification vérifiable + code vivant + preuve d'effet (owner 2026-12-09)
+
+Toute évolution importante (capacité nouvelle, contrat modifié, chaîne de confiance) porte trois pièces, dans cet ordre,
+AVANT de modifier les organes :
+1. **Spécification normative vérifiable** : exigence, critère d'acceptation observable, menace couverte, dans le
+   document de contrat du domaine (modèle : `docs/ci/MATRICE_CONFORMITE_CICD_2026-12-09.md`). Jamais dans `docs/specs/` :
+   rétro-spécification générée par `tools/forge_spec_extractor.py`, elle dit ce que Nokido POSSÈDE.
+2. **Correspondance avec le code vivant** : garantie → organe → `fichier:ligne`, sinon `INCONNU`.
+3. **Preuve d'effet** : NR positif ET négatif, plus une mesure réelle. Une conformité ou un niveau ne se déclare que si
+   CHAQUE exigence est satisfaite et vérifiable ; un outil installé ou une signature présente ne prouve rien.
+
 ## Anti-dup préfiltrant
 
 Nokido = système / intelligence. Client (toi) = transient, remplaçable.
@@ -176,6 +187,7 @@ existant > le réinventer étape par étape (anti-dup).
 [`docs/RULES_DEJA_EN_PLACE.md`](docs/RULES_DEJA_EN_PLACE.md)
 
 - Vérifier l'existant avant de coder : agent = forge_auth_tokens.login_agent ; secret = forge_secrets.get_secret ; file d'attente = forge_bounded_queue ; point sur un domaine = forge_ssot.point(query).
+- Catalogue Docker MCP (owner 16/11, « dès que c'est utile ») : `docker_<outil>` PAR NOM via le hub, masqués de tools/list ; liste = sandbox/docker_mcp_catalog.json (doc, arXiv, CVE, analyse de code) ; filtre egress en amont, jamais de code privé vers semgrep distant.
 
 ## Consulter la cognition AVANT d'agir — mesure, puis CABLE (owner 2026-09-13) — DEPORTEE
 

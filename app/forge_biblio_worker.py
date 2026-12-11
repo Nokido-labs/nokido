@@ -280,6 +280,79 @@ def _write_heartbeat(stats: dict, interval: int) -> None:
             type(e).__name__, str(e)[:100])
 
 
+def remettre_en_file_searching_perimes(conn, age_s: int = 3600) -> dict:
+    """Remet en file (`queued`) les fiches restees `searching` plus de `age_s` secondes : un worker tue en plein
+    traitement les laissait bloquees a jamais (_poll_batch ne lit que queued/unverified). Mesure 02/12 : 54 fiches
+    bloquees depuis juin-aout. Date comparee APRES analyse (insensible au 'T' / espace, cf. ad027186b) ; _mark ecrit
+    datetime('now') = UTC. Date illisible = COMPTEE, jamais devinee. NR : tests/nr/test_biblio_searching_perimes_nr.py."""
+    from datetime import datetime as _dt
+
+    maintenant = _dt.utcnow()
+    remises, en_cours, illisibles = [], 0, 0
+    for _id, _maj in conn.execute("SELECT id, updated_at FROM biblio_raw WHERE status='searching'").fetchall():
+        try:
+            age = (maintenant - _dt.fromisoformat(str(_maj).replace("Z", "")[:19])).total_seconds()
+        except (TypeError, ValueError):
+            illisibles += 1
+            continue
+        if age > age_s:
+            remises.append(_id)
+        else:
+            en_cours += 1
+    for _id in remises:
+        conn.execute("UPDATE biblio_raw SET status='queued', rejection_reason=? WHERE id=? AND status='searching'",
+                     ("searching_perime:remis_en_file", _id))
+    if remises:
+        conn.commit()
+        print(f"[BIBLIO_WORKER] {len(remises)} fiche(s) searching perimee(s) remise(s) en file", flush=True)
+    return {"remises": len(remises), "en_cours": en_cours, "illisibles": illisibles}
+
+
+def _reveiller_worker() -> str:
+    """Reveille NokidoBiblioWorker par la route de la regulation (/service/start). Sous pytest : jamais le vrai
+    superviseur."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return "SAUTE_SOUS_TEST"
+    from nokido_agent.app import forge_resource_manager as _rm
+
+    req = urllib.request.Request(_rm._url_reveil("NokidoBiblioWorker"), method="POST",
+                                 headers=_rm._supervisor_auth_headers("BIBLIO_WORKER"))
+    with urllib.request.urlopen(req, timeout=4):
+        pass
+    return "DEMANDE"
+
+
+def reveiller_si_biblio_en_attente(conn=None, reveil=None) -> dict:
+    """INTENTION PORTEE PAR LE TRAVAIL (score sante 02/12, owner « 100/100 ») : des fiches biblio_raw queued/unverified
+    reveillent leur consommateur. Mesure 02/12 : 325 fiches en attente, NokidoBiblioWorker « sleeping » (budget de
+    repos : ne sans intention), personne ne le reveillait -> -5 au bilan a chaque cycle. Meme patron que la veille
+    (forge_watch_agent.reveiller_si_travail_en_attente). Lecture bornee de biblio_raw seule (jamais rag_chunks).
+    Constitution : file illisible = ILLISIBLE, AUCUN reveil ; reveil en echec = REVEIL_ECHOUE nomme.
+    NR : tests/nr/test_biblio_en_attente_reveille_worker_nr.py."""
+    propre = conn is None
+    try:
+        if propre:
+            conn = sqlite3.connect(DEFAULT_DB_PATH, timeout=5)
+        n = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM biblio_raw WHERE status IN ('queued','unverified') LIMIT 1000)"
+        ).fetchone()[0]
+    except Exception as e:  # noqa: BLE001 - l'illisible se DIT, il ne se lit ni vide ni plein
+        return {"etat": "ILLISIBLE", "fiches_en_attente": None, "motif": "%s: %s" % (type(e).__name__, str(e)[:160])}
+    finally:
+        if propre and conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - muet-ok : fermeture d'une lecture, le verdict est deja rendu
+                pass
+    if not n:
+        return {"etat": "RIEN_EN_ATTENTE", "fiches_en_attente": 0}
+    try:
+        etat = (reveil or _reveiller_worker)()
+    except Exception as e:  # noqa: BLE001 - REQUESTED != ACHIEVED : l'echec du reveil est nomme
+        return {"etat": "REVEIL_ECHOUE", "fiches_en_attente": n, "motif": "%s: %s" % (type(e).__name__, str(e)[:160])}
+    return {"etat": etat, "fiches_en_attente": n}
+
+
 def run_loop(db_path: str, once: bool = False, interval: int = POLL_INTERVAL) -> None:
     """Boucle principale du worker."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -310,6 +383,7 @@ def run_loop(db_path: str, once: bool = False, interval: int = POLL_INTERVAL) ->
         conn = sqlite3.connect(db_path)
         conn.execute("PRAGMA journal_mode=WAL")
         try:
+            remettre_en_file_searching_perimes(conn)
             batch = _poll_batch(conn)
             if batch:
                 print(f"[BIBLIO_WORKER] poll: {len(batch)} queued", flush=True)

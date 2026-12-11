@@ -98,10 +98,36 @@ class CyberAgent:
             return 0.0
 
 
-def build_cyber_agent(n_states: int = 4, n_obs: int = 3, n_actions: int = 3, seed: int = 42) -> CyberAgent:
+def learned_a_enabled() -> bool:
+    """Drapeau lu a chaque appel (eteint par defaut)."""
+    import os
+
+    return os.environ.get("NOKIDO_LEARNED_A", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def compute_dirichlet_A(counts: Any, pseudo: float = 1.0) -> list:
+    """A[obs][state] normalise par colonne : (compte + pseudo) / somme.
+    counts[state][obs] = nombre d'observations. Deterministe, sans aleatoire."""
+    n_states = len(counts)
+    n_obs = len(counts[0]) if n_states else 0
+    A = [[0.0] * n_states for _ in range(n_obs)]
+    for s in range(n_states):
+        total = float(sum(counts[s])) + pseudo * n_obs
+        for o in range(n_obs):
+            A[o][s] = (float(counts[s][o]) + pseudo) / total
+    return A
+
+
+def build_cyber_agent(
+    n_states: int = 4, n_obs: int = 3, n_actions: int = 3, seed: int = 42, counts: Any = None
+) -> Any:
     """Construit un agent pymdp avec A/B aleatoires (placeholders).
     A : likelihood obs|state. B : transition state'|state, action.
-    Pour vrai deployement : A appris via baum-welch sur traces sain/anomalie."""
+    Si drapeau NOKIDO_LEARNED_A actif et `counts` fourni : A appris (Dirichlet) ;
+    pymdp absent -> "UNKNOWN" (jamais un A invente)."""
+    learned = counts is not None and learned_a_enabled()
+    if learned and not _PYMDP_OK:
+        return "UNKNOWN"
     if not _PYMDP_OK:
         raise RuntimeError(
             "inferactively-pymdp non installe. pip install inferactively-pymdp jax jaxtyping equinox multimethod mctx"
@@ -110,7 +136,10 @@ def build_cyber_agent(n_states: int = 4, n_obs: int = 3, n_actions: int = 3, see
 
     np.random.seed(seed)
     key = jax.random.PRNGKey(seed)
-    A = _pymdp_utils.random_A_array(num_obs=[n_obs], num_states=[n_states], key=key)
+    if learned:
+        A = [np.asarray(compute_dirichlet_A(counts), dtype=np.float32)]
+    else:
+        A = _pymdp_utils.random_A_array(num_obs=[n_obs], num_states=[n_states], key=key)
     key2 = jax.random.split(key)[0]
     B = _pymdp_utils.random_B_array(num_states=[n_states], num_controls=[n_actions], key=key2)
     ag = _PymdpAgent(A=A, B=B)

@@ -57,10 +57,14 @@ def test_la_delegation_codex_ecrit_l_effort_de_la_taille_dans_le_job(tmp_path, m
     monkeypatch.setattr(T, "_workdir_codex", lambda: wt)
     monkeypatch.setattr(T, "_etat_git", lambda wt_: None)
     monkeypatch.setattr(T, "_consommer_quota_codex", lambda: 1)
+    # 21/11 consigne P : slot Codex autorise (profil dedie factice) -- couvert par test_headless_codex_profil_par_slot_nr
+    monkeypatch.setattr(T, "_env_codex", lambda slot=None: {"CODEX_HOME": str(tmp_path / "profil_slot")})
     monkeypatch.setattr(T, "_attendre_harness", lambda job, delai, task_id=None: {"ok": False, "error": "doublure"})
     monkeypatch.setattr(T, "_juger_livraison",
                         lambda ok, detail, wt_, avant, autorises=None, desc=None, **_k: (False, "commits produits : 0", None))
-    monkeypatch.setattr(T, "_clore_delegation", lambda task_id, token, ok, detail, intent=None: None)
+    # 20/11 : _clore_delegation a gagne `verdict=` (forge_task_executor ~L6745) ; la doublure accepte les mots-cles
+    # supplementaires au lieu de casser sur chaque ajout de parametre (echec vu sur alpha 8c841a384, job_e7a0c5336794).
+    monkeypatch.setattr(T, "_clore_delegation", lambda task_id, token, ok, detail, intent=None, **_k: None)
     T._delegate_to_codex({"id": "job_codex_taille_01",
                           "description": "LOT de 1 demande owner A FAIRE (taille S) : consigne de test assez longue."},
                          "JETON_EXECUTEUR")

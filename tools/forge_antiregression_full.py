@@ -29,7 +29,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT))
-OUT = ROOT / "sandbox" / "antiregression_full.json"
+try:  # 10/12 : cliquet racine des donnees -- donnees via racine_donnees(), repli sur la racine du code
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    def _racine_donnees():
+        return ROOT
+OUT = _racine_donnees() / "sandbox" / "antiregression_full.json"
 DEPUIS = "2026-03-01"
 
 DOMAINES = {

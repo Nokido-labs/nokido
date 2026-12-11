@@ -186,14 +186,20 @@ def fragments(plat: str, conv: dict) -> Iterator[tuple[str, str]]:
     fil, titre, msgs = _LECTEURS[plat](conv)
     fil16 = fil[:16]
     for role, texte, ts in msgs:
-        if len(texte) < CHUNK_MIN:
+        if not texte.strip() or (len(texte) < CHUNK_MIN and not ts):
             continue
         ident = hashlib.sha256("|".join([plat, fil, role, str(int(ts or 0)), _norm(texte)]).encode()).hexdigest()[:12]
         date = _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).strftime("%Y-%m-%d") if ts else "date ?"
         entete = "[%s] %s — %s\n" % (role, titre[:80] or "(sans titre)", date)
         parts = _morceaux(texte, CHUNK_MAX - len(entete))
         for k, p in enumerate(parts):
-            yield ("conv_%s/%s/%s%s" % (plat, fil16, ident, ".%d" % k if len(parts) > 1 else ""), entete + p)
+            source = "conv_%s/%s/%s%s" % (plat, fil16, ident, ".%d" % k if len(parts) > 1 else "")
+            # 3-uplet (source, texte, ts) quand le message porte une date : _insert_chunks la rattrape
+            # dans created_at (et remplit les created_at IS NULL existants) ; sinon 2-uplet, comme avant.
+            if ts:
+                yield (source, entete + p, ts)
+            else:
+                yield (source, entete + p)
 
 def indexer_export(chemin: Path, inserer) -> dict:
     """Insertion par lots ; rapporte ce qui est ecarte (forme inconnue)."""

@@ -43,6 +43,28 @@ DEV_KEYS = {
 }
 
 
+def chemin_config_claude_desktop(homes=None):
+    """Chemin EXISTANT de claude_desktop_config.json, ou None. Audit GUI 23/11 : le hub le lisait sous un identifiant
+    MSIX ecrit en dur et rendait 500 une fois le paquet change. Ordre : MSIX `Claude_*` (installation Store : le
+    Roaming y est VIRTUALISE, cf. forge_hub_token_rotation), puis Roaming classique. Home inaccessible = ignore."""
+    if homes is None:
+        homes = [os.environ.get("LAFORGE_CLAUDE_HOME", ""), r"%USERPROFILE%", os.path.expanduser("~")]
+    for home in homes:
+        if not home:
+            continue
+        base = Path(home)
+        try:
+            msix = sorted((base / "AppData" / "Local" / "Packages").glob(
+                "Claude_*/LocalCache/Roaming/Claude/claude_desktop_config.json"))
+            candidats = [*msix, base / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json"]
+            for c in candidats:
+                if c.is_file():
+                    return c
+        except OSError as exc:  # compte sans acces au home : on essaie le suivant, et on le dit
+            print("[claude_desktop] home %s illisible (%s)" % (base.name, type(exc).__name__), file=sys.stderr)
+    return None
+
+
 def sync_mcp(dry: bool) -> dict:
     cfg: dict = {}
     if CFG.exists():

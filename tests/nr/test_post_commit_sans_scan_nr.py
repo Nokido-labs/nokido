@@ -49,14 +49,18 @@ def _base(tmp_path) -> Path:
         "CREATE VIRTUAL TABLE rag_fts USING fts5(chunk_id UNINDEXED, text, source UNINDEXED,"
         " domain UNINDEXED);"
     )
+    import importlib.util as _ilu  # rag_fts en contenu externe (2026-11-18)
+    _sp = _ilu.spec_from_file_location("forge_rag_fts_migration", Path(__file__).resolve().parents[2] / "tools" / "forge_rag_fts_migration.py")
+    _mig = _ilu.module_from_spec(_sp)
+    _sp.loader.exec_module(_mig)
+    assert _mig.migrer_base_factice(con).get("ok")
     anciens = [("v1", f"{REL}#chunk0", "ancienne doctrine alpha bravo charlie"),
                ("v2", f"{REL}#chunk1", "ancienne doctrine delta echo foxtrot"),
                ("aut", "docs/autre.md#chunk0", "doctrine voisine qui doit survivre alpha")]
     for cid, src, txt in anciens:
         con.execute("INSERT INTO rag_chunks (id, text, source, domain) VALUES (?,?,?,?)",
                     (cid, txt, src, "doctrine"))
-        con.execute("INSERT INTO rag_fts (chunk_id, text, source, domain) VALUES (?,?,?,?)",
-                    (cid, txt, src, "doctrine"))
+        pass  # rag_fts tenu par les triggers : plus d'insertion manuelle
     con.commit()
     con.close()
     return db

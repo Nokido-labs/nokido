@@ -74,14 +74,23 @@ def recreer(lire=_lire_coffre, lanceur=subprocess.run, timeout: int = 900) -> di
         return {"verdict": "REFUS_SANS_JETON", "motif": "%s absent du coffre : lancer --jeton d'abord" % CLE}
     env = dict(os.environ, **{CLE: jeton})
     etapes = []
-    for sous in (["pull"], ["up", "-d", "--force-recreate"]):
+
+    def _etape(sous):
         cmd = ["docker", "compose", "-p", PROJET, "-f", str(COMPOSE)] + sous
         p = lanceur(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
         etapes.append({"etape": sous[0], "rc": p.returncode,
                        "sortie": _nettoyer((p.stdout or "") + (p.stderr or ""), jeton)[-600:]})
-        if p.returncode != 0:
-            return {"verdict": "ECHEC_%s" % sous[0].upper(), "etapes": etapes}
-    return {"verdict": "RECREE", "etapes": etapes}
+        return p.returncode == 0
+
+    # 19/11 : sous le compte de service, l'assistant d'identifiants Docker n'a pas de session et le pull
+    # echoue (« A specified logon session does not exist ») alors que l'image EPINGLEE est deja locale.
+    # Un pull manque n'arrete plus la recreation : `--pull never` reussit sur l'image locale, echoue
+    # franchement sinon, et le verdict DIT que le pull a manque.
+    tire = _etape(["pull"])
+    monte = _etape(["up", "-d", "--force-recreate"] + ([] if tire else ["--pull", "never"]))
+    if not monte:
+        return {"verdict": "ECHEC_UP", "etapes": etapes}
+    return {"verdict": "RECREE" if tire else "RECREE_SANS_PULL", "etapes": etapes}
 
 
 def main() -> int:
@@ -89,9 +98,21 @@ def main() -> int:
     ap.add_argument("--jeton", action="store_true")
     ap.add_argument("--recreer", action="store_true")
     a = ap.parse_args()
-    r = creer_jeton() if a.jeton else recreer() if a.recreer else {"verdict": "RIEN", "motif": "--jeton ou --recreer"}
-    print(json.dumps(r, ensure_ascii=False, indent=1))
-    return 0 if r.get("etat") in ("CREE", "DEJA_PRESENT") or r.get("verdict") == "RECREE" else 1
+    if not (a.jeton or a.recreer):
+        print(json.dumps({"verdict": "RIEN", "motif": "--jeton ou --recreer"}, ensure_ascii=False, indent=1))
+        return 1
+    # 16/11 (NR test_crawl4ai_jeton_deux_drapeaux_nr) : `--jeton --recreer` n'executait que --jeton, --recreer etait
+    # ignore EN SILENCE (cmd-b2e155385f5d apres la bascule VMM : aucun conteneur cree). Les deux s'enchainent.
+    ok = True
+    if a.jeton:
+        r = creer_jeton()
+        print(json.dumps(r, ensure_ascii=False, indent=1))
+        ok = ok and r.get("etat") in ("CREE", "DEJA_PRESENT")
+    if a.recreer and ok:
+        r = recreer()
+        print(json.dumps(r, ensure_ascii=False, indent=1))
+        ok = r.get("verdict") in ("RECREE", "RECREE_SANS_PULL")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

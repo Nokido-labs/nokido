@@ -26,17 +26,47 @@ CLI :
 from __future__ import annotations
 
 import argparse
+import asyncio
+import inspect
 import json
+import logging
+import os
 import re
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT / "app") not in sys.path:
+# 10/12 (rejeu e86238f89, shards) : la garde testait ROOT/app et ROOT/tools mais inserait ROOT. Sous PYTHONPATH=ROOT/app
+# (pose par ci_local pour ses shards, herite par ce sous-processus) ROOT n'etait jamais insere : ni `nokido_agent` ni
+# `app` importables. On teste ce qu'on insere.
+if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-if str(ROOT / "tools") not in sys.path:
-    sys.path.insert(0, str(ROOT))
+
+try:
+    from nokido_agent.app import forge_goap as _forge_goap
+    from nokido_agent.app.forge_goap import (
+        PlanTree,
+        decompose_goal,
+        persist_plan,
+        plafonner_plan,
+    )
+except ImportError:  # repli checkout : le pont nokido_agent n'existe pas
+    from app import forge_goap as _forge_goap
+    from app.forge_goap import (
+        PlanTree,
+        decompose_goal,
+        persist_plan,
+        plafonner_plan,
+    )
+
+_ORIG_GOAP_FNS = {
+    "decompose_goal": decompose_goal,
+    "plafonner_plan": plafonner_plan,
+    "persist_plan": persist_plan,
+}
 
 CANON = ROOT / "docs" / "ROADMAP.md"                       # source de vérité (git)
 GEN = ROOT / "docs" / "ROADMAP.gen.md"                     # nom de regen (évite la race)
@@ -287,6 +317,21 @@ def lire_structure(valeur):
     return d if isinstance(d, dict) and d.get("intent") == "ROADMAP_ITEM" else None
 
 
+def _etat_json(valeur):
+    """`etat` d'une valeur JSON (tout intent, casse ignoree) s'il est un etat de l'arbre, sinon None.
+
+    Le decompte SSoT lit `etat` dans tout JSON ; l'arbre ne le lisait que pour ROADMAP_ITEM et sensible a la casse
+    (4 items SANS_MARQUEUR le 13/11). Liste blanche : un etat inconnu rend None, jamais devine."""
+    if not (isinstance(valeur, str) and valeur.lstrip().startswith("{")):
+        return None
+    try:
+        d = json.loads(valeur)
+    except ValueError:
+        return None
+    etat = str(d.get("etat") or "").strip().upper() if isinstance(d, dict) else ""
+    return etat if etat in _ETATS_ARBRE else None
+
+
 def extraire_reste(texte) -> list:
     """Reste sous forme de liste ; non parse -> ["ILLISIBLE"] (jamais devine)."""
     r = _reste_arbre(texte)
@@ -421,10 +466,136 @@ def etat_affiche(texte, root=None) -> str:
     return etat
 
 
+def _bb_read_zone(zone, **kw):
+    """Lecture tolérante d'une zone du tableau noir, compatible avec un monkeypatch de
+    `read_zone` (module) OU de `_conn().read_zone` (connexion factice)."""
+    try:
+        from nokido_agent.app import forge_swarm_blackboard as _bb
+    except ImportError:  # repli checkout
+        import app.forge_swarm_blackboard as _bb
+    # 0) attribut sur la fonction `_conn` elle-meme
+    try:
+        rz = getattr(_bb._conn, "read_zone", None)
+        if callable(rz):
+            try:
+                raw = rz(zone, **kw)
+            except TypeError:
+                raw = rz(zone)
+            if isinstance(raw, dict):
+                raw = raw.get("facts", raw.get("items", []))
+            return list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug("preuve doublon : lecteur injecte illisible", exc_info=True)
+    # 1) connexion factice éventuelle
+    try:
+        c = _bb._conn()
+        rz = getattr(c, "read_zone", None)
+        if callable(rz):
+            try:
+                raw = rz(zone, **kw)
+            except TypeError:
+                raw = rz(zone)
+            if isinstance(raw, dict):
+                raw = raw.get("facts", raw.get("items", []))
+            return list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+    except Exception:  # noqa: BLE001
+        __import__("logging").getLogger(__name__).debug("preuve doublon : connexion de lecture illisible", exc_info=True)
+    # 2) module-level (peut être monkeypatché)
+    try:
+        raw = _bb.read_zone(zone, **kw)
+    except TypeError:
+        raw = _bb.read_zone(zone)
+    if isinstance(raw, dict):
+        raw = raw.get("facts", raw.get("items", []))
+    return list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+
+
+def _doublon_cible(zone: str, cle: str) -> tuple:
+    """Vérifie qu'une cible `bb:<zone>/<cle>` existe au tableau noir ET est CLOS.
+
+    Renvoie (ok, motif). Cible absente ou non close => refus nommé.
+    """
+    items = _bb_read_zone(zone, key=cle)
+    if not items:
+        items = _bb_read_zone(zone)
+    matches = [it for it in items if isinstance(it, dict) and str(it.get("key", "")) == str(cle)]
+    if not matches:
+        return False, "doublon : cible bb:%s/%s absente du tableau noir" % (zone, cle)
+    val = matches[0].get("value") if isinstance(matches[0], dict) else None
+    if val is None and isinstance(matches[0], dict):
+        val = matches[0].get("fact")
+    etat = ""
+    if isinstance(val, dict):
+        etat = str(val.get("etat") or "").strip().upper()
+    elif isinstance(val, str):
+        try:
+            obj = json.loads(val)
+            if isinstance(obj, dict):
+                etat = str(obj.get("etat") or "").strip().upper()
+        except (ValueError, TypeError):
+            etat = ""
+        if not etat:
+            # Marqueur TEXTE (« P0: [CLOS ...] ») : l'analyseur du module. Mesure 16/11 : l'appel visait
+            # `etat_roadmap_fin`, jamais importe ici -> NameError avale -> doublon vers une cible close
+            # refuse « non close (INCONNU) ».
+            etat = _etat_arbre(val)
+    if not etat:
+        etat = _etat_arbre(str(val) if val is not None else "")
+    if etat == "CLOS":
+        return True, "doublon : cible bb:%s/%s est CLOS" % (zone, cle)
+    return False, "doublon : cible bb:%s/%s non close (%s)" % (zone, cle, etat or "INCONNU")
+
+
+_DOUBLON_RE = re.compile(r"DOUBLON\s*->\s*bb:([A-Za-z_]+)/([^\s,;\])]+)")
+
+
+def _etat_garde(texte) -> str:
+    """État CLOS-aware pour la garde : comprend les ROADMAP_ITEM JSON (champ `etat`)
+    ET les marqueurs crochet `[CLOS ...]`. Renvoie 'CLOS' si l'un ou l'autre le dit."""
+    clos = False
+    try:
+        from nokido_agent.app import forge_ssot_maintainer as _ssm
+    except ImportError:  # repli checkout
+        try:
+            import forge_ssot_maintainer as _ssm
+        except Exception:  # noqa: BLE001
+            _ssm = None
+    if _ssm is not None:
+        try:
+            if getattr(_ssm, "etat_roadmap_fin", None) is not None and _ssm.etat_roadmap_fin(texte) == "CLOS":
+                clos = True
+        except Exception:  # noqa: BLE001
+            __import__("logging").getLogger(__name__).debug("preuve doublon : etat_roadmap_fin illisible", exc_info=True)
+    if _etat_arbre(texte) == "CLOS":
+        clos = True
+    return "CLOS" if clos else _etat_arbre(texte)
+
+
 def exiger_preuve_cloture(ancien, nouveau, root=None, journal=None):
-    """Garde de transition : passer vers CLOS sans preuve est REFUSE (motif nomme, journalise)."""
-    if _etat_arbre(nouveau) != "CLOS" or _etat_arbre(ancien) == "CLOS":
+    """Garde de transition : passer vers CLOS sans preuve est REFUSE (motif nomme, journalise).
+
+    Étendu (16/11) : une cloture de DEDUPLICATION legitime (`DOUBLON -> bb:<zone>/<cle>`)
+    est acceptee SEULEMENT si la cible existe au tableau noir ET est CLOS.
+    """
+    if _etat_garde(nouveau) != "CLOS" or _etat_garde(ancien) == "CLOS":
         return True, "non gardee"
+    # Deduplication legitime : DOUBLON -> bb:<zone>/<cle>
+    m = _DOUBLON_RE.search(str(nouveau or ""))
+    if m:
+        zone, cle = m.group(1), m.group(2).rstrip(".,;:!?)]}")
+        ok, motif = _doublon_cible(zone, cle)
+        if ok:
+            return True, motif
+        # refus nomme (pas de repli sur le sha)
+        try:
+            j = Path(journal) if journal else CLOS_JOURNAL
+            j.parent.mkdir(parents=True, exist_ok=True)
+            with open(j, "a", encoding="utf-8") as f:
+                f.write("%s refus CLOS : %s | %s\n" % (datetime.now(timezone.utc).isoformat(), motif,
+                                                       str(nouveau)[:120].replace("\n", " ")))
+        except OSError as exc:
+            motif = "%s (journal du refus NON ecrit : %s)" % (motif, type(exc).__name__)
+        return False, motif
     ok, motif = preuve_cloture(nouveau, root)
     if ok:
         return True, motif
@@ -465,14 +636,15 @@ def arbre(out=None) -> dict:
             exclus.append(cle)
             continue
         struct = lire_structure(val)   # champs structures d'abord, texte ensuite
+        etat_json = _etat_json(val)
         if struct is not None:
             val = struct.get("texte") or struct.get("titre") or ""
-            etat = struct.get("etat") if struct.get("etat") in par_etat else _etat_arbre(val)
+            etat = etat_json or _etat_arbre(val)
             reste = struct.get("reste")
             reste = "; ".join(str(x) for x in reste) if isinstance(reste, list) else str(reste or "")
             prio = struct.get("prio") or _priorite_arbre(cle, val)
         else:
-            etat, reste, prio = _etat_arbre(val), _reste_arbre(val), _priorite_arbre(cle, val)
+            etat, reste, prio = etat_json or _etat_arbre(val), _reste_arbre(val), _priorite_arbre(cle, val)
         par_etat[etat] += 1
         valeurs[cle] = str(val)
         items.append({"cle": cle, "etat": etat,
@@ -1253,8 +1425,10 @@ def vagues(items: list, contexte: dict | None = None) -> dict:
     """
     ctx = contexte or {}
     maintenant = str(ctx.get("maintenant") or "")
-    go_owner = [str(x) for x in (ctx.get("go_owner") or [])]
-    occupees = set(ctx.get("ressources_occupees") or [])
+    _go = ctx.get("go_owner")  # "UNKNOWN" (source illisible) : aucun accord prouve, jamais itere en caracteres
+    go_owner = [str(x) for x in _go] if isinstance(_go, (list, tuple, set)) else []
+    _occ = ctx.get("ressources_occupees")
+    occupees = set(_occ) if isinstance(_occ, (list, tuple, set)) else set()
     quotas = ctx.get("quotas")
     en_cours_raw = ctx.get("en_cours")
     en_cours = en_cours_raw if isinstance(en_cours_raw, dict) else (items_en_cours(en_cours_raw) if isinstance(en_cours_raw, (list, tuple)) else {})
@@ -1585,7 +1759,8 @@ def vagues(items: list, contexte: dict | None = None) -> dict:
 
 
 def plan_puct(items: list, libres: list, resultats: list, visites: dict | None = None, duel: bool = True,
-              c: float = _C_PUCT, contexte: dict | None = None) -> dict:
+              c: float = _C_PUCT, contexte: dict | None = None, use_epistemic: bool | None = None,
+              epistemic_weight: float = 0.1) -> dict:
     """Attributions (item, repondeur) par PUCT, gloutonnes : chaque repondeur libre recoit au plus un item ; un item
     au plus un repondeur, sauf DUEL (P0/P1 de code, deux meilleurs ecrivains libres). Pur, sans E/S."""
     import math
@@ -1595,35 +1770,117 @@ def plan_puct(items: list, libres: list, resultats: list, visites: dict | None =
         _s.path.insert(0, _a)
     from forge_motivation import force_repondeurs
     visites = visites or {}
-    ctx = contexte or {}
+    if contexte is None:
+        contexte = {
+            "maintenant": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "go_owner": [],
+            "ressources_occupees": [],
+            "quotas": {},
+            "en_cours": {},
+        }
+    ctx = contexte
     en_cours_raw = ctx.get("en_cours")
     en_cours = en_cours_raw if isinstance(en_cours_raw, dict) else (items_en_cours(en_cours_raw) if isinstance(en_cours_raw, (list, tuple)) else {})
     jouables_tous = [it for it in items if str(it.get("etat") or "").upper() in _JOUABLES]
     nb_ecartes = len(items) - len(jouables_tous)
     attente = [it.get("cle") for it in jouables_tous if attend_owner(it)]
     jouables = [it for it in jouables_tous if not attend_owner(it) and it.get("cle") not in en_cours]
+    # Owner 14/11 : l'ordre de resolution suit les dependances. La chronologie (prerequis cite/apres/deduits,
+    # cycles, priorite heritee, aval) etait calculee mais JAMAIS lue par l'attribution : un item au prerequis
+    # ouvert partait avant lui. Seul ce que les dependances permettent est attribue ; le reste est DIT (bloques).
+    chronologie = vagues(items, contexte)
+    attente_chrono = chronologie.get("attente") or {}
+    noeuds_cycle = {n for cy in (chronologie.get("cycles") or []) for n in cy}
+    bloques = {}
+    for it in jouables:
+        k = it.get("cle")
+        motifs = [m for m in attente_chrono.get(k, []) if m.startswith(_MOTIFS_BLOQUANTS)]
+        if k in noeuds_cycle:
+            motifs.append("cycle")
+        if motifs:
+            bloques[k] = motifs
+    jouables = [it for it in jouables if it.get("cle") not in bloques]
+    # Perception du corps : RAM/pression inconnues ou >= GENE -> zero ecriture lourde ; ressource exclusive occupee
+    # -> exclut les items qui la demandent. Une valeur inconnue n'est JAMAIS une capacite libre.
+    # Regle 2 : capacite RAM UNKNOWN ou pression >= gene. Une pression UNKNOWN seule (signal non emis) ne bloque pas
+    # quand la RAM libre est mesuree ; elle reste DITE dans perception_raisons, jamais lue comme « calme ».
+    ram_inconnue = ctx.get("ram_libre_gb") == "UNKNOWN"
+    pression_val = ctx.get("pression_ram")
+    pression_gene = (isinstance(pression_val, (int, float)) and not isinstance(pression_val, bool)
+                     and pression_val >= _SEUIL_PRESSION_GENE)
+    bloquer_ecriture_lourde = ram_inconnue or pression_gene
+    res_occ_raw = ctx.get("ressources_occupees")
+    occ_set = {str(r).upper() for r in res_occ_raw if r} if isinstance(res_occ_raw, (list, tuple, set)) else set()
+    jouables_filtres = []
+    for it in jouables:
+        k = it.get("cle")
+        if bloquer_ecriture_lourde and classe_item(it) == "M:ecrit":
+            bloques.setdefault(k, []).append("ram_unknown" if ram_inconnue else "pression_ram_gene")
+            continue
+        demandes = {str(r).upper() for r in (it.get("ressources") or []) if r}
+        conflit = demandes & occ_set
+        if conflit:
+            bloques.setdefault(k, []).extend(f"ressource_occupee:{r}" for r in sorted(conflit))
+            continue
+        jouables_filtres.append(it)
+    jouables = jouables_filtres
+    heritage = chronologie.get("heritage") or {}
+    aval = chronologie.get("aval") or {}
     forces = {cl: force_repondeurs(resultats, cl) for cl in ("M:ecrit", "M:lit")}
 
     def _q(rep, cl):
         u = (forces[cl].get(str(rep).upper()) or {}).get("utilite")
         return _Q_JAMAIS_ESSAYE if u is None else u
 
+    use_ep = (os.getenv("PUCT_USE_EPISTEMIC", "0").strip().lower() in ("1", "true", "yes", "on")
+              if use_epistemic is None else bool(use_epistemic))
+    epistemic_fn = None
+    epistemic_erreurs = []
+    if use_ep:
+        try:
+            # DEFENSIF : les l. 37-38 inserent ROOT et non ROOT/app. Le rouge N'A PAS ete observe (job_b11b313984f9 :
+            # NR chemin reel vert des c6593d104, app/ arrive deja par un autre import) ; ligne gardee pour ne pas
+            # dependre de cet ordre d'import (NR test_plan_puct_bonus_epistemique_chemin_reel).
+            if str(ROOT / "app") not in sys.path:
+                sys.path.insert(0, str(ROOT / "app"))
+            from forge_active_inference import epistemic_value as epistemic_fn
+        except Exception as exc:
+            epistemic_erreurs.append(f"import:{type(exc).__name__}")
+
     total = sum(int(v) for v in visites.values()) + 1
     paires = []
     for it in jouables:
         cl = classe_item(it)
         n = int(visites.get(it.get("cle"), 0))
+        bonus = 0.0
+        if use_ep and epistemic_fn is not None:
+            try:
+                surprise = float(it.get("surprise", it.get("incertitude", 0.0)) or 0.0)
+                bonus = float(epistemic_weight) * float(epistemic_fn(surprise, n))
+            except Exception as exc:
+                bonus = 0.0
+                epistemic_erreurs.append(f"{it.get('cle')}:{type(exc).__name__}")
         for rep in libres:
             q = _q(rep, cl)
-            p = _POIDS_PRIORITE.get(str(it.get("priorite") or ""), 0.2) * max(0.05, min(1.0, (q + 1.0) / 2.0))
-            score = q + c * p * math.sqrt(total) / (1 + n)
+            prio = (heritage.get(it.get("cle")) or {}).get("priorite") or it.get("priorite")
+            # prior : priorite HERITEE de l'aval (un prerequis d'un P0 vaut P0), bonus a ce qui debloque le plus
+            p = (_POIDS_PRIORITE.get(str(prio or ""), 0.2) * max(0.05, min(1.0, (q + 1.0) / 2.0))
+                 * (1.0 + math.log1p(int(aval.get(it.get("cle"), 0)))))
+            score = q + c * p * math.sqrt(total) / (1 + n) + bonus
             paires.append({"cle": it.get("cle"), "repondeur": rep, "classe": cl, "priorite": it.get("priorite"),
-                           "q": round(q, 4), "p": round(p, 4), "n": n, "score": round(score, 4), "duel": False})
+                           "q": round(q, 4), "p": round(p, 4), "n": n, "bonus_epistemique": round(bonus, 4),
+                           "score": round(score, 4), "duel": False})
     paires.sort(key=lambda x: -x["score"])
     pris_rep, pris_item, out = set(), set(), []
+    empreintes = {it.get("cle"): empreinte_item(it) for it in jouables}
+    fichiers_pris: set = set()
     for x in paires:
         if x["repondeur"] in pris_rep or x["cle"] in pris_item:
             continue
+        emp = empreintes.get(x["cle"]) or set()
+        if empreintes_collision(emp, fichiers_pris):  # deux delegues sur un meme fichier = clobber
+            continue
+        fichiers_pris.update(emp)
         rivaux = [y for y in paires if y["cle"] == x["cle"] and y["repondeur"] not in pris_rep
                   and y["repondeur"] != x["repondeur"] and y["q"] > 0]
         if (duel and x["classe"] == "M:ecrit" and x["priorite"] in ("P0", "P1") and x["q"] > 0 and rivaux):
@@ -1634,18 +1891,21 @@ def plan_puct(items: list, libres: list, resultats: list, visites: dict | None =
             out.append(x)
             pris_rep.add(x["repondeur"])
         pris_item.add(x["cle"])
-    if contexte is None:
-        contexte = {
-            "maintenant": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "go_owner": [],
-            "ressources_occupees": [],
-            "quotas": {},
-            "en_cours": {},
-        }
-    chronologie = vagues(items, contexte)
     return {"mode": "OBSERVATION", "attributions": out, "ecartes": nb_ecartes,
-            "attente_owner": attente, "libres": list(libres), "portes": gestes_groupes(items),
-            "chronologie": chronologie}
+            "attente_owner": attente, "bloques": bloques, "libres": list(libres), "portes": gestes_groupes(items),
+            "chronologie": chronologie, "perception_raisons": ctx.get("perception_raisons") or {},
+            "ecriture_lourde_bloquee": bloquer_ecriture_lourde,
+            "epistemic_actif": use_ep,
+            "epistemic_etat": "erreur" if epistemic_erreurs else ("actif" if use_ep else "inactif"),
+            "epistemic_erreurs": epistemic_erreurs}
+
+
+# Niveau d'hormone NORADRENALINE_PRESSION_RAM a partir duquel la pression est « gene » (= NIVEAU_PALIER["GENE"]).
+_SEUIL_PRESSION_GENE = 0.5
+
+# Motifs de `vagues` qui interdisent d'attribuer maintenant (fichier:/exclusif: ne valent que pour la co-planification
+# d'une meme vague : l'attribution les traite par collision d'empreinte).
+_MOTIFS_BLOQUANTS = ("cause:", "inconnu:", "pas_avant:", "quota:", "remplace_par:", "cloturable_par:")
 
 
 def _visites_taches() -> tuple:
@@ -1659,6 +1919,161 @@ def _visites_taches() -> tuple:
     except Exception as exc:  # noqa: BLE001
         return {}, "tasks.db ILLISIBLE (%s) : visites inconnues, comptees 0" % type(exc).__name__
     return descs, ""
+
+
+def _organe(nom: str):
+    """Module d'organe, UNE seule identite : celle que `_percevoir_corps` lit (les doublures patchent CET objet)."""
+    import importlib
+    try:
+        return importlib.import_module("nokido_agent.app." + nom)
+    except ImportError:  # repli checkout
+        return importlib.import_module("app." + nom)
+
+
+def _bb_zones() -> set:
+    """Noms des zones reellement presentes dans le tableau noir (lecture seule)."""
+    try:
+        from nokido_agent.app import forge_swarm_blackboard as _bb
+    except ImportError:
+        import app.forge_swarm_blackboard as _bb
+    return {z.get("zone") for z in _bb.list_zones()}
+
+
+def _percevoir_corps() -> dict:
+    """Lit l'etat du corps (quotas, baux, RAM, pression, go_owner) en OBSERVATION seule.
+    Toute source illisible vaut 'UNKNOWN' avec sa raison dans perception_raisons (jamais une capacite libre).
+    Note : `_ram_libre_gb` et `_lire_baux` sont privees, aucune API publique equivalente n'existe."""
+    raisons: dict[str, str] = {}
+
+    def _lire(cle, fn):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            raisons[cle] = f"{type(exc).__name__}: {exc}"
+            return "UNKNOWN"
+
+    def _quotas():
+        q = _organe("forge_quota_tracker").get_all_quotas(fetch_live=False)
+        q = q.get("providers") if isinstance(q, dict) else q
+        if not isinstance(q, dict):
+            raise ValueError("quotas_invalides")
+        return q
+
+    def _occupees():
+        baux = _organe("forge_resource_manager")._lire_baux()
+        occ = []
+        for b in baux or []:
+            if isinstance(b, dict) and b.get("etat", "ACTIF") == "ACTIF":
+                r = b.get("ressource") or b.get("motif") or b.get("classe") or b.get("service")
+                if r:
+                    occ.append(r)
+        return occ
+
+    def _ram():
+        v = _organe("forge_resource_manager")._ram_libre_gb()
+        if v is None:
+            raise ValueError("ram_libre_none")
+        return v
+
+    def _pression():
+        r = _organe("forge_endocrine").read_full("NORADRENALINE_PRESSION_RAM")
+        if r is None:
+            raise ValueError("hormone_absente")
+        if getattr(r, "expired", False):
+            raise ValueError("hormone_perimee")
+        return r.level
+
+    def _go():
+        if "go_owner" not in _bb_zones():
+            raise LookupError("zone go_owner absente")
+        return _bb_read_zone("go_owner")
+
+    return {
+        "quotas": _lire("quotas", _quotas),
+        "ressources_occupees": _lire("ressources_occupees", _occupees),
+        "ram_libre_gb": _lire("ram_libre_gb", _ram),
+        "pression_ram": _lire("pression_ram", _pression),
+        "go_owner": _lire("go_owner", _go),
+        "perception_raisons": raisons,
+    }
+
+
+def _mode_allocation() -> str:
+    """Interrupteur global NOKIDO_PUCT_ALLOCATION, lu A CHAQUE APPEL : 'lecture' ou 'off' (defaut, et toute autre valeur)."""
+    import os
+    v = (os.environ.get("NOKIDO_PUCT_ALLOCATION") or "").strip().lower()
+    return "lecture" if v == "lecture" else "off"
+
+
+def _creer_tache_hub(item: dict, repondeur: str) -> dict:
+    """Voie EXISTANTE de creation : `task action=assign` du hub (jamais d'ecriture directe dans tasks.db).
+    Pointeur bb:<cle> vers l'item, contrat de livrable exigeant une preuve. {"task_id"} | {"error"} ; ne leve jamais."""
+    cle = str(item.get("cle") or "")
+    desc = ("Item de roadmap bb:%s (lecture seule / docs, aucun code a ecrire). Reste : %s\n"
+            "Livrable : un fichier de PREUVE (constats + references verifiables) ; sans preuve, la tache echoue."
+            % (cle, str(item.get("reste") or "")[:600]))
+    try:
+        from nokido_agent.app.forge_hub_client import HubClient
+        hub = HubClient(agent="PUCT_ALLOCATION", timeout=30.0)
+        txt = hub.tool("task", {
+            "action": "assign", "agent": str(repondeur), "intent": "HANDOFF_NEXT", "description": desc,
+            "contrat": {"type": "fichier", "chemins": ["sandbox/workspace/preuve_%s.md" % cle]}})
+        if txt is None or not str(txt).strip():
+            cause = str(getattr(hub, "derniere_erreur", "") or "cause transport illisible")[:120]
+            return {"error": "HUB_SANS_REPONSE : %s" % cause}
+        if str(txt).startswith("[Hub] Erreur"):
+            return {"error": "HUB_ERREUR : %s" % str(txt)[:120]}
+        try:
+            d = json.loads(txt)
+        except ValueError:
+            return {"error": "REPONSE_NON_JSON : %s" % str(txt)[:120]}
+    except Exception as e:  # noqa: BLE001 - rendu, jamais cache
+        return {"error": "%s: %s" % (type(e).__name__, str(e)[:120])}
+    tid = d.get("task_id") if isinstance(d, dict) else None
+    return {"task_id": tid} if tid else {"error": "pas de task_id : %s" % str(d)[:160]}
+
+
+def allouer_lecture(plan: dict, items: list, en_cours: dict, ctx: dict, creer=None) -> dict:
+    """Allocation limitee derriere l'interrupteur : en mode 'lecture', AU PLUS UNE tache lecture/docs creee par appel.
+    Gardes : item deja en cours, collision d'empreinte avec une tache en cours, RAM/quotas/pression inconnus ou
+    >= gene. Ne clot aucun item. Mode 'off' : ne fait rien."""
+    mode = _mode_allocation()
+    if mode == "off":
+        return {"mode": "off", "cree": 0, "raison": "interrupteur_off"}
+
+    def _inconnu(v):
+        return v is None or v == "UNKNOWN"
+
+    for k in ("ram_libre_gb", "quotas", "pression_ram"):
+        if _inconnu(ctx.get(k)):
+            return {"mode": mode, "cree": 0, "raison": "perception_unknown:" + k}
+    p = ctx.get("pression_ram")
+    if isinstance(p, (int, float)) and not isinstance(p, bool) and p >= _SEUIL_PRESSION_GENE:
+        return {"mode": mode, "cree": 0, "raison": "pression_ram_gene"}
+    par_cle = {it.get("cle"): it for it in items if isinstance(it, dict)}
+    en_cours = en_cours if isinstance(en_cours, dict) else {}
+    occupees: set = set()
+    for k in en_cours:
+        if k in par_cle:
+            occupees |= empreinte_item(par_cle[k])
+    creer = creer or _creer_tache_hub
+    refus: dict = {}
+    for x in plan.get("attributions") or []:
+        cle = x.get("cle")
+        it = par_cle.get(cle)
+        if it is None:
+            refus[cle] = "item_inconnu"
+        elif cle in en_cours:
+            refus[cle] = "deja_en_cours"
+        elif classe_item(it) != "M:lit":
+            refus[cle] = "ecriture_de_code"
+        elif empreintes_collision(empreinte_item(it), occupees):
+            refus[cle] = "collision_empreinte"
+        else:
+            r = creer(it, x.get("repondeur"))
+            return {"mode": mode, "cree": 1 if not (isinstance(r, dict) and r.get("error")) else 0,
+                    "cle": cle, "repondeur": x.get("repondeur"), "resultat": r, "refus": refus}
+    return {"mode": mode, "cree": 0, "raison": "aucun_candidat", "refus": refus}
 
 
 def _plan_cli(libres: list) -> dict:
@@ -1681,22 +2096,911 @@ def _plan_cli(libres: list) -> dict:
     occupes, raison_occ = _occupes()
     en_cours, raison_enc = _en_cours()
     retires = [x for x in libres if str(x).upper() in occupes]
+    corps = _percevoir_corps()
     ctx = {
         "maintenant": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        "go_owner": [],
-        "ressources_occupees": [],
-        "quotas": {},
+        "go_owner": corps["go_owner"],
+        "ressources_occupees": corps["ressources_occupees"],
+        "quotas": corps["quotas"],
+        "ram_libre_gb": corps["ram_libre_gb"],
+        "pression_ram": corps["pression_ram"],
+        "perception_raisons": corps["perception_raisons"],
         "en_cours": en_cours,
     }
     plan = plan_puct(items, [x for x in libres if x not in retires], resultats, visites, contexte=ctx)
     plan.update(ts=_t.time(), visites_raison=raison or None, occupes=retires, occupes_raison=raison_occ or None,
                 en_cours=en_cours, en_cours_raison=raison_enc or None)
+    if _mode_allocation() != "off":  # mode off : plan strictement inchange
+        plan["allocation"] = allouer_lecture(plan, items, en_cours, ctx)
     journal = Path(_os.environ.get("NOKIDO_PLAN_JOURNAL")
                    or Path(__file__).resolve().parents[1] / "sandbox" / "plan_puct_observe.jsonl")
     journal.parent.mkdir(parents=True, exist_ok=True)
     with open(journal, "a", encoding="utf-8") as f:
         f.write(json.dumps(plan, ensure_ascii=False) + "\n")
     return plan
+
+
+_STOPWORDS_UNIF = frozenset({
+    "a", "au", "aux", "avec", "ce", "ces", "dans", "de", "des", "du", "en",
+    "et", "est", "il", "la", "le", "les", "leur", "ne", "ou", "par", "pas",
+    "pour", "qui", "que", "sa", "se", "ses", "son", "sur", "un", "une",
+    "the", "and", "for", "with", "from", "into", "that", "this",
+})
+
+
+def _norm_titre_unif(texte: str) -> str:
+    """Normalise un titre pour comparaison (minuscules, ASCII simple, espaces réduits)."""
+    t = _mot_normalise(str(texte or "")).lower()
+    t = re.sub(r"[^a-z0-9]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _mots_significatifs_unif(texte: str) -> set[str]:
+    """Mots significatifs (>= 3 chars, hors mots vides) pour recouvrement."""
+    return {m for m in _norm_titre_unif(texte).split() if len(m) >= 3 and m not in _STOPWORDS_UNIF}
+
+
+def _slug_cle_unif(texte: str) -> str:
+    """Clé proposée déterministe depuis un texte d'item."""
+    mots = [m for m in _norm_titre_unif(texte).split() if m not in _STOPWORDS_UNIF][:6]
+    slug = "_".join(mots) if mots else "item"
+    return slug[:48]
+
+
+def _bb_item_info(entry: dict) -> tuple[str, str, str]:
+    """Extrait (cle, etat, titre) d'une entrée du tableau noir."""
+    cle = str(entry.get("key") or "")
+    val = entry.get("value")
+    if val is None:
+        val = entry.get("fact")
+    etat = ""
+    titre = ""
+    if isinstance(val, dict):
+        etat = str(val.get("etat") or "").strip().upper()
+        titre = str(val.get("titre") or val.get("texte") or "")
+    elif isinstance(val, str):
+        try:
+            obj = json.loads(val)
+            if isinstance(obj, dict):
+                etat = str(obj.get("etat") or "").strip().upper()
+                titre = str(obj.get("titre") or obj.get("texte") or "")
+        except (ValueError, TypeError):  # muet-ok : valeur non JSON = prose libre, lue plus bas comme texte
+            pass
+        if not etat:
+            etat = _etat_arbre(val)
+        if not titre:
+            titre = val
+    if not etat:
+        etat = _etat_arbre(str(val) if val is not None else "")
+    return cle, etat or "SANS_MARQUEUR", titre
+
+
+def _extraire_items_doc(path: Path) -> tuple[int, list[tuple[int, str, str]]]:
+    """Lit un fichier markdown et extrait [(lineno, etat_doc, texte_nettoye), ...]."""
+    lignes = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    section_afaire = False
+    items: list[tuple[int, str, str]] = []
+    for idx, raw in enumerate(lignes, 1):
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            titre_sec = _mot_normalise(s.lstrip("#").strip())
+            section_afaire = bool(re.search(r"\b(A FAIRE|RESTE|TODO)\b", titre_sec))
+            continue
+        m_chk = re.match(r"^[-*]\s*\[([ xX])\]\s*(.+)$", s)
+        if m_chk:
+            est_clos = m_chk.group(1).lower() == "x"
+            texte = m_chk.group(2).strip()
+            items.append((idx, "CLOS" if est_clos else "OUVERT", texte))
+            continue
+        m_puce = re.match(r"^(?:[-*]|\d+\.)\s+(.+)$", s)
+        corps = m_puce.group(1).strip() if m_puce else s
+        if corps.startswith("✅"):
+            items.append((idx, "CLOS", corps.lstrip("✅").strip()))
+            continue
+        if corps.startswith(("⬜", "🔄")):
+            items.append((idx, "OUVERT", corps.lstrip("⬜🔄").strip()))
+            continue
+        etat_m = _etat_arbre(corps)
+        if etat_m == "CLOS":
+            items.append((idx, "CLOS", corps))
+        elif etat_m in ("OUVERT", "PARTIEL", "DECISION_OWNER", "OWNER_PLANIFIE"):
+            items.append((idx, etat_m, corps))
+        elif m_puce and section_afaire:
+            items.append((idx, "OUVERT", corps))
+    return len(lignes), items
+
+
+def _resoudre_sources_unif(sources) -> list[Path]:
+    """Résout une liste de chemins ou motifs glob en liste ordonnée de Path."""
+    import glob as _glob
+    resolus: list[Path] = []
+    vus: set[str] = set()
+    for src in sources or []:
+        s = str(src)
+        if any(c in s for c in ("*", "?", "[")):
+            matches = sorted(_glob.glob(s, recursive=True))
+            if matches:
+                for m in matches:
+                    if m not in vus:
+                        vus.add(m)
+                        resolus.append(Path(m))
+                continue
+        if s not in vus:
+            vus.add(s)
+            resolus.append(Path(s))
+    return resolus
+
+
+def proposer_unification(sources, out=None) -> dict:
+    """Unifie des sources roadmap en PROPOSITION d'items structurés (lecture seule du tableau noir)."""
+    bb_raw = _bb_read_zone("architecture_rules", category="roadmap", limit=1000)
+    bb_entries = []
+    for entry in bb_raw:
+        if isinstance(entry, dict):
+            cle, etat, titre = _bb_item_info(entry)
+            bb_entries.append({
+                "cle": cle,
+                "etat": etat,
+                "titre_norm": _norm_titre_unif(titre),
+                "mots": _mots_significatifs_unif(titre),
+            })
+
+    items_out: list[dict] = []
+    conflits: list[dict] = []
+    sources_rapport: dict[str, dict] = {}
+    doublons = 0
+    nouveaux = 0
+
+    for path in _resoudre_sources_unif(sources):
+        clef_src = str(path)
+        if not path.exists() or not path.is_file():
+            sources_rapport[clef_src] = {"lus": 0, "items": 0, "erreur": "fichier_absent"}
+            continue
+        try:
+            nb_lus, extraits = _extraire_items_doc(path)
+        except OSError as exc:
+            sources_rapport[clef_src] = {"lus": 0, "items": 0, "erreur": str(exc)}
+            continue
+        sources_rapport[clef_src] = {"lus": nb_lus, "items": len(extraits), "erreur": None}
+
+        for lineno, etat_doc, texte in extraits:
+            cle_prop = _slug_cle_unif(texte)
+            item = structurer(texte, cle_prop)
+            if item["etat"] == "SANS_MARQUEUR":
+                item["etat"] = etat_doc
+            item["cle"] = cle_prop
+            item["source"] = f"{clef_src}:{lineno}"
+
+            titre_norm = _norm_titre_unif(item["titre"])
+            mots_item = _mots_significatifs_unif(item["titre"])
+            cible_bb = None
+            for bb in bb_entries:
+                if bb["cle"] and bb["cle"] == cle_prop:
+                    cible_bb = bb
+                    break
+                if titre_norm and bb["titre_norm"] == titre_norm:
+                    cible_bb = bb
+                    break
+                if mots_item and bb["mots"]:
+                    recouvrement = len(mots_item & bb["mots"]) / len(mots_item)
+                    if recouvrement >= 0.60:
+                        cible_bb = bb
+                        break
+
+            if cible_bb is not None:
+                etat_bb = cible_bb["etat"]
+                doc_clos = etat_doc == "CLOS"
+                bb_clos = etat_bb == "CLOS"
+                bb_ouvert = etat_bb in ("OUVERT", "PARTIEL", "DECISION_OWNER", "OWNER_PLANIFIE", "SANS_MARQUEUR")
+                if (doc_clos and bb_ouvert) or (not doc_clos and bb_clos):
+                    conflits.append({
+                        "cle": cible_bb["cle"],
+                        "source": item["source"],
+                        "etat_doc": etat_doc,
+                        "etat_bb": etat_bb,
+                        "titre": item["titre"],
+                        "statut": "conflit_etat",
+                    })
+                if not doc_clos:
+                    item["statut"] = "doublon"
+                    item["doublon_de"] = cible_bb["cle"]
+                    doublons += 1
+                    items_out.append(item)
+            else:
+                if etat_doc != "CLOS":
+                    item["statut"] = "nouveau"
+                    nouveaux += 1
+                    items_out.append(item)
+
+    resultat = {
+        "items": items_out,
+        "doublons": doublons,
+        "nouveaux": nouveaux,
+        "conflits": conflits,
+        "sources": sources_rapport,
+    }
+    if out is not None:
+        out_path = Path(out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(resultat, ensure_ascii=False, indent=2), encoding="utf-8")
+        md_path = out_path.with_suffix(".md")
+        lignes_md = [
+            "# Proposition d'unification roadmap",
+            "",
+            f"- Nouveaux : {nouveaux}",
+            f"- Doublons : {doublons}",
+            f"- Conflits d'état : {len(conflits)}",
+            "",
+            "## Sources",
+        ]
+        for src, info in sources_rapport.items():
+            err = f" (ERREUR: {info['erreur']})" if info["erreur"] else ""
+            lignes_md.append(f"- `{src}` : {info['lus']} lignes lues, {info['items']} items{err}")
+        md_path.write_text("\n".join(lignes_md) + "\n", encoding="utf-8")
+    return resultat
+
+
+# ── L6 (22/11) : PROPOSITION de dépendances explicites entre items ─────────────
+# Une arête PROPOSÉE porte son motif et sa preuve ; l'owner décide, et rien n'est
+# écrit dans CARTE_DEPENDANCES. Une collision d'empreinte ne crée JAMAIS d'arête :
+# elle dit seulement que deux items ne tournent pas ensemble (exclusif).
+ROADMAP_V2 = ROOT / "sandbox" / "roadmap_v2"
+DEPENDANCES_JSON = ROADMAP_V2 / "proposition_dependances.json"   # sortie L6 (proposition)
+SOUS_GOAP_JSON = ROADMAP_V2 / "sous_goap.json"                   # sortie L7 (sous-GOAP)
+ITEMS_L5_JSON = ROOT / "sandbox" / "roadmap_v2" / "proposition_items.json"  # entrée L5
+ARBRE_REFLEXIONS = ROOT / "sandbox" / "arbre_reflexions.json"    # fils de réflexion
+DEMANDES_VERIFIEES = ROOT / "sandbox" / "demandes_verifiees.json"  # textes/dates des indices
+
+
+def _reste_texte_item(item: dict) -> str:
+    """`reste` d'un item en texte : la liste rendue par structurer() est aplatie, jamais devinée."""
+    reste = item.get("reste")
+    if isinstance(reste, (list, tuple)):
+        return " ; ".join(str(x) for x in reste if str(x).strip())
+    return str(reste or "")
+
+
+def _id_item(item: dict) -> str:
+    """Clé stable d'un item (cle L5, id ou key) ; vide si l'item n'en porte pas."""
+    return str(item.get("cle") or item.get("id") or item.get("key") or "").strip()
+
+
+def _titre_item(item: dict) -> str:
+    """Titre d'un item, à défaut son texte, à défaut sa clé."""
+    return str(item.get("titre") or item.get("texte") or "").strip() or _id_item(item)
+
+
+def _date_entier(valeur) -> str:
+    """Date AAAA-MM-JJ depuis un epoch ou une chaîne ; '?' si illisible (jamais devinée)."""
+    if valeur is None:
+        return "?"
+    if isinstance(valeur, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(valeur), timezone.utc).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            return "?"
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", str(valeur))
+    return m.group(1) if m else "?"
+
+
+def _termes_rares_fils(enonces: list[dict]) -> set[str]:
+    """Termes rares : significatifs, >= 4 lettres, cités par 2 énoncés au plus."""
+    df: dict[str, int] = {}
+    for e in enonces:
+        for t in {m for m in _mots_significatifs_unif(e["texte"]) if len(m) >= 4}:
+            df[t] = df.get(t, 0) + 1
+    return {t for t, n in df.items() if n <= 2}
+
+
+def _enonces_du_fil(fil: dict, demandes: dict | None) -> list[dict]:
+    """Énoncés d'un fil, du plus ancien au plus récent : [{indice, texte, date}].
+
+    Trois formes acceptées, dans cet ordre : `enonces` déjà portés par le fil (NR, enrichissement) ;
+    `indices` résolus dans demandes_verifiees.json (sortie réelle de _main_enonces) ; la `racine` seule.
+    """
+    enonces: list[dict] = []
+    brut = fil.get("enonces")
+    if isinstance(brut, list):
+        for k, e in enumerate(brut):
+            if not isinstance(e, dict):
+                continue
+            texte = str(e.get("texte") or e.get("racine") or "").strip()
+            if not texte:
+                continue
+            enonces.append({"indice": e.get("indice", e.get("index", k)), "texte": texte,
+                            "date": _date_entier(e.get("date") or e.get("vu_le") or e.get("horodatage"))})
+    if not enonces and isinstance(demandes, dict):
+        for idx in fil.get("indices") or []:
+            try:
+                d = demandes.get(int(idx))
+            except (TypeError, ValueError):
+                d = None
+            if not isinstance(d, dict):
+                continue
+            texte = str(d.get("texte") or "").strip()
+            if not texte:
+                continue
+            enonces.append({"indice": idx, "texte": texte,
+                            "date": _date_entier(d.get("horodatage") or d.get("vu_le"))})
+    if not enonces:
+        racine = str(fil.get("racine") or "").strip()
+        if racine:
+            indices = fil.get("indices") or []
+            enonces.append({"indice": indices[0] if indices else None, "texte": racine,
+                            "date": _date_entier(fil.get("premier_le"))})
+    enonces.sort(key=lambda e: (e["date"] if e["date"] != "?" else "9999-99-99",
+                                e["indice"] if isinstance(e["indice"], int) else 10 ** 9))
+    return enonces
+
+
+def _chemin_dependance(adj: dict[str, list[str]], depart: str, arrivee: str) -> list[str] | None:
+    """Chemin depart -> arrivee dans le graphe DÉJÀ accepté : sa présence prouve qu'une arête fermerait un cycle."""
+    if depart == arrivee:
+        return [depart]
+    vus = {depart}
+    pile: list[tuple[str, list[str]]] = [(depart, [depart])]
+    while pile:
+        noeud, chemin = pile.pop()
+        for nxt in sorted(adj.get(noeud, [])):
+            if nxt == arrivee:
+                return chemin + [nxt]
+            if nxt not in vus:
+                vus.add(nxt)
+                pile.append((nxt, chemin + [nxt]))
+    return None
+
+
+def proposer_dependances(items, fils, out=None, demandes=None, sources=None) -> dict:
+    """PROPOSE des arêtes de dépendance entre items — sans écrire la carte, le tableau noir ni docs/.
+
+    Règles : un tag `apres:X`/`remplace:X` donne X -> item ; deux items rattachés (>= 2 termes rares
+    communs) à deux énoncés d'un MÊME fil donnent ancien -> récent ; une collision d'empreinte donne
+    un `exclusif` SANS arête. Une arête qui fermerait un cycle part dans `cycles_evites`.
+    """
+    if isinstance(items, dict):
+        items = items.get("items") or []
+    items = [it for it in (items or []) if isinstance(it, dict)]
+    if isinstance(fils, dict):
+        fils = fils.get("fils") or []
+
+    # Index de résolution des cibles de tag (clé, clé normalisée, titre normalisé, slug).
+    index_cible: dict[str, str] = {}
+    for it in items:
+        cle = _id_item(it)
+        if not cle:
+            continue
+        titre = _titre_item(it)
+        for forme in (cle, _norm_titre_unif(cle), _norm_titre_unif(titre), _slug_cle_unif(titre)):
+            if forme:
+                index_cible.setdefault(forme, cle)
+
+    candidats: dict[tuple[str, str], dict] = {}
+    cibles_inconnues: list[dict] = []
+
+    def _ajouter(de: str, vers: str, motif: str, preuve: str) -> None:
+        if not de or not vers or de == vers:
+            return
+        e = candidats.setdefault((de, vers), {"de": de, "vers": vers, "motifs": [], "preuves": []})
+        if motif not in e["motifs"]:
+            e["motifs"].append(motif)
+        if preuve not in e["preuves"]:
+            e["preuves"].append(preuve)
+
+    # Règle 1 — tags déclarés dans le reste : `apres:X` / `remplace:X` -> X est un préalable.
+    for it in items:
+        cle = _id_item(it)
+        if not cle:
+            continue
+        tags = contraintes_item({"reste": _reste_texte_item(it)})
+        for genre in ("apres", "remplace"):
+            for cible in tags.get(genre) or []:
+                c = str(cible).strip()
+                if not c:
+                    continue
+                resolu = (index_cible.get(c) or index_cible.get(_norm_titre_unif(c))
+                          or index_cible.get(_slug_cle_unif(c)))
+                if not resolu:
+                    cibles_inconnues.append({"item": cle, "motif": "tag", "cible": c,
+                                             "preuve": "%s:%s (cible inconnue)" % (genre, c)})
+                    continue
+                _ajouter(resolu, cle, "tag", "%s:%s -> %s" % (genre, c, cle))
+
+    # Règle 2 — filiation : deux énoncés datés d'un même fil, le plus ancien d'abord.
+    fils_info = {"statut": "lu", "exploites": 0, "raison": None}
+    if not fils:
+        fils_info = {"statut": "IGNORE", "exploites": 0, "raison": "fils indisponibles"}
+    else:
+        par_fil: list[tuple[dict, list[dict]]] = []
+        tous: list[dict] = []
+        for fil in fils:
+            if not isinstance(fil, dict):
+                continue
+            enonces = _enonces_du_fil(fil, demandes)
+            if len(enonces) >= 2:
+                par_fil.append((fil, enonces))
+                tous.extend(enonces)
+        rares = _termes_rares_fils(tous) if tous else set()
+        for fil, enonces in par_fil:
+            rattaches: list[tuple[int, int, list[str]]] = []
+            for ii, it in enumerate(items):
+                mots = {m for m in _mots_significatifs_unif(_titre_item(it)) if len(m) >= 4}
+                if not mots:
+                    continue
+                for ei, e in enumerate(enonces):
+                    communs = mots & {m for m in _mots_significatifs_unif(e["texte"]) if len(m) >= 4} & rares
+                    if len(communs) >= 2:
+                        rattaches.append((ii, ei, sorted(communs)))
+            if not rattaches:
+                continue
+            fils_info["exploites"] += 1
+            racine = str(fil.get("racine") or "")[:60]
+            for ei in range(len(enonces)):
+                for ej in range(ei + 1, len(enonces)):
+                    for ii, ai, termes_a in [r for r in rattaches if r[1] == ei]:
+                        for jj, bj, termes_b in [r for r in rattaches if r[1] == ej]:
+                            if ii == jj:
+                                continue
+                            _ajouter(_id_item(items[ii]), _id_item(items[jj]), "filiation",
+                                     "fil=%s | enonce#%s(%s) -> enonce#%s(%s) | termes=%s"
+                                     % (racine, enonces[ai]["indice"], enonces[ai]["date"],
+                                        enonces[bj]["indice"], enonces[bj]["date"],
+                                        ",".join(sorted(set(termes_a) | set(termes_b)))))
+
+    # Règle 3 — collision d'empreinte : exclusif, jamais une dépendance inventée.
+    exclusifs: list[dict] = []
+    empreintes = [empreinte_item({"reste": _reste_texte_item(it)}) for it in items]
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, b = _id_item(items[i]), _id_item(items[j])
+            if not a or not b or a == b or not empreintes[i] or not empreintes[j]:
+                continue
+            if not empreintes_collision(empreintes[i], empreintes[j]):
+                continue
+            paires = sorted({tuple(sorted((p1, p2))) for p1 in empreintes[i] for p2 in empreintes[j]
+                             if _paths_collision(p1, p2)})
+            exclusifs.append({"a": a, "b": b, "motif": "collision",
+                              "preuve": ["%s ~ %s" % (x, y) for x, y in paires]})
+
+    # Règle 4 — cycles : l'arête qui ferme un cycle est rendue, jamais acceptée. Ordre déterministe,
+    # et une arête DÉCLARÉE (tag) passe avant une arête DÉDUITE (filiation).
+    noeuds = sorted({n for n in (_id_item(it) for it in items) if n}
+                    | {e["de"] for e in candidats.values()} | {e["vers"] for e in candidats.values()})
+    adj: dict[str, list[str]] = {n: [] for n in noeuds}
+    aretes: list[dict] = []
+    cycles_evites: list[dict] = []
+    for e in sorted(candidats.values(), key=lambda x: (0 if "tag" in x["motifs"] else 1, x["de"], x["vers"])):
+        de, vers = e["de"], e["vers"]
+        adj.setdefault(de, [])
+        adj.setdefault(vers, [])
+        chemin = _chemin_dependance(adj, vers, de)
+        if chemin is not None:
+            cycles_evites.append({"de": de, "vers": vers, "motif": "+".join(e["motifs"]),
+                                  "preuve": " | ".join(e["preuves"]), "cycle": [de] + chemin})
+            continue
+        adj[de].append(vers)
+        aretes.append({"de": de, "vers": vers, "motif": "+".join(e["motifs"]),
+                       "preuve": " | ".join(e["preuves"])})
+    cycles_residuels = _trouver_cycles(sorted(adj), adj)  # doit rester vide : preuve, pas promesse
+
+    resultat = {
+        "genere_le": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "total_items": len(items),
+        "aretes": aretes,
+        "exclusifs": exclusifs,
+        "cycles_evites": cycles_evites,
+        "cycles_residuels": cycles_residuels,
+        "cibles_inconnues": cibles_inconnues,
+        "fils": fils_info,
+        "sources": dict(sources or {}),
+        "compte": {"aretes": len(aretes), "exclusifs": len(exclusifs),
+                   "cycles_evites": len(cycles_evites)},
+    }
+    if out is not None:
+        out_path = Path(out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(resultat, ensure_ascii=False, indent=2), encoding="utf-8")
+        lignes_md = [
+            "# Proposition de dépendances roadmap (L6)",
+            "",
+            f"- Items : {len(items)}",
+            f"- Arêtes proposées : {len(aretes)}",
+            f"- Exclusifs (collision, sans arête) : {len(exclusifs)}",
+            f"- Cycles évités : {len(cycles_evites)}",
+            f"- Fils : {fils_info['statut']} ({fils_info['exploites']} exploités"
+            + (f", {fils_info['raison']}" if fils_info.get("raison") else "") + ")",
+            "",
+            "## Arêtes",
+        ]
+        for a in aretes:
+            lignes_md.append(f"- `{a['de']}` -> `{a['vers']}` ({a['motif']}) : {a['preuve']}")
+        lignes_md.append("")
+        lignes_md.append("## Exclusifs")
+        for x in exclusifs:
+            lignes_md.append(f"- `{x['a']}` / `{x['b']}` : {', '.join(x['preuve'])}")
+        lignes_md.append("")
+        lignes_md.append("## Cycles évités")
+        for c in cycles_evites:
+            lignes_md.append(f"- `{c['de']}` -> `{c['vers']}` fermerait {' -> '.join(c['cycle'])}")
+        out_path.with_suffix(".md").write_text("\n".join(lignes_md) + "\n", encoding="utf-8")
+    return resultat
+
+
+def _charger_entrees_dependances():
+    """Charge (items, fils, demandes, sources) du sandbox : items L5 + tableau noir, fils, textes des indices."""
+    items: list[dict] = []
+    sources: dict[str, str] = {}
+    if ITEMS_L5_JSON.exists():
+        try:
+            charge = json.loads(ITEMS_L5_JSON.read_text(encoding="utf-8")) or {}
+            items.extend(it for it in (charge.get("items") or []) if isinstance(it, dict))
+            sources[str(ITEMS_L5_JSON)] = "lue"
+        except (OSError, ValueError) as exc:
+            sources[str(ITEMS_L5_JSON)] = "illisible (%s)" % type(exc).__name__
+    else:
+        sources[str(ITEMS_L5_JSON)] = "absente"
+    vus = {_id_item(it) for it in items if _id_item(it)}
+    n_bb = 0
+    for entry in _bb_read_zone("architecture_rules", category="roadmap", limit=1000):
+        if not isinstance(entry, dict):
+            continue
+        cle, etat, titre = _bb_item_info(entry)
+        if not cle or cle in vus:
+            continue
+        val = entry.get("value")
+        struct = lire_structure(val) if isinstance(val, str) else None
+        if struct is not None:
+            titre = str(struct.get("titre") or struct.get("texte") or titre)
+            reste = struct.get("reste")
+            reste = " ; ".join(str(x) for x in reste) if isinstance(reste, list) else str(reste or "")
+        else:
+            reste = _reste_arbre(str(val if val is not None else ""))
+        items.append({"cle": cle, "etat": etat, "titre": re.sub(r"\s+", " ", titre)[:120], "reste": reste})
+        vus.add(cle)
+        n_bb += 1
+    sources["tableau_noir:architecture_rules/roadmap"] = "%d items" % n_bb
+
+    fils = []
+    if ARBRE_REFLEXIONS.exists():
+        try:
+            fils = (json.loads(ARBRE_REFLEXIONS.read_text(encoding="utf-8")) or {}).get("fils") or []
+            sources[str(ARBRE_REFLEXIONS)] = "%d fils" % len(fils)
+        except (OSError, ValueError) as exc:
+            sources[str(ARBRE_REFLEXIONS)] = "illisible (%s)" % type(exc).__name__
+    else:
+        sources[str(ARBRE_REFLEXIONS)] = "absente (fils indisponibles)"
+
+    demandes = None
+    if DEMANDES_VERIFIEES.exists():
+        try:
+            brut = (json.loads(DEMANDES_VERIFIEES.read_text(encoding="utf-8")) or {}).get("demandes") or []
+            demandes = {i: d for i, d in enumerate(brut) if isinstance(d, dict)}
+            sources[str(DEMANDES_VERIFIEES)] = "%d demandes" % len(demandes)
+        except (OSError, ValueError) as exc:
+            sources[str(DEMANDES_VERIFIEES)] = "illisible (%s)" % type(exc).__name__
+    return items, fils, demandes, sources
+
+
+# ── L7 (22/11) : sous-GOAP — décomposition des items P0/P1 ouverts en sous-buts ──
+_LOGGER_SOUS_GOAP = logging.getLogger(__name__)
+_DEFAULT_SOUS_GOAP_MAX_STEPS = 12
+
+
+def _est_mode_essai_sous_goap(out) -> bool:
+    """Vrai si `out` est absent, se termine par `_test` ou contient `essai`."""
+    if out is None:
+        return True
+    s = str(out).strip()
+    if not s:
+        return True
+    low = s.lower()
+    if low.endswith("_test") or "essai" in low:
+        return True
+    return Path(s).stem.lower().endswith("_test")
+
+
+def _resoudre_goap_fn(nom: str):
+    """Résout une primitive GOAP en respectant un monkeypatch sur ce module ou sur forge_goap."""
+    courant = globals().get(nom)
+    orig = _ORIG_GOAP_FNS.get(nom)
+    if courant is not None and courant is not orig:
+        return courant
+    for mod in (
+        _forge_goap,
+        sys.modules.get("nokido_agent.app.forge_goap"),
+        sys.modules.get("app.forge_goap"),
+    ):
+        if mod is not None:
+            fn = getattr(mod, nom, None)
+            if fn is not None and fn is not orig:
+                return fn
+    return courant
+
+
+@contextmanager
+def _sans_persistance_goap():
+    """Neutralise `persist_plan` dans `forge_goap` pendant `decompose_goal` (évite toute
+    écriture dans RAG/embeddings.db avant plafonnement ou en mode essai)."""
+    modules = []
+    for mod in (
+        _forge_goap,
+        sys.modules.get("nokido_agent.app.forge_goap"),
+        sys.modules.get("app.forge_goap"),
+    ):
+        if mod is not None and all(m is not mod for m, _ in modules):
+            modules.append((mod, getattr(mod, "persist_plan", None)))
+    try:
+        for mod, _ in modules:
+            mod.persist_plan = lambda *a, **kw: False
+        yield
+    finally:
+        for mod, orig_fn in modules:
+            if orig_fn is not None:
+                mod.persist_plan = orig_fn
+
+
+async def _default_local_llm_call(prompt: str, system: str = "") -> str:
+    """Appel par défaut sur le modèle LOCAL du routeur (aucun cloud payant)."""
+    try:
+        from nokido_agent.app.forge_llm_router import LLMRouter
+    except ImportError:
+        from app.forge_llm_router import LLMRouter
+
+    res = await asyncio.to_thread(
+        lambda: LLMRouter().call_cascade(
+            prompt,
+            use_case="code",
+            max_tokens=600,
+            temperature=0.2,
+            system=system,
+            json_mode=True,
+            inject_persona=False,
+            force_local=True,
+        )
+    )
+    if isinstance(res, dict) and res.get("ok") and (res.get("text") or "").strip():
+        return res["text"]
+    motif = (res.get("error") if isinstance(res, dict) else None) or "routeur local indisponible"
+    raise RuntimeError(str(motif))
+
+
+def _wrap_llm_call_fn(llm_call_fn: Optional[Callable]):
+    """Adapte une fonction synchrone ou asynchrone au contrat `async (prompt, system) -> str`."""
+    if llm_call_fn is None:
+        return _default_local_llm_call
+    try:
+        sig = inspect.signature(llm_call_fn)
+        params = [
+            p for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+        accepts_two = has_varargs or len(params) >= 2
+    except (TypeError, ValueError):
+        accepts_two = True
+
+    async def _wrapped(prompt: str, system: str) -> str:
+        res = llm_call_fn(prompt, system) if accepts_two else llm_call_fn(prompt)
+        if inspect.isawaitable(res):
+            res = await res
+        return res
+
+    return _wrapped
+
+
+def _run_async_sous_goap(coro):
+    """Exécute une coroutine même si une boucle asyncio est déjà active dans le thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+def _priorite_item_sous_goap(item: dict) -> str:
+    """Extrait P0/P1/P2 d'un item structuré (`priorite` ou `prio`)."""
+    raw = str(item.get("priorite") or item.get("prio") or "").strip().upper()
+    if raw:
+        return raw
+    return _priorite_arbre(_id_item(item), str(item.get("texte") or item.get("titre") or ""))
+
+
+def decomposer_items(
+    items: List[Dict],
+    out: Optional[str | Path] = None,
+    llm_call_fn: Optional[Callable] = None,
+    limite: int = 20,
+    max_steps: int = _DEFAULT_SOUS_GOAP_MAX_STEPS,
+) -> dict:
+    """Décompose les items OUVERTS (P0 puis P1) en plans de sous-buts GOAP (L7).
+
+    Écrit `sous_goap.json` sous `out` (ou directement à `out` si suffixe `.json`).
+    N'appelle `persist_plan` que si `out` n'est pas en mode essai (`_test` ou `essai`).
+    N'écrit jamais au tableau noir ni dans docs/.
+    """
+    if isinstance(items, dict):
+        items = items.get("items") or []
+    items_list = [it for it in (items or []) if isinstance(it, dict)]
+
+    selection = [
+        it for it in items_list
+        if str(it.get("etat") or "").strip().upper() == "OUVERT"
+        and _priorite_item_sous_goap(it) in ("P0", "P1")
+    ]
+
+    def _cle_tri(it: dict) -> tuple:
+        prio = _priorite_item_sous_goap(it)
+        rang = 0 if prio == "P0" else 1
+        d = _date_entier(it.get("date") or it.get("created_at") or it.get("cree_le"))
+        date_key = d if d != "?" else "9999-99-99"
+        return (rang, date_key, _id_item(it))
+
+    selection.sort(key=_cle_tri)
+    try:
+        lim = max(0, int(limite))
+    except (TypeError, ValueError):
+        lim = 0
+
+    n_total = len(selection)
+    a_traiter = selection[:min(lim, n_total)]
+    n_traites = len(a_traiter)
+    n_restants = max(0, n_total - n_traites)
+    msg_passe = f"{n_traites}/{n_total} items traités, reste {n_restants} ({n_restants} restent)"
+    _LOGGER_SOUS_GOAP.info(msg_passe)
+
+    mode_essai = _est_mode_essai_sous_goap(out)
+    decompose_fn = _resoudre_goap_fn("decompose_goal")
+    plafonner_fn = _resoudre_goap_fn("plafonner_plan")
+    persist_fn = _resoudre_goap_fn("persist_plan")
+    wrapped_llm = _wrap_llm_call_fn(llm_call_fn)
+
+    resultats_items: list[dict] = []
+    for item in a_traiter:
+        cle = _id_item(item)
+        prio = _priorite_item_sous_goap(item)
+        titre = _titre_item(item)
+        reste_txt = _reste_texte_item(item)
+        goal = f"{titre}\n{reste_txt}" if reste_txt else titre
+        context = {
+            "cle": cle,
+            "contraintes": contraintes_item({"reste": reste_txt}),
+            "preuve": str(item.get("preuve") or ""),
+        }
+        try:
+            with _sans_persistance_goap():
+                plan = _run_async_sous_goap(
+                    decompose_fn(
+                        goal,
+                        context=context,
+                        ring_max=2,
+                        max_retries=2,
+                        llm_call_fn=wrapped_llm,
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            motif = str(exc).strip() or type(exc).__name__
+            resultats_items.append({
+                "cle": cle,
+                "priorite": prio,
+                "titre": titre,
+                "etat": "ILLISIBLE",
+                "motif": motif,
+                "plan_id": None,
+                "plan": None,
+            })
+            continue
+
+        plan_err = getattr(plan, "error", None) if plan is not None else "plan absent"
+        subgoals = getattr(plan, "subgoals", None) if plan is not None else None
+        if plan is None or plan_err or not subgoals:
+            motif = str(plan_err or "plan vide (aucun sous-but)")
+            resultats_items.append({
+                "cle": cle,
+                "priorite": prio,
+                "titre": titre,
+                "etat": "ILLISIBLE",
+                "motif": motif,
+                "plan_id": None,
+                "plan": None,
+            })
+            continue
+
+        plafond = plafonner_fn(plan, max_steps)
+        if not getattr(plan, "subgoals", None):
+            resultats_items.append({
+                "cle": cle,
+                "priorite": prio,
+                "titre": titre,
+                "etat": "ILLISIBLE",
+                "motif": "plan vide après plafonnement",
+                "plan_id": None,
+                "plan": None,
+            })
+            continue
+
+        if not mode_essai:
+            persist_fn(plan)
+
+        plan_dict = plan.to_dict() if isinstance(plan, PlanTree) or hasattr(plan, "to_dict") else dict(plan)
+        plan_id = getattr(plan, "plan_id", None) or (plan_dict.get("plan_id") if isinstance(plan_dict, dict) else None)
+        resultats_items.append({
+            "cle": cle,
+            "priorite": prio,
+            "titre": titre,
+            "etat": "DECOMPOSE",
+            "plan_id": plan_id,
+            "plan": plan_dict,
+            "plafond": plafond,
+            "persiste": not mode_essai,
+        })
+
+    resultat = {
+        "genere_le": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "total_eligibles": n_total,
+        "traites": n_traites,
+        "restants": n_restants,
+        "message": msg_passe,
+        "mode_essai": mode_essai,
+        "items": resultats_items,
+    }
+    if out is not None:
+        out_path = Path(out)
+        json_path = out_path if out_path.suffix.lower() == ".json" else out_path / "sous_goap.json"
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(resultat, ensure_ascii=False, indent=2), encoding="utf-8")
+    return resultat
+
+
+def _charger_entrees_sous_goap() -> list[dict]:
+    """Charge les items L5 + tableau noir `architecture_rules`/roadmap (lecture seule), structurés."""
+    items: list[dict] = []
+    if ITEMS_L5_JSON.exists():
+        try:
+            charge = json.loads(ITEMS_L5_JSON.read_text(encoding="utf-8")) or {}
+            items.extend(it for it in (charge.get("items") or []) if isinstance(it, dict))
+        except (OSError, ValueError) as e:
+            # 10/12 (gate recidive) : un fichier d'items L5 illisible n'est pas « aucun item » ; il se dit.
+            __import__("logging").getLogger(__name__).warning(
+                "items L5 illisibles (%s) : %s -- sous-GOAP sans eux", ITEMS_L5_JSON, type(e).__name__)
+    vus = {_id_item(it) for it in items if _id_item(it)}
+    try:
+        bb_entries = _bb_read_zone("architecture_rules", category="roadmap", limit=1000)
+    except Exception as exc:  # noqa: BLE001 - base BB inaccessible hors contexte owner (ex. bac a sable)
+        _LOGGER_SOUS_GOAP.debug("lecture tableau noir sous-GOAP ignoree (%s): %s", type(exc).__name__, exc)
+        bb_entries = []
+    for entry in bb_entries:
+        if not isinstance(entry, dict):
+            continue
+        cle, etat, titre = _bb_item_info(entry)
+        if not cle or cle in vus or cle.startswith(("CURRENT_", "NEXT_")):
+            continue
+        val = entry.get("value")
+        struct = lire_structure(val) if isinstance(val, str) else None
+        if struct is not None:
+            titre = str(struct.get("titre") or struct.get("texte") or titre)
+            reste = struct.get("reste")
+            reste = " ; ".join(str(x) for x in reste) if isinstance(reste, list) else str(reste or "")
+            prio = struct.get("prio") or _priorite_arbre(cle, titre)
+            preuve = str(struct.get("preuve") or "")
+        else:
+            st = structurer(str(val if val is not None else ""), cle)
+            titre = st["titre"] or titre
+            reste = _reste_texte_item(st)
+            prio = st["prio"]
+            preuve = st["preuve"]
+        items.append({
+            "cle": cle,
+            "etat": etat,
+            "priorite": prio,
+            "titre": re.sub(r"\s+", " ", titre)[:120],
+            "reste": reste,
+            "preuve": preuve,
+        })
+        vus.add(cle)
+    return items
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -1724,6 +3028,11 @@ def _main() -> int:
     ap.add_argument("--libres", default="", help="avec --plan : repondeurs libres, separes par des virgules")
     ap.add_argument("--html", default=None, metavar="CHEMIN",
                     help="ecrit la page arbre d'evolution (vis-network embarque) ; le JSON va a cote")
+    ap.add_argument("--dependances", action="store_true",
+                    help="PROPOSITION d'aretes de dependance entre items (L6) : sandbox/roadmap_v2/proposition_dependances.json")
+    ap.add_argument("--sous-goap", action="store_true",
+                    help="decompose les items ouverts P0/P1 en sous-buts GOAP (L7) : sandbox/roadmap_v2/sous_goap.json")
+    ap.add_argument("--limite", type=int, default=20, help="avec --sous-goap : nombre max d'items par passe (defaut 20)")
     a = ap.parse_args()
     try:  # console Windows = cp1252 ; le registre vérifié contient →/emoji/unicode
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1751,6 +3060,17 @@ def _main() -> int:
         print(json.dumps(migrer_structurer(faits, dry_run=True), ensure_ascii=False))
         if a.appliquer:
             print("ecriture non branchee ici : --appliquer exige un geste owner", file=sys.stderr)
+        return 0
+    if a.dependances:
+        items_dep, fils_dep, demandes_dep, sources_dep = _charger_entrees_dependances()
+        doc = proposer_dependances(items_dep, fils_dep, out=DEPENDANCES_JSON,
+                                   demandes=demandes_dep, sources=sources_dep)
+        print(json.dumps(doc, ensure_ascii=False))
+        return 0
+    if a.sous_goap:
+        items_sg = _charger_entrees_sous_goap()
+        doc = decomposer_items(items_sg, out=ROADMAP_V2, limite=a.limite)
+        print(json.dumps(doc, ensure_ascii=False))
         return 0
     if a.selftest:
         return _selftest()

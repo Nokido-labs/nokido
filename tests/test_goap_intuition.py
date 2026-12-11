@@ -27,8 +27,8 @@ def test_confidence_flat_is_low():
 
 
 def test_confidence_single_and_empty():
-    assert _confidence([2.0]) == 1.0
-    assert _confidence([0.0, 0.0]) == 0.0
+    assert _confidence([2.0]) is None  # candidat unique = UNKNOWN (pas d'ecart a mesurer)
+    assert _confidence([0.0, 0.0]) is None  # aucun score positif = UNKNOWN
 
 
 # ── signal associatif lexical ────────────────────────────────────────────────
@@ -111,9 +111,10 @@ def test_doubt_reflex_inserts_oracle_before_risky():
 
 def test_no_reflex_when_confident():
     pl, goal = _planner_with_oracle()
-    sharp = {"vec": lambda s, a: 5.0 if a.name == "write_file" else 0.0}  # net → pas de doute
+    # >= 2 candidats nettement separes (top bien au-dessus du second) = confiance REELLE >= seuil
+    sharp = {"vec": lambda s, a: 5.0 if a.name == "write_file" else (1.0 if a.name == "oracle" else 0.0)}
     names = [a.name for a in pl.plan({}, goal, providers=sharp, conf_threshold=0.25)]
-    assert "oracle" not in names and "write_file" in names  # certain → agit direct
+    assert "oracle" not in names and "write_file" in names  # certain → agit direct, pas de réflexe
 
 
 def test_reflex_disabled():

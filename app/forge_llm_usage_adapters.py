@@ -216,6 +216,9 @@ def migrer(conn):
     Alias conserve pour les appelants existants ; l'implementation, et donc
     l'`ALTER TABLE`, vit desormais chez le proprietaire.
     """
-    from forge_token_monitor import migrer as _migrer  # type: ignore
+    try:
+        from nokido_agent.app.forge_token_monitor import migrer as _migrer
+    except ImportError:
+        from forge_token_monitor import migrer as _migrer  # type: ignore
 
     return _migrer(conn)

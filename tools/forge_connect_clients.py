@@ -77,16 +77,77 @@ GOVERNANCE_PROFILES = {
 # + les regles HERITEES que GEMINI.md (worktree et ~/.gemini global, pose par forge_client_bootstrap) importe en absolu
 # depuis le depot principal : lues au DEMARRAGE d'agy, elles faisaient refuser toute la session. Un fichier a la fois,
 # jamais un joker sur le depot principal.
-AGY_ALLOW = ["mcp(laforge-sovereign-hub/*)", "read_file(%s\\**)" % (ROOT.parent / "nokido_worktrees"),
-             "read_file(%s)" % (ROOT / "RULES_SHARED.md"),
-             "read_file(%s)" % (ROOT / "docs" / "RULES_CLIENTS_SANS_HOOKS.md"),
+def _cible_agy(chemin) -> str:
+    """Cible de permission AGY sous Windows, forme de la doc (antigravity.google/docs/permissions, ingeree) : « On
+    Windows, Antigravity automatically normalizes paths prior to rule evaluation by stripping drive letters (for
+    example, C:) and converting all backslashes to forward slashes » ; `read_file(/path)` sur un dossier « grants
+    recursive read access » ; seul `*` SEUL est un joker. 25/11 : nos regles `C:\\...\\**` ne correspondaient JAMAIS
+    (B3, C1a, sonde : ReadFile soft-denied) -- seule la regle implicite « allowed in workspace » lisait le worktree."""
+    # 25/11 MESURE (transcript agy, profils_headless/agy_1/.../transcript_full.jsonl) : « permission check failed for
+    # read_file "%NOKIDO_ROOT%/docs/..." » -- la cible EVALUEE garde la lettre de lecteur, en
+    # « / ». La doc dit le contraire : on garde ici la forme MESUREE ; _avec_formes_agy ajoute la forme de la doc.
+    s = str(chemin).replace("\\", "/")
+    s = s.rstrip("/").removesuffix("/**").removesuffix("/*")
+    return s or "/"
+
+
+def _avec_formes_agy(regles: list) -> list:
+    """Chaque regle de fichier en DEUX formes : mesuree (`C:/x`) et doc (`/x`, lecteur retire). Deny > Allow : les
+    refus sont doubles de meme, sinon une forme laisserait passer ce que l'autre refuse."""
+    import re
+    out = []
+    for r in regles:
+        out.append(r)
+        m = re.match(r"^(read_file|write_file)\(([A-Za-z]):(/.*)\)$", r)
+        if m:
+            out.append("%s(%s)" % (m.group(1), m.group(3)))
+    return list(dict.fromkeys(out))
+
+
+def _env_du_depot() -> list:
+    """`.env` du depot a refuser en lecture, NOMMES un par un (la doc n'a pas de motif `*.env`)."""
+    vus = []
+    for motif in (".env", ".env.*", "*/.env", "*/.env.*"):
+        for p in ROOT.glob(motif):
+            if p.is_file() and p not in vus:
+                vus.append(p)
+    return vus or [ROOT / ".env"]
+
+
+AGY_ALLOW = ["mcp(laforge-sovereign-hub/*)", "read_file(%s)" % _cible_agy(ROOT.parent / "nokido_worktrees"),
+             "read_file(%s)" % _cible_agy(ROOT / "RULES_SHARED.md"),
+             "read_file(%s)" % _cible_agy(ROOT / "docs" / "RULES_CLIENTS_SANS_HOOKS.md"),
              # 30/10 (decision owner, remplace le refus global du 24/10) : AGY tourne DANS son worktree de tache ;
              # governed_edit ecrit dans le depot PRINCIPAL. Ecriture native bornee aux worktrees de tache seulement.
-             "write_file(%s\\**)" % (ROOT.parent / "nokido_worktrees" / "taches"),
-             "edit_file(%s\\**)" % (ROOT.parent / "nokido_worktrees" / "taches")]
-# 24/10 : write_file(*)/edit_file(*) refusaient TOUTE ecriture native (essais 395e465f3, 3ece1d452) ; retires le 30/10
-# (decision owner) au profit de l'ecriture bornee ci-dessus. command(*) reste refuse.
-AGY_DENY = ["command(*)"]
+             "write_file(%s)" % _cible_agy(ROOT.parent / "nokido_worktrees" / "taches"),
+             # 8/11 (owner « meme ring = meme visibilite », 75cb98f0f) : C:\tmp et le depot principal en LECTURE.
+             # 75cb98f0f n'avait change que la consigne et le miroir _lecture_accordee_agy ; le profil, lui, refusait
+             # (B3 job_b2214578 25/11 : ReadFile soft-denied, rendu vide). Ecriture : inchangee, taches seules.
+             "read_file(%s)" % _cible_agy("C:/tmp"), "read_file(%s)" % _cible_agy(ROOT)]
+# 25/11 (parite ring 1 avec Claude headless, choix owner) : la digestion de veille lit les dumps HORS base (H:, declares
+# par l'interrupteur du registre, proprietaire) et les fiches memoire du projet. Mesure : T3 job_4d2e018e, regles deja
+# au bon format, ReadFile encore refuse a l'etape 7 ; sa consigne cite memory/digestion_docker_*.md et des dumps H:.
+_MEMOIRE_PROJET = ROOT.parents[1] / ".claude" / "projects" / "C--Users-user-Script-python-IA" / "memory"
+
+
+def _dumps_de_veille() -> list:
+    try:
+        from forge_veille_registre import dossiers_dumps
+    except ImportError:
+        try:
+            from tools.forge_veille_registre import dossiers_dumps
+        except ImportError:  # registre illisible : aucun dump accorde, jamais un joker
+            return []
+    return [Path(d) for d in dossiers_dumps() if Path(d).name != "docs"] + [Path("H:/nokido_veille_dumps_v1")]
+
+
+AGY_ALLOW += ["read_file(%s)" % _cible_agy(_MEMOIRE_PROJET)] + ["read_file(%s)" % _cible_agy(d) for d in _dumps_de_veille()]
+AGY_ALLOW = _avec_formes_agy(AGY_ALLOW)
+# 25/11 : edit_file RETIRE -- action inconnue d'agy (« ignoring invalid allow entry ... unknown action "edit_file" »,
+# sandbox/jobs/agy_job_b2214578_*.log) ; write_file couvre l'ecriture. 24/10 : write_file(*) refusait toute ecriture
+# native ; retire le 30/10 (decision owner) au profit de l'ecriture bornee ci-dessus. command(*) reste refuse ;
+# .env refuses en lecture (8/11).
+AGY_DENY = _avec_formes_agy(["command(*)"] + ["read_file(%s)" % _cible_agy(p) for p in _env_du_depot()])
 VIBE_NEVER = ("bash", "git_bash", "powershell")  # gabarit _CONFIG_MCP_VIBE de forge_task_executor
 
 

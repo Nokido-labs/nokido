@@ -28,7 +28,7 @@ def _module():
 
 
 def _faux_git(commit_rc=0):
-    def faux(args, cwd=None):
+    def faux(args, cwd=None, **_kw):  # env= depuis 3ff8b2a1b (canal RECONCILE)
         if "--name-only" in args:
             return 0, "app/a.py\ndocs/n.md", ""
         if args[:2] == ["rev-parse", "--abbrev-ref"]:

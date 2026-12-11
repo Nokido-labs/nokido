@@ -19,7 +19,15 @@
         {"path": "tests/nr/test_hub_nr.py", "label": "generic_secret"},
         {"path": "tests/test_functions.py", "label": "generic_secret"},
         {"path": "config/agent_identities.json", "label": "entropy", "sha256": "3baa3146ce6c995d",
-         "raison": "SUPERVISOR/tpm_jkt = empreinte PUBLIQUE de cle TPM (RFC 7638, base64url 43c), publiee depuis 64524878a ; epinglee par valeur, 2026-10-13"}
+         "raison": "SUPERVISOR/tpm_jkt = empreinte PUBLIQUE de cle TPM (RFC 7638, base64url 43c), publiee depuis 64524878a ; epinglee par valeur, 2026-10-13"},
+        {"path": "tests/nr/test_diag_dead_dit_pourquoi_nr.py", "label": "generic_secret", "raison": "AuthConfig de test : jetons admin/jwt factices repetes (*4), 2026-12-08"},
+        {"path": "tests/nr/test_hub_vues_execute_nr.py", "label": "generic_secret", "raison": "SECRET de fixture du client web de test, 2026-12-08"},
+        {"path": "tests/nr/test_lot2b_repli_observe_nr.py", "label": "generic_secret", "raison": "FAKE_HMAC/FAKE_STATIC/FAKE_MASTER : jetons factices nommes FAKE_, 2026-12-08"},
+        {"path": "tests/nr/test_nav_colonne_sert_tout_nr.py", "label": "generic_secret", "raison": "jeton de fixture web_client (prefixe nr-), 2026-12-08"},
+        {"path": "tests/nr/test_pages_demarrage_sans_boucle_nr.py", "label": "generic_secret", "raison": "jeton de fixture web_client (prefixe nr-), 2026-12-08"},
+        {"path": "tests/nr/test_pair_ouverture_sujet_prive_nr.py", "label": "generic_secret", "raison": "API_KEY factice sk- de test de la membrane, 2026-12-08"},
+        {"path": "tests/nr/test_service_a_la_demande_nr.py", "label": "generic_secret", "raison": "jeton de fixture web_client (prefixe nr-), 2026-12-08"},
+        {"path": "tools/forge_moltbook.py", "label": "generic_secret", "raison": "NOM_SECRET = NOM de l'entree du coffre (MOLTBOOK_API_KEY), pas une valeur, 2026-12-08"}
       ]
     },
     "public": {

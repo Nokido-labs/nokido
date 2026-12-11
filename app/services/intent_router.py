@@ -61,6 +61,10 @@ class IntentRouter:
         self._session = None
         self._session_loop = None
         self._dim_skipped = 0
+        # Compteurs de DEMANDE (mesure avant tout deport NPU) : hit + miss == appels a _embed.
+        self._embed_stats = {"hit": 0, "miss": 0, "latency_ms_total": 0.0,
+                             "backend_counts": {"env_npu": 0, "ollama": 0, "none": 0},
+                             "backend_last": None}
         logger.info(f"IntentRouter: db={self._db} model={self._model}")
 
     async def _get_session(self):
@@ -91,11 +95,25 @@ class IntentRouter:
         self._session_loop = None
 
     async def _embed(self, text: str) -> Optional[np.ndarray]:
-        """Vectorise via bge-m3. Cache LRU 500 entrees."""
+        """Vectorise via bge-m3. Cache LRU 500 entrees. Compte hit/miss, latence, backend."""
         key = hashlib.md5(text.encode()).hexdigest()
         if key in self._embed_cache:
             self._embed_cache.move_to_end(key)
+            self._embed_stats["hit"] += 1
             return self._embed_cache[key]
+        self._embed_stats["miss"] += 1
+        t0 = time.perf_counter()
+        v, backend = await self._embed_backend(text, key)
+        st = self._embed_stats
+        st["latency_ms_total"] += (time.perf_counter() - t0) * 1000.0
+        st["backend_counts"][backend] = st["backend_counts"].get(backend, 0) + 1
+        st["backend_last"] = backend
+        return v
+
+    async def _embed_backend(self, text: str, key: str):
+        """Calcul reel (cache manque). Retourne (vecteur|None, 'env_npu'|'ollama'|'none').
+        'env_npu' = embedder de l'env NPU, PAS une execution prouvee du modele servi sur le NPU
+        (etape 0 du 22/11 : docs/rapports/npu_etape0_execution_prouvee_20261122.md)."""
         # NPU local prioritaire
         try:
             from nokido_agent.app.forge_npu_embedder import get_npu_embedder
@@ -108,7 +126,7 @@ class IntentRouter:
                     self._embed_cache[key] = v
                     if len(self._embed_cache) > self._cache_max:
                         self._embed_cache.popitem(last=False)
-                    return v
+                    return v, "env_npu"
         except Exception as e:
             # Bascule silencieuse = tout le trafic part sur un AUTRE modele,
             # donc un autre espace vectoriel, sans que rien ne le signale.
@@ -132,10 +150,10 @@ class IntentRouter:
                         self._embed_cache[key] = v
                         if len(self._embed_cache) > self._cache_max:
                             self._embed_cache.popitem(last=False)
-                        return v
+                        return v, "ollama"
         except Exception as e:
             logger.warning(f"IntentRouter embed err: {e}")
-        return None
+        return None, "none"
 
     def _load_index(self, force=False) -> bool:
         # Sans cette garde, route() reconstruisait le SELECT + l'index HNSW a
@@ -389,6 +407,11 @@ class IntentRouter:
             "indexed_tasks": indexed,
             "total_bypasses": int(bypassed),
             "cache_size": len(self._embed_cache),
+            "embed": {
+                **{k: v for k, v in self._embed_stats.items() if k != "backend_counts"},
+                "backend_counts": dict(self._embed_stats["backend_counts"]),
+                "calls_total": self._embed_stats["hit"] + self._embed_stats["miss"],
+            },
             "faiss_loaded": self._loaded,
             "index_size": len(self._faiss_ids),
             "dim_skipped": self._dim_skipped,

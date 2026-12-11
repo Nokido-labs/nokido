@@ -52,7 +52,14 @@ from typing import Any
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 
-from nokido_agent.tools.cli_capture_lib import (  # type: ignore
+# 01/12 (NR test_hooks_import_hors_cwd_nokido_nr) : Claude Code lance ce hook avec le cwd du PROJET, pas de Nokido ;
+# `nokido_agent` (dossier de Nokido/) n'etait alors pas importable -> ModuleNotFoundError a chaque prompt, avant le
+# try de main, et aucun tour capture. La racine Nokido entre au sys.path AVANT l'import.
+_RACINE_NOKIDO = str(Path(__file__).resolve().parents[1])
+if _RACINE_NOKIDO not in sys.path:
+    sys.path.insert(0, _RACINE_NOKIDO)
+
+from nokido_agent.tools.cli_capture_lib import (  # type: ignore  # noqa: E402
     _now_iso,
     normalize_anthropic_content,
     record_turn,

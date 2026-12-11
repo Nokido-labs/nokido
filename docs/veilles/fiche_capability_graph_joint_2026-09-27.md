@@ -1,5 +1,7 @@
 # Fiche de sortie — Le JOINT : brancher le planificateur sur les capacités prouvées (2026-09-27)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Suite directe de `fiche_v7_orchestration_conscience_operationnelle_2026-09-26.md` (gap 1 et 2). Owner : go sur E1.
 Anti-dup fait le 27/09 : `introspect` (5 procédures proches, 2 PROUVÉES) + lecture des corps des 5 briques. **Rien de
 neuf à créer** — le manque est le câblage entre deux registres qui existent déjà.

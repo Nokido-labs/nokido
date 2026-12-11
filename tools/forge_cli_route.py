@@ -102,9 +102,9 @@ SECRET_ENV = {
         "MISTRAL_API_KEY": "MISTRAL_VIBE_API_KEY",
         "FORGE_TOKEN_VIBE": "FORGE_TOKEN_VIBE",
     },
-    # mammouth s'authentifie chez son propre fournisseur ; cote Nokido, seul le token
-    # du hub le concerne -- et c'est le SIEN, pas le maitre.
-    "mammouth": {"FORGE_TOKEN_MAMMOUTH": "FORGE_TOKEN_MAMMOUTH"},
+    # mammouth : AUCUN jeton injecte depuis le 20/11 -- il joint le hub en OAuth (client
+    # pre-inscrit nkc_mammouth_code, consentement owner au tray), sa config ne lit plus
+    # de jeton dans l'environnement. NR tests/nr/test_mammouth_oauth_ring1_nr.py
 }
 
 ALL = list(INGRESS)

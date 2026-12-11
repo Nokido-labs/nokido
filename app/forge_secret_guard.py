@@ -322,10 +322,56 @@ def is_dev_mode() -> bool:
     ).lower() in ("true", "1")
 
 
+_EXEMPT_EXTENSIONS = frozenset({
+    ".py", ".md", ".html", ".js", ".ts", ".toml", ".yml", ".yaml", ".rst", ".css",
+})
+_NEVER_EXEMPT_NAME_RE = re.compile(
+    r"^(?:\.env.*|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_rsa.*|.*\.kdbx|.*\.token"
+    r"|credentials.*|.*secret.*\.json|\.mcp\.json|settings\.local\.json)$",
+    re.IGNORECASE,
+)
+
+
+def _is_git_tracked(path) -> bool:
+    """True uniquement si le fichier est suivi par Git DANS CE DEPOT et a une extension exemptee (echec = False).
+
+    Revue du 19/11 : le depot interroge est celui de ce module, jamais le repertoire du fichier (un depot pose
+    ailleurs ne peut pas exempter son contenu), et `safe.directory` est passe : sans lui git refuse sous un
+    compte de service (propriete douteuse) et l'exemption ne fonctionnait que pour le proprietaire du depot.
+    """
+    import subprocess
+    if os.path.splitext(str(path))[1].lower() not in _EXEMPT_EXTENSIONS:
+        return False
+    try:
+        racine = Path(__file__).resolve().parents[1]
+        rp = Path(str(path)).resolve()
+        relatif = rp.relative_to(racine)  # hors de ce depot : ValueError, donc jamais exempte
+        res = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", str(racine), "ls-files", "--error-unmatch", "--",
+             relatif.as_posix()],
+            capture_output=True,
+            timeout=5,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def assert_can_read(path, agent: str, ring: int) -> None:
     """Leve SecretGuardViolation si la lecture est bloquee."""
-    if not is_protected_path(path):
+    p = Path(str(path))
+    rp = p.resolve()
+    jamais_exempte = bool(_NEVER_EXEMPT_NAME_RE.match(p.name) or _NEVER_EXEMPT_NAME_RE.match(rp.name))
+    protege = is_protected_path(path)
+    # Lien, jonction, nom court : quand la resolution CHANGE le chemin, la cible RESOLUE est jugee aussi.
+    # Revue du 19/11 : un lien au nom anodin vers une cible protegee sortait par le retour anticipe.
+    if not protege and rp != Path(os.path.abspath(str(path))):
+        protege = is_protected_path(rp)
+    if not protege and not jamais_exempte:
         return
+    if not jamais_exempte:
+        if p.suffix.lower() in _EXEMPT_EXTENSIONS and rp.suffix.lower() in _EXEMPT_EXTENSIONS and _is_git_tracked(p):
+            return
     if is_breakglass_active():
         logger.warning(f"[BREAKGLASS] Secret read autorise: agent={agent} ring={ring} path={path}")
         log_breach_attempt("breakglass_read", agent, ring, str(path), blocked=False)

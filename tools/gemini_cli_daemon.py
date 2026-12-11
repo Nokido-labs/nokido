@@ -42,16 +42,20 @@ from pathlib import Path
 _ROOT_EARLY = Path(__file__).resolve().parent.parent
 (_ROOT_EARLY / "logs").mkdir(exist_ok=True)
 
+_handlers = [logging.StreamHandler(sys.stdout)]
+try:
+    # 05/12 : un compte sans droit d'ecriture sur logs/ (bac a sable, job) ne doit pas
+    # empecher le CHARGEMENT du module ; le journal fichier est alors signale absent.
+    _handlers.append(RotatingFileHandler(
+        _ROOT_EARLY / "logs" / "gemini_cli_daemon.log",
+        encoding="utf-8",
+    ))
+except OSError as _exc:
+    print(f"[GeminiCLI-D3] journal fichier indisponible ({_exc}) -- stdout seul", file=sys.stderr)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [GeminiCLI-D3] %(levelname)s %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        RotatingFileHandler(
-            _ROOT_EARLY / "logs" / "gemini_cli_daemon.log",
-            encoding="utf-8",
-        ),
-    ],
+    handlers=_handlers,
 )
 logger = logging.getLogger("GeminiCLI.Daemon")
 

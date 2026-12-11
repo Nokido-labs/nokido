@@ -246,6 +246,16 @@ PROVIDER_SPECS: dict[str, dict] = {
         "capabilities": ["chat", "code"],
         "notes": "Beta free, ultra-rapide hardware",
     },
+    "cloudflare_workers_ai": {
+        "tier": "free",
+        "daily_calls": 150,
+        "monthly_calls": 4500,
+        "cost_usd_per_1m_in": 0.0,
+        "cost_usd_per_1m_out": 0.0,
+        "context": 32768,
+        "capabilities": ["chat", "code"],
+        "notes": "Cloudflare Workers AI free tier (10 000 Neurons/jour ~150 reponses), OpenAI-compat",
+    },
     "nvidia_nim": {
         "tier": "free",
         "monthly_calls": 1000,
@@ -425,9 +435,33 @@ def get_spec(provider_name: str) -> dict:
     return PROVIDER_SPECS.get(provider_name, {})
 
 
+# Owner 27/11 (mesure job_bafbe2342b0d) : 38 noms reels sur 76 (slots du routeur, _PROVIDERS du proxy) etaient
+# absents de PROVIDER_SPECS et tombaient sur un defaut 'free' -- codex_cli, copilot_cli, together_ai passaient pour
+# gratuits. Classement explicite valide par l'owner ; ce qui n'y figure pas est 'unknown' (refuse par is_free).
+_TIERS_HORS_SPECS = {
+    **dict.fromkeys(("ollama", "lmstudio", "llamacpp", "llamaedge", "docker", "docker_local", "router_local",
+                     "wasm"), "local"),
+    **dict.fromkeys(("codex_cli", "copilot_cli", "gemini_pro", "mammouth"), "subscription_quota"),
+    **dict.fromkeys(("openrouter_free", "mistral_free", "zai_glm_flash", "pollinations", "gemini", "gemini_gemma"),
+                    "free"),
+    **dict.fromkeys(("together_ai", "grok", "ollama_cloud_gptoss", "ollama_cloud_ultra"), "paid_api"),
+}
+
+
 def get_tier(provider_name: str) -> str:
-    """Retourne le tier ('local'|'free'|'subscription_quota'|'paid_api')."""
-    return get_spec(provider_name).get("tier", "free")
+    """Retourne le tier ('local'|'free'|'subscription_quota'|'paid_api'|'unknown').
+
+    Spec connue d'abord, puis table explicite des noms hors specs, puis prefixe d'une spec connue (slot `groq_fast`
+    -> `groq`). Sinon 'unknown' : UNKNOWN n'est pas gratuit (constitution semantique)."""
+    spec = get_spec(provider_name)
+    if "tier" in spec:
+        return spec["tier"]
+    if provider_name in _TIERS_HORS_SPECS:
+        return _TIERS_HORS_SPECS[provider_name]
+    prefixes = sorted((k for k in PROVIDER_SPECS if provider_name.startswith(k + "_")), key=len, reverse=True)
+    if prefixes and "tier" in PROVIDER_SPECS[prefixes[0]]:
+        return PROVIDER_SPECS[prefixes[0]]["tier"]
+    return "unknown"
 
 
 def is_free(provider_name: str) -> bool:

@@ -54,6 +54,9 @@ def test_le_crosswalk_classe_sur_couverture_et_vestige(monkeypatch):
     monkeypatch.setattr(C, "_vestiges_non_bruit", lambda: [
         {"chemin": "recon_silo/recon_master.py", "depot": "nokido", "etat": "DELETED"}])
 
+    # 10/12 (rejeu --reference 82efb5e6d) : archaeology.json est un produit du poste, absent d'un worktree propre
+    # -> NOT_FOUND_VESTIGES_ILLISIBLES. Les vestiges sont factices ici : leur lisibilite l'est aussi.
+    monkeypatch.setattr(C, "_vestiges_lisibles", lambda: True)
     res = C.crosswalk()
     etats = {r["signature"]: r["etat"] for r in res["crosswalk"]}
     assert etats["add:recon master scan"] == "VESTIGE"      # sans trace mais vestige matche

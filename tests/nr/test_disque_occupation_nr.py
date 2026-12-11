@@ -50,9 +50,11 @@ def test_premiere_collecte_ne_publie_aucune_valeur(monkeypatch):
     monkeypatch.setitem(vc._PDH, "amorce", False)
     etat: dict = {}
     vals, note = vc.grp_disque(etat)
-    if "ILLISIBLE" in note:
+    if "refus" in note.lower():
         pytest.skip("compteurs de performance refuses a ce compte : %s" % note[:70])
-    assert vals == {}, "un ratio publie une valeur sans reference"
+    # 09/12 : `dvlm` (volume libre, psutil, 24/11) n'est pas un ratio PDH et se publie des le 1er tour ; il
+    # masquait l'amorcage dans la note. Contrat : aucun ratio PDH sans reference, et la note le DIT.
+    assert not set(vals) & _CLES_PDH, "un ratio publie une valeur sans reference"
     assert "premiere collecte" in note
 
 
@@ -79,7 +81,7 @@ def test_un_compteur_refuse_rend_une_RAISON_et_zero_canal(monkeypatch):
     monkeypatch.setitem(vc._PDH, "amorce", False)
     monkeypatch.setitem(vc._PDH, "panne", "compteurs refuses A CE COMPTE (test)")
     vals, note = vc.grp_disque({})
-    assert vals == {}, "un refus a produit une valeur"
+    assert not set(vals) & _CLES_PDH, "un refus a produit une valeur"
     assert "ILLISIBLE" in note and "refus" in note.lower()
 
 
@@ -87,9 +89,15 @@ def test_les_chemins_de_compteurs_sont_en_anglais():
     """Un chemin localise casserait sur toute machine d'une autre langue -- et sur
     CELLE-CI, ou les compteurs sont en francais, un chemin francais passe a l'API
     English echouerait a l'inverse."""
+    # 24/11 (73404e188) : un compteur `\Processor Information(...)` a rejoint la requete partagee ; le contrat
+    # est la LANGUE du chemin (API English), pas l'objet PhysicalDisk seul.
     for _cle, chemin in vc._PDH_COMPTEURS:
-        assert chemin.startswith("\\PhysicalDisk("), chemin
-        assert "Disque" not in chemin, "chemin localise : %s" % chemin
+        assert chemin.startswith("\\"), chemin
+        for local in ("Disque", "Processeur", "Informations"):
+            assert local not in chemin, "chemin localise : %s" % chemin
+
+
+_CLES_PDH = {"dbsy", "dq", "dlm", "dim"}
 
 
 def test_l_occupation_est_OBSERVEE_et_non_declaree_entree_de_l_arbitre():

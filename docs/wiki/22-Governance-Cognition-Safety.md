@@ -1,10 +1,10 @@
 ---
 type: guide
 title: 22 — Governance, cognition & self-safety
-status: draft
+status: deprecated
 resource: repo://docs/wiki/22-Governance-Cognition-Safety.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 9c1c3ab9aad07c1b
 ---
 
 # 22 — Governance, cognition & self-safety

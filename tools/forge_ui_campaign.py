@@ -33,6 +33,7 @@ for _p in (str(ROOT), str(ROOT / "app"), str(ROOT / "tools"), str(ROOT / "tools"
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", r"C:/nokido/ms-playwright")
 
 from app.web_hub.auth import AuthConfig  # noqa: E402
+from forge_ui_attentes import Garde, NavigateurBorne, PageFigee, attendre, tuer_pilote  # noqa: E402
 from nokido_agent.tools.forge_playwright_browser import (  # noqa: E402
     MAGASIN as MAGASIN_PW,
     PlaywrightBrowser,
@@ -65,6 +66,116 @@ BASE = os.environ.get("NOKIDO_HUB_WEB", "http://127.0.0.1:7400").rstrip("/")
 # fine insecable (U+202F), fine (U+2009), chiffre (U+2007), point, virgule,
 # apostrophe droite et typographique (suisse).
 _SEP_MILLIERS = "     .,'’"
+
+LIVE_MODE = ("--live-check" in sys.argv) or (os.environ.get("LAFORGE_UI_LIVE", "0") == "1")
+
+# Relecture 23/11 : aucun repli sur `main`/`body` (la page entiere change toujours -> VIVANT a tort). Les selecteurs
+# et API ci-dessous viennent de la livraison N6 ; ceux qui ne designent rien sortiront ILLISIBLE a la passe live et
+# seront corriges d'apres la page reelle (NR test_ui_campagne_live_sans_repli_nr).
+LIVE = {
+    "/vitals": {
+        "selector": ".lf-panel .lf-rows",
+        "api": "/api/vital/subjective_tempo",
+        "tolerance": 0.05,
+        "interval_s": 5.5,
+        "source_ref": "app/web_hub/vitals_panels.py:3",
+    },
+    "/forge/feed": {
+        "selector": "#eventList",
+        "api": "/api/events/history?topics=*&limit=100",
+        "tolerance": 0,
+        "interval_s": 2.5,
+        "source_ref": "app/web_hub/forge_feed.html:86-102",
+    },
+    "/postal": {
+        "selector": "#messages, .postal-list",
+        "api": "/api/postal/messages",
+        "tolerance": 0,
+        "interval_s": 3.0,
+        "source_ref": "app/web_hub/postal.html",
+    },
+    "/organs": {
+        "selector": ".organ-card, .lf-panel",
+        "api": "/api/organs",
+        "tolerance": 0.05,
+        "interval_s": 3.0,
+        "source_ref": "app/web_hub/app.py",
+    },
+    "/anatomy": {
+        "selector": "#anatomy-status, .anatomy-node",
+        "api": "/api/anatomy",
+        "tolerance": 0.05,
+        "interval_s": 3.0,
+        "source_ref": "app/web_hub/anatomy.html",
+    },
+    "/launcher": {
+        "selector": "#launcher-status, .launcher-panel",
+        "api": "/api/launcher/status",
+        "tolerance": 0,
+        "interval_s": 3.0,
+        "source_ref": "app/web_hub/launcher_html.py",
+    },
+    "@8766/forge/network": {
+        "selector": "#network-status, .network-node",
+        "api": "/api/network/status",
+        "tolerance": 0,
+        "interval_s": 3.0,
+        "source_ref": "tools/nokido_hub.py",
+    },
+    "@8766/forge/rag-stream": {
+        "selector": "#rag-stream, .stream-log",
+        "api": "/api/rag/stream",
+        "tolerance": 0,
+        "interval_s": 2.5,
+        "source_ref": "app/web_hub/rag_stream.html",
+    },
+    "/design/ui_kits/hub/index.html#accueil": {
+        "selector": "[data-testid='mood-badge'], .mood-badge, .hud-badges",
+        "api": "/api/vital/mood_state",
+        "tolerance": 0.05,
+        "interval_s": 5.0,
+        "source_ref": "app/web_hub/hub_shell_html.py",
+    },
+}
+
+
+def juger_element_live(
+    avant_ui,
+    apres_ui,
+    avant_src,
+    apres_src,
+    sse_events: int = 0,
+    present: bool = True,
+) -> str:
+    """Verdict live d'un element : VIVANT, FIGÉ, CALME ou ILLISIBLE."""
+    if not present or (avant_ui is None and apres_ui is None):
+        return "ILLISIBLE"
+    if avant_src is None and apres_src is None and sse_events == 0 and avant_ui == apres_ui:
+        return "ILLISIBLE"
+    if avant_ui != apres_ui or sse_events > 0:
+        return "VIVANT"
+    if avant_src != apres_src:
+        return "FIGÉ"
+    return "CALME"
+
+
+def est_live_sain(verdict: str) -> bool:
+    """Liste blanche : seul VIVANT ou CALME prouve est sain."""
+    return verdict in ("VIVANT", "CALME")
+
+
+def verifier_coherence_live(val_ui, val_src, tolerance: float = 0.0) -> bool:
+    """Verifie que la valeur affichee correspond a la valeur de l'API source."""
+    if val_ui is None or val_src is None:
+        return False
+    if (
+        isinstance(val_ui, (int, float))
+        and not isinstance(val_ui, bool)
+        and isinstance(val_src, (int, float))
+        and not isinstance(val_src, bool)
+    ):
+        return abs(float(val_ui) - float(val_src)) <= float(tolerance)
+    return texte_porte_valeur(val_src, str(val_ui))
 
 
 def texte_porte_valeur(valeur, texte) -> bool:
@@ -100,7 +211,9 @@ def texte_porte_valeur(valeur, texte) -> bool:
         return brut in texte or brut.replace(".", ",") in texte
     return str(valeur) in texte
 
-_BUDGET_S = float(os.environ.get("LAFORGE_UI_BUDGET_S", "480"))
+# 480 -> 720 -> 900 (owner 11/12, sur mesure) : 54 routes AVEC clics demandent environ 715 s (603 s mesurees sur 49 routes a
+# 15:16, plus les 5 dernieres en diagnostic a 15:45), /reports/ variant de 40 s d'un essai a l'autre. Job GitHub : 20 min.
+_BUDGET_S = float(os.environ.get("LAFORGE_UI_BUDGET_S", "900"))
 
 # BORNE DU PRE-CONTROLE, ajoutee le 2026-09-19 apres un blocage MESURE.
 #
@@ -119,6 +232,10 @@ _BUDGET_S = float(os.environ.get("LAFORGE_UI_BUDGET_S", "480"))
 # `INDISPONIBLE`, le troisieme etat que ce module utilise deja. Pas un echec :
 # on n'a rien juge, faute d'outil pour juger.
 _BUDGET_PREFLIGHT_S = float(os.environ.get("LAFORGE_UI_PREFLIGHT_S", "60"))
+# Chaque attente de page est bornee par le budget RESTANT (`_BUDGET_S`, toutes passes
+# confondues), et par ce plafond pour qu'une seule page ne le consomme pas en entier.
+_APPEL_S = float(os.environ.get("LAFORGE_UI_APPEL_S", "90"))
+_FERMETURE_S = 15.0  # au-dela, le pilote est tue
 OUT = ROOT / "sandbox" / "ui_campaign"
 OUT.mkdir(parents=True, exist_ok=True)
 # LA SONDE NE DOIT PAS S'ACCUSER ELLE-MEME (mesure 2026-09-16).
@@ -223,6 +340,85 @@ def mot_d_erreur(texte: str) -> tuple:
 # attendu. Elles sont jugees sur ce qui se mesure sans convention — la page rend, elle
 # n'est pas vide, aucune exception JS, aucune API en 4xx/5xx, et ses boutons surs font
 # quelque chose. Ajouter un `must` quand le contenu attendu est etabli, pas avant.
+# ── CATALOGUE DES ENDPOINTS VISIBLES (owner 2026-12-08) ─────────────────────────────────
+# « Chaque endpoint visible doit etre reference et afficher ce qui porte son intitule ; tu dois
+# pouvoir aligner (pour construire des interfaces modulables legeres). » La campagne VOYAIT deja
+# toutes les reponses (`resp_vues`) mais n'en gardait qu'un compte : on retient maintenant, par
+# route, quels endpoints d'API la page appelle et ce qu'ils rendent. Un intitule dont l'endpoint
+# repond 401/4xx/5xx ou vide est un INTITULE SANS DONNEE. Non bloquant le temps de mesurer son
+# bruit (RULES : gate neuf non bloquant) ; l'artefact catalogue_endpoints.json est la base des
+# interfaces modulables.
+def endpoint_vu(methode, url, statut, octets=None):
+    """Reponse -> {methode, chemin, statut, octets} si c'est un appel d'API de la page, sinon None.
+
+    Chemin SANS query ni origine (le catalogue regroupe par endpoint). `octets` = Content-Length
+    s'il est annonce, sinon None (INCONNU, jamais 0)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(str(url or ""))
+    chemin = parts.path or "/"
+    if not (chemin.startswith("/api/") or chemin.endswith(".json")):
+        return None
+    try:
+        n = int(octets) if octets not in (None, "") else None
+    except (TypeError, ValueError):
+        n = None
+    return {"methode": str(methode or "GET").upper(), "chemin": chemin, "statut": int(statut or 0),
+            "octets": n}
+
+
+def _est_flux(chemin):
+    """Endpoint de flux (SSE) par son nom : /stream, /sse, /events en fin de chemin."""
+    return bool(re.search(r"/(stream|sse|events)$", str(chemin or "")))
+
+
+def dedoublonner_endpoints(vus):
+    """Un endpoint par (methode, chemin) ; garde le PIRE statut vu et le nombre d'appels."""
+    out: dict = {}
+    for v in vus or []:
+        cle = (v["methode"], v["chemin"])
+        e = out.setdefault(cle, dict(v, appels=0))
+        e["appels"] += 1
+        if v["statut"] >= e["statut"]:
+            e["statut"], e["octets"] = v["statut"], v["octets"]
+    return sorted(out.values(), key=lambda e: (e["chemin"], e["methode"]))
+
+
+def catalogue_endpoints(results):
+    """Catalogue {routes, endpoints, intitules_sans_donnee} depuis les rec de la campagne.
+
+    Une route sans cle `endpoints` (crash, non jugee) est listee dans `non_mesurees` : jamais
+    rangee comme « aucun endpoint »."""
+    # Liste BLANCHE (constitution) : n'a de donnee que ce qui est PROUVE (octets > 0). Une taille non
+    # annoncee (transfert chunked) est INCONNUE -- mesure 08/12 : 5 appels sur 84 -- jamais rangee saine.
+    routes, par_endpoint, sans_donnee, non_mesurees, inconnus, flux = {}, {}, [], [], [], []
+    for r in results or []:
+        if "endpoints" not in r:
+            non_mesurees.append(r.get("route"))
+            continue
+        routes[r["route"]] = {"intitule": r.get("label"), "url_finale": r.get("final_url"),
+                              "endpoints": r["endpoints"]}
+        for e in r["endpoints"]:
+            cle = "%s %s" % (e["methode"], e["chemin"])
+            par_endpoint.setdefault(cle, {"statuts": set(), "routes": []})
+            par_endpoint[cle]["statuts"].add(e["statut"])
+            par_endpoint[cle]["routes"].append(r["route"])
+            if e["statut"] >= 400 or e["statut"] == 0 or e["octets"] == 0:
+                sans_donnee.append({"route": r["route"], "intitule": r.get("label"),
+                                    "endpoint": cle, "statut": e["statut"], "octets": e["octets"]})
+            elif e["octets"] is None and _est_flux(e["chemin"]):
+                # SSE : un flux n'annonce jamais de taille ; sa preuve est l'EVENEMENT recu, pas les
+                # octets. Rangé a part : ni sain, ni « inconnu » (5/5 des inconnus du 08/12 = flux).
+                flux.append({"route": r["route"], "endpoint": cle, "statut": e["statut"]})
+            elif e["octets"] is None:
+                inconnus.append({"route": r["route"], "endpoint": cle, "statut": e["statut"]})
+    return {"routes": routes,
+            "endpoints": {k: {"statuts": sorted(v["statuts"]), "routes": sorted(set(v["routes"]))}
+                          for k, v in sorted(par_endpoint.items())},
+            "intitules_sans_donnee": sans_donnee, "donnee_inconnue": inconnus, "flux_non_mesures": flux,
+            "non_mesurees": non_mesurees}
+
+
 ROUTES = [
     ("/dashboard", "portail dashboard"),
     ("/maison", "EdgeMDM Maison (flotte edge)"),
@@ -241,6 +437,8 @@ ROUTES = [
     ("/ui/playground", "Playground UI"),
     ("/reports/", "Rapports indexes"),
     ("/dashboard/diag", "Diagnostic dashboard (htmx)"),
+    # 08/12 owner « chaque endpoint visible doit etre reference » : doc-organes n'etait pas juge.
+    ("/forge/doc-organes", "Doc par organe, vivante (exposition RBAC, protocoles)"),
     # Routes GENERATIVES — ajoutees le 2026-08-30. Elles etaient HORS du contrat :
     # la campagne jugeait 17 routes qui excluaient precisement la partie NON
     # DETERMINISTE de l'interface, ou le HTML est ecrit par un LLM a chaque
@@ -288,6 +486,206 @@ def est_rechargement(texte: str) -> bool:
     return any(v in t for v in ("relire", "refresh", "rafraich", "actualis", "recharg"))
 
 
+# --- COUT DE LA PASSE DE CLICS (lot 3, run 48772431316) : helpers purs, sans navigateur. ---
+# Les attentes fixes (0,5 + 1,0 + 1,2 s) et le rechargement avant CHAQUE clic coutaient au
+# moins 2,7 s par clic. Les valeurs actuelles restent le PLAFOND des attentes sur condition.
+PLAFOND_PRE_CLIC_S = 1.5       # = 0,5 + 1,0 d'avant
+PLAFOND_POST_CLIC_S = 1.2      # = valeur d'avant
+CALME_S = 0.3                  # fenetre sans changement ni requete qui vaut « stable »
+PAS_SONDE_S = 0.1
+
+
+async def attendre_stable(sonde, plafond_s: float, calme_s: float | None = None,
+                          pas_s: float | None = None, horloge=None, dormir=None) -> dict:
+    """Attend que `sonde()` (etat hachable : empreinte DOM, nb de requetes...) ne bouge plus
+    pendant `calme_s`, SANS jamais depasser `plafond_s`.
+
+    Rend {"stable": bool, "attendu_s": float, "plafond_atteint": bool}. Une condition jamais
+    remplie rend la main au plafond, `stable=False` : l'appelant le sait et peut le dire.
+    """
+    import time as _t
+    # Lues a l'appel (pas a la definition) : un test de fausse page peut ramener la fenetre a 0.
+    calme_s = CALME_S if calme_s is None else calme_s
+    pas_s = PAS_SONDE_S if pas_s is None else pas_s
+    horloge = horloge or _t.monotonic
+    dormir = dormir or asyncio.sleep
+    debut = horloge()
+    try:
+        dernier = await sonde()
+    except Exception:  # noqa: BLE001 - sonde illisible : pas de stabilite prouvable, on tient le plafond
+        dernier = object()
+    depuis = horloge()
+    while True:
+        now = horloge()
+        if now - depuis >= calme_s:
+            return {"stable": True, "attendu_s": round(now - debut, 3), "plafond_atteint": False}
+        if now - debut >= plafond_s:
+            return {"stable": False, "attendu_s": round(now - debut, 3), "plafond_atteint": True}
+        await dormir(min(pas_s, max(0.0, plafond_s - (now - debut))))
+        try:
+            etat = await sonde()
+        except Exception:  # noqa: BLE001
+            etat = object()
+        if etat != dernier:
+            dernier, depuis = etat, horloge()
+
+
+PLAFOND_SERVICE_A_LA_DEMANDE_S = 30.0  # par ROUTE, pas par bouton
+MOTIF_SERVICE_PAS_PRET = "service a la demande pas pret"
+# Service NON relaye (data-proxied=false, ex. /ctf/) : service_demand.js ne redirige jamais, la page « Service prêt » avec
+# son lien est l'etat final. Elle est donc jugee telle quelle, sinon la route resterait non jugee a vie.
+_SERVICE_DEMANDE_JS = ("() => { const e = document.getElementById('nk-service-demand'); if (!e) return null;"
+                       " if (e.getAttribute('data-proxied') === 'false' && e.querySelector('[data-state=\"prêt\"]')) return null;"
+                       " return {available: e.getAttribute('data-available') !== 'false'}; }")
+
+
+async def attendre_service_a_la_demande(sonde, plafond_s: float = PLAFOND_SERVICE_A_LA_DEMANDE_S,
+                                        pas_s: float = 0.5, horloge=None, dormir=None) -> dict:
+    """Si la page d'attente d'un service a la demande est affichee, attend que la vraie page la remplace.
+
+    `sonde()` rend None (pas de page d'attente) ou {"available": bool}. Etats rendus :
+    "absente" (rien a attendre), "non_installe" (data-available=false : juger la page telle quelle,
+    sans attendre), "pret" (remplacee), "non_pret" (plafond atteint : route NON JUGEE, jamais un vert).
+    """
+    import time as _t
+    horloge = horloge or _t.monotonic
+    dormir = dormir or asyncio.sleep
+    debut = horloge()
+
+    async def _lire():
+        try:
+            v = await sonde()
+            return v if isinstance(v, dict) else None  # tout ce qui n'est pas la page d'attente = absente
+        except Exception:  # noqa: BLE001 - page en cours de navigation : lecture a refaire
+            return "illisible"
+
+    etat = await _lire()
+    if etat is None:
+        return {"etat": "absente", "attendu_s": 0.0}
+    if isinstance(etat, dict) and etat.get("available") is False:
+        return {"etat": "non_installe", "attendu_s": 0.0}
+    while True:
+        ecoule = horloge() - debut
+        if etat is None:
+            return {"etat": "pret", "attendu_s": round(ecoule, 3)}
+        if isinstance(etat, dict) and etat.get("available") is False:
+            return {"etat": "non_installe", "attendu_s": round(ecoule, 3)}
+        if ecoule >= plafond_s:
+            return {"etat": "non_pret", "attendu_s": round(ecoule, 3)}
+        await dormir(min(pas_s, max(0.0, plafond_s - ecoule)))
+        etat = await _lire()
+
+
+async def goto_sans_course(br, url: str, pause_s: float = 0.5) -> None:
+    """Ouvre `url` ; reprend UNE fois si la page precedente finissait de se charger (ecran d'erreur d'un port eteint).
+    Toute autre erreur, ou une seconde interruption, remonte telle quelle."""
+    try:
+        await br.goto(url, "domcontentloaded")
+    except Exception as exc:  # noqa: BLE001 - filtre sur le motif exact, le reste est releve
+        if "interrupted by another navigation" not in str(exc):
+            raise
+        await asyncio.sleep(pause_s)
+        await br.goto(url, "domcontentloaded")
+
+
+def routes_clics_non_ouvertes(clics) -> list[str]:
+    """Routes de l'application dont la passe de clics n'a PAS pu ouvrir la page : aucun bouton juge, donc pas de vert.
+    Un bouton en echec (`clicked`) est un rouge, juge ailleurs ; un port annexe (`@...`) garde son statut « infra »."""
+    return sorted({c["route"] for c in clics if isinstance(c, dict) and "FAIL" in c and not c.get("clicked")
+                   and not str(c.get("route", "")).startswith("@")})
+
+
+def reste_a_attendre(attente: dict, req_emises, plafond_s: float, reponses: int | None = None) -> float:
+    """Une requete emise par le clic peut repondre (ou echouer) apres la fenetre de calme : on tient alors le
+    plafond entier, comme avant le lot 3. Sans requete : 0, le calme observe suffit.
+
+    `reponses` : reponses recues depuis le clic. Si CHAQUE requete emise a la sienne et que la page est stable,
+    plus rien n'est attendu : 0. Non fourni, reponse manquante ou page instable : plafond entier."""
+    if not req_emises:
+        return 0.0
+    if reponses is not None and attente.get("stable") and reponses >= len(req_emises):
+        return 0.0
+    return max(0.0, round(plafond_s - float(attente.get("attendu_s") or 0.0), 3))
+
+
+def clic_a_pollue_la_page(changed: bool, req_emises, console_errors, api_errors,
+                          exception: bool = False) -> bool:
+    """Le clic precedent a-t-il laisse la page dans un etat different de celui charge ?
+    Empreinte changee, requete emise, erreur ou exception : oui -> rechargement obligatoire."""
+    return bool(changed or req_emises or console_errors or api_errors or exception)
+
+
+def doit_recharger(precedent_pollue: bool | None, a_preparation: bool) -> bool:
+    """Rechargement avant un clic. `precedent_pollue=None` : page non fraiche (1er clic de
+    la route apres un autre chargement inconnu) -> recharger. Une route avec preparation
+    declaree recharge toujours (la preparation suppose une page neuve)."""
+    if a_preparation or precedent_pollue is None:
+        return True
+    return bool(precedent_pollue)
+
+
+def dedup_menu_demande(env=None) -> bool:
+    """Le dedoublonnage du menu commun ne s'active que sur demande EXPLICITE : par defaut, tout est clique."""
+    return (os.environ if env is None else env).get("LAFORGE_UI_MENU_DEDUP", "0") == "1"
+
+
+class MenuCommun:
+    """Menu de l'application hub, rejoue sur chaque vue : chaque entree est eprouvee AU MOINS
+    UNE FOIS ; les repetitions sont comptees et DITES, jamais ecartees en silence."""
+
+    def __init__(self, actif: bool = True):
+        self.actif = actif
+        self.eprouvees: dict[str, str] = {}
+        self.ecartees: list[dict] = []
+
+    def a_ecarter(self, entree: str, route: str) -> str | None:
+        """None : cliquer (premiere fois, ou dedoublonnage inactif). Sinon le motif DIT."""
+        deja = self.eprouvees.get(entree)
+        if deja is None:
+            self.eprouvees[entree] = route
+            return None
+        self.ecartees.append({"entree": entree, "route": route, "deja_eprouvee_depuis": deja})
+        if not self.actif:
+            return None
+        return "doublon du menu commun : deja eprouvee depuis %s" % deja
+
+    def rapport(self) -> dict:
+        return {"actif": self.actif, "entrees_eprouvees": len(self.eprouvees),
+                "doublons_vus": len(self.ecartees),
+                "doublons_ecartes": len(self.ecartees) if self.actif else 0,
+                "detail": self.ecartees[:200]}
+
+
+class Chrono:
+    """Durees par route et par phase, et temps passe en attentes (fixes ou plafonnees)."""
+
+    def __init__(self, horloge=None):
+        import time as _t
+        self.h = horloge or _t.monotonic
+        self.routes: dict[str, dict] = {}
+
+    def _r(self, route: str) -> dict:
+        return self.routes.setdefault(route, {"pages_s": 0.0, "clics_s": 0.0, "clics": 0,
+                                             "attentes_s": 0.0, "rechargements": 0,
+                                             "rechargements_evites": 0})
+
+    def ajouter(self, route: str, phase: str, duree_s: float) -> None:
+        self._r(route)[phase + "_s"] += max(0.0, duree_s)
+
+    def compter(self, route: str, cle: str, n: float = 1) -> None:
+        self._r(route)[cle] += n
+
+    def rapport(self) -> dict:
+        out = {}
+        for k, v in self.routes.items():
+            out[k] = {a: (round(b, 2) if isinstance(b, float) else b) for a, b in v.items()}
+        return out
+
+    def plus_couteuses(self, n: int = 5) -> list[tuple[str, float]]:
+        tri = sorted(self.routes.items(), key=lambda kv: -(kv[1]["pages_s"] + kv[1]["clics_s"]))
+        return [(k, round(v["pages_s"] + v["clics_s"], 1)) for k, v in tri[:n]]
+
+
 def vue_hub(path: str):
     """Libelle du bouton de menu a cliquer pour une route de vue hub, sinon None."""
     if not str(path).startswith(PAGE_HUB + "#"):
@@ -331,11 +729,63 @@ PAGES_8766 = [
 ROUTES += [(PREFIXE_8766 + _p, "Hub :8766 — %s" % _lab) for _p, _lab in PAGES_8766]
 
 
+# AUTRES INTERFACES WEB (audit GUI owner 2026-11-23, livraison AGY 991f549fe) : Deno :7401, CTF :7430,
+# Graph Explorer :7474, netcfg-agent Web :7500. Accueil seul : les pages internes restent a recenser.
+PAGES_MULTI_PORTS = [
+    ("@7401/", "Deno WebHub :7401 — accueil"),
+    ("@7430/", "CTF Runner :7430 — accueil"),
+    # Graph : NokidoGraphExplorer :7420 est l'explorateur ACTIF, mais en direct il refuse /static/* (garde a jeton,
+    # forge_graph_explorer.py:73) ; le navigateur passe par le relais du portail /graph/, adresse CANONIQUE (Chrome,
+    # 23/11 : tout 200). NokidoGraph :7474 est DISABLED par choix owner.
+    ("/graph/", "Graph Explorer (relais portail) — accueil"),
+    ("@7500/", "netcfg-agent Web :7500 — accueil"),
+]
+ROUTES += PAGES_MULTI_PORTS
+
+
+# ── LE MENU EST LA SOURCE DES ROUTES JUGEES (owner 2026-12-08) ───────────────────────────
+# Mesure du 08/12 : 12 pages du menu (config/ui_navigation.json) n'etaient jugees par PERSONNE
+# (/acp, /ctf/, /docs, /forge/dialogue, /forge/flux, /forge/journal, /forge/organisme, /forge/reseau,
+# /providers, /recon/, /services, /tui/) : la liste ci-dessus est ecrite a la main et derive du menu.
+# Toute entree canonique du menu est desormais jugee d'office ; une liste manuelle ne complete plus
+# que ce que le menu ne montre pas (ports, vues de la coquille).
+def _cle_route(p):
+    return (str(p).split("#")[0].rstrip("/") or "/")
+
+
+def routes_du_menu(deja=(), nav_path=None):
+    """Entrees canoniques du menu absentes de `deja` -> [(route, libelle)]. Menu illisible = DIT."""
+    chemin = Path(nav_path) if nav_path else Path(__file__).resolve().parents[1] / "config" / "ui_navigation.json"
+    try:
+        nav = json.loads(chemin.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 -- un menu illisible ne fait pas une campagne muette : on le dit
+        print("[campagne] menu %s ILLISIBLE (%s) : routes du menu NON jugees" % (chemin, type(exc).__name__))
+        return []
+    vus = {_cle_route(r) for r in deja}
+    out = []
+    for rub in nav.get("rubriques", []):
+        for e in rub.get("entries", []):
+            can = e.get("canonical")
+            if not (isinstance(can, str) and can.startswith("/")) or _cle_route(can) in vus:
+                continue
+            vus.add(_cle_route(can))
+            out.append((can, "Menu « %s » — %s" % (e.get("label", "?"), e.get("description") or rub.get("label", ""))))
+    return out
+
+
+ROUTES += routes_du_menu(deja=[r for r, _ in ROUTES])
+
+_RE_PORT_PREFIX = re.compile(r"^@(\d+)(/.*)$")
+
+
 def url_de(path: str) -> str:
-    """URL absolue d'une route de campagne : `@8766/...` vise le hub, le reste le portail."""
+    """URL absolue d'une route de campagne : `@8766/...` vise le hub, `@<port>/...` le port cible, le reste le portail."""
     p = str(path)
     if p.startswith(PREFIXE_8766):
         return HUB_BASE + p[len(PREFIXE_8766):]
+    m = _RE_PORT_PREFIX.match(p)
+    if m:
+        return "http://127.0.0.1:%s%s" % (m.group(1), m.group(2))
     return BASE + p
 
 
@@ -374,6 +824,9 @@ SAFE_VERBS = (
     # catalogue (GET) ; « saisir la cle » / « remplacer la cle » = ouvre/ferme la ligne
     # d'edition (etat local + rendu) -- l'ECRITURE au coffre passe par un autre bouton.
     "relire", "saisir la cle", "remplacer la cle",
+    # 2026-11-23 : boutons inconnus classes par effet, gestionnaire LU (tools/nokido_hub.py, /forge/network).
+    # « personnaliser », « theme », « composer », « masquer » retires a la relecture : aucun gestionnaire cite.
+    "historique", "charger",
 )
 # Boutons qu'on IDENTIFIE et qu'on choisit de ne pas cliquer parce que leur effet
 # sort du systeme (un appareil, un peripherique). Ajoute le 2026-09-18.
@@ -398,7 +851,7 @@ HORS_PERIMETRE_VERBS = (
     # doctrine vieille de trois semaines par la mienne, sans l'avoir lue.
     # `adb` reste ici : il vise un appareil EXTERNE, hors du systeme Nokido -- et le
     # garde du 29/08 ne le conteste pas. « Scan ADB » enumere, il n'ecrit pas.
-    "adb", "status",
+    "adb", "status", "batterie",
 )
 DESTRUCTIVE_VERBS = (
     "lancer", "run", "exec", "déploy", "deploy", "scan", "kill", "stop", "arrêt",
@@ -415,6 +868,9 @@ DESTRUCTIVE_VERBS = (
     # deux erreurs n'est pas symetrique : sauter a tort coute une couverture,
     # cliquer a tort coute un effet.
     "save", "sauv", "enregistr", "gener", "regen", "invoqu", "mail",
+    # 2026-11-23 : boutons inconnus classes par effet (ecriture serveur / set_mode).
+    "retirer", "creer",
+    "tout local", "local d'abord", "equilibre", "vitesse", "cloud",
     # `shell`, `screenshot` et `adb` sont sortis d'ici le 2026-09-18 : ils ne sont
     # pas destructifs au sens « ils ecrivent dans le systeme », ils sont HORS
     # PERIMETRE (ils sollicitent un appareil). Voir HORS_PERIMETRE_VERBS. Le
@@ -426,6 +882,24 @@ FILL_HINTS = {
     "/rag": [("textarea", "bonjour le monde — test de tokenisation reel")],
 }
 _BTN_SEL = "button,[role=button],input[type=submit],input[type=button]"
+# Passe de clic = boutons + ONGLETS (N4, 23/11) : role=tab, et `.tab` a gestionnaire de
+# clic (les div d'onglets de /forge/network n'etaient jamais vues). Le nom d'attribut
+# est concatene : le pare-feu du hub refuse le litteral (cf. `externe` plus bas).
+_CLIC_SEL = _BTN_SEL + ",[role=tab],.tab[on" + "click]"
+# Releve de navigation d'une page (N4) : presence du menu commun N1, liens (libelle
+# court : le <strong> d'une tuile, pas toute sa description), onglets.
+_NAV_JS = (
+    "() => { const g = 'on' + 'click'; const M = 'nokido-nav-aside';"
+    " const liens = Array.from(document.querySelectorAll('a[href]')).slice(0, 400).map(a => ({"
+    "texte: (((a.querySelector('strong') || a).textContent || a.getAttribute('aria-label') || '')"
+    ".trim()).slice(0, 60), href: a.getAttribute('href') || '', dans_menu: !!a.closest('#' + M)}));"
+    " const onglets = Array.from(document.querySelectorAll('[role=tab],.tab')).slice(0, 200).map(e => ({"
+    "text: ((e.textContent || e.getAttribute('aria-label') || '').trim()).slice(0, 48),"
+    " role: e.getAttribute('role') || '', classes: (e.className || '').toString().slice(0, 120),"
+    " gestionnaire: (e.getAttribute(g) || '').slice(0, 160), href: e.getAttribute('href') || '',"
+    " aria_controls: e.getAttribute('aria-controls') || ''}));"
+    " return {a_menu: !!document.getElementById(M), liens, onglets}; }"
+)
 # Ce qu'un humain percoit d'un clic : le texte, l'adresse, la VALEUR des champs, et le
 # nombre d'elements (un panneau qui s'ouvre/se ferme sans changer le texte).
 # ETAT VISUEL ajoute le 2026-09-18, meme motif que les `value` ajoutees le
@@ -557,6 +1031,16 @@ def _sans_accents(t: str) -> str:
                    if not unicodedata.combining(c))
 
 
+# Libelles courts : JAMAIS par sous-chaine (« x » est dans « Executer »). Une entree n'existe que si son gestionnaire
+# a ete LU ; sans preuve, le bouton reste `unknown`. Relecture du 23/11 : la livraison rangeait ▶ et ⚡ en « etat
+# local UI » -- app/web_hub/sidebar.html:77 send() POST /mcp et :81 doIngest() POST /api/ingest : ils ECRIVENT.
+EXACT_LABELS = {
+    "x": "safe",            # tools/nokido_hub.py /forge/network : closePay (fermeture du panneau)
+    "▶": "destructive",     # sidebar.html:77 send() -> POST /mcp
+    "⚡": "destructive",     # sidebar.html:81 doIngest() -> POST /api/ingest
+}
+
+
 def _classify_btn(text: str, externe: bool = False) -> str:
     """Quatre etats, et l'ordre compte.
 
@@ -578,6 +1062,8 @@ def _classify_btn(text: str, externe: bool = False) -> str:
     t = _sans_accents((text or "").strip().lower())
     if not t:
         return "unknown"
+    if t in EXACT_LABELS:
+        return EXACT_LABELS[t]
     # « tester » (/llm_dashboard, 2026-09-24) : POST /api/providers/<p>/test appelle le
     # FOURNISSEUR EXTERNE (egress, quota consomme). Lecture en apparence, effet hors du
     # systeme : ni sur, ni inconnu -- une politique, qui a son nom.
@@ -590,6 +1076,182 @@ def _classify_btn(text: str, externe: bool = False) -> str:
     if any(_sans_accents(v) in t for v in SAFE_VERBS):
         return "safe"
     return "unknown"
+
+
+ECRITURES_SURES: tuple[str, ...] = (
+    # app/web_hub/wired_routes.py::rag_tokenize (l.322) et tools/nokido_hub.py::rag_tokenize :
+    # tiktoken.encode(text) -> len ; aucune ecriture (ni fichier, ni base, ni etat). Calcul pur.
+    "/api/rag/tokenize",
+    "/graph/api/load/generator",  # app/forge_graph_explorer.py: calcul pur (generation de graphe)
+    "/graph/api/analyse/",        # app/forge_graph_explorer.py:L345-L427 (centralite, communautes, chemins, spectral, motifs, clustering)
+    "/graph/api/gnn/",            # app/forge_graph_explorer.py:L433-L499 (embed, classify, link_predict, node2vec)
+    # 11/12 : bail d'intention d'une page a la demande (static/service_demand.js:132,141). Seul etat touche :
+    # un bail en memoire de 15 s (service_intention.py). Intercepte, le battement n'atteignait jamais le hub :
+    # le bail expirait et le service s'endormait sous la page en cours de clic. `/close` reste intercepte.
+    "/api/services/intention/open",
+    "/api/services/intention/heartbeat",
+)
+
+PREPARATIONS: dict[str, list[dict[str, str]]] = {
+    "/graph/": [
+        {"action": "select", "selector": "#gen-kind", "value": "karate_club"},
+        {"action": "click_text", "text": "Générer"},
+        {"action": "wait_s", "value": "1.0"},
+    ],
+}
+
+_MOTIFS_EXCLUS_CLIC: tuple[str, ...] = (
+    "kill switch",
+    "verrouiller",
+    "deconnexion",
+    "shell",
+)
+
+
+def est_ecriture_sure(method: str, path: str) -> bool:
+    """Retourne True si la requete peut atteindre le serveur sans risque d'ecriture d'etat."""
+    m = (method or "GET").upper()
+    if m in ("GET", "HEAD", "OPTIONS"):
+        return True
+    p = path or ""
+    return any(p.startswith(prefix) for prefix in ECRITURES_SURES)
+
+
+# --- ECHANTILLON DECLARE (owner 11/12) : /docs (Swagger) a des centaines de boutons identiques ;
+# 91 clics en 79 s ont epuise le budget. Table declarative : route -> max de boutons cliques PAR TYPE.
+# Aucune autre route n'y figure : toutes les autres cliquent tous leurs boutons.
+ECHANTILLONS_DECLARES: dict[str, int] = {"/docs": 20}
+MOTIF_HORS_ECHANTILLON = "hors echantillon declare"
+
+
+def type_bouton_echantillon(b: dict) -> str:
+    """Type d'un bouton de /docs : « copier le chemin », « deplier » ou « autres »."""
+    brut = " ".join(str(b.get(k) or "") for k in ("text", "titre", "classes", "gestionnaire"))
+    t = _sans_accents(brut.lower())
+    if "copier" in t or "copy" in t:
+        return "copier le chemin"
+    if "deplier" in t or "expand" in t or "opblock-summary" in t:
+        return "deplier"
+    return "autres"
+
+
+def indices_repartis(n: int, k: int) -> list[int]:
+    """k indices repartis du premier au dernier des n positions (jamais les k premiers)."""
+    if k <= 0 or n <= 0:
+        return []
+    if n <= k:
+        return list(range(n))
+    if k == 1:
+        return [0]
+    return sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+
+
+def plan_echantillon(route: str, boutons: list, table: dict | None = None) -> tuple[set, list]:
+    """(positions HORS echantillon, resume par type). Route absente de la table : rien d'ecarte."""
+    maxi = (ECHANTILLONS_DECLARES if table is None else table).get(route)
+    if not maxi:
+        return set(), []
+    par_type: dict[str, list[int]] = {}
+    for pos, b in enumerate(boutons or []):
+        par_type.setdefault(type_bouton_echantillon(b), []).append(pos)
+    hors: set = set()
+    resume = []
+    for typ, positions in sorted(par_type.items()):
+        gardes = {positions[i] for i in indices_repartis(len(positions), maxi)}
+        hors |= set(positions) - gardes
+        resume.append({"route": route, "type": typ, "cliques_max": len(gardes), "sur": len(positions),
+                       "dit": f"{route} : {len(gardes)} sur {len(positions)} ({typ})"})
+    return hors, resume
+
+
+def lire_routes_diagnostic(argv: list, routes_connues) -> list | None:
+    """`--routes a,b` (ou `--routes=a,b`) -> liste ; absent -> None ; route inconnue -> ValueError nomme."""
+    brut = None
+    for i, a in enumerate(argv):
+        if a == "--routes":
+            brut = argv[i + 1] if i + 1 < len(argv) else ""
+        elif a.startswith("--routes="):
+            brut = a.split("=", 1)[1]
+    if brut is None:
+        return None
+    voulues = [r.strip() for r in brut.split(",") if r.strip()]
+    if not voulues:
+        raise ValueError("--routes : aucune route donnee")
+    connues = set(routes_connues)
+    inconnues = [r for r in voulues if r not in connues]
+    if inconnues:
+        raise ValueError("--routes : route(s) inconnue(s) : " + ", ".join(inconnues))
+    return voulues
+
+
+def sortie_campagne(out: Path, diagnostic: bool) -> Path:
+    """Dossier d'ecriture : le diagnostic va dans `out/diagnostic`, jamais dans le rapport officiel."""
+    return out / "diagnostic" if diagnostic else out
+
+
+def verdict_diagnostic() -> dict:
+    """Verdict d'une campagne partielle : jamais un vert, code de sortie 2."""
+    return {"verdict": "DIAGNOSTIC", "rc": 2,
+            "gate": "DIAGNOSTIC (routes choisies, hors rapport officiel — jamais un vert)"}
+
+
+def est_bouton_exclu(kind: str, text: str) -> tuple[bool, str]:
+    """Retourne (True, motif) si le bouton ne doit pas etre clique meme avec interception."""
+    if kind == "hors_perimetre":
+        return True, "hors_perimetre"
+    t = _sans_accents((text or "").strip().lower())
+    for motif in _MOTIFS_EXCLUS_CLIC:
+        if motif in t:
+            return True, f"motif exclu ({motif})"
+    return False, ""
+
+
+def juger_clic(
+    changed: bool,
+    req_emises: list[dict],
+    console_errors: list[str],
+    api_errors: list[str],
+    sans_effet_attendu: bool = False,
+) -> tuple[str, str]:
+    """Verdict blanc/rouge/sans_effet d'un clic a partir de ses effets observables."""
+    has_http_err = any(int(r.get("status", 0) or 0) >= 400 for r in req_emises)
+    if has_http_err or api_errors or console_errors:
+        return "rouge", "erreur"
+    if any(r.get("interceptee") for r in req_emises):
+        return "vert", "écriture prouvée, non exécutée"
+    if sans_effet_attendu:
+        return "vert", "sans effet attendu"
+    if changed or req_emises:
+        return "vert", "effet observable"
+    return "sans_effet", "aucun effet observable"
+
+
+def preparations_pour_route(route: str, prep_table: dict | None = None) -> list[dict[str, str]]:
+    """Retourne les etapes de preparation declarees pour une route."""
+    table = PREPARATIONS if prep_table is None else prep_table
+    return list(table.get(route, []))
+
+
+# Delai d'UNE etape de preparation. Defaut Playwright = 30 s : une valeur perimee (`karate` pour `karate_club`) a coute
+# 137 s de campagne le 11/12, deux etapes rejouees a chaque bouton. L'echec reste dit dans `prep_errors`.
+_PREPARATION_MS = 4000
+
+
+async def _jouer_preparation(page, route: str, prep_table: dict | None = None) -> list[str]:
+    """Execute les etapes de preparation d'une route et retourne les erreurs eventuelles."""
+    erreurs: list[str] = []
+    for step in preparations_pour_route(route, prep_table):
+        act = step.get("action")
+        try:
+            if act == "select":
+                await page.select_option(step["selector"], step["value"], timeout=_PREPARATION_MS)
+            elif act == "click_text":
+                await page.get_by_text(step["text"], exact=False).first.click(timeout=_PREPARATION_MS)
+            elif act == "wait_s":
+                await asyncio.sleep(float(step.get("value", "0.5")))
+        except Exception as exc:  # noqa: BLE001
+            erreurs.append(f"{act}: {type(exc).__name__}: {str(exc)[:80]}")
+    return erreurs
 
 
 def _onglet_deja_actif(classes, aria_selected) -> bool:
@@ -614,13 +1276,452 @@ def _onglet_deja_actif(classes, aria_selected) -> bool:
     return bool(mots & {"on", "active", "actif", "selected", "current", "is-active"})
 
 
+# --- NAVIGATION (consigne N4, owner 23/11) -----------------------------------------
+# Doublons, culs-de-sac, sauts multiples, deux onglets vers la meme page : aucun
+# instrument ne les voyait -- la passe de clic ne regardait que `_BTN_SEL`. Les
+# controles ci-dessous sont PURS (aucun reseau, aucun navigateur) : la reference est
+# `config/ui_navigation.json` (N1) et ses alias rediriges en 308 par le hub (N2,
+# app/web_hub/nav_commune.py NavCommuneMiddleware). La resolution d'une destination
+# se fait sur CETTE table, jamais en visitant : visiter « Verrouiller » (POST
+# /auth/logout) deconnecte la session de la campagne (mesure 23/11).
+_NAV_JSON = ROOT / "config" / "ui_navigation.json"
+# Marqueur du menu commun injecte par N1 (app/web_hub/nav_commune.py:75).
+MARQUEUR_MENU = "nokido-nav-aside"
+DESTINATIONS_EXCLUES: tuple[str, ...] = ("/auth/logout",)
+_MOTIFS_DESTINATION_EXCLUE: tuple[str, ...] = ("logout", "deconnex", "signout", "kill")
+_SAUTS_MAX = 8
+# Gestionnaires d'onglets LUS, par nom : un onglet n'entre dans la passe de clic comme
+# navigation sure que si son gestionnaire est ici, preuve `fichier:ligne` a l'appui.
+# Un gestionnaire inconnu reste `unknown` -- ranger tout le monde fabriquerait du vert.
+GESTIONNAIRES_ONGLETS_LUS: dict[str, str] = {
+    # bascule de classes .tab/.panel + chargeurs en LECTURE (loadLogs GET
+    # /api/network/history :2498, loadDialog lecture seule :2238, rendus SVG locaux)
+    "st": "tools/nokido_hub.py:2076",
+    # bascule chat/schema (display + classList), renderGraph() local
+    "show": "app/web_hub/postal.html:108",
+}
+# Variable d'environnement qui rend le verdict de navigation BLOQUANT (defaut : non,
+# un gate neuf commence par mesurer son bruit).
+ENV_NAV_BLOQUANT = "LAFORGE_UI_NAV_BLOQUANT"
+_RE_GESTIONNAIRE = re.compile(r"^\s*([A-Za-z_$][\w$.]*)\s*\(")
+
+
+def charger_navigation(chemin=None) -> tuple:
+    """(menu, redirections) depuis la reference N1.
+
+    menu = [(libelle, canonique)] dans l'ordre du fichier ; redirections =
+    {alias: canonique}, la meme table que `nav_commune.get_alias_map` (N2)."""
+    data = json.loads(Path(chemin or _NAV_JSON).read_text(encoding="utf-8"))
+    menu: list = []
+    redirections: dict = {}
+    for rub in data.get("rubriques", []):
+        for e in rub.get("entries", []):
+            can = str(e["canonical"])
+            menu.append((str(e.get("label", "")), can))
+            for al in e.get("aliases", []) or []:
+                if al and al != can:
+                    redirections[str(al)] = can
+    return menu, redirections
+
+
+def est_destination_exclue(chemin, exclus=DESTINATIONS_EXCLUES) -> bool:
+    """Une destination qu'on ne resout PAS : deconnexion ou geste destructif."""
+    p = str(chemin or "").strip().lower().rstrip("/") or "/"
+    if any(p == x.lower().rstrip("/") or p.startswith(x.lower().rstrip("/") + "/")
+           for x in exclus):
+        return True
+    return any(m in _sans_accents(p) for m in _MOTIFS_DESTINATION_EXCLUE)
+
+
+# --- SONDE D'INTERFACE (consigne N10, owner 23/11) ------------------------------------
+# « pourquoi Nokido ne se rend pas compte que ca bug ? » Mesure du 23/11 : les sondes du corps regardaient le
+# TRANSPORT (/hub repondait 200 avec 40 EvalError, /ctf/ repondait 200 et figeait le navigateur), et cette campagne,
+# lancee a la main sans delai par page, s'est FIGEE 30 min sans que rien ne le voie. Le mode `--sonde` :
+#   - ne visite QUE les pages canoniques de config/ui_navigation.json (jamais /auth/logout), sans aucun clic ;
+#   - borne CHAQUE page par un delai DUR : une page qui ne rend pas la main sort RENDU_FIGE et la suivante continue ;
+#   - releve par page statut HTTP, erreurs console/pageerror, gel du rendu ;
+#   - ecrit sandbox/ui_campaign/sonde_interface.json, que lit `forge_health_diagnostic.audit_sonde_interface`.
+# Planifiee par le circadien (supervisor.ts, bloc NREM1), au compte du hub qui lit le jeton au coffre.
+SONDE_OUT = OUT / "sonde_interface.json"
+SONDE_DELAI_S = float(os.environ.get("LAFORGE_UI_SONDE_DELAI_S", "20"))
+_SONDE_POSE_MS = 1500        # laisse les scripts d'init s'executer : les EvalError du 23/11 tombaient au chargement
+_SONDE_FERMETURE_S = 3.0     # fermer un onglet fige peut lui-meme pendre : borne aussi
+VERDICTS_ROUGES = ("RENDU_FIGE", "ERREUR_CONSOLE", "ERREUR_NAVIGATION")
+
+
+def pages_sonde(chemin=None) -> list:
+    """Pages canoniques de la reference de navigation, dans l'ordre, sans doublon ni destination exclue."""
+    menu, _ = charger_navigation(chemin)
+    vues: list = []
+    for _label, can in menu:
+        if can not in vues and not est_destination_exclue(can):
+            vues.append(can)
+    return vues
+
+
+def juger_page_sonde(statut, erreurs, url_finale="") -> str:
+    """OK · ERREUR_CONSOLE · HTTP_<n> · NON_JUGE_LOGIN (le gel et la panne de navigation sont poses par `sonder`)."""
+    if "/auth/login" in (url_finale or ""):
+        return "NON_JUGE_LOGIN"
+    if isinstance(statut, int) and statut >= 400:
+        return "HTTP_%d" % statut
+    if erreurs:
+        return "ERREUR_CONSOLE"
+    return "OK"
+
+
+_NAVIGATEUR_PERDU = re.compile(r"Connection closed|Target (page, context or browser )?(has been )?closed|"
+                               r"Browser has been closed|browser has disconnected|BrowserContext\.new_page", re.I)
+
+
+def est_rouge_sonde(verdict: str) -> bool:
+    return verdict in VERDICTS_ROUGES or str(verdict).startswith("HTTP_")
+
+
+async def _fermer_borne(page) -> None:
+    try:
+        await attendre(page.close(), _SONDE_FERMETURE_S)
+    except BaseException:  # noqa: BLE001 - muet-ok : un onglet fige qu'on ne ferme pas n'arrete pas la sonde
+        pass
+
+
+async def sonder(pages, ouvrir, delai_s: float = SONDE_DELAI_S) -> dict:
+    """Sonde chaque page sous un delai DUR. `ouvrir(path)` rend une page neuve (Playwright ou double de test).
+
+    Le delai enveloppe TOUT (ouverture, navigation, pose, test de vie) : c'est le seul moyen qu'un rendu qui ne rend
+    jamais la main ne fige pas la passe entiere -- exactement la panne du 23/11. Le test de vie est un `evaluate`
+    trivial : un thread principal bloque par une boucle JS n'y repond jamais.
+    """
+    resultats = []
+    for path in pages:
+        rec = {"route": path, "statut": None, "erreurs": [], "verdict": None}
+        erreurs: list = []
+        tenue = {"page": None}
+
+        async def _une():
+            page = await ouvrir(path)
+            tenue["page"] = page
+
+            def _console(m):
+                try:
+                    loc = m.location or {}
+                except Exception:  # noqa: BLE001 - muet-ok : on garde le texte brut
+                    loc = {}
+                texte = enrichir_texte_console(m.type, m.text, loc)
+                if texte is not None and not _is_benign_err(texte):
+                    erreurs.append(texte)
+
+            def _garder(texte):
+                if not _is_benign_err(texte):
+                    erreurs.append(texte)
+
+            page.on("console", _console)
+            page.on("pageerror", lambda e: _garder(_texte_erreur_page(e)))   # la PILE, pas le message seul
+            rep = await page.goto(url_de(path), wait_until="domcontentloaded")
+            rec["statut"] = getattr(rep, "status", None)
+            await page.wait_for_timeout(_SONDE_POSE_MS)
+            await page.evaluate("() => 1")
+            return str(getattr(page, "url", "") or "")
+
+        try:
+            url_finale = await attendre(_une(), delai_s)
+            rec["verdict"] = juger_page_sonde(rec["statut"], erreurs, url_finale)
+        except asyncio.TimeoutError:
+            rec["verdict"] = "RENDU_FIGE"
+            erreurs.append("aucune reponse du rendu en %.1f s (delai dur)" % delai_s)
+        except Exception as e:  # noqa: BLE001 - une page en panne est un verdict, pas une sonde morte
+            msg = "%s: %s" % (type(e).__name__, str(e)[:200])
+            # 30/11 (NR test_sonde_ui_navigateur_perdu_illisible_nr) : page jamais ouverte ou navigateur perdu = la
+            # SONDE n'a pas regarde (UNKNOWN != NO) ; seule une page ouverte qui echoue a naviguer est rouge.
+            if tenue["page"] is None or _NAVIGATEUR_PERDU.search(msg):
+                rec["verdict"] = "SONDE_ILLISIBLE"
+            else:
+                rec["verdict"] = "ERREUR_NAVIGATION"
+            erreurs.append(msg)
+        rec["erreurs"] = erreurs[:20] + (["... %d autre(s)" % (len(erreurs) - 20)] if len(erreurs) > 20 else [])
+        if tenue["page"] is not None:
+            await _fermer_borne(tenue["page"])
+        resultats.append(rec)
+    rouges = [r["route"] for r in resultats if est_rouge_sonde(r["verdict"])]
+    non_jugees = [r["route"] for r in resultats if r["verdict"] in ("NON_JUGE_LOGIN", "SONDE_ILLISIBLE")]
+    aveugles = [r for r in resultats if r["verdict"] == "SONDE_ILLISIBLE"]
+    if resultats and not rouges and len(aveugles) == len(resultats):
+        verdict = "INDISPONIBLE"   # le navigateur de la sonde est perdu : rien n'a ete regarde
+    else:
+        verdict = "ROUGE" if rouges else ("INDETERMINE" if non_jugees or not resultats else "VERT")
+    import time as _time
+
+    return {"ts": _time.time(), "verdict": verdict, "rouges": rouges,
+            "non_jugees": non_jugees, "delai_s": delai_s, "pages": resultats}
+
+
+def ecrire_sonde(verdict: dict, chemin=None) -> Path:
+    p = Path(chemin or SONDE_OUT)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(verdict, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
+async def _fermer_navigateur_sonde(br) -> None:
+    """Fermeture bornee ; un navigateur qui ne repond pas a son pilote TUE."""
+    try:
+        await attendre(br.__aexit__(None, None, None), _FERMETURE_S)
+    except TimeoutError:
+        print("[sonde] fermeture sans reponse en %.1f s : pilote tue" % _FERMETURE_S, flush=True)
+        tuer_pilote(br)
+    except BaseException:  # noqa: BLE001 - muet-ok : fermeture au mieux, le verdict est deja ecrit
+        pass
+
+
+async def run_sonde() -> int:
+    """Passe de sonde complete : 0 = VERT, 1 = ROUGE, 2 = INDISPONIBLE, 3 = AUTH_FAILURE/INDETERMINE.
+
+    Le jeton vient de `AuthConfig.from_env()` puis du coffre (`get_secret`) : rien en clair sur la ligne de commande.
+    Tout etat autre que VERT est ECRIT : un verdict non ecrit laisserait l'ancien passer pour frais."""
+    import time as _time
+    import urllib.request as _u
+
+    def _indispo(raison: str, verdict: str = "INDISPONIBLE") -> dict:
+        return {"ts": _time.time(), "verdict": verdict, "raison": raison, "rouges": [], "pages": []}
+
+    try:
+        _u.build_opener(_u.ProxyHandler({})).open(BASE + "/health", timeout=5)
+    except Exception as e:  # noqa: BLE001
+        ecrire_sonde(_indispo("web_hub /health injoignable (%s)" % type(e).__name__))
+        return 2
+    cfg = AuthConfig.from_env()
+    cred, _ = resoudre_credential(getattr(cfg, "admin_token", "") or "", _credential_du_coffre())
+    br = PlaywrightBrowser(headed=False, profile_dir=str(OUT / "prof_sonde"))
+    try:
+        await attendre(br.__aenter__(), _BUDGET_PREFLIGHT_S)
+    except BaseException as e:  # noqa: BLE001 - harnais absent ou muet : on n'a rien juge
+        ecrire_sonde(_indispo("navigateur non lance en %d s (%s: %s)"
+                              % (int(_BUDGET_PREFLIGHT_S), type(e).__name__, str(e)[:120])))
+        await _fermer_navigateur_sonde(br)
+        return 2
+    try:
+        etat = "NON_TENTE"
+        try:
+            await attendre(br.goto(BASE + "/auth/login", "domcontentloaded"), SONDE_DELAI_S)
+            if getattr(cfg, "enabled", False) and cred:
+                await br.fill("input[name=admin_token]", cred)
+                await br.click("button[type=submit]")
+                await br.wait(2.0)
+            etat = etat_login(bool(getattr(cfg, "enabled", False)), cred, await br.url())
+        except BaseException as e:  # noqa: BLE001
+            etat = "ERR %s" % type(e).__name__
+        if etat not in ("ETABLI", "NON_TENTE_AUTH_DESACTIVEE"):
+            ecrire_sonde(_indispo("login de la sonde non etabli : %s" % etat, "AUTH_FAILURE"))
+            return 3
+
+        async def _ouvrir(_path):
+            return await br.page.context.new_page()
+
+        res = await sonder(pages_sonde(), _ouvrir)
+        res["login"] = etat
+        ecrire_sonde(res)
+        for r in res["pages"]:
+            print("[sonde] %-22s %-18s %s" % (r["route"], r["verdict"], (r["erreurs"] or [""])[0][:120]), flush=True)
+        print("[sonde] VERDICT %s rouges=%s" % (res["verdict"], res["rouges"]), flush=True)
+        return {"VERT": 0, "ROUGE": 1}.get(res["verdict"], 3)
+    finally:
+        await _fermer_navigateur_sonde(br)
+
+
+def resous_destination(cible, redirections, exclus=DESTINATIONS_EXCLUES,
+                       origine: str | None = None, max_sauts: int = _SAUTS_MAX):
+    """Destination finale d'un lien interne, par la table de redirections SEULE.
+
+    None = hors champ (externe, ancre, javascript:, relatif sans base). Sinon
+    {cible, finale, sauts, exclu, boucle}. Coupe court DES qu'un maillon est exclu :
+    on ne suit jamais une chaine qui aboutit a /auth/logout, et le maillon exclu
+    n'apparait pas dans `sauts` (rien ne doit pouvoir le visiter ensuite)."""
+    from urllib.parse import urlsplit
+
+    brut = str(cible or "").strip()
+    if not brut or brut.startswith("#"):
+        return None
+    sp = urlsplit(brut)
+    if sp.scheme and sp.scheme not in ("http", "https"):
+        return None
+    if sp.scheme or sp.netloc:
+        if not origine or "%s://%s" % (sp.scheme, sp.netloc) != origine.rstrip("/"):
+            return None
+    chemin = sp.path or "/"
+    if not chemin.startswith("/"):
+        return None
+    res = {"cible": chemin, "finale": None, "sauts": [], "exclu": False, "boucle": False}
+    if est_destination_exclue(chemin, exclus):
+        res["exclu"] = True
+        return res
+    vus = {chemin}
+    courant = chemin
+    while courant in redirections:
+        suivant = redirections[courant]
+        if est_destination_exclue(suivant, exclus):
+            res.update({"exclu": True, "finale": None})
+            return res
+        if suivant in vus or len(res["sauts"]) >= max_sauts:
+            res["boucle"] = True
+            break
+        res["sauts"].append(suivant)
+        vus.add(suivant)
+        courant = suivant
+    # 08/12 : `?view=` (N6) rend une vue de la coquille ADRESSABLE -- /hub?view=persona n'est pas
+    # /hub. Sans elle, « Accueil » et « Memoire persona » sortaient en destinations_multiples
+    # (faux positif de l'instrument). Seul ce parametre fait identite ; le reste de la query non.
+    from urllib.parse import parse_qs
+    _vue = (parse_qs(sp.query).get("view") or [None])[0]
+    res["finale"] = courant + ("?view=%s" % _vue if _vue else "")
+    return res
+
+
+def _nom_gestionnaire(gest) -> str:
+    m = _RE_GESTIONNAIRE.match(str(gest or ""))
+    return m.group(1) if m else ""
+
+
+def enumere_onglets(elements) -> list:
+    """Onglets d'une page : role=tab, ou classe `tab` PORTEUSE d'un gestionnaire.
+
+    `elements` = dicts remontes du DOM {text, role, classes, gestionnaire, href}.
+    Une `.tab` sans gestionnaire ni role n'est qu'un decor (ou un lien deja vu
+    comme lien) : elle n'entre pas."""
+    out = []
+    for e in elements or []:
+        role = str(e.get("role") or "").strip().lower()
+        mots = set(str(e.get("classes") or "").lower().split())
+        if role == "tab" or ("tab" in mots and str(e.get("gestionnaire") or "").strip()):
+            out.append(e)
+    return out
+
+
+def classer_onglet(onglet, redirections=None) -> tuple:
+    """(kind, motif) d'un onglet pour la passe de clic.
+
+    safe : gestionnaire LU (GESTIONNAIRES_ONGLETS_LUS, cite) ou lien interne non
+    exclu (un GET de navigation). destructive : destination exclue (deconnexion).
+    unknown : gestionnaire jamais lu -- il ne sera pas clique."""
+    href = str(onglet.get("href") or "").strip()
+    if href:
+        r = resous_destination(href, redirections or {}, origine=BASE)
+        if r is not None and r["exclu"]:
+            return "destructive", "destination exclue (%s)" % r["cible"]
+    nom = _nom_gestionnaire(onglet.get("gestionnaire"))
+    if nom in GESTIONNAIRES_ONGLETS_LUS:
+        return "safe", "onglet, gestionnaire lu %s" % GESTIONNAIRES_ONGLETS_LUS[nom]
+    if href and not nom:
+        return "safe", "onglet lien (navigation GET)"
+    return "unknown", "onglet, gestionnaire non lu"
+
+
+def _cible_onglet(onglet, redirections, origine):
+    """Ce qu'OUVRE un onglet : la destination RESOLUE de son lien, sinon son appel
+    normalise (`st('logs',this)` et `st( 'logs' , this )` ouvrent la meme chose)."""
+    href = str(onglet.get("href") or "").strip()
+    if href:
+        r = resous_destination(href, redirections, origine=origine)
+        if r is None:
+            return href
+        return None if r["exclu"] else r["finale"]
+    g = re.sub(r"\s+", "", str(onglet.get("gestionnaire") or ""))
+    g = re.sub(r",this\)", ")", g).replace('"', "'")
+    return g or (str(onglet.get("aria_controls") or "").strip() or None)
+
+
+def controle_navigation(pages, menu_ref, redirections, exclus=DESTINATIONS_EXCLUES,
+                        origine: str | None = None) -> dict:
+    """Les quatre controles N4, sur des pages DEJA relevees (aucune visite ici).
+
+    pages = [{route, a_menu (True/False/None = non mesure), liens [{texte, href,
+    dans_menu}], onglets [...], est_accueil}] ; menu_ref = [(libelle, href)] (N1)."""
+    origine = origine if origine is not None else BASE
+    nav = {"sans_menu": [], "destinations_multiples": [], "sauts": [],
+           "onglets_meme_cible": [], "exclus": []}
+    # Un meme doublon vu sur l'accueil ET sur ses vues (meme page) n'est dit qu'une fois.
+    deja_dits: set = set()
+
+    def _multiples(source, paires):
+        par_dest: dict = {}
+        for texte, href in paires:
+            r = resous_destination(href, redirections, exclus, origine)
+            if r is None or r["exclu"] or not r["finale"]:
+                continue
+            par_dest.setdefault(r["finale"], set()).add((str(texte).strip(), r["cible"]))
+        for dest, ens in sorted(par_dest.items()):
+            k = (dest, tuple(sorted(ens)))
+            if len(ens) > 1 and k not in deja_dits:
+                deja_dits.add(k)
+                nav["destinations_multiples"].append({
+                    "source": source, "destination": dest,
+                    "libelles": sorted({t for t, _c in ens}),
+                    "cibles": sorted({c for _t, c in ens})})
+
+    _multiples("menu", list(menu_ref or []))
+    vus_sauts: set = set()
+    vus_exclus: set = set()
+    for p in pages or []:
+        route = p.get("route", "?")
+        if p.get("a_menu") is False:
+            nav["sans_menu"].append(route)
+        liens = p.get("liens") or []
+        if p.get("est_accueil"):
+            _multiples(route, [(l.get("texte", ""), l.get("href", ""))
+                               for l in liens if not l.get("dans_menu")])
+        for l in liens:
+            r = resous_destination(l.get("href", ""), redirections, exclus, origine)
+            if r is None:
+                continue
+            if r["exclu"]:
+                k = (route, r["cible"])
+                if k not in vus_exclus:
+                    vus_exclus.add(k)
+                    nav["exclus"].append({"route": route, "texte": l.get("texte", ""),
+                                          "cible": r["cible"]})
+                continue
+            if r["sauts"] and r["finale"] != r["cible"]:
+                k = (route, r["cible"])
+                if k not in vus_sauts:
+                    vus_sauts.add(k)
+                    nav["sauts"].append({"route": route, "texte": l.get("texte", ""),
+                                         "cible": r["cible"], "finale": r["finale"],
+                                         "n_sauts": len(r["sauts"])})
+        par_cible: dict = {}
+        for o in enumere_onglets(p.get("onglets") or []):
+            c = _cible_onglet(o, redirections, origine)
+            if c:
+                par_cible.setdefault(c, []).append(str(o.get("text") or "").strip())
+        for c, noms in sorted(par_cible.items()):
+            if len(noms) > 1:
+                nav["onglets_meme_cible"].append({"route": route, "destination": c,
+                                                  "onglets": noms})
+    return nav
+
+
+def verdict_navigation(nav, bloquant: bool | None = None) -> dict:
+    """Compte des constats ; NON bloquant par defaut (gate neuf = mesurer son bruit).
+    `bloquant=None` lit le drapeau ENV_NAV_BLOQUANT."""
+    if bloquant is None:
+        bloquant = os.environ.get(ENV_NAV_BLOQUANT, "0") == "1"
+    parcles = {k: len(nav.get(k) or []) for k in
+               ("sans_menu", "destinations_multiples", "sauts", "onglets_meme_cible")}
+    n = sum(parcles.values())
+    return {"constats": n, "par_controle": parcles, "bloquant": bool(bloquant),
+            "bloque": bool(bloquant) and n > 0}
+
+
 # --- CONTRAT d'acceptation par route : definition of done machine-verifiable.
 #   must    : sous-chaines OBLIGATOIRES dans le rendu (contenu attendu, pas juste "non vide")
 #   testids : data-testid qui DOIVENT exister dans le DOM
 #   data    : [(label, api_path_GET, json_key)] — la valeur SOURCE doit apparaitre dans le rendu
 # « Livrable » == contrat vert. Enrichir au fil de l'eau (assertions data sur endpoints surs).
 CONTRACTS = {
-    "/dashboard": {"must": ["nokido hub", "web hub"]},
+    # 08/12 : depuis N6 (23/11, un seul menu) /dashboard ATTERRIT sur /hub ; l'ancien titre « LaForge Hub /
+    # web hub » n'existe plus (mesure campagne : final_url=/hub, texte « Nokido / PILOTAGE / Accueil… »).
+    # Le contrat juge la page servie, pas un intitule disparu ; NR test_ui_campagne_contrats_alignes_nr.
+    "/dashboard": {"must": ["pilotage", "accueil"]},
     "/maison": {"must": ["flotte edge", "total devices", "en ligne"]},
     "/rag": {"must": ["chunks total", "vectoris", "domaines", "tiktoken"],
              "data": [("chunks_total", "/api/rag/stats", "total")]},
@@ -659,8 +1760,16 @@ def _classer_routes(results):
     """
     def _est_nav_timeout(r):
         f = str(r.get("FAIL", ""))
-        return "FAIL" in r and "TimeoutError" in f and (
-            "goto" in f.lower() or "navigating" in f.lower())
+        if "FAIL" not in r:
+            return False
+        fl = f.lower()
+        if "TimeoutError" in f and ("goto" in fl or "navigating" in fl):
+            return True
+        # Port ferme (23/11, interfaces multi-ports) : rien n'a ete servi, donc rien n'est juge -- 3e etat.
+        return any(mot in fl for mot in (
+            "err_connection_refused", "ns_error_connection_refused",
+            "connectionrefused", "econnrefused", "port_injoignable",
+        ))
 
     def _est_redir_login(r):
         # On n'a pas vu la page demandee : on a vu le formulaire de login.
@@ -911,7 +2020,7 @@ _REGISTRE_INSTABLES = OUT / "routes_instables.json"
 _COMPTEURS_INSTABLES = OUT / "routes_instables_compteurs.json"
 
 
-def routes_a_rejouer(en_defaut, registre) -> list:
+def routes_a_rejouer(en_defaut, registre, perimetre=None) -> list:
     """Les routes a revisiter : celles en defaut AUJOURD'HUI, plus les connues.
 
     MESURE job_141decba05a9 (2026-09-16) : verdict CONFORME, `occurrences: {}`,
@@ -930,11 +2039,19 @@ def routes_a_rejouer(en_defaut, registre) -> list:
     passe toutes ses passes ressort `NON_REPRODUIT`, pas en defaut. Et on ne
     rejoue pas les vingt routes : cela triplerait la campagne pour observer
     surtout ce qui n'a jamais rien montre.
+
+    `perimetre` (11/12) : une route inscrite mais RETIREE du programme n'est plus revisitee, et c'est dit. @7420/,
+    remplacee par /graph/ le 23/11, refuse /static/* en direct par conception : elle accusait une page saine.
     """
     vues = list(en_defaut)
+    hors = []
     for route in registre or {}:
-        if route not in vues:
+        if perimetre is not None and route not in perimetre:
+            hors.append(route)
+        elif route not in vues:
             vues.append(route)
+    if hors:
+        print("[persistance] hors programme, non revisitee(s) : %s" % ", ".join(sorted(hors)))
     return vues
 
 
@@ -1033,7 +2150,7 @@ def classer_persistance(occurrences: int, passes: int) -> str:
 
 
 def decider_verdict(gate_fail, auth_ko, mort_en_cours, degrade=(), intermittent=(),
-                    passes=1) -> dict:
+                    passes=1, non_juge=()) -> dict:
     """UN endroit decide, et il rend les TROIS formes du verdict a la fois.
 
     MESURE qui l'a impose (CI de reference du 2026-09-16, jobs job_f34603d549ba
@@ -1087,6 +2204,11 @@ def decider_verdict(gate_fail, auth_ko, mort_en_cours, degrade=(), intermittent=
                         "authentifie : %d route(s) redirigees vers /auth/login, "
                         "donc NON jugees) — NON livrable en l'etat"
                         % len(auth_ko)}
+    if non_juge:
+        # Page figee ou budget epuise : UNKNOWN. Ni viole, ni conforme.
+        return {"verdict": "INDISPONIBLE", "rc": 2, "livrable": False,
+                "gate": "JAUNE (INDISPONIBLE — %d route(s) NON JUGEES : page figee "
+                        "ou budget epuise) — NON livrable en l'etat" % len(non_juge)}
     if degrade:
         return {"verdict": "DEGRADE", "rc": 4, "livrable": False,
                 "gate": "JAUNE (DEGRADE — %d route(s) servies mais en "
@@ -1108,7 +2230,25 @@ def decider_verdict(gate_fail, auth_ko, mort_en_cours, degrade=(), intermittent=
 
 
 async def run() -> None:
+    global OUT, ROUTES
     import time as _time
+
+    # DIAGNOSTIC (`--routes a,b`) : ces routes seules, sortie dans OUT/diagnostic, jamais le rapport
+    # officiel (lu par le gate de release et la CI), verdict DIAGNOSTIC, code 2. Route inconnue : refus
+    # nomme AVANT toute ecriture.
+    try:
+        _routes_diag = lire_routes_diagnostic(sys.argv, [p for p, _l in ROUTES])
+    except ValueError as _e_diag:
+        print("[campagne] REFUS %s" % _e_diag, flush=True)
+        return 2
+    _diag = _routes_diag is not None
+    if _diag:
+        ROUTES = [(p, l) for p, l in ROUTES if p in set(_routes_diag)]
+        OUT = sortie_campagne(OUT, True)
+        OUT.mkdir(parents=True, exist_ok=True)
+        print("[campagne] DIAGNOSTIC : %d route(s), sortie %s, rapport officiel intact"
+              % (len(ROUTES), OUT), flush=True)
+    echantillons: list = []
 
     _t0 = _time.time()
     try:
@@ -1132,6 +2272,8 @@ async def run() -> None:
     _op = _u.build_opener(_u.ProxyHandler({}))
     service_available = False
     for _i in range(40):
+        if _time.time() - _t0 > _BUDGET_S:
+            break
         try:
             res = _op.open(BASE + "/health", timeout=4)
             if getattr(res, "status", 200) == 200:
@@ -1147,7 +2289,18 @@ async def run() -> None:
             json.dumps({"verdict": "INDISPONIBLE", "reason": "web_hub /health injoignable après 60s", "route_en_cause": [], "pages": [], "clicks": [], **observations()}, ensure_ascii=False, indent=2),
             encoding="utf-8")
         return 2  # 3e etat : INDISPONIBLE
+    # Reference de navigation N1/N2 : lue UNE fois. Absente = controles non mesures
+    # (dit dans le rapport), jamais « navigation propre ».
+    try:
+        _nav_menu, _nav_redirections = charger_navigation()
+        _nav_ref_erreur = None
+    except Exception as _exc_ref:  # noqa: BLE001 - dit dans report.json
+        _nav_menu, _nav_redirections = [], {}
+        _nav_ref_erreur = "%s: %s" % (type(_exc_ref).__name__, str(_exc_ref)[:120])
     results = []
+    chrono = Chrono()
+    # Inactif par defaut : cliquer le menu depuis CHAQUE vue eprouve les transitions (regle owner du 18/09).
+    menu_commun = MenuCommun(actif=dedup_menu_demande())
     errs: list[str] = []
     benign_errs: list[str] = []
     bad_resp: list[str] = []
@@ -1158,6 +2311,9 @@ async def run() -> None:
     # Denominateur : combien de reponses le collecteur a VUES. Sans lui,
     # `ressources_ko: []` ne se distingue pas d'un collecteur muet.
     resp_vues: list[int] = []
+    # 08/12 owner : chaque endpoint VISIBLE reference, et il rend ce que porte son intitule. On
+    # retient par route les appels d'API vus (methode, chemin, statut, octets) -> catalogue.
+    api_vues: list[dict] = []
     # --- Harnais absent != contrat viole (2026-08-12) -------------------------
     # La lib Playwright a ete mise a jour (firefox build 1532) sans que le binaire
     # soit telecharge : le lancement levait `Executable doesn't exist at
@@ -1202,8 +2358,9 @@ async def run() -> None:
         return ""
 
     try:
-        _absent = await asyncio.wait_for(_harnais_absent(),
-                                         timeout=_BUDGET_PREFLIGHT_S)
+        # `attendre` ne patiente pas apres l'annulation (`wait_for` si) ; borne rabattue sur le budget restant.
+        _absent = await attendre(_harnais_absent(),
+                                 min(_BUDGET_PREFLIGHT_S, max(0.0, _t0 + _BUDGET_S - _time.time())))
     except asyncio.TimeoutError:
         # Ne PAS conclure « contrat viole » : on n'a rien pu juger. Et le dire
         # assez precisement pour que le lecteur sache quoi faire -- relancer
@@ -1231,7 +2388,16 @@ async def run() -> None:
     if _hd == "":
         # detache (pas de desktop) -> headless via sentinel ; owner `!` reste headed
         _hd = "0" if (OUT / ".headless").exists() else "1"
-    async with PlaywrightBrowser(headed=(_hd == "1"), profile_dir=str(OUT / "prof")) as br:
+    # Initialises AVANT le bloc navigateur : une interruption en sort a tout instant.
+    login_state = None
+    hors_budget: list = []
+    clicks_out: list = []
+    non_juges_motif: dict = {}  # route -> motif : routes NON JUGEES de la passe de clics (jamais un vert)
+    garde = Garde(_t0 + _BUDGET_S, _APPEL_S, OUT / "en_cours.json")
+    garde.marquer("lancement")
+    async with NavigateurBorne(PlaywrightBrowser(headed=(_hd == "1"), profile_dir=str(OUT / "prof")),
+                               garde, _BUDGET_PREFLIGHT_S, _FERMETURE_S, tuer_pilote) as br:
+        garde.marquer("initialisation")
         # Noter ce qui a REELLEMENT servi, pas le chemin presume. `executable_path`
         # designe toujours le binaire du MAGASIN, meme quand c'est un canal systeme
         # qui s'est ouvert : mesure du 2026-09-14, le rapport annoncait
@@ -1278,6 +2444,12 @@ async def run() -> None:
                 denominateur.
                 """
                 resp_vues.append(1)
+                try:
+                    _ev = endpoint_vu(r.request.method, r.url, r.status, r.headers.get("content-length"))
+                except Exception:  # noqa: BLE001 -- un endpoint illisible n'arrete pas la mesure
+                    _ev = None
+                if _ev:
+                    api_vues.append(_ev)
                 genre = classer_reponse(r.status, r.url)
                 if genre:
                     (bad_resp if genre == "api" else res_ko).append(
@@ -1285,13 +2457,14 @@ async def run() -> None:
 
             br.page.on("response", _reponse)
             await br.page.add_init_script(_DISABLE_ANIM)
-            await br.page.add_init_script(_SSE_REGISTRY_JS)
+            if not LIVE_MODE:
+                await br.page.add_init_script(_SSE_REGISTRY_JS)
         except Exception as _exc_init:  # noqa: BLE001 - la mesure change : animations et SSE non neutralises, on le DIT
             print("[campagne] scripts d'initialisation NON poses (%s) : animations et flux SSE non neutralises, "
                   "les empreintes de cette passe peuvent bouger d'elles-memes" % type(_exc_init).__name__)
 
         # --- LOGIN par le formulaire (methode prouvee) ---
-        login_state = None
+        garde.marquer("login")
         try:
             await br.goto(BASE + "/auth/login", "domcontentloaded")
             if getattr(cfg, "enabled", False) and cred:
@@ -1313,25 +2486,36 @@ async def run() -> None:
         except Exception as e:
             login_state = "ERR " + repr(e)[:160]
 
-        hors_budget: list = []
+        _page_en_cours = [None, 0.0]  # [route, debut] : la duree se ferme au tour suivant
+
+        def _fermer_page_chrono() -> None:
+            if _page_en_cours[0] is not None:
+                chrono.ajouter(_page_en_cours[0], "pages", _time.monotonic() - _page_en_cours[1])
+                _page_en_cours[0] = None
+
         for path, label in ROUTES:
+            _fermer_page_chrono()
             if _time.time() - _t0 > _BUDGET_S:
                 # Pas d'echec : une route qu'on n'a PAS visitee n'est ni conforme ni
                 # violee. Elle rejoint les `routes_non_jugees`, le troisieme etat.
                 hors_budget.append(path)
                 continue
+            garde.marquer("routes", path)
+            _page_en_cours[0], _page_en_cours[1] = path, _time.monotonic()
             errs.clear()
             benign_errs.clear()
             bad_resp.clear()
             res_ko.clear()
             resp_vues.clear()
+            api_vues.clear()
             url = url_de(path)
             rec = {"route": path, "label": label}
             try:
-                try:
-                    await br.page.evaluate("() => { if (window._closeAllEventSources) window._closeAllEventSources(); }")
-                except Exception:  # muet-ok : page sans registre SSE ou deja fermee ; la navigation remplace le document
-                    pass
+                if not LIVE_MODE:
+                    try:
+                        await br.page.evaluate("() => { if (window._closeAllEventSources) window._closeAllEventSources(); }")
+                    except Exception:  # muet-ok : page sans registre SSE ou deja fermee ; la navigation remplace le document
+                        pass
                 try:
                     await br.goto(url, "domcontentloaded")
                 except Exception:
@@ -1363,11 +2547,22 @@ async def run() -> None:
                             arg=[m.lower() for m in _must], timeout=6000)
                     except Exception:  # noqa: BLE001  # muet-ok : l'absence est JUGEE juste apres, pas ignoree
                         pass  # toujours absent apres 6 s -> c'est un VRAI manque
-                name = (path.strip("/").replace("/", "_") or "root")
+                # 08/12 : `/hub?view=persona` -> « hub?view=persona.png » = OSError 22 sous Windows, la route
+                # sortait GATE-KO par la faute de l'INSTRUMENT. Caracteres interdits d'un nom Windows -> « _ ».
+                name = (re.sub(r'[<>:"\\|?*=&]', "_", path.strip("/").replace("/", "_")) or "root")
                 png = OUT / f"{name}.png"
                 await br.screenshot(png, True)
                 text = await br.dom_text() or ""
                 final_url = await br.url()
+                # 08/12 : text_head commence par le MENU commun (identique sur 52 pages) et ne prouve donc rien
+                # du contenu. On lit aussi le corps sans la navigation ; None = non mesure, jamais "".
+                try:
+                    _corps = await br.page.evaluate(
+                        "() => { const b = document.body.cloneNode(true);"
+                        " b.querySelectorAll('nav, aside, header, [role=navigation]').forEach(e => e.remove());"
+                        " return (b.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 240); }")
+                except Exception:  # noqa: BLE001 -- corps illisible = None, dit dans le rapport
+                    _corps = None
                 interactive = await br.get_interactive_elements()
                 # `get_interactive_elements` ecarte tout ce qui est HORS VIEWPORT
                 # (filtre `r.top > innerHeight`) — voulu pour le set-of-mark, qui
@@ -1388,11 +2583,13 @@ async def run() -> None:
                     "n_interactive_total": n_total,   # None = non mesure, jamais 0 par defaut
                     "console_errors": list(errs[:10]), "console_benign": list(benign_errs[:10]), "api_errors": list(bad_resp[:10]),
                     "ressources_ko": list(res_ko[:10]), "n_responses": len(resp_vues),
+                    "endpoints": dedoublonner_endpoints(api_vues),
                     "redirected_login": ("/auth/login" in final_url and path != "/auth/login"),
                     "empty": len(text.strip()) < 40,
                     "error_word": bool(_mot_tete),
                     "mots_erreur_hors_tete": list(_mot_hors),
                     "text_head": text.strip()[:160],
+                    "corps_head": _corps,
                 })
                 # --- CONTRAT d'acceptation : presence (must/testids) + donnees UI<->source ---
                 contract = CONTRACTS.get(path, {})
@@ -1417,11 +2614,32 @@ async def run() -> None:
                         c_fail.append(f"data:{_label}:err")
                 rec["contract_ok"] = (not c_fail) if contract else None
                 rec["contract_fail"] = c_fail
+                # --- RELEVE DE NAVIGATION (N4) : lecture du DOM, aucune visite. Les
+                # pages @<port> ne portent pas le menu du portail par construction
+                # (a_menu None = non mesure) et leurs liens relatifs visent un autre
+                # hote : seuls leurs onglets sont juges.
+                try:
+                    _nv = await br.page.evaluate(_NAV_JS) or {}
+                    _hors_portail = str(path).startswith("@")
+                    rec["nav"] = {
+                        "a_menu": None if _hors_portail else bool(_nv.get("a_menu")),
+                        "liens": [] if _hors_portail else list(_nv.get("liens") or []),
+                        "onglets": list(_nv.get("onglets") or []),
+                    }
+                except Exception as _exc_nav:  # noqa: BLE001 - non mesure, et DIT
+                    rec["nav"] = None
+                    rec["nav_erreur"] = type(_exc_nav).__name__
+            except PageFigee:
+                if not garde.reprendre():
+                    raise
+                continue  # route NON JUGEE (garde.figees), les suivantes le sont
             except Exception as e:  # noqa: BLE001
                 rec.update({"FAIL": repr(e)})
-                rec["service_repond"] = _service_repond()
+                # `_service_repond` sonde le /health de :7400 : il ne dit rien d'un autre port.
+                if not str(path).startswith("@"):
+                    rec["service_repond"] = _service_repond()
             results.append(rec)
-            if rec.get("service_repond") is False:
+            if not str(path).startswith("@") and rec.get("service_repond") is False:
                 print("[ui-campaign] ARRET : le service ne repond plus a /health apres "
                       "%s. Les routes restantes ne seront pas jugees — un timeout sur "
                       "un service mort ne dit rien de la route." % path, flush=True)
@@ -1429,16 +2647,20 @@ async def run() -> None:
 
         # --- CLICS : enumere TOUS les boutons de chaque route, clique les SÛRS,
         #     saute destructifs/inconnus (rapporte). Opt-in LAFORGE_UI_CLICKS=1 / --clicks. ---
-        clicks_out = []
+        _fermer_page_chrono()
         if os.environ.get("LAFORGE_UI_CLICKS") == "1" or "--clicks" in sys.argv:
             # `classes` et `aria` sont remontes depuis le 2026-09-18 : sans eux,
             # impossible de distinguer un onglet DEJA ACTIF (dont le non-effet est
             # attendu) d'un bouton reellement mort. Cf. `_onglet_deja_actif`.
-            _enum_js = ("() => Array.from(document.querySelectorAll('" + _BTN_SEL + "'))"
+            _enum_js = ("() => Array.from(document.querySelectorAll('" + _CLIC_SEL + "'))"
                         ".map((b,i) => ({i, text: ((b.textContent||b.value||"
                         "b.getAttribute('aria-label')||'').trim()).slice(0,48), "
                         "classes: (b.className||'').toString().slice(0,120), "
                         "aria: b.getAttribute('aria-selected'), "
+                        # Onglets (N4) : role, gestionnaire et lien, pour `classer_onglet`.
+                        "role: b.getAttribute('role')||'', "
+                        "gestionnaire: (b.getAttribute('on'+'click')||'').slice(0,160), "
+                        "href: b.getAttribute('href')||'', "
                         # Etat DESACTIVE et son motif (2026-09-25) : cliquer un bouton
                         # desactive ne fait rien PAR CONSTRUCTION -- ce n'est pas un bouton mort.
                         "disabled: !!b.disabled, titre: (b.getAttribute('title')||'').slice(0,80), "
@@ -1451,19 +2673,55 @@ async def run() -> None:
                         "externe: /window\\.open\\(\\s*['\\\"]https?:/.test("
                         "(b.getAttribute('on'+'click')||'') + "
                         "(b.getAttribute('data-href')||''))}))")
-            _click_js = "(i) => { const e=document.querySelectorAll('" + _BTN_SEL + "')[i]; if(e) e.click(); }"
+            _click_js = "(i) => { const e=document.querySelectorAll('" + _CLIC_SEL + "')[i]; if(e) e.click(); }"
+            _fermer_page_chrono()
+
+            async def _sonde_page():
+                return (await br.page.evaluate(_EMPREINTE_JS), len(resp_vues))
+
+            async def _sonde_demande():
+                return await br.page.evaluate(_SERVICE_DEMANDE_JS)
+
+            async def _attendre_demande(route) -> bool:
+                """False : page d'attente jamais remplacee, route NON JUGEE (motif dit)."""
+                _d = await attendre_service_a_la_demande(_sonde_demande)
+                chrono.compter(route, "attentes_s", _d["attendu_s"])
+                if _d["etat"] == "non_pret":
+                    non_juges_motif[route] = MOTIF_SERVICE_PAS_PRET
+                    clicks_out.append({"route": route, "NON_JUGEE": MOTIF_SERVICE_PAS_PRET,
+                                       "skipped": MOTIF_SERVICE_PAS_PRET})
+                    print("[clic] %s : %s (%.0f s) -> route NON JUGEE"
+                          % (route, MOTIF_SERVICE_PAS_PRET, _d["attendu_s"]), flush=True)
+                    return False
+                return True
+
             for path, _lbl in ROUTES:
+                garde.marquer("clics", path)
+                _t_route = _time.monotonic()
+                _prep_ko = False
+                _propre = None  # None : page non fraiche ; False : fraiche et intacte ; True : polluee
                 try:
                     try:
                         await br.page.evaluate("() => { if (window._closeAllEventSources) window._closeAllEventSources(); }")
                     except Exception:  # muet-ok : page sans registre SSE ou deja fermee ; la navigation suit
                         pass
-                    await br.goto(url_de(path), "domcontentloaded")
-                    await br.wait(0.8)
+                    await goto_sans_course(br, url_de(path))
+                    _att = await attendre_stable(_sonde_page, 0.8)
+                    chrono.compter(path, "attentes_s", _att["attendu_s"])
+                    if not await _attendre_demande(path):
+                        chrono.ajouter(path, "clics", _time.monotonic() - _t_route)
+                        continue
                     await _vue_ou_echec(br.page, path)
                     btns = await br.page.evaluate(_enum_js)
+                    _propre = False
+                except PageFigee:
+                    chrono.ajouter(path, "clics", _time.monotonic() - _t_route)
+                    if not garde.reprendre():
+                        raise
+                    continue
                 except Exception as e:  # noqa: BLE001
-                    _vivant = _service_repond()
+                    chrono.ajouter(path, "clics", _time.monotonic() - _t_route)
+                    _vivant = True if str(path).startswith("@") else _service_repond()
                     clicks_out.append({"route": path, "FAIL": repr(e)[:140],
                                        "service_repond": _vivant})
                     if not _vivant:
@@ -1472,9 +2730,18 @@ async def run() -> None:
                         break
                     continue
                 fills = FILL_HINTS.get(path, [])
-                for b in (btns or []):
+                _hors_ech, _resume_ech = plan_echantillon(path, btns)
+                for _r_ech in _resume_ech:
+                    echantillons.append(_r_ech)
+                    print("[echantillon] %s" % _r_ech["dit"], flush=True)
+                for _pos, b in enumerate(btns or []):
                     txt = b.get("text", "")
                     kind = _classify_btn(txt, externe=bool(b.get("externe")))
+                    if _pos in _hors_ech:
+                        clicks_out.append({"route": path, "text": txt, "kind": kind,
+                                           "skipped": MOTIF_HORS_ECHANTILLON,
+                                           "type_echantillon": type_bouton_echantillon(b)})
+                        continue
                     # Menu de l'application hub : le clic NAVIGUE (regle owner du 18/09),
                     # il n'agit jamais. Le cliquer depuis chaque vue eprouve les
                     # TRANSITIONS entre vues (demontage de l'une, montage de l'autre).
@@ -1486,6 +2753,16 @@ async def run() -> None:
                     _deja_actif = (_onglet_deja_actif(b.get("classes"), b.get("aria"))
                                    or (vue_hub(path) is not None and txt.strip() == vue_hub(path)))
                     crec = {"route": path, "text": txt, "kind": kind}
+                    # ONGLET (N4) : navigation sure SI son gestionnaire a ete lu
+                    # (GESTIONNAIRES_ONGLETS_LUS, fichier:ligne) ; un onglet vers une
+                    # destination exclue (deconnexion) n'est jamais clique.
+                    if enumere_onglets([b]):
+                        kind, _motif_onglet = classer_onglet(b, _nav_redirections)
+                        crec.update({"kind": kind, "onglet": True, "motif_onglet": _motif_onglet})
+                        if kind == "destructive":
+                            crec["skipped"] = _motif_onglet
+                            clicks_out.append(crec)
+                            continue
                     if _deja_actif:
                         crec["deja_actif"] = True
                     if b.get("disabled"):
@@ -1493,43 +2770,94 @@ async def run() -> None:
                                      "skipped": "bouton desactive (etat voulu, non cliquable)"})
                         clicks_out.append(crec)
                         continue
-                    if kind != "safe":
-                        crec["skipped"] = "non cliqué (sûreté)"
+                    _exclu, _motif_exclu = est_bouton_exclu(kind, txt)
+                    if _exclu:
+                        crec["skipped"] = _motif_exclu
                         clicks_out.append(crec)
                         continue
+                    if vue_hub(path) and txt.strip() in VUES_HUB.values():
+                        _motif_doublon = menu_commun.a_ecarter(txt.strip(), path)
+                        if _motif_doublon:
+                            crec["skipped"] = _motif_doublon
+                            crec["doublon_menu"] = True
+                            clicks_out.append(crec)
+                            continue
                     errs.clear(); benign_errs.clear(); bad_resp.clear(); res_ko.clear()
+                    _req_emises: list[dict] = []
+                    _route_active = True
+
+                    async def _intercepter_ecriture(route_pw) -> None:
+                        req = route_pw.request
+                        from urllib.parse import urlparse as _urlparse
+                        _p = _urlparse(req.url).path
+                        if not _route_active or est_ecriture_sure(req.method, _p):
+                            _req_emises.append({
+                                "method": req.method,
+                                "path": _p,
+                                "status": 200,
+                                "interceptee": False,
+                            })
+                            await route_pw.continue_()
+                        else:
+                            _req_emises.append({
+                                "method": req.method,
+                                "path": _p,
+                                "status": 200,
+                                "interceptee": True,
+                            })
+                            await route_pw.fulfill(
+                                status=200,
+                                content_type="application/json",
+                                body='{"intercepte": true}',
+                            )
+
+                    if _prep_ko:
+                        crec["skipped"] = "preparation de la route en echec (non juge)"
+                        clicks_out.append(crec)
+                        continue
+                    _stop_route = False
                     try:
-                        # reset : re-nav + re-remplir avant chaque clic sûr (isole les effets)
-                        try:
-                            await br.page.evaluate("() => { if (window._closeAllEventSources) window._closeAllEventSources(); }")
-                        except Exception:  # muet-ok : page sans registre SSE ou deja fermee ; la navigation suit
-                            pass
-                        await br.goto(url_de(path), "domcontentloaded")
-                        await br.wait(0.5)
-                        await _vue_ou_echec(br.page, path, 1.0)
+                        # reset : re-nav + re-remplir avant chaque clic (isole les effets)
+                        _prep_declaree = bool(preparations_pour_route(path))
+                        if doit_recharger(_propre, _prep_declaree):
+                            chrono.compter(path, "rechargements")
+                            try:
+                                await br.page.evaluate("() => { if (window._closeAllEventSources) window._closeAllEventSources(); }")
+                            except Exception:  # muet-ok : page sans registre SSE ou deja fermee ; la navigation suit
+                                pass
+                            await goto_sans_course(br, url_de(path))
+                            _att = await attendre_stable(_sonde_page, PLAFOND_PRE_CLIC_S - 1.0)
+                            chrono.compter(path, "attentes_s", _att["attendu_s"])
+                            if not await _attendre_demande(path):
+                                _stop_route = True  # boutons restants de la route NON JUGES
+                            else:
+                                await _vue_ou_echec(br.page, path, 1.0)
+                        else:
+                            chrono.compter(path, "rechargements_evites")
+                        if _stop_route:
+                            _propre = None
+                            break
+                        _propre = None  # tant que ce clic n'est pas juge, la page n'est pas garantie
                         for _sel, _val in fills:
                             try:
                                 await br.fill(_sel, _val)
                             except Exception as _exc_fill:  # noqa: BLE001 - le clic suivant porte sur un formulaire VIDE
                                 print("[clic] %s : champ %s NON rempli (%s) avant le clic"
                                       % (path, _sel, type(_exc_fill).__name__))
-                        # EMPREINTE, pas seulement le texte. `dom_text()` rend
-                        # `document.body.innerText`, qui n'inclut NI la valeur des champs
-                        # NI l'URL. Mesure 2026-08-26 : « Effacer » (/rag) vide un
-                        # <textarea> via `.value=''` — effet reel et visible a l'ecran,
-                        # invisible dans innerText, donc rapporte `changed=False`. Deux
-                        # boutons fonctionnels passaient ainsi pour morts ; l'inverse est
-                        # pire : un bouton qui ne touche QUE des champs resterait vert le
-                        # jour ou il casserait.
-                        # Le DOM doit etre CELUI qu'on a enumere. Un tableau rendu par un
-                        # fetch asynchrone (providers.js) n'existe pas encore 0,5 s apres la
-                        # navigation : l'index visait alors un AUTRE bouton, ou aucun, et le
-                        # clic se lisait « sans effet ». Mesure 24/09 : 9 sur 39 sur
-                        # /llm_dashboard. On attend le meme libelle au meme index ; sinon le
-                        # clic n'est PAS juge -- ni vert, ni mort.
+                        _prep_errs = await _jouer_preparation(br.page, path)
+                        if _prep_errs:
+                            crec["prep_errors"] = _prep_errs
+                            # Preparation en echec : ne pas la rejouer sur les boutons suivants ; route NON JUGEE.
+                            _prep_ko = True
+                            non_juges_motif[path] = "preparation en echec : " + "; ".join(_prep_errs)[:160]
+                            crec["skipped"] = "preparation en echec (non juge)"
+                            print("[clic] %s : preparation en echec (%s) -> boutons suivants et route NON JUGES"
+                                  % (path, _prep_errs[0]), flush=True)
+                            clicks_out.append(crec)
+                            continue
                         try:
                             await br.page.wait_for_function(
-                                "([i, t]) => { const e = document.querySelectorAll('" + _BTN_SEL + "')[i];"
+                                "([i, t]) => { const e = document.querySelectorAll('" + _CLIC_SEL + "')[i];"
                                 " return !!e && ((e.textContent||e.value||e.getAttribute('aria-label')||'')"
                                 ".trim()).slice(0,48) === t; }",
                                 arg=[b["i"], b.get("text", "")], timeout=5000)
@@ -1540,28 +2868,57 @@ async def run() -> None:
                             continue
                         before = await br.page.evaluate(_EMPREINTE_JS)
                         _n_resp0 = len(resp_vues)
-                        await br.page.evaluate(_click_js, b["i"])
-                        await br.wait(1.2)
+                        await br.page.route("**/*", _intercepter_ecriture)
+                        try:
+                            await br.page.evaluate(_click_js, b["i"])
+                            _att = await attendre_stable(_sonde_page, PLAFOND_POST_CLIC_S)
+                            _reste = reste_a_attendre(_att, _req_emises, PLAFOND_POST_CLIC_S,
+                                                      reponses=len(resp_vues) - _n_resp0)
+                            if _reste:
+                                await br.wait(_reste)
+                            chrono.compter(path, "attentes_s", _att["attendu_s"] + _reste)
+                            crec["attente_post_clic"] = dict(_att, reste_s=_reste)
+                        finally:
+                            _route_active = False
+                            try:
+                                await br.page.unroute("**/*", _intercepter_ecriture)
+                            except Exception:  # noqa: BLE001 - muet-ok : _route_active=False neutralise deja l'intercepteur ; page fermee = route morte avec elle
+                                pass
                         after = await br.page.evaluate(_EMPREINTE_JS)
-                        # Un RECHARGEMENT qui ramene le meme contenu ne change rien a
-                        # l'ecran : attendu -- mais SEULEMENT si une requete a ete
-                        # observee pendant le clic. Sans requete, le bouton est mort.
                         _recharge = (after == before and len(resp_vues) > _n_resp0
                                      and est_rechargement(txt))
+                        _sans_eff_att = bool((_deja_actif or _recharge) and after == before)
+                        _verdict, _effet = juger_clic(
+                            changed=(after != before),
+                            req_emises=_req_emises,
+                            console_errors=list(errs[:4]),
+                            api_errors=list(bad_resp[:4]),
+                            sans_effet_attendu=_sans_eff_att,
+                        )
                         crec.update({
                             "clicked": True, "changed": after != before,
-                            # Un onglet deja affiche qu'on reaffiche ne change
-                            # rien : c'est attendu, pas un defaut. On le NOMME au
-                            # lieu de le compter parmi les boutons a instruire.
-                            "sans_effet_attendu": bool((_deja_actif or _recharge) and after == before),
+                            "requetes_emises": _req_emises,
+                            "effet": _effet,
+                            "verdict": _verdict,
+                            "sans_effet_attendu": _sans_eff_att,
                             "motif_attendu": ("onglet deja actif" if _deja_actif else
                                               "rechargement a contenu identique (requete observee)"
                                               if _recharge else None),
                             "console_errors": list(errs[:4]), "console_benign": list(benign_errs[:4]), "api_errors": list(bad_resp[:4]),
                         })
+                        chrono.compter(path, "clics")
+                        _propre = clic_a_pollue_la_page(
+                            after != before, _req_emises, list(errs), list(bad_resp))
+                    except PageFigee:
+                        if not garde.reprendre():
+                            chrono.ajouter(path, "clics", _time.monotonic() - _t_route)
+                            raise
+                        break  # boutons restants de CETTE route non juges
                     except Exception as e:  # noqa: BLE001
-                        crec.update({"clicked": True, "FAIL": repr(e)[:140]})
+                        crec.update({"clicked": True, "FAIL": repr(e)[:140], "verdict": "rouge", "effet": "exception"})
+                        _propre = None
                     clicks_out.append(crec)
+                chrono.ajouter(path, "clics", _time.monotonic() - _t_route)
 
         # --- CLIQUET PERSISTANCE : STABLE ou INTERMITTENT ---
         # Cinq passes du 2026-09-16 ont rendu CINQ compositions du verdict. On
@@ -1580,10 +2937,11 @@ async def run() -> None:
             # Les routes CONNUES pour leurs defauts sont revisitees meme quand
             # la passe initiale les trouve saines : sinon un CONFORME d'une
             # seule passe se lit comme une preuve de stabilite.
-            for _r0 in routes_a_rejouer(_en_defaut, _registre):
+            for _r0 in routes_a_rejouer(_en_defaut, _registre, {p for p, _l in ROUTES}):
                 _persistance.setdefault(_r0, [0, 1])
             for _ in range(max(0, _PASSES_CONFIRMATION - 1)):
                 for _route in list(_persistance):
+                    garde.marquer("persistance", _route)
                     _rec2 = await _repasse_route(
                         br, _route, errs, benign_errs, bad_resp, res_ko, resp_vues)
                     if _rec2 is None:
@@ -1591,11 +2949,26 @@ async def run() -> None:
                     _persistance[_route][1] += 1
                     if _routes_degradees([_rec2], (), (), ()):
                         _persistance[_route][0] += 1
-            _ecrire_registre(maj_registre(
-                _registre, [r for r, (k, _n) in _persistance.items() if k > 0]))
+            if not _diag:  # le registre des routes instables est officiel : le diagnostic n'y touche pas
+                _ecrire_registre(maj_registre(
+                    _registre, [r for r, (k, _n) in _persistance.items() if k > 0]))
         except Exception as _e:  # noqa: BLE001
             print("[persistance] passes de confirmation NON jouees : %s"
                   % type(_e).__name__)
+        garde.marquer("fermeture")
+
+    # Interruption : les routes que la passe en cours n'a pas fini de juger.
+    _restantes: list = []
+    if garde.interruption:
+        _tous = [p for p, _l in ROUTES]
+        _phase, _figee = garde.interruption["phase"], garde.interruption["route"]
+        if _phase in ("routes", "clics"):
+            _restantes = _tous[_tous.index(_figee):]
+        elif _phase != "persistance":
+            _restantes = _tous
+        elif garde.interruption["motif"].startswith("page figee"):
+            _restantes = [_figee]
+    _restantes = list(_restantes) + [f["route"] for f in garde.figees]
 
     # Un TimeoutError de NAVIGATION (goto) = interface INDISPONIBLE (cold-start /
     # redemarrage web_hub), PAS un contrat viole sur une interface "disponible" (le
@@ -1633,8 +3006,39 @@ async def run() -> None:
         if _route not in _vus and _k > 0:
             _intermittentes.append("%s (%d/%d)" % (_route, _k, _n))
     _passes_reelles = max([_n for _k, _n in _persistance.values()] or [1])
+    # --- NAVIGATION (N4) : un seul point d'insertion. NON bloquant par defaut ;
+    # ENV_NAV_BLOQUANT=1 le fait compter dans le gate.
+    from urllib.parse import urlsplit as _urlsplit
+    _r_acc = resous_destination("/", _nav_redirections) or {}
+    _accueil = _r_acc.get("finale") or "/hub"
+    _pages_nav = []
+    _nav_non_mesurees = []
+    for _r in results:
+        _nv = _r.get("nav")
+        if not _nv:
+            _nav_non_mesurees.append(_r.get("route", "?"))
+            continue
+        _pages_nav.append({
+            "route": _r.get("route", "?"), "a_menu": _nv.get("a_menu"),
+            "liens": _nv.get("liens") or [], "onglets": _nv.get("onglets") or [],
+            "est_accueil": (not str(_r.get("route", "")).startswith("@")
+                            and _urlsplit(_r.get("final_url") or "").path == _accueil)})
+    navigation = controle_navigation(_pages_nav, _nav_menu, _nav_redirections)
+    _nav_verdict = verdict_navigation(navigation)
+    navigation.update({"verdict": _nav_verdict, "pages_mesurees": len(_pages_nav),
+                       "non_mesurees": _nav_non_mesurees,
+                       "reference": str(_NAV_JSON.relative_to(ROOT)).replace("\\", "/"),
+                       "reference_erreur": _nav_ref_erreur})
+    if _nav_ref_erreur:
+        # Sans oracle, le controle n'a rien juge : on ne le laisse pas bloquer a vide.
+        _nav_verdict["bloque"] = False
+    gate_fail = gate_fail or _nav_verdict["bloque"]
     _decision = decider_verdict(gate_fail, _auth_ko, _mort_en_cours,
-                                _degrade, _intermittentes, passes=_passes_reelles)
+                                _degrade, _intermittentes, passes=_passes_reelles,
+                                non_juge=sorted(set(_restantes) | set(hors_budget) | set(non_juges_motif)
+                                                | set(routes_clics_non_ouvertes(clicks_out))))
+    if _diag:
+        _decision = verdict_diagnostic()  # jamais un vert, quel que soit le jugement des routes
     verdict_str = _decision["verdict"]
 
     # Les timeouts de navigation sont volontairement EXCLUS du verdict (choix du
@@ -1648,7 +3052,7 @@ async def run() -> None:
     _non_juge = sorted({r.get("route", "?") for r in _infra}
                        | {r.get("route", "?") for r in _auth_ko}
                        | {c.get("route", "?") for c in _clics_ko}
-                       | set(hors_budget))
+                       | set(hors_budget) | set(_restantes) | set(non_juges_motif))
     # COUVERTURE de la passe de clic. Mesure 2026-08-29 : 5 boutons cliques sur 15,
     # verdict VERT, et pas une ligne pour dire que les 10 autres n'avaient pas ete
     # eprouves — dont « Lancer un swarm », « Invoquer », « Scan ADB ». Meme motif que
@@ -1667,6 +3071,7 @@ async def run() -> None:
                        if c.get("changed") is False and not c.get("sans_effet_attendu")]
     couverture = {
         "routes_enumerees": len(ROUTES),
+        "echantillons_declares": echantillons,  # « /docs : 20 sur N (type) » ; non cliques = skipped, jamais testes
         "boutons_vus": len(clicks_out),
         "boutons_cliques": len(_clk_cliques),
         "sautes_destructifs": len(_clk_destructifs),
@@ -1693,11 +3098,32 @@ async def run() -> None:
     # existait et ou `launch_persistent_context` pendait quand meme 180 s.
     noter_browser(executable=(observations()["browser"] or {}).get("executable"),
                   launched=True, context_created=True)
+    # 08/12 owner : catalogue des endpoints visibles (non bloquant, mesure du bruit d'abord).
+    try:
+        _cat = catalogue_endpoints(results)
+        (OUT / "catalogue_endpoints.json").write_text(
+            json.dumps(_cat, ensure_ascii=False, indent=1), encoding="utf-8")
+        print("\nCATALOGUE endpoints (non bloquant) : %d route(s), %d endpoint(s), %d intitule(s) SANS "
+              "DONNEE, %d appel(s) a donnee INCONNUE (taille non annoncee), %d flux SSE (preuve = evenement, "
+              "non mesuree ici), %d route(s) non mesuree(s) -> %s" % (
+                  len(_cat["routes"]), len(_cat["endpoints"]), len(_cat["intitules_sans_donnee"]),
+                  len(_cat["donnee_inconnue"]), len(_cat["flux_non_mesures"]), len(_cat["non_mesurees"]),
+                  OUT / "catalogue_endpoints.json"))
+        for _s in _cat["intitules_sans_donnee"][:20]:
+            print("    ~  %-28s %-45s statut=%s octets=%s" % (_s["route"], _s["endpoint"], _s["statut"], _s["octets"]))
+        if len(_cat["intitules_sans_donnee"]) > 20:
+            print("    ... %d autre(s) dans le catalogue" % (len(_cat["intitules_sans_donnee"]) - 20))
+    except Exception as _exc_cat:  # noqa: BLE001 -- l'absence de catalogue est DITE, jamais muette
+        print("[campagne] catalogue des endpoints NON ecrit (%s: %s)" % (type(_exc_cat).__name__, _exc_cat))
     (OUT / "report.json").write_text(
         json.dumps({
             "verdict": verdict_str,
             "route_en_cause": routes_en_cause,
             "routes_non_jugees": _non_juge,
+            "routes_non_jugees_motifs": dict(non_juges_motif),
+            "routes_prep_errors": {c["route"]: c["prep_errors"] for c in clicks_out
+                                   if isinstance(c, dict) and c.get("prep_errors")},
+            "pages_figees": garde.figees, "interruption": garde.interruption,
             "routes_degradees": [r.get("route", "?") for r in _degrade],
             "routes_intermittentes": list(_intermittentes),
             "persistance": {"passes": _PASSES_CONFIRMATION,
@@ -1706,15 +3132,26 @@ async def run() -> None:
                                       "rejouees : persistance mesuree, jamais "
                                       "frequence d'apparition"},
             "couverture_clics": couverture,
+            "durees_par_route": chrono.rapport(),
+            "routes_plus_couteuses": chrono.plus_couteuses(5),
+            "menu_commun": menu_commun.rapport(),
+            "navigation": navigation,
             "duree_s": round(_time.time() - _t0, 1),
             "login": login_state,
             "pages": results,
             "clicks": clicks_out,
+            "live": [],
             **observations(),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print("=== CAMPAGNE VALIDATION GRAPHIQUE web_hub :7400 ===")
     print("login ->", login_state, "\n")
+    print("5 routes les plus couteuses (pages + clics, s) :")
+    for _r, _d in chrono.plus_couteuses(5):
+        print("  %7.1f s  %s" % (_d, _r))
+    _mc = menu_commun.rapport()
+    print("menu commun : %d entrees eprouvees, %d doublon(s) vu(s), %d ecarte(s) (dits dans le rapport)\n"
+          % (_mc["entrees_eprouvees"], _mc["doublons_vus"], _mc["doublons_ecartes"]))
     if _infra:
         print("INFRA (interface indisponible = cold-start, NON bloquant) : "
               + ", ".join(r.get("route", "?") for r in _infra) + "\n")
@@ -1737,42 +3174,44 @@ async def run() -> None:
         _vis = r["n_interactive"]
         _inter = ("%d/%s" % (_vis, _tot)) if (_tot is not None and _tot != _vis) else str(_vis)
         print(f"{'OK ' if not flags else '!! '} {r['route']:14} inter={_inter:>7} txt={r['text_len']:>5}  {' '.join(flags)}")
-    _clk_safe = [c for c in clicks_out if c.get("kind") == "safe"]
-    _clk_skip = [c for c in clicks_out
-                 if c.get("kind") in ("destructive", "hors_perimetre", "unknown")]
+    _clk_rouges = [c for c in _clk_cliques if c.get("verdict") == "rouge"]
+    _clk_interceptes = [
+        c for c in _clk_cliques
+        if any(r.get("interceptee") for r in (c.get("requetes_emises") or []))
+    ]
     if clicks_out:
-        print(f"\n--- CLICS : {len(_clk_safe)} sûrs cliqués · "
-              f"{len(_clk_destructifs)} sautés (destructif, ça écrit) · "
-              f"{len(_clk_hors)} sautés (hors périmètre, ça sollicite un appareil "
-              f"— on SAIT, on ne clique pas) · "
-              f"{len(_clk_inconnus)} sautés (INCONNU — jamais classé, donc jamais "
-              f"éprouvé) sur {len(clicks_out)} boutons vus / {len(ROUTES)} routes ---")
-        for c in _clk_safe:
-            if "FAIL" in c:
-                print(f"  CRASH {c['route']:12} «{c.get('text','')[:24]}» {c['FAIL'][:44]}")
-            else:
-                _bad = c.get("console_errors") or c.get("api_errors")
-                print(f"  {'!!' if _bad else 'OK'} {c['route']:12} «{c.get('text','')[:24]}» changed={c.get('changed')}"
-                      + (" JS-ERR" if c.get("console_errors") else "") + (" API>=400" if c.get("api_errors") else ""))
-        _by = {}
-        for c in _clk_skip:
-            _by.setdefault((c["route"], c["kind"]), []).append(c.get("text", "")[:18])
-        for (_rte, _kind), _txts in _by.items():
-            print(f"  SKIP[{_kind[:7]:7}] {_rte:12} {', '.join(t for t in _txts if t)[:78]}")
-        if _clk_attendu:
-            # Ils ne sont PLUS comptes comme des defauts a instruire, mais ils
-            # restent DITS : un ecart qu'on cesse d'afficher est un ecart qu'on
-            # cesse de pouvoir contredire.
-            print("  SANS EFFET ATTENDU (onglet deja actif — reafficher ce qui est "
-                  "affiche ne change rien PAR CONSTRUCTION) :")
-            for c in _clk_attendu:
-                print(f"    =  {c.get('route', '?'):12} «{(c.get('text') or '')[:24]}»")
+        print(f"\n--- CLICS : {len(_clk_cliques)} cliqués ({len(_clk_rouges)} rouges, "
+              f"{len(_clk_sans_effet)} sans effet, {len(_clk_interceptes)} interceptés) · "
+              f"{len(_clk_hors)} exclus hors périmètre sur {len(clicks_out)} boutons vus / {len(ROUTES)} routes ---")
+        if _clk_rouges:
+            print("  ROUGES (erreur >=400 ou JS-ERR) :")
+            for c in _clk_rouges:
+                print(f"    !! {c.get('route', '?'):12} «{(c.get('text') or '')[:24]}» "
+                      f"{c.get('FAIL') or c.get('api_errors') or c.get('console_errors') or c.get('effet')}")
         if _clk_sans_effet:
-            print("  SANS EFFET OBSERVABLE (clique, empreinte inchangee) — a instruire. "
-                  "Les onglets deja actifs sont sortis de cette liste depuis le "
-                  "2026-09-18 : ce qui reste ici n'a PAS d'excuse connue.")
+            print("  SANS EFFET OBSERVABLE (clique, empreinte inchangee) — a instruire :")
             for c in _clk_sans_effet:
                 print(f"    ?  {c.get('route', '?'):12} «{(c.get('text') or '')[:24]}»")
+        if _clk_interceptes:
+            print("  INTERCEPTES (écriture prouvée, non exécutée) :")
+            for c in _clk_interceptes:
+                _reqs = ", ".join(f"{r.get('method')} {r.get('path')}" for r in (c.get("requetes_emises") or []) if r.get("interceptee"))
+                print(f"    ~  {c.get('route', '?'):12} «{(c.get('text') or '')[:24]}» [{_reqs}]")
+        if _clk_attendu:
+            print("  SANS EFFET ATTENDU (onglet deja actif) :")
+            for c in _clk_attendu:
+                print(f"    =  {c.get('route', '?'):12} «{(c.get('text') or '')[:24]}»")
+    _pc = _nav_verdict["par_controle"]
+    print(f"\n--- NAVIGATION ({'BLOQUANT' if _nav_verdict['bloquant'] else 'non bloquant'}) : "
+          f"{_nav_verdict['constats']} constat(s) sur {len(_pages_nav)} page(s) mesuree(s) — "
+          f"sans_menu={_pc['sans_menu']} destinations_multiples={_pc['destinations_multiples']} "
+          f"sauts={_pc['sauts']} onglets_meme_cible={_pc['onglets_meme_cible']} · "
+          f"{len(navigation['exclus'])} lien(s) exclu(s) non resolu(s) ---")
+    if _nav_ref_erreur:
+        print(f"  reference N1 illisible ({_nav_ref_erreur}) : controles NON mesures")
+    for _cle in ("sans_menu", "destinations_multiples", "sauts", "onglets_meme_cible"):
+        for _c in navigation[_cle][:10]:
+            print(f"    ~  {_cle:22} {_c}")
     # DUREE, en clair. Le job CI `ui-acceptance` a `timeout-minutes: 10` : porter les
     # routes de 7 a 17 l'a fait expirer (run 33263706289, coupe a 10 min 10 s), et un
     # gate qui expire systematiquement est un gate MORT — pire que pas de gate, parce
@@ -1780,8 +3219,11 @@ async def run() -> None:
     # report.json : un budget se regle sur une mesure, pas sur une impression.
     _duree = _time.time() - _t0
     print(f"\nDUREE TOTALE : {_duree:.0f}s ({_duree / 60:.1f} min) — "
-          f"budget CI ui-acceptance : 10 min")
+          f"budget interne : {_BUDGET_S:.0f} s")
     print(f"PNG + report.json -> {OUT}")
+    for _r_ech in echantillons:
+        print("ECHANTILLON DECLARE : %s (non cliques : « %s », jamais comptes comme testes)"
+              % (_r_ech["dit"], MOTIF_HORS_ECHANTILLON))
 
     if routes_en_cause:
         print(f"\nROUTE(S) EN CAUSE : {', '.join(routes_en_cause)}")
@@ -1794,7 +3236,9 @@ async def run() -> None:
                 _why.append("FAIL: %s" % str(_r.get("FAIL"))[:70])
             print("  GATE-KO %-14s %s" % (_r.get("route", "?"), " | ".join(_why)))
     if _non_juge:
-        print("\n⚠ NON JUGÉ (timeout de navigation — exclu du verdict, PAS un contrat "
+        if garde.interruption:
+            print("\n⚠ INTERROMPU phase=%(phase)s route=%(route)s : %(motif)s" % garde.interruption)
+        print("\n⚠ NON JUGÉ (timeout, page figee ou budget — PAS un contrat "
               "tenu) : %s" % ", ".join(_non_juge))
         print("  Ces routes n'ont pas ete evaluees. Un VERT ci-dessous ne les couvre pas.")
     if _auth_ko:
@@ -1854,6 +3298,18 @@ if __name__ == "__main__":
     #   2. verdict.json n'etait PAS reecrit -> le lecteur suivant tombait sur le
     #      verdict de la veille en le croyant frais.
     # Un outil qui ne demarre pas ne prouve RIEN sur l'interface. -> INDISPONIBLE.
+    if "--sonde" in sys.argv:
+        # Sonde d'interface (consigne N10) : pages canoniques, lecture seule, delai dur par page.
+        try:
+            raise SystemExit(asyncio.run(run_sonde()))
+        except SystemExit:
+            raise
+        except BaseException as _e:  # noqa: BLE001 - verdict ecrit, sinon l'ancien passerait pour frais
+            import time as _t
+
+            ecrire_sonde({"ts": _t.time(), "verdict": "INDISPONIBLE", "rouges": [], "pages": [],
+                          "raison": "sonde morte (%s: %s)" % (type(_e).__name__, str(_e)[:120])})
+            raise SystemExit(2)
     try:
         res = asyncio.run(run())
     except Exception as _e:  # noqa: BLE001

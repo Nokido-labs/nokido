@@ -22,7 +22,9 @@ Usage dans forge_llm_router.py :
 
 from __future__ import annotations
 
+import re as _re
 import time as _time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -274,7 +276,11 @@ class CircuitBreaker:
 
     _state: "dict[str, dict]" = {}
 
-    def __init__(self, provider_key: str, fail_threshold: int = 5, recovery_time: float = 30.0) -> None:
+    def __init__(
+        self, provider_key: str, fail_threshold: int = 5, recovery_time: float = 30.0, *, model: str = ""
+    ) -> None:
+        if model:
+            provider_key = f"{provider_key}::{model}"
         self.provider_key = provider_key
         self.fail_threshold = fail_threshold
         self.recovery_time = recovery_time
@@ -337,3 +343,65 @@ class CircuitBreaker:
     def __repr__(self) -> str:
         st = self._state[self.provider_key]
         return f"CircuitBreaker({self.provider_key}, status={st['status']}, failures={st['failures']})"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Politique par classe d'erreur + repli de fenetre de contexte (lot C2)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@dataclass(frozen=True)
+class RetryDecision:
+    """Verdict : reessayer ?, apres combien de secondes, ecarter le seul modele ?"""
+
+    retry: bool
+    wait: float = 0.0
+    cooldown_model: bool = False
+
+
+def retry_policy(
+    status: "int | None",
+    attempt: int,
+    max_attempts: int = 3,
+    retry_after: "float | None" = None,
+    base: float = 1.0,
+    cap: float = 60.0,
+) -> RetryDecision:
+    """429 : recul + cooldown du modele ; 5xx : retry borne ; 401/403/404 et le reste : jamais.
+
+    `attempt` compte les essais deja faits en plus du premier (0 au premier echec).
+    """
+    recul = min(cap, base * (2**attempt))
+    if status == 429:
+        wait = retry_after if retry_after and retry_after > 0 else recul
+        return RetryDecision(attempt < max_attempts, wait, True)
+    if status is not None and 500 <= status < 600 and attempt < max_attempts:
+        return RetryDecision(True, recul)
+    return RetryDecision(False)
+
+
+def status_http(exc: Exception) -> "int | None":
+    """Code HTTP porte par l'exception (attribut, reponse, puis message) ; None si inconnu."""
+    for source in (exc, getattr(exc, "response", None)):
+        code = getattr(source, "status_code", None)
+        if isinstance(code, int):
+            return code
+    m = _re.search(r"(?:status|code|error|http)\D{0,10}\b(401|403|404|429|5\d\d)\b", str(exc), _re.I)
+    return int(m.group(1)) if m else None
+
+
+def depassement_contexte(exc: Exception) -> bool:
+    """True si l'erreur dit que le prompt depasse la fenetre de contexte du modele."""
+    if type(exc).__name__ == "ContextWindowExceededError":
+        return True
+    msg = str(exc).lower()
+    return any(k in msg for k in ("context_length_exceeded", "maximum context length", "context window"))
+
+
+def fallback_larger_context(model: str, windows: "dict[str, int]") -> "str | None":
+    """La plus PETITE fenetre strictement superieure a celle de `model` ; None si aucune ou inconnue."""
+    actuelle = windows.get(model)
+    if actuelle is None:
+        return None
+    plus_grands = [(taille, nom) for nom, taille in windows.items() if taille > actuelle]
+    return min(plus_grands)[1] if plus_grands else None

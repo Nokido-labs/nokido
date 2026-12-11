@@ -12,6 +12,51 @@ Lancement :
 from __future__ import annotations
 
 import httpx
+import time
+
+# Cache module-level (3 s) pour /status : evite de resonder tous les services
+# a chaque appel. Pas de threading.Lock pendant un await : simple comparaison
+# d'horodatage (monotonic + wall, pour supporter les deux horloges substituees).
+_STATUS_CACHE_TTL_S = 3.0
+_STATUS_CACHE = {"mono": None, "wall": None, "ts": None, "value": None}
+
+
+def _status_cache_now():
+    mono = None
+    wall = None
+    try:
+        mono = time.monotonic()
+    except Exception:
+        mono = None
+    try:
+        wall = time.time()
+    except Exception:
+        wall = None
+    return mono, wall
+
+
+def _status_cache_fresh(cache, now_mono, now_wall):
+    if cache.get("value") is None:
+        return False
+    expired = False
+    # Mono
+    if now_mono is not None and cache.get("mono") is not None:
+        if (now_mono - cache["mono"]) >= _STATUS_CACHE_TTL_S:
+            expired = True
+    # Wall
+    if now_wall is not None and cache.get("wall") is not None:
+        if (now_wall - cache["wall"]) >= _STATUS_CACHE_TTL_S:
+            expired = True
+    # ts compat (stocke selon mono si dispo, sinon wall)
+    if cache.get("ts") is not None:
+        now_ts = now_mono if now_mono is not None else now_wall
+        if now_ts is not None and (now_ts - cache["ts"]) >= _STATUS_CACHE_TTL_S:
+            expired = True
+    # Si aucune horloge n'est disponible, on ne peut pas prouver l'expiration :
+    # on garde le cache (pas de fausse expiration).
+    if now_mono is None and now_wall is None and cache.get("ts") is None:
+        return True
+    return not expired
 from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 # `BaseHTTPMiddleware` a ete RETIRE le 2026-09-06 : il bufferise les reponses en flux
@@ -33,6 +78,9 @@ from app.web_hub.auth import (
     is_public_path,
     issue_token,
     login_rate_limiter,
+    jeton_ou_session_valide,
+    origine_ecriture,
+    schema_ecriture,
     verify_token,
     _COOKIE_NAME,
     _X_USER,
@@ -133,6 +181,9 @@ SERVICES = {
         "icon": "network",
         "color": "cyan",
         "external": True,
+        # Owner 08/12 : la tuile ouvre DIRECTEMENT le tableau de bord ; `target` reste
+        # la base sondee (target + healthcheck), `lien` n'est que la destination du clic.
+        "lien": "http://127.0.0.1:7500/ui#dashboard",
     },
     "llamacpp_chat": {
         "target": "http://127.0.0.1:8091",
@@ -254,6 +305,7 @@ _JTI_DB_PATH = _os.environ.get(
     str(_os.path.join(_os.path.dirname(__file__), "..", "..", "logs", "hub_state.db")),
 )
 _jti_persister = None  # type: ignore[var-annotated]
+_INTENTION_SWEEPER_TASK = None  # type: ignore[var-annotated]
 
 
 @app.on_event("startup")
@@ -264,7 +316,31 @@ async def _bootstrap_jti_persistence():
     on continue en mode in-mem-seulement : l auth fonctionne, la
     revocation aussi, elle ne survit juste pas aux restarts.
     """
-    global _jti_persister
+    global _jti_persister, _INTENTION_SWEEPER_TASK
+    import asyncio as _asyncio
+
+    async def _sweep_expired_intentions():
+        from app.web_hub.service_intention import expire_intentions
+
+        import logging as _lg_sweep
+
+        echecs = 0
+        while True:
+            try:
+                await _asyncio.sleep(2.0)
+                await _asyncio.to_thread(expire_intentions)
+                echecs = 0
+            except _asyncio.CancelledError:
+                break
+            except Exception:  # noqa: BLE001 -- jamais muet ; 1er echec puis 1 sur 150 (~5 min) : pas de deluge
+                echecs += 1
+                if echecs == 1 or echecs % 150 == 0:
+                    _lg_sweep.getLogger("nokido.hub").error(
+                        "balayage des intentions expirees en echec (%d d'affilee)", echecs, exc_info=True)
+
+    if _INTENTION_SWEEPER_TASK is None or _INTENTION_SWEEPER_TASK.done():
+        _INTENTION_SWEEPER_TASK = _asyncio.create_task(_sweep_expired_intentions())
+
     # Desactivation explicite (tests) via env
     if _os.environ.get("LAFORGE_JTI_PERSIST", "1") in ("0", "false", "False", "no"):
         return
@@ -291,7 +367,17 @@ async def _bootstrap_jti_persistence():
 @app.on_event("shutdown")
 async def _close_jti_persistence():
     """Flush queue + close DB. Idempotent."""
-    global _jti_persister
+    global _jti_persister, _INTENTION_SWEEPER_TASK
+    task = _INTENTION_SWEEPER_TASK
+    _INTENTION_SWEEPER_TASK = None
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except Exception:  # noqa: BLE001 -- l'arret continue, mais l'echec du balayeur se dit
+            import logging as _lg
+
+            _lg.getLogger("nokido.hub").error("arret du balayeur d'intentions en echec", exc_info=True)
     p = _jti_persister
     if p is None:
         return
@@ -407,6 +493,47 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Verification d'origine sur les ecritures (defense CSRF globale, lue a chaque requete)
+        # Variable d'environnement LAFORGE_WEBHUB_ORIGINE = enforce (defaut) | observe | off
+        mode_origine = _os.environ.get("LAFORGE_WEBHUB_ORIGINE", "enforce").strip().lower() or "enforce"
+        if mode_origine != "off":
+            method = scope.get("method", "GET")
+            headers_dict = {
+                k.decode("latin-1").lower(): v.decode("latin-1")
+                for k, v in (scope.get("headers") or [])
+            }
+            host_hdr = headers_dict.get("host") or ""
+            # Schema attendu calcule en UN seul endroit, partage avec la page ACP (revue du 13/11) : terminateur TLS
+            # declare (meme interrupteur que le drapeau Secure du cookie) -> https, sauf acces DIRECT en boucle locale.
+            scheme = schema_ecriture(scope.get("scheme", "http"), host_hdr)
+            ok_orig, motif_orig = origine_ecriture(
+                method,
+                headers_dict,
+                scheme,
+                host_hdr,
+                strict=False,
+            )
+            if not ok_orig:
+                if mode_origine != "observe":  # toute valeur inconnue vaut enforce (fail-closed)
+                    import logging
+                    logging.getLogger("nokido.hub.auth").warning(
+                        "Ecriture refusee, origine etrangere (%s) sur %s %s",
+                        motif_orig, method, scope.get("path", ""),
+                    )
+                    await JSONResponse(
+                        {"erreur": "origine refusee (CSRF) : meme origine exigee"},
+                        status_code=403,
+                    )(scope, receive, send)
+                    return
+                elif mode_origine == "observe":
+                    import logging
+                    logging.getLogger("nokido.hub.auth").warning(
+                        "Origine ecriture refusee en mode observe (%s) sur %s %s",
+                        motif_orig,
+                        method,
+                        scope.get("path", ""),
+                    )
+
         request = Request(scope, receive)
         # `scope["path"]` et JAMAIS le `url.path` de la requete : sous Starlette 0.52.1 (runtime
         # ${PYTHON}), un en-tete `Host: h/public?x=` faisait lire un chemin PUBLIC pour une
@@ -470,8 +597,73 @@ class AuthMiddleware:
         await self.app(scope, receive, _envoyer)
 
 
+class OnDemandPageMiddleware:
+    """Redirige une navigation HTML authentifiee vers /service/{slug} quand un service
+    proxifie (/graph/, /tui/, /recon/) ne sert pas encore. Aucun demarrage ici :
+    seule la page /service/{slug} declare l'intention cote serveur."""
+
+    _PREFIXES = (
+        ("/graph", "graph"),
+        ("/tui", "tui"),
+        ("/recon", "recon"),
+        ("/ctf", "ctf"),
+    )
+    # N6 (23/11) : CTF et Recon n'ont pas toujours de proxy monte (opt-in redteam).
+    # Leur RACINE sert donc la page de demarrage N3 EN LIGNE (200), quel que soit
+    # l'Accept : un fetch `*/*` tombait en 404, ce que la colonne mesurait en rouge.
+    _INLINE = frozenset({"recon", "ctf"})
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        method = (scope.get("method") or "GET").upper()
+        path = scope.get("path", "") or ""
+        if method in ("GET", "HEAD"):
+            slug = None
+            prefix_hit = ""
+            for prefix, candidate in self._PREFIXES:
+                if path == prefix or path.startswith(prefix + "/"):
+                    slug, prefix_hit = candidate, prefix
+                    break
+            if slug:
+                headers = {
+                    k.decode("latin-1").lower(): v.decode("latin-1")
+                    for k, v in scope.get("headers", [])
+                }
+                accept = (headers.get("accept") or "").lower()
+                is_root = path in (prefix_hit, prefix_hit + "/")
+                if "text/html" in accept or (slug in self._INLINE and is_root):
+                    import asyncio as _asyncio
+                    from app.web_hub.service_intention import is_service_ready
+
+                    ready = await _asyncio.to_thread(is_service_ready, slug)
+                    if not ready:
+                        if slug in self._INLINE:
+                            from app.web_hub.services_views import render_service_demand
+
+                            page = await render_service_demand(slug)
+                            if page is not None:
+                                await page(scope, receive, send)
+                                return
+                        await RedirectResponse(url=f"/service/{slug}", status_code=307)(
+                            scope, receive, send
+                        )
+                        return
+        await self.app(scope, receive, send)
+
+
 # IMPORTANT : middleware applique AVANT les mounts pour proteger aussi /ctf, /tui, etc.
+# OnDemandPageMiddleware est inscrit AVANT AuthMiddleware pour s'executer APRES l'auth.
+app.add_middleware(OnDemandPageMiddleware)
 app.add_middleware(AuthMiddleware)
+
+from .nav_commune import NavCommuneMiddleware  # noqa: E402
+
+app.add_middleware(NavCommuneMiddleware)
 
 # Redaction des reponses d'ERREUR (2026-09-19). Mesure AST : 27 fichiers de ce
 # paquet lus, 0 illisible, AUCUN appel au redacteur du firewall -- alors qu'il
@@ -598,6 +790,12 @@ from app.web_hub.rbac_views import router as rbac_router  # noqa: E402
 
 app.include_router(rbac_router)
 
+# Rapports : journaux centralises par categorie (logs/), filtre + lecture fenetree.
+# Module de vues dedie (consigne UI section F) ; monte AVANT l'ancienne route.
+from app.web_hub.reports_views import router as reports_router  # noqa: E402
+
+app.include_router(reports_router, tags=["reports"])
+
 # Poste de saisie des cles fournisseurs. Monte ICI, et pas sur :8766, parce que la
 # page d'administration du hub est servie SANS middleware d'auth (mesure 2026-09-18 :
 # GET :8766/admin/providers -> 200 sans le moindre en-tete). Ses routes vivent sous
@@ -642,8 +840,20 @@ def redirect_graph_slash():
 from pathlib import Path as _RTPath  # noqa: E402
 _RT_INSTALLED = (_RTPath(__file__).resolve().parents[3] / "laforge-redteam").is_dir()
 SERVICES["recon"]["coming_soon"] = not _RT_INSTALLED
-if _RT_INSTALLED:
-    app.mount("/recon", ReverseProxy(SERVICES["recon"]["target"], auth_cfg=AUTH_CFG))
+# N8 (23/11) : tant que le service dort, `OnDemandPageMiddleware` sert la page de
+# demarrage N3 sur `/recon/` et `/ctf/`. Des que le service est pret, la requete
+# traverse jusqu'au relais `ReverseProxy` (jamais la page de demarrage en boucle).
+app.mount(
+    "/recon",
+    ReverseProxy(SERVICES["recon"]["target"], auth_cfg=AUTH_CFG, reveil="service:NokidoRecon"),
+)
+from app.web_hub.service_intention import ON_DEMAND_SERVICES as _OD_SERVICES  # noqa: E402
+
+_CTF_TARGET = f"http://127.0.0.1:{int(_OD_SERVICES['ctf']['port'])}"
+app.mount(
+    "/ctf",
+    ReverseProxy(_CTF_TARGET, auth_cfg=AUTH_CFG, reveil="service:NokidoCTFBrowserMCP"),
+)
 # `reveil=` : le service vit A LA DEMANDE. Il n'est plus DEMARRE par le proxy depuis la
 # consigne owner du 2026-09-18 (« rien ne doit plus se lancer au clic ») — ce nom sert
 # desormais a NOMMER le service eteint et a orienter vers le lanceur.
@@ -772,9 +982,14 @@ async def ui_generate_route(
             '<div class="text-red-600 p-2">description requise (5-2000 chars)</div>',
             status_code=400,
         )
+    from starlette.concurrency import run_in_threadpool
+
     from app.web_hub.ui_generate import route_ui_generate
 
-    result = route_ui_generate(body)
+    # EMBOLIE 08/12 14:22 (logs/loop_lag.log, lag=24516ms) : route_ui_generate attend la
+    # cascade LLM (future.result) ; appelee en direct dans cette route async, elle gelait
+    # TOUTE la boucle de :7400. Hors boucle, seul ce client attend.
+    result = await run_in_threadpool(route_ui_generate, body)
     if result.get("error"):
         return HTMLResponse(
             f'<div class="text-red-600 p-2">{result["error"]}</div>',
@@ -795,40 +1010,9 @@ async def ui_generate_route(
 @app.get("/ui/playground", response_class=HTMLResponse)
 def ui_playground_route():
     """Playground UI generative pour tester /ui/generate sans tool externe."""
-    from app.web_hub.htmx_helpers import htmx_layout, htmx_form
+    from app.web_hub.htmx_helpers import render_ui_playground
 
-    body = (
-        """<div class="max-w-4xl mx-auto p-6">
-<h1 class="text-2xl font-bold mb-4">Generative UI Playground</h1>
-<div class="grid grid-cols-2 gap-4">
-<div>
-<h3 class="font-semibold mb-2">Prompt</h3>
-"""
-        + htmx_form(
-            fields=[
-                {
-                    "name": "description",
-                    "label": "Description",
-                    "type": "text",
-                    "value": "Tableau des dernieres veilles avec colonnes theme/n_ingested/age",
-                },
-            ],
-            action_url="/ui/generate",
-            submit_label="Generer",
-            target="#result",
-        )
-        + """
-</div>
-<div>
-<h3 class="font-semibold mb-2">Result</h3>
-<div id="result" class="p-4 bg-white rounded shadow min-h-[200px]">
-<em class="text-gray-400">Le composant genere apparaitra ici...</em>
-</div>
-</div>
-</div>
-</div>"""
-    )
-    return HTMLResponse(htmx_layout("UI Playground", body))
+    return HTMLResponse(render_ui_playground())
 
 
 # --- Generative UI applied : 3 routes wires LLM-driven sections ---
@@ -1031,7 +1215,9 @@ async def opsec_set_api(request: Request):
     try:
         client_host = request.client.host if request.client else "unknown"
         is_localhost = client_host in ("127.0.0.1", "::1", "localhost")
-        _authentifie = bool(admin_token_ok(AUTH_CFG, extract_token(dict(request.headers), request.cookies)))
+        # Decision owner 13/11 : la session VERIFIEE vaut authentification (patron ACP), plus seulement le jeton admin.
+        _authentifie = jeton_ou_session_valide(AUTH_CFG, extract_token(dict(request.headers), request.cookies),
+                                               admin_ok=admin_token_ok, verifier=verify_token)
         if not is_localhost and not _authentifie:
             raise HTTPException(401, "Token admin requis pour changer le niveau opsec")
 
@@ -1262,13 +1448,17 @@ def vitals_page():
     except Exception:
         js = ""
     html = (
-        "<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
+        "<!doctype html><html lang='fr' data-theme='dark'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<title>Nokido - Couche vitale</title>"
         # Sans icone declaree, le navigateur demande /favicon.ico -> 404 (campagne UI 25/09).
         "<link rel='icon' type='image/svg+xml' href='/static/nokido-favicon.svg'>"
+        "<link rel='stylesheet' href='/static/nokido.css'>"
         f"<style>{css}</style></head><body>"
-        "<h1 class='lf-panel-title'>Couche vitale - anatomie cognitive (live)</h1>"
+        "<header class='nk-console-head'><div class='nk-console-title'>"
+        "<strong class='lf-panel-title'>Couche vitale - anatomie cognitive (live)</strong>"
+        "<span>signaux cognitifs et boucles · /api/vitals/sse</span></div></header>"
+        "<main class='nk-console-main'>"
         # Controles REELS (cf. static/nokido_vitals.js) : figer ferme le flux SSE ET
         # le timer, filtrer masque les sections en affichant le denominateur,
         # rafraichir relance le fetch. La page n'exposait AUCUN element interactif
@@ -1279,7 +1469,7 @@ def vitals_page():
         "<button id='lf-pause' type='button' aria-pressed='false'>&#9208; Figer</button>"
         "<button id='lf-refresh' type='button'>&#8635; Rafraichir</button>"
         "<span id='lf-etat' class='lf-etat' aria-live='polite'></span></div>"
-        f"{panels}<script>{js}</script></body></html>"
+        f"{panels}</main><script>{js}</script></body></html>"
     )
     return HTMLResponse(html)
 
@@ -1432,6 +1622,11 @@ async def status():
     """Status des services backend (parallele, timeout 1.5s, skip coming_soon)."""
     import asyncio
 
+    # Cache 3 s au niveau module (pas une variable locale recreee a chaque appel).
+    _now_mono, _now_wall = _status_cache_now()
+    if _status_cache_fresh(_STATUS_CACHE, _now_mono, _now_wall):
+        return _STATUS_CACHE["value"]
+
     _HEALTH_HINTS = {
         "http://127.0.0.1:8766": "/health",
         "http://127.0.0.1:7400": "/health",
@@ -1482,6 +1677,11 @@ async def status():
             result["mcphub"] = {"ok": False, "error": str(e)[:60], "target": "http://127.0.0.1:8766/"}
     for name, data in pairs:
         result[name] = data
+    _m, _w = _status_cache_now()
+    _STATUS_CACHE["mono"] = _m
+    _STATUS_CACHE["wall"] = _w
+    _STATUS_CACHE["ts"] = _m if _m is not None else _w
+    _STATUS_CACHE["value"] = result
     return result
 
 
@@ -1500,11 +1700,17 @@ def dashboard():
 
 
 @app.get("/hub")
-def hub_shell():
-    """Hub Nokido PC — sert la MAQUETTE design canonique (design_handoff_nokido),
-    PAS une re-implementation. La grille Accueil charge les VRAIES interfaces via
-    /api/hub/modules (greffe : design + donnees reelles)."""
-    return RedirectResponse(url="/design/ui_kits/hub/index.html")
+def hub_shell(view: str = "accueil"):
+    """Hub Nokido PC — rendu canonique unifie depuis config/ui_navigation.json.
+
+    `?view=` (N6) rend une vue de la coquille ADRESSABLE : `/hub?view=persona` est la
+    canonique de « Mémoire persona » (l'ancien `/persona` n'a jamais ete une route)."""
+    from app.web_hub.hub_shell_html import render_hub_shell
+    from app.web_hub.service_intention import list_services_status
+
+    ondemand_states = {s["slug"]: s for s in list_services_status()}
+    return HTMLResponse(render_hub_shell(SERVICES, __version__, ondemand_states=ondemand_states,
+                                         view=view))
 
 
 @app.get("/api/hub/modules")
@@ -1547,7 +1753,7 @@ def api_hub_modules():
             "icon": cfg["icon"],
             "color": cfg.get("color", "purple"),
             "href": (
-                cfg.get("target", "") if is_ext
+                (cfg.get("lien") or cfg.get("target", "")) if is_ext
                 else (cfg["target"] if str(cfg.get("target", "")).startswith("/") else f"/{slug}/")
             ),
             "external": is_ext,
@@ -1773,57 +1979,6 @@ def api_hub_federation():
             "prov": "local",
         })
     return JSONResponse(out)
-
-
-@app.get("/reports/", response_class=HTMLResponse)
-@app.get("/reports", response_class=HTMLResponse)
-def reports_page():
-    """Page Security reports — lectures RAG chunks domaine securite (read-only)."""
-    import sqlite3, json
-    from pathlib import Path as _P
-
-    db = _P(__file__).resolve().parent.parent.parent / "RAG" / "embeddings.db"
-    rows = []
-    if db.exists():
-        try:
-            con = sqlite3.connect(str(db), timeout=3)
-            cur = con.cursor()
-            rows = cur.execute(
-                "SELECT source, substr(text,1,300), created_at FROM rag_chunks "
-                "WHERE domain IN ('ctf','security','exploit','recon') "
-                "ORDER BY created_at DESC LIMIT 50"
-            ).fetchall()
-            con.close()
-        except Exception as _exc_secu:
-            import logging as _lg
-            _lg.getLogger("web_hub").warning("[securite] rapports illisibles (%s) : liste vide affichee",
-                                             type(_exc_secu).__name__)
-    cards = (
-        "".join(
-            f'<div class="r-card"><div class="r-src">{r[0]}</div>'
-            f'<div class="r-txt">{r[1].replace("<", "&lt;")}</div>'
-            f'<div class="r-ts">{r[2] or ""}</div></div>'
-            for r in rows
-        )
-        or "<p style='color:#8b949e'>Aucun chunk CTF/sécurité indexé pour l'instant.</p>"
-    )
-    return f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
-<title>CTF Reports — Nokido</title>
-<link rel="stylesheet" href="/static/nokido.css">
-<style>
-body{{padding:24px;max-width:960px;margin:0 auto}}
-h1{{font-size:1.2rem;margin-bottom:16px}}
-.r-card{{background:var(--bg-2);border:1px solid var(--border);border-radius:8px;
-  padding:14px;margin-bottom:10px}}
-.r-src{{font-family:monospace;font-size:11px;color:var(--purple);margin-bottom:6px}}
-.r-txt{{font-size:12.5px;color:var(--text-secondary);white-space:pre-wrap;word-break:break-word}}
-.r-ts{{font-size:10px;color:var(--text-dim);margin-top:6px}}
-a{{color:var(--blue);text-decoration:none}}
-</style></head><body>
-<a href="/">← Dashboard</a>
-<h1>🚩 CTF Reports <span style="font-size:12px;color:#8b949e">({len(rows)} chunks RAG)</span></h1>
-{cards}
-</body></html>"""
 
 
 # --- AUTH ENDPOINTS -------------------------------------------------

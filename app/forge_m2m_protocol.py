@@ -283,6 +283,23 @@ def _empreinte_contenu(payload: Any) -> str:
     return "F-" + hashlib.sha256(brut.encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def estampiller_phase(charge: Dict[str, Any]) -> Dict[str, Any]:
+    """Ajoute a la charge d'un message la PHASE CARDIAQUE de son emission : `tick_coeur` + `phase_coeur`.
+
+    Owner 18/11 (« synchro entre LLM », « ne reinvente pas la roue si la physiologie a deja ces mecanismes ») : le
+    cerveau lit la phase cardiaque EN DIRECT (afferences interoceptives) -- l'emetteur la lit au moment d'ecrire, via
+    forge_cardiac_node.phase_courante. Un champ deja present n'est pas ecrase ; coeur illisible = rien d'ajoute
+    (UNKNOWN != NO, aucun battement fabrique). Ne leve jamais : estampiller ne casse pas l'envoi."""
+    try:
+        from nokido_agent.app.forge_cardiac_node import phase_courante
+
+        for k, v in phase_courante().items():
+            charge.setdefault(k, v)
+    except Exception:  # noqa: BLE001 - muet-ok : un coeur illisible ne coute jamais le message
+        pass
+    return charge
+
+
 def sceller_message(payload: Any, from_agent: Any) -> Dict[str, Any]:
     """Scelle un message M2M : identite declaree + incarnation + empreinte.
 
@@ -612,7 +629,7 @@ def check(channel: str, payload: Union[str, dict, None]) -> Tuple[bool, Dict[str
 # reussi ». Verrouille par tests/nr/test_statut_tache_transport_vs_applicatif_nr.
 # --------------------------------------------------------------------------
 
-_CODES_ECHEC = ("FAILURE", "FAILED", "ERROR", "KO")
+_CODES_ECHEC = ("FAILURE", "FAILED", "ERROR", "KO", "CANCELLED", "CANCELED", "CANCEL", "TIMEOUT")
 _CODES_SUCCES = ("SUCCESS", "OK")
 
 
@@ -660,8 +677,11 @@ def statut_depuis_resultat(brut) -> str:
     code = str(charge.get("status_code") or "").strip().upper()
     intent = str(charge.get("intent") or charge.get("intent_code") or "").strip()
 
-    if code in _CODES_ECHEC or intent in _codes_erreur():
+    if (code in _CODES_ECHEC
+            or code.startswith(("ERR", "FAIL", "CANCEL", "TIMEOUT", "KO"))
+            or intent in _codes_erreur()
+            or str(intent).upper().startswith("ERR")):
         return "echec"
-    if code in _CODES_SUCCES:
+    if code in _CODES_SUCCES or code.startswith(("OK", "SUCCESS")):
         return "succes"
     return "inconnu"

@@ -25,13 +25,22 @@ DATA = Path(__file__).parent / "schemas_mcp_structure.json"
 # (+78) et task `contrat` {type, chemins} (~109) ; 268725e36 task `allow_critical` (~27). Allegement impossible sans
 # toucher app/forge_mcp_registry.py (fichier critique, pas de derogation) : patch propose dans le rendu de la tache.
 # 9/11 : +12 pour l'action hub `liberer_ram` et `needed_ram_gb` (f19d450ea), mesure 8 412 (58 outils).
-PLAFOND_TOKENS = 8412
+# 22/11 : gain n°2 v2, une clause d'usage ecrite a la main par outil (51 outils, descriptions 9 636 -> 10 590 car.,
+# +9.9 %, NR tests/nr/test_mcp_descriptions_disent_quand_nr.py) ; mesure 8 691. La part deja presente avant
+# (propriete ask.model, absente de schemas_mcp_structure.json) n'a pas ete isolee.
+PLAFOND_TOKENS = 8691
 EXPLICATION_MAX_CAR = 70
 
 
 def _poids(tools):
     tiktoken = pytest.importorskip("tiktoken")
-    enc = tiktoken.get_encoding("cl100k_base")
+    try:
+        enc = tiktoken.get_encoding("cl100k_base")
+    except Exception as exc:  # encodage absent du cache ET reseau ferme (bac hors ligne de la CI)
+        # NON MESURE n'est ni vert ni rouge : le cliquet ne peut pas se prononcer, il le DIT.
+        # Pre-vol du 13/11 : le cache tiktoken du compte hors ligne avait disparu, et ce test
+        # rougissait sur une ConnectionError, pas sur un poids.
+        pytest.skip(f"poids NON MESURE : encodage tiktoken cl100k_base indisponible ({type(exc).__name__})")
     keys = ("name", "description", "inputSchema")
     return sum(len(enc.encode(json.dumps(dict((k, t[k]) for k in keys if k in t),
                ensure_ascii=False, separators=(",", ":")))) for t in tools)

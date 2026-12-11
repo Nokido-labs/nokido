@@ -295,6 +295,28 @@ def _parse_line(line: str):
 n_recorded = 0
 
 
+_ABSTENTION = {"n": 0, "last": 0.0}
+_ABSTENTION_PERIODE_S = 300.0
+
+
+def _noter_abstention(raison, now=None):
+    """Dit qu'une ligne d'audit n'a PAS ete tracee (throttle 5 min, avec le compte).
+
+    Avant : embedding d'etat absent -> `continue` muet ; echec de record_trace ->
+    `logging.debug`. Le daemon vivait, la base gelait (alerte trace_writer_stale,
+    7,9 h) et rien dans le journal ne le disait.
+    """
+    _ABSTENTION["n"] += 1
+    t = time.time() if now is None else now
+    if t - _ABSTENTION["last"] < _ABSTENTION_PERIODE_S:
+        return False
+    n, _ABSTENTION["n"], _ABSTENTION["last"] = _ABSTENTION["n"], 0, t
+    logging.warning("trace NON ecrite (%s) : %d ligne(s) d'audit perdue(s) depuis "
+                    "le dernier signal -- le writer vit mais la base ne bouge pas",
+                    raison, n)
+    return True
+
+
 def _tail_loop():
     global n_recorded
     if not AUDIT_LOG.exists():
@@ -349,6 +371,7 @@ def _tail_loop():
 
             cur_emb, cur_cost = _get_state()
             if prev_emb is None or cur_emb is None:
+                _noter_abstention("embedding d'etat absent (encodeur indisponible ?)")
                 prev_emb, prev_cost = cur_emb, cur_cost
                 continue
 
@@ -380,7 +403,7 @@ def _tail_loop():
                         f"traces: {total} total ({n_recorded} this session) | tool={tool} agent={agent}"
                     )
             except Exception as e:
-                logging.debug(f"record_trace err: {e}")
+                _noter_abstention(f"record_trace {type(e).__name__}: {str(e)[:80]}")
 
             prev_emb, prev_cost = cur_emb, cur_cost
 

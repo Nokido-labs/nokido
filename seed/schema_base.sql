@@ -67,7 +67,13 @@ CREATE TABLE IF NOT EXISTS rag_chunks (
     embedding_model TEXT DEFAULT NULL, access_count INTEGER DEFAULT 0
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS rag_fts USING fts5(chunk_id UNINDEXED, text, source UNINDEXED, domain UNINDEXED);
+-- rag_fts en CONTENU EXTERNE (migration 2026-11-18, tools/forge_rag_fts_migration.py) : vue + table + triggers.
+CREATE VIEW IF NOT EXISTS v_rag_fts AS SELECT rowid AS rid, id AS chunk_id, text, source, domain FROM rag_chunks WHERE coalesce(active, 1) = 1;
+CREATE VIRTUAL TABLE IF NOT EXISTS rag_fts USING fts5(chunk_id UNINDEXED, text, source UNINDEXED, domain UNINDEXED, content='v_rag_fts', content_rowid='rid');
+CREATE TRIGGER IF NOT EXISTS rag_fts_bi BEFORE INSERT ON rag_chunks BEGIN INSERT INTO rag_fts(rag_fts, rowid, chunk_id, text, source, domain) SELECT 'delete', rowid, id, text, source, domain FROM rag_chunks WHERE id = new.id AND coalesce(active, 1) = 1; END;
+CREATE TRIGGER IF NOT EXISTS rag_fts_ai AFTER INSERT ON rag_chunks BEGIN INSERT INTO rag_fts(rowid, chunk_id, text, source, domain) SELECT new.rowid, new.id, new.text, new.source, new.domain WHERE coalesce(new.active, 1) = 1; END;
+CREATE TRIGGER IF NOT EXISTS rag_fts_ad AFTER DELETE ON rag_chunks BEGIN INSERT INTO rag_fts(rag_fts, rowid, chunk_id, text, source, domain) SELECT 'delete', old.rowid, old.id, old.text, old.source, old.domain WHERE coalesce(old.active, 1) = 1; END;
+CREATE TRIGGER IF NOT EXISTS rag_fts_au AFTER UPDATE OF id, text, source, domain, active ON rag_chunks BEGIN INSERT INTO rag_fts(rag_fts, rowid, chunk_id, text, source, domain) SELECT 'delete', old.rowid, old.id, old.text, old.source, old.domain WHERE coalesce(old.active, 1) = 1; INSERT INTO rag_fts(rowid, chunk_id, text, source, domain) SELECT new.rowid, new.id, new.text, new.source, new.domain WHERE coalesce(new.active, 1) = 1; END;
 CREATE VIRTUAL TABLE IF NOT EXISTS rag_chunks_fts USING fts5(text, source, domain, content='rag_chunks',
     content_rowid='rowid');
 

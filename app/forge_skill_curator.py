@@ -294,18 +294,8 @@ def consolidate(skills: list[CuratedSkill], rag_db: Optional[Path] = None) -> in
             )
             conn.execute(sql, [payload[k] for k in keys])
             n += 1
-        # FTS sync (best-effort, table optionnelle)
-        try:
-            for s in skills:
-                conn.execute(
-                    # `chunk_id` manquait : cle NULL, ligne inatteignable par jointure.
-                    "INSERT OR REPLACE INTO rag_fts(rowid, chunk_id, source, text, domain) "
-                    "SELECT rowid, id, source, text, domain FROM rag_chunks WHERE id=?",
-                    (s.chunk_id,),
-                )
-            conn.commit()
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_skill_curator.py', 306, exc_info=True)
+        # rag_fts : indexe par les triggers (docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md)
+        conn.commit()
     finally:
         conn.close()
     return n

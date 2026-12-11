@@ -31,6 +31,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+
+class GitError(Exception):
+    """Erreur de lecture d'un blob git (commit ou chemin illisible)."""
+
+
+def git_show_blob(sha, path, racine=None) -> str:
+    """Contenu texte d'un blob commite (git show <sha>:<path>).
+
+    Leve GitError si git est illisible ; le repli est a la charge de l'appelant.
+    """
+    root = ROOT if racine is None else Path(racine)
+    if not sha or sha == "INCONNU":
+        raise GitError("sha inconnu")
+    try:
+        cp = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", str(root), "show", "%s:%s" % (sha, path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise GitError(str(e))
+    if cp.returncode != 0:
+        raise GitError((cp.stderr or "").strip() or "git show a echoue")
+    return cp.stdout
+
 # (module, constante, role) -- la valeur et la ligne sont LUES, jamais recopiees ici.
 CONSTANTES = [
     ("app/forge_lane_admission.py", "MAX_RAM_PCT", "seuil RAM d'admission des jobs (%)"),
@@ -143,9 +168,17 @@ def regrouper(chemins: dict) -> dict:
     return out
 
 
-def roadmap(racine: Path) -> dict | None:
+def roadmap(racine: Path, sha: str | None = None) -> dict | None:
+    fallback = False
     try:
-        d = json.loads((racine / ARBRE).read_text(encoding="utf-8"))
+        if sha and sha not in ("INCONNU",):
+            try:
+                d = json.loads(git_show_blob(sha, ARBRE, racine))
+            except (GitError, ValueError, OSError):
+                d = json.loads((racine / ARBRE).read_text(encoding="utf-8"))
+                fallback = True
+        else:
+            d = json.loads((racine / ARBRE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     items = d.get("items") or []
@@ -158,7 +191,7 @@ def roadmap(racine: Path) -> dict | None:
                  or bool(_RE_OWNER.search(i.get("reste") or ""))}
                 for i in items if i.get("etat") not in ("CLOS", "GELE")]
     clos = [{"cle": i.get("cle"), "priorite": i.get("priorite") or "--"} for i in items if i.get("etat") == "CLOS"]
-    return {"total": len(items), "comptes": comptes, "restants": restants, "clos": clos}
+    return {"total": len(items), "comptes": comptes, "restants": restants, "clos": clos, "_fallback_git": fallback}
 
 
 def _entete(titre: str, sha: str, quand: str) -> str:
@@ -478,7 +511,9 @@ def rendre_prd(racine: Path | None = None, sha: str = "INCONNU", _quand: str = "
             l.append("| `%s` | %s | %s | %s | %s |" % (a["nom"], a["kind"], a["ring"], a["surface"], a["write_paths"]))
         l.append("")
     l.append("### 1.5 Jalons prioritaires P0 de la roadmap (`%s`)\n" % ARBRE)
-    rm = roadmap(r)
+    rm = roadmap(r, sha)
+    if rm is not None and rm.get("_fallback_git"):
+        l.append("**REPLI** : lecture de `%s` via git impossible, repli sur le fichier de l'arbre de travail.\\n" % ARBRE)
     if rm is None:
         l.append("**ILLISIBLE** : `%s` absent ou illisible (lancer `forge_roadmap_keeper --arbre`).\n" % ARBRE)
     else:
@@ -726,7 +761,8 @@ def detecter_chiffres_dynamiques_nus(dossier) -> list[str]:
     for p in cibles:
         try:
             lignes = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+        except OSError as exc:
+            signales.append("%s ILLISIBLE (%s)" % (p.name, type(exc).__name__))
             continue
         try:
             rel = str(p.relative_to(racine_rel)).replace("\\", "/")

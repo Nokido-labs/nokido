@@ -238,7 +238,11 @@ async def handle_at_scan(app, cmd_line: str, parts: list, cmd: str) -> tuple:
     args = " ".join(parts[1:]) if len(parts) > 1 else ""
     chat = app._chat_log()
     # ── Découverte réseau — snif.py complet ou fallback socket ───
-    subnet = cmd_line[5:].strip() or "localhost/24"
+    subnet = cmd_line[5:].strip()
+    if not subnet:
+        # 08/12 (audit du partage owner) : aucun scan ACTIF sur une plage supposee ; l'owner la nomme.
+        chat.write("[yellow]@scan : sous-reseau explicite requis (ex. @scan localhost/24) -- aucun scan par defaut.[/]")
+        return
     if HAS_SNIF:
         # Mode complet nmap+SNMP+mDNS+UPnP
         chat.write(f"[dim]🔍 Scan [bold]{subnet}[/] (mode complet)…[/]")

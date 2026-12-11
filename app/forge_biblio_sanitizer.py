@@ -41,7 +41,11 @@ def validate_isbn(s: str) -> bool:
     return False
 
 
-def is_url_whitelisted(url: str) -> Tuple[bool, str]:
+def is_url_whitelisted(url: str, explicite: bool = False) -> Tuple[bool, str]:
+    """`explicite` (owner 30/11) : URL fournie EXPRES a la veille (`create_job(urls=...)`) -- choisie par celui qui
+    la demande, elle passe la liste BLANCHE ; https, liste NOIRE et pare-feu de contenu s'appliquent toujours.
+    Mesure 30/11 : 5 relances par URL (wikipedia, apache.org, brendangregg.com) crawlees + ingerees puis 0 source
+    retenue, refus `url_blacklist` pour simple absence de la liste blanche."""
     try:
         parsed = urlparse(url)
         if not parsed.scheme or not parsed.netloc:
@@ -55,6 +59,8 @@ def is_url_whitelisted(url: str) -> Tuple[bool, str]:
         blacklist = {"medium.com", "dev.to", "researchgate.net", "academia.edu"}
         if any(domain.endswith(f".{b}") or domain == b for b in blacklist):
             return False, "url_blacklist"
+        if explicite:
+            return True, ""
 
         whitelist_domains = {
             "arxiv.org",
@@ -119,9 +125,10 @@ def sanitize_entry(entry: dict) -> Tuple[bool, str]:
     if entry.get("doi") and not validate_doi(entry["doi"]):
         return False, "doi_invalid"
 
+    explicite = entry.get("url_explicite") is True
     for url_field in ("url", "pdf_url"):
         if entry.get(url_field):
-            is_valid, reason = is_url_whitelisted(entry[url_field])
+            is_valid, reason = is_url_whitelisted(entry[url_field], explicite=explicite)
             if not is_valid:
                 return False, reason
 

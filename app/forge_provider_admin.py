@@ -124,10 +124,17 @@ def _resolve_vault_key(provider: str) -> Optional[str]:
 
 def _provider_status(name: str, specs: dict) -> dict:
     """Construit le payload statut d'un provider."""
-    from nokido_agent.app.forge_secrets import get_secret  # noqa: PLC0415
+    from nokido_agent.app import forge_secrets as _secrets  # noqa: PLC0415
 
     vkey = _resolve_vault_key(name)
-    has_key = bool(get_secret(vkey)) if vkey else (specs.get("tier") == "local")
+    # DISABLED_BY_POLICY != RESOURCE_UNAVAILABLE (constitution) : une cle interdite par l'owner (ANTHROPIC_API_KEY,
+    # 20/11) levait PolicyDisabledError et rendait TOUT le catalogue en 500 (audit GUI 23/11, /llm_dashboard).
+    # L'etat se dit par provider ; il ne casse jamais la liste.
+    politique = None
+    try:
+        has_key = bool(_secrets.get_secret(vkey)) if vkey else (specs.get("tier") == "local")
+    except _secrets.PolicyDisabledError as exc:
+        has_key, politique = False, str(exc)
 
     # Quota (best-effort, peut être absent si DB pas init)
     quota = {"ok": True, "pct_calls": 0.0, "pct_tokens": 0.0, "reason": ""}
@@ -155,6 +162,7 @@ def _provider_status(name: str, specs: dict) -> dict:
         "perime": specs.get("perime") or None,
         "vault_key": vkey,
         "has_key": has_key,
+        "disabled_by_policy": politique,
         "quota": quota,
     }
 

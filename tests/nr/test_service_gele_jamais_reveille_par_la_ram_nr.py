@@ -59,7 +59,9 @@ def test_garde_du_garde():
 # sommeil VOULU 51 s apres, en pleine CI. Un sommeil explicite porte une ECHEANCE bornee (jamais eternel : un appelant
 # qui compterait sur le reveil RAM ne perd pas son service pour toujours) ; seule une intention (wake, restart) le leve.
 def _branche(src: str, action: str) -> str:
-    i = src.index('if (action === "%s") {' % action)
+    # Le premier `sleep` est une décision de respawn après une sortie.
+    # L'action explicite de l'API vient ensuite et porte le bail voulu.
+    i = src.rindex('if (action === "%s") {' % action)
     return _sans_commentaires(src[i:src.index("\n    }", i)])
 
 

@@ -432,10 +432,27 @@ def _pids_des_pouls() -> dict:
     return out
 
 
+def _statuts_superviseur():
+    """{service: status} demande au SUPERVISEUR (/supervisor/status) ; (None, motif) si illisible.
+
+    La propriete se demande a l'organe : `sleeping` = endormi par la regulation faute d'intention
+    (etat VOULU). Illisible n'excuse rien : aucune fiche ne recoit alors de statut."""
+    import json as _json  # noqa: PLC0415
+    import urllib.request as _u  # noqa: PLC0415
+
+    try:
+        with _u.urlopen("http://127.0.0.1:8765/supervisor/status", timeout=4) as r:
+            services = _json.loads(r.read()).get("services") or {}
+        return {n: (s or {}).get("status") for n, s in services.items()}, None
+    except Exception as e:  # noqa: BLE001 - muet-ok : rapporte en source illisible
+        return None, "%s: %s" % (type(e).__name__, e)
+
+
 def autorites() -> dict:
     """Qui lance, supervise, redemarre et atteste chaque organe qui bat."""
     svcs, err_toml = _services_declares()
     taches, err_taches = _taches_planifiees()
+    statuts_sup, err_sup = _statuts_superviseur()
 
     # Organe <- pouls declare, pour joindre services.toml et les fichiers du disque.
     par_pouls = {}
@@ -541,6 +558,7 @@ def autorites() -> dict:
                   # porteur est inattribuable. C'est la condition qui bloque la
                   # jointure, donc elle se rapporte au lieu de disparaitre.
                   "pid": pids.get(org),
+                  "statut_superviseur": (statuts_sup or {}).get(nom_svc) if nom_svc else None,
                   "bat": etat_hb.get("alive"), "age_s": etat_hb.get("age_s")})
         fiches.append(f)
 
@@ -549,7 +567,8 @@ def autorites() -> dict:
                         "taches_planifiees": err_taches or ("ok (%d)" % len(taches)
                                                             if taches is not None
                                                             else "illisible"),
-                        "pouls_disque": err_hb or "ok (%d)" % len(pouls_disque)}}
+                        "pouls_disque": err_hb or "ok (%d)" % len(pouls_disque),
+                        "superviseur": err_sup or "ok (%d)" % len(statuts_sup or {})}}
 
 
 def lacunes_autorite() -> list:

@@ -62,7 +62,13 @@ def send(to_agent: str, payload: dict, from_agent: str = "claude") -> None:
 
     sm = get_state_manager()
     tag = TAG_MAP.get(to_agent, to_agent.upper())
-    msg_text = json.dumps(payload, ensure_ascii=False)
+    try:
+        sys.path.insert(0, str(ROOT))
+        from nokido_agent.app.forge_m2m_protocol import estampiller_phase
+        payload = estampiller_phase(payload)
+    except Exception as e:
+        print(f"[agent_notify] warn estampiller_phase: {e}", file=sys.stderr)
+    msg_text = json.dumps(payload, ensure_ascii=False, default=str)
     tagged = f"[{tag}] {msg_text}"
 
     # 1. state_manager notification (poll)

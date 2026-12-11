@@ -129,16 +129,10 @@ _PUBLIC_PREFIXES = (
     "/auth/logout",
     "/static",
     "/api/events/publish",
-    "/api/opsec",
+    "/api/opsec/status",
     "/api/anatomy",
     "/anatomy",
     "/api/loops",
-    "/forge/feed",
-    "/api/events/",
-    "/llm-dashboard",
-    "/llm_dashboard",  # alias underscore -> redirect 301 vers /llm-dashboard
-    "/api/host-capabilities",
-    "/api/llm-recommendations",
 )
 
 
@@ -426,6 +420,105 @@ def is_public_path(path: str) -> bool:
 # --------------------------------------------------------------------
 # Extraction securisee du token depuis une requete
 # --------------------------------------------------------------------
+def jeton_ou_session_valide(cfg, jeton, admin_ok=None, verifier=None) -> bool:
+    """Vrai si `jeton` est le jeton admin, ou, l'authentification active, une session VERIFIEE.
+
+    Meme patron que les decisions ACP (acp_views, recette owner 28/10). Decision owner du 13/11 pour
+    /api/opsec/set : depuis la liste fermee, la route exige une session ; n'accepter que le jeton admin brut rendait
+    un 401 sans issue a l'owner connecte, et journalisait « loopback_anonyme » son geste en local.
+    `admin_ok` / `verifier` : les verificateurs de l'APPELANT (app.py passe les siens, que ses tests substituent ;
+    sans eux, test_events_publish_autorite_resolue_nr perdait sa doublure). Defaut : ceux de ce module.
+    """
+    admin_ok = admin_ok or admin_token_ok
+    verifier = verifier or verify_token
+    # Le verificateur admin est TOUJOURS consulte, jeton vide compris (comme le code d'origine : il refuse un jeton
+    # vide) ; une sortie anticipee court-circuitait les doublures de test_events_publish_autorite_resolue_nr.
+    if admin_ok(cfg, jeton):
+        return True
+    if not jeton or not getattr(cfg, "enabled", False):
+        return False
+    return bool(verifier(cfg, jeton))
+
+
+_HOTES_BOUCLE = {"127.0.0.1", "localhost", "::1"}
+
+
+def schema_ecriture(scheme_recu: str, hote: str) -> str:
+    """Schema attendu dans l'Origin d'une ecriture, calcule en UN seul endroit (middleware ET page ACP).
+
+    LAFORGE_WEBHUB_TLS leve (terminateur TLS) : le navigateur annonce https alors que la requete arrive en http.
+    L'acces DIRECT en boucle locale garde son vrai schema. Revue du 13/11 : la regle ne jouait que dans le
+    middleware (ACP refusait chaque decision derriere un terminateur), et refusait l'acces local direct en http.
+    Interrupteur lu a chaque appel.
+    """
+    recu = (scheme_recu or "http").strip().lower()
+    if os.environ.get("LAFORGE_WEBHUB_TLS", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return recu
+    h = (hote or "").strip().lower()
+    if h.startswith("["):
+        nom = h[1:].split("]", 1)[0]
+    elif h.count(":") == 1:
+        nom = h.rsplit(":", 1)[0]
+    else:
+        nom = h
+    return recu if nom in _HOTES_BOUCLE else "https"
+
+
+def origine_ecriture(
+    method: str,
+    headers: dict,
+    scheme: str,
+    netloc: str,
+    strict: bool = False,
+) -> tuple[bool, str]:
+    """Defense CSRF sur les requetes d'ecriture (POST, PUT, PATCH, DELETE).
+
+    - Si methode de lecture (GET, HEAD, OPTIONS, etc.) -> (True, "lecture").
+    - Si Origin present : doit valoir EXACTEMENT scheme://host (minuscules, sans / final,
+      host = header Host sinon netloc) ; 'null' est refuse.
+    - Si Sec-Fetch-Site present : doit valoir 'same-origin'.
+    - Si ni Origin ni Sec-Fetch-Site (curl, urllib) :
+      admis si strict=False, refuse si strict=True.
+    """
+    m = (method or "").upper()
+    if m not in ("POST", "PUT", "PATCH", "DELETE"):
+        return True, "lecture"
+
+    # Extraction insensible a la casse des en-tetes
+    hdr = {k.lower(): v for k, v in headers.items()} if headers else {}
+    origin_raw = hdr.get("origin")
+    sfs_raw = hdr.get("sec-fetch-site")
+
+    has_origin = origin_raw is not None
+    has_sfs = sfs_raw is not None
+
+    if strict and not has_origin:
+        # Mode strict (ecriture ACP, owner 28/10) : l'en-tete Origin reste EXIGE, comme avant la
+        # generalisation ; Sec-Fetch-Site seul ne suffit pas.
+        return False, "origine absente (mode strict)"
+    if not has_origin and not has_sfs:
+        if strict:
+            return False, "origine absente (mode strict)"
+        return True, "client non navigateur sans en-tete d'origine"
+
+    host = (hdr.get("host") or netloc or "").strip()
+    attendu = f"{(scheme or '').strip()}://{host}".rstrip("/").lower()
+
+    if has_origin:
+        origine = origin_raw.strip().rstrip("/").lower()
+        if not origine or origine == "null":
+            return False, "origine nulle ou vide"
+        if origine != attendu:
+            return False, f"origine '{origine}' differente de l'hote '{attendu}'"
+
+    if has_sfs:
+        sfs = sfs_raw.strip().lower()
+        if sfs != "same-origin":
+            return False, f"sec-fetch-site '{sfs}' non same-origin"
+
+    return True, "meme origine"
+
+
 def extract_token(headers: dict, cookies: dict) -> Optional[str]:
     """Priorite : Authorization: Bearer, sinon cookie lf_session.
 
@@ -522,6 +615,7 @@ __all__ = [
     "extract_token",
     "extract_token_from_ws_scope",
     "authorize_ws",
+    "origine_ecriture",
     "_COOKIE_NAME",
     "_X_USER",
     "_PUBLIC_PREFIXES",

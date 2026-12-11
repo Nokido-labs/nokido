@@ -76,7 +76,10 @@ def _v(composant, version, licence, source, *textes):
 
 
 VENDORED = {
-    _S + "alpine.min.js": _v("Alpine.js", "3.14.8", "MIT", _J + "alpinejs@3.14.8/dist/cdn.min.js",
+    # N9 (2026-11-23) : build CSP OFFICIELLE (sans eval), tarball du registre npm verifie contre
+    # son `integrity` ; le fichier porte un bandeau de provenance + sha256 de la charge amont.
+    _S + "alpine.min.js": _v("@alpinejs/csp", "3.14.8", "MIT",
+                             "https://registry.npmjs.org/@alpinejs/csp/-/csp-3.14.8.tgz#package/dist/cdn.min.js",
                              "licenses/alpinejs/LICENSE.md"),
     _S + "babel.min.js": _v("@babel/standalone", "7.29.0", "MIT",
                             _J + "@babel/standalone@7.29.0/babel.min.js",
@@ -138,6 +141,7 @@ VENDORED = {
 PROPRES_STATIC = (
     _S + "hub-compiled.js", _S + "providers.js", _S + "nokido*.js", _S + "nokido*.css",
     _S + "laforge-*.css", _S + "laforge-ds/*",
+    _S + "hub_services_live.js", _S + "service_demand.js", _S + "ui_playground.js",
 )
 
 

@@ -54,6 +54,8 @@ ALIAS: Dict[str, Optional[str]] = {
     # Ollama Cloud : routeur seul (call_cascade, OpenAI-compat) ; aucun fournisseur `ask` equivalent.
     "ollama_cloud_ultra": None,
     "ollama_cloud_gptoss": None,
+    # Cloudflare Workers AI : routeur seul (call_cascade, OpenAI-compat) ; aucun fournisseur `ask` equivalent.
+    "cloudflare_workers_ai": None,
     "groq_mixtral": "groq",
     # Mistral
     "mistral_small": "mistral",

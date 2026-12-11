@@ -50,7 +50,7 @@ def _arbre() -> ast.Module:
 
 
 def test_le_preflight_est_enveloppe_d_une_borne():
-    """`_harnais_absent()` doit être appelé SOUS `asyncio.wait_for`."""
+    """`_harnais_absent()` doit être appelé SOUS `attendre` (10/12 : `wait_for` patiente après l'annulation)."""
     arbre = _arbre()
     nus, bornes = [], []
     for n in ast.walk(arbre):
@@ -63,7 +63,7 @@ def test_le_preflight_est_enveloppe_d_une_borne():
         nom = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
         if nom == "_harnais_absent":
             nus.append(n.lineno)
-        elif nom == "wait_for":
+        elif nom == "attendre":
             for s in ast.walk(v):
                 if isinstance(s, ast.Call):
                     f2 = s.func
@@ -115,11 +115,15 @@ def test_le_depassement_rend_INDISPONIBLE_et_pas_un_verdict_de_violation():
     # une fenetre qui n'etait pas son sujet. On vise la clause qui garde le
     # pre-controle, reconnaissable a `asyncio.TimeoutError`.
     src = SOURCE.read_text(encoding="utf-8", errors="replace")
-    i = src.find("except asyncio.TimeoutError")
-    assert i > 0, (
+    # 30/11 : la PREMIERE occurrence est desormais celle de `sonder` (RENDU_FIGE), definie plus haut : meme piege que
+    # `_est_nav_timeout`. On retient la clause dont la fenetre porte LAFORGE_UI_AUTO (signature du pre-controle).
+    sites = [k for k in range(len(src)) if src.startswith("except asyncio.TimeoutError", k)]
+    assert sites, (
         "aucune clause `except asyncio.TimeoutError` : le depassement du "
         "pre-controle n'est pas traite")
-    fenetre = src[i:i + 900]
+    pre = [k for k in sites if "LAFORGE_UI_AUTO" in src[k:k + 900]]
+    assert pre, "clause `except asyncio.TimeoutError` du pre-controle (LAFORGE_UI_AUTO) introuvable"
+    fenetre = src[pre[0]:pre[0] + 900]
     assert "INDISPONIBLE" in fenetre or "_absent" in fenetre, (
         "le depassement doit alimenter le chemin INDISPONIBLE, pas un echec de contrat")
     assert "LAFORGE_UI_AUTO" in fenetre, (

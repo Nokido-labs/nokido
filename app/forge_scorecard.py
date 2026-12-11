@@ -604,7 +604,9 @@ def store_for_task(scorecard: Scorecard, task_id: str, db_path: str = "") -> boo
     if not db_path:
         from pathlib import Path as _P
 
-        db_path = str(_P(__file__).resolve().parent.parent / "RAG" / "embeddings.db")
+        # 28/11 : destination canonique = sandbox/tasks.db (table des taches) ; l'ancien defaut visait RAG/embeddings.db
+        # (base RAG vivante, ALTER TABLE) -- NR test_scorecard_destination_canonique_nr.
+        db_path = str(_P(__file__).resolve().parent.parent / "sandbox" / "tasks.db")
     try:
         import sqlite3
 

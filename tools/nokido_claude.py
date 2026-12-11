@@ -33,6 +33,13 @@ CLE = "ANTHROPIC_API_KEY"
 def environnement(base=None) -> dict:
     """L'environnement du processus claude : celui du lanceur, plus la cle API du workspace lue au coffre (si presente).
     Un jeton OAuth herite (ANTHROPIC_AUTH_TOKEN) est retire : il primerait sur la cle."""
+    from nokido_agent.app.forge_cli_harness import api_claude_interdite
+    from nokido_agent.app.forge_secrets import PolicyDisabledError
+
+    if api_claude_interdite():
+        raise PolicyDisabledError(
+            "DISABLED_BY_POLICY: nokido_claude (claude_api) interdit par politique owner (api_claude_interdite)"
+        )
     env = dict(os.environ if base is None else base)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
     env.update(jeton_mcp("claude_api"))

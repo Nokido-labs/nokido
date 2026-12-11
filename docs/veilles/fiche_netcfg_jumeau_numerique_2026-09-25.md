@@ -1,5 +1,7 @@
 # Fiche de sortie — Veille « netcfg : jumeau numérique d'un site pauvre » (2026-09-25)
 
+> LEGACY_UNVERIFIED : promue sans trace du jury des preuves au journal de promotion ; conservee, NON validee par les controles actuels, a rejouer (critique externe 06/12). Retirer cette ligne = reverser.
+
 Demande owner (25/09) : un module netcfg pleinement fonctionnel quel que soit le format (Visio ou autre,
 KeePass ou autre) ; avec un fichier pauvre en données de switch, la cartographie du site se construit ;
 découverte des modèles, longueurs de câbles ; « pousse au max la détection et la construction d'un schéma

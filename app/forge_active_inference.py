@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -218,8 +219,20 @@ def _target_class(target: str) -> str:
 # Generative model : load priors (P(outcome|method, target_class))
 # ============================================================
 def get_prior(method: str, target: str = "") -> Dict[str, float]:
-    """Récupère les priors apprises pour cette méthode+classe target."""
+    """Récupère les priors apprises pour cette méthode+classe target.
+
+    Lissage Beta(alpha, alpha) : p_success rendu = moyenne a posteriori
+    ``(p_brut * n + alpha) / (n + 2*alpha)``, alpha = LAFORGE_AI_PRIOR_ALPHA
+    (lu a chaque appel, defaut 1.0). Le brut stocke est expose via
+    ``p_success_brut``.
+    """
     cls = _target_class(target)
+    try:
+        alpha = float(os.getenv("LAFORGE_AI_PRIOR_ALPHA", "1.0"))
+    except (TypeError, ValueError):
+        alpha = 1.0
+    if alpha <= 0:
+        alpha = 1.0
     try:
         conn = sqlite3.connect(str(DEFAULT_DB))
         _ensure_schema(conn)
@@ -230,9 +243,18 @@ def get_prior(method: str, target: str = "") -> Dict[str, float]:
         ).fetchone()
         conn.close()
         if row:
+            n = row[0] or 0
+            p_brut = row[1]
+            if p_brut is None:
+                p_brut = 0.5
+            if n > 0:
+                p_lisse = (p_brut * n + alpha) / (n + 2.0 * alpha)
+            else:
+                p_lisse = 0.5
             return {
-                "n": row[0],
-                "p_success": row[1],
+                "n": n,
+                "p_success": p_lisse,
+                "p_success_brut": p_brut,
                 "mean_time_s": row[2],
                 "var_time_s": row[3],
                 "mean_elegance": row[4],
@@ -245,6 +267,7 @@ def get_prior(method: str, target: str = "") -> Dict[str, float]:
     return {
         "n": 0,
         "p_success": 0.5,
+        "p_success_brut": 0.5,
         "mean_time_s": 1.0,
         "var_time_s": 1.0,
         "mean_elegance": 1.0,

@@ -676,6 +676,7 @@ def write_retry(op, *, attempts: int = 6, base_delay: float = 0.2,
         timeout = busy_ms() / 1000.0
 
     last = None
+    cible = str(path) if path else None  # NR test_write_retry_nomme_la_base_nr : l'abandon NOMME la base
     for i in range(max(1, attempts)):
         # `path` ne traverse la frontiere QUE s'il est defini (lecon du 2026-09-07, test_socle_attente_bornee_nr) :
         # le passer a None cassait les doublures ecrites contre le contrat d'avant (`lambda timeout=...:`), mesure
@@ -688,6 +689,11 @@ def write_retry(op, *, attempts: int = 6, base_delay: float = 0.2,
             msg = str(e).lower()
             if "locked" not in msg and "busy" not in msg:
                 raise  # pas un verrou : la reprise serait un deni du vrai probleme
+            if cible is None:
+                try:  # base par defaut : le fichier reellement ouvert, lu avant fermeture
+                    cible = conn.execute("PRAGMA database_list").fetchone()[2] or None
+                except Exception:  # noqa: BLE001  # muet-ok : le nom est un plus, jamais une 2e erreur
+                    pass
             if i == attempts - 1:
                 break
             _constater_verrou("sqlite.verrou.reprise", op)
@@ -701,42 +707,22 @@ def write_retry(op, *, attempts: int = 6, base_delay: float = 0.2,
                 # remonter.
                 pass
     _constater_verrou("sqlite.verrou.abandon", op)
+    # 16/11 : 1 471 « database is locked » sur 1 479 en 7 j ne nommaient AUCUNE base -> base disputee illisible.
     raise sqlite3.OperationalError(
-        f"ecriture abandonnee apres {attempts} tentatives sur verrou ({last}) — "
+        f"ecriture abandonnee apres {attempts} tentatives sur verrou ({last}) "
+        f"base={cible or 'ILLISIBLE'} — "
         "un voisin tient une transaction trop longue ; chercher un "
         "`sqlite3.connect()` nu chez l'ecrivain concurrent")
 
 
 def purger_fts(con, anciens) -> tuple[int, list[str]]:
-    """Purge des lignes de `rag_fts` SANS balayer la table ; rend (supprimees, laissees).
-
-    `chunk_id`, `source` et `domain` y sont UNINDEXED : `DELETE ... WHERE chunk_id=?`
-    est un SCAN complet de l'index lexical, sous le verrou d'ecriture de la base RAG
-    pendant toute sa duree. Mesures : 6,2 Go lus / 2 min 44 s par commit
-    (`forge_module_cards`, 2026-09-23) ; l'audit NREM1 en enchainait 17 -- verrou tenu
-    ~1 h chaque soir a 22 h, hub fige (2026-09-27 : 347 Mo lus en 15 s, 0 ecrit).
-
-    Seul `text` est indexe : on restreint par une phrase de l'ANCIEN texte -- a lire
-    par cle primaire dans `rag_chunks` AVANT de le remplacer -- et l'id reste le
-    filtre EXACT. `anciens` = iterable de (chunk_id, ancien_texte).
-    Sans mot exploitable, la ligne est LAISSEE et rendue a l'appelant, qui le DIT :
-    `purge_rag_fts_fantomes()` (sommeil NREM3) la reprend.
-    Source unique : `forge_post_commit._purger_fts` et l'audit du corps y delegent.
+    """SANS OBJET depuis la migration de rag_fts en contenu externe (2026-11-18) : l'index est tenu par les
+    triggers rag_fts_* sur rag_chunks, il n'y a plus de ligne a purger a la main. Rend (0, []) ; la signature
+    reste pour ses appelants (forge_post_commit, audit du corps) jusqu'a leur retrait (etape 5 du plan,
+    docs/PLAN_MIGRATION_RAG_FTS_CONTENU_EXTERNE.md). L'ancienne purge par MATCH vit dans l'historique git.
     NR : tests/nr/test_audit_regulation_fts_sans_scan_nr.py
     """
-    import re
-
-    n, laissees = 0, []
-    for cid, texte in anciens:
-        mots = re.findall(r"\w+", texte or "")[:8]
-        if not mots:
-            laissees.append(cid)
-            continue
-        n += con.execute(
-            "DELETE FROM rag_fts WHERE rowid IN (SELECT rowid FROM rag_fts "
-            "WHERE rag_fts MATCH ? AND chunk_id = ?)",
-            ('"%s"' % " ".join(mots), cid)).rowcount
-    return n, laissees
+    return 0, []
 
 
 def chunk_id(source: str, texte: str) -> str:
@@ -819,6 +805,60 @@ def busy_ms() -> int:
             pass
         print(f"LAFORGE_SQLITE_BUSY_MS invalide ({env_val}), repli sur {default_ms} ms", flush=True)
     return default_ms
+
+
+def phase_wal(wal_mo: float | None, ram_pct: float | None, wal_mo_precedent: float | None,
+              seuil_clairance_mo: float = 512.0, ram_vaso_pct: float = 95.0) -> str:
+    """Phase que le regulateur CHOISIRAIT (mode ombre, owner 2026-11-17). Pure (NR test_wal_pouls_ombre_nr).
+
+    `journal_size_limit` (64 Mo) rend le fichier a chaque remise a zero : un WAL qui reste au-dessus de 2x cette
+    borne SANS redescendre d'un pouls a l'autre = remise a zero empechee = famine de checkpoint suspectee (un
+    lecteur long). Seuils NON calibres (RAM nominale ~87 % le 17/11) : le journal sert a les calibrer.
+    """
+    if wal_mo is None:
+        return "illisible"
+    if wal_mo >= seuil_clairance_mo:
+        return "clairance"
+    if (wal_mo > 2 * JOURNAL_SIZE_LIMIT_OCTETS / (1024 * 1024)
+            and wal_mo_precedent is not None and wal_mo >= wal_mo_precedent):
+        return "famine_suspecte"
+    if ram_pct is not None and ram_pct >= ram_vaso_pct:
+        return "vasoconstriction"
+    return "nominal"
+
+
+def pouls_wal(ram_pct: float | None = None, wal_mo_precedent: float | None = None) -> dict:
+    """Pouls du WAL de la base RAG, appele par forge_homeostasis_orchestrator.tick (5 min).
+
+    MODE OMBRE par defaut (owner 17/11) : mesure, phase choisie, journal sandbox/logs/wal_pouls.jsonl ; AUCUNE
+    action. Drapeau sandbox/maintenance/wal_pouls.actif present -> en phase `clairance`, il appelle le bornage
+    EXISTANT `checkpoint_wal` (PASSIVE, jamais bloquant) -- comble le trou que sa docstring nomme : un garde
+    branche sur une horloge ou une ingestion, la ou il fallait la PRESSION.
+    """
+    import json as _json
+    import time as _time
+    racine = Path(__file__).resolve().parent.parent
+    wal = Path(DB_PATH + "-wal")
+    try:
+        wal_mo = round(wal.stat().st_size / (1024 * 1024), 1)
+    except FileNotFoundError:
+        wal_mo = 0.0
+    except OSError:  # muet-ok : DIT par phase « illisible » dans le journal, jamais 0
+        wal_mo = None
+    phase = phase_wal(wal_mo, ram_pct, wal_mo_precedent)
+    actif = (racine / "sandbox" / "maintenance" / "wal_pouls.actif").exists()
+    out = {"ts": _time.strftime("%Y-%m-%dT%H:%M:%S"), "wal_mo": wal_mo, "wal_mo_precedent": wal_mo_precedent,
+           "ram_pct": ram_pct, "phase": phase, "mode": "actif" if actif else "ombre"}
+    if phase == "clairance":
+        out["checkpoint"] = checkpoint_wal() if actif else "aurait verse (PASSIVE) -- ombre"
+    try:
+        j = racine / "sandbox" / "logs" / "wal_pouls.jsonl"
+        j.parent.mkdir(parents=True, exist_ok=True)
+        with j.open("a", encoding="utf-8") as f:
+            f.write(_json.dumps(out, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        out["journal"] = f"non ecrit : {exc}"
+    return out
 
 
 # 64 Mo : largement au-dessus d'un cycle d'autocheckpoint (500 pages ~ 2 Mo),

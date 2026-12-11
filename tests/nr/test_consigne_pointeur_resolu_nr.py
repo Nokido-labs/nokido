@@ -74,15 +74,18 @@ def test_pointeur_fichier_substitue_refuse(bus, tmp_path, monkeypatch):
 
 
 def test_consigne_servie_a_l_assignation_pour_toute_surface(bus, tmp_path, monkeypatch):
-    # 9/11 (choix owner « AGY ») : seul le chemin OpenCode resolvait le pointeur ; servi a l'ASSIGNATION, il atteint
-    # toutes les surfaces (AGY, Vibe, Claude...) et n'est plus resolu une seconde fois a l'execution.
+    # 9/11 (choix owner « AGY ») : la consigne doit atteindre TOUTES les surfaces (AGY, Vibe, Claude...), une fois.
+    # 22/11 (owner « regle du pointeur pour amaigrir tasks.db ») : l'assignation GARDE le pointeur (tasks.db) ; la
+    # resolution en clair se fait au prompt de l'executant (_preparer_consigne_executant, appele par chaque
+    # _delegate_to_*), une seule fois. Contrat garde : contenu servi, une fois ; contrat deplace : plus en base.
     monkeypatch.setattr(E, "_CONSIGNES_DIR", tmp_path)
     p = _deposer(tmp_path, "lot5_tri_07.txt", "TRAVAUX : sha 1234567890 | classe code")
     desc, erreur = E.servir_consignes_a_l_assignation("Tri lot 7. Consigne : " + p)
     assert erreur is None
-    assert "sha 1234567890 | classe code" in desc
-    assert not E._RE_POINTEUR_FICHIER.search(desc), "le pointeur est remplace, jamais resolu deux fois"
-    assert E._resoudre_pointeurs_consigne(desc).count("sha 1234567890") == 1
+    assert "sha 1234567890" not in desc, "tasks.db garde le pointeur, jamais le corps de la consigne"
+    servie, erreur2 = E._preparer_consigne_executant(desc)
+    assert erreur2 is None
+    assert servie.count("sha 1234567890 | classe code") == 1, "servie en clair a l'executant, une seule fois"
 
 
 def test_consigne_inresolue_refuse_l_assignation(bus, tmp_path, monkeypatch):

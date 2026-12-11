@@ -79,6 +79,18 @@ def test_jamais_de_ping_pong(monkeypatch, base):
     assert T._reaffecter({"id": "t1", "agent": "WORKER_CODE"}, "local indisponible") is None, "chaine epuisee"
 
 
+# 10/12 (rejeu ca2ec3fcf, 8 NR rouges dans le bloc, verts seuls) : le registre factice des surfaces indisponibles est
+# partage par le processus ; tests/nr/conftest.py::_registre_indispo_vierge le remet a zero avant CHAQUE test. Les deux
+# tests suivants, dans cet ordre, en sont la preuve : le premier marque, le second ne doit plus rien voir.
+def test_z1_un_test_marque_mistral_indisponible():
+    T.marquer_surface_indisponible("MISTRAL", "quota du jour atteint")
+    assert T.surface_est_indisponible("MISTRAL"), "controle : la marque doit etre vue DANS le test qui la pose"
+
+
+def test_z2_le_test_suivant_repart_d_un_registre_vierge():
+    assert T.surface_est_indisponible("MISTRAL") is None, "la marque du test precedent a fui (pollution d'ordre)"
+
+
 def test_le_pouls_d_un_executeur_se_lit_frais_perime_ou_absent(monkeypatch, tmp_path):
     monkeypatch.setattr(T, "SANDBOX", tmp_path)
     maintenant = time.strftime("%Y-%m-%dT%H:%M:%S")

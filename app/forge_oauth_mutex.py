@@ -154,8 +154,17 @@ async def oauth_mutex(provider: str, *, wait_timeout: float = 180.0, ttl: float 
     finally:
         if hb is not None:
             hb.cancel()
-            with contextlib.suppress(Exception):
+            try:
                 await hb
+            except asyncio.CancelledError:
+                # 05/12 (NR test_oauth_mutex_corps_sans_attente_nr) : un corps qui ne cede jamais la boucle laisse
+                # le heartbeat annule AVANT son 1er pas -> CancelledError ici, reponse deja obtenue perdue. Seule
+                # une annulation de la tache COURANTE (exterieure) se propage.
+                _t = asyncio.current_task()
+                if _t is not None and _t.cancelling():
+                    raise
+            except Exception:  # noqa: BLE001 - heartbeat en panne : sans effet sur la reponse
+                __import__("logging").getLogger(__name__).debug("heartbeat en echec a la sortie", exc_info=True)
         if got:
             await asyncio.to_thread(_free, lane, holder)
 

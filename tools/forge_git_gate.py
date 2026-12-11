@@ -57,7 +57,13 @@ _CHANNEL = {
     "GEMINI": "GEMINI_OAUTH", "CLINE": "CLINE_MCP", "CODEX": "CODEX", "COPILOT": "COPILOT",
     "ANTIGRAVITY": "GEMINI_OAUTH", "AGY": "GEMINI_OAUTH",
 }
+AGY_ALIAS = {"AGY": "ANTIGRAVITY"}
 
+
+
+# Ecriture manuelle dans rag_fts (contenu externe depuis le 18/11) : meme motif que la regle d'or.
+_RE_RECIDIVE_RAG_FTS = re.compile(r"(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|UPDATE)\s+\"?rag_fts"
+                                  r"(?![_a-zA-Z0-9])(?!\s*\(\s*rag_fts\s*\))", re.I)
 
 def _git(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], capture_output=True, text=True,
@@ -74,14 +80,18 @@ def _agent() -> str:
     sinon UNKNOWN."""
     for _var in ("LAFORGE_AGENT", "FORGE_AGENT_NAME", "LAFORGE_AGENT_NAME"):
         if os.environ.get(_var, "").strip():
-            return os.environ[_var].strip().upper()
+            _val = os.environ[_var].strip().upper()
+            return AGY_ALIAS.get(_val, _val)
     if os.environ.get("ANTIGRAVITY_AGENT") == "1" or os.environ.get("GEMINI_CLI") == "1":
         return "ANTIGRAVITY"
     m = ROOT / ".nokido.agent"
     if m.exists():
         for line in m.read_text(encoding="utf-8", errors="ignore").splitlines():
             if line.lower().startswith("agent="):
-                return line.split("=", 1)[1].strip() or "UNKNOWN"
+                _val = line.split("=", 1)[1].strip()
+                if not _val:
+                    return "UNKNOWN"
+                return AGY_ALIAS.get(_val.upper(), _val)
     # Repli mesure 2026-07-30 : sous le compte sandbox (commits via le hub) aucune
     # des sources ci-dessus n'est definie et le claim sortait anonyme — un verrou
     # qui ne nomme pas son porteur ne coordonne rien. On NE codifie PAS un agent en
@@ -317,7 +327,12 @@ def _recidive_warn(files: list[str]) -> None:
                        for n in a_lire if 0 < n <= len(lignes)):
                     continue
                 muets.append(f"{f}:{noeud.lineno}")
-        if "INSERT INTO rag_fts" in src.upper().replace("INSERT  INTO", "INSERT INTO"):
+        # rag_fts est a contenu externe, tenu par les triggers rag_fts_* : toute ecriture manuelle
+        # est une recidive. Meme motif que la regle d'or laforge-ecriture-manuelle-rag-fts
+        # (forge_golden_rules_ast._RE_ECRIT_RAG_FTS) : insensible a la casse et aux espaces -- avant le
+        # 18/11, une cible en minuscules contre src.upper() rendait ce detecteur muet. Les commandes
+        # rag_fts(rag_fts) ('rebuild', 'integrity-check') restent valides.
+        if _RE_RECIDIVE_RAG_FTS.search(src):
             if "rag_chunks_fts" not in src:
                 cibles.append(f)
 

@@ -3,6 +3,18 @@
   "_doc_mode": "mode=interactive|autonomous|relay ; drains=la file consommee ; acts=execute|respond ; wake=service a reveiller ('-' si l'owner l'ouvre). Ajoute 2026-07-26 : le registre disait QUI et AVEC QUELS DROITS, jamais COMMENT il agit -- d'ou une liste de CLI interactifs recopiee en dur dans forge_task_executor, qui pouvait diverger du registre en silence. Champs ADDITIFS : les lecteurs (videur, mcp_security, postal, ring_admin) ne lisent que ring/write_paths/channel.",
   "version": 1,
   "agents": {
+    "NOD": {
+      "ring": 1,
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "kind": "daemon",
+      "actor": "NOD",
+      "surface": "autonomous",
+      "mailbox": "NOD",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "_note": "2026-12-04 CHOIX OWNER (AskUserQuestion « Identite Nod ring 1 ») : Nod (agent autonome, fork n8n-io/nod) lit les ressources du hub (resources/read, subscribe : catalogue ring_max 1). Avant : jeton generique FORGE_MCP_TOKEN (ring 4) -> -32002 voulu par la politique. Jeton FORGE_TOKEN_NOD au coffre, jamais de repli sur FORGE_MCP_TOKEN ; revocable seul. NR tests/nr/test_identite_nod_ring1_nr.py."
+    },
     "SWARM_LANCEUR": {
       "ring": 3,
       "channel": "HTTP_DIRECT",
@@ -47,17 +59,70 @@
         "agt_oauth_nkc_nb_cvtqrbw29x1netsqlr_-o"
       ]
     },
-    "OAUTH_NKC_R5DSJIBYE1HZMOWEZZWVWTON": {
+    "OAUTH_NKC_MAMMOUTH_CODE": {
       "ring": 1,
       "kind": "oauth_client",
-      "actor": "OAUTH_NKC_R5DSJIBYE1HZMOWEZZWVWTON",
+      "actor": "OAUTH_NKC_MAMMOUTH_CODE",
       "surface": "interactive",
-      "mailbox": "OAUTH_NKC_R5DSJIBYE1HZMOWEZZWVWTON",
+      "mailbox": "OAUTH_NKC_MAMMOUTH_CODE",
       "audience": "http://127.0.0.1:8766/mcp",
       "channel": "HTTP_DIRECT",
       "transport": "http",
       "machine": "local",
-      "_note": "2026-11-03 DECISION OWNER (« declarer CE client ring 1 au registre ») : client OAuth Claude Code, client_id nkc_R5dsJIbyE1hzmOweZZWvwTOn (identifiant COMPLET, 28 car. -- la 1re entree portait un id TRONQUE a 16 par l'affichage d'un script de verification, d'ou ring 3 au lieu de 1) (inscrit 1793666862, redirect http://localhost:45995/callback, consentement accorde au tray). Ring lie a l'IDENTIFIANT, jamais au nom (n'importe qui peut s'inscrire « Claude Code »). Retrait = supprimer l'entree (retour ring 3 au prochain jeton) ; coupure immediate = revocation."
+      "_note": "2026-11-20 DEMANDE OWNER (« relier le CLI Mammouth Code au MCP du hub en RING 1, par OAuth ») : client OAuth PRE-INSCRIT nkc_mammouth_code (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; redirection fixe http://127.0.0.1:19876/mcp/oauth/callback, PKCE S256, client public). Identite DISTINCTE de MAMMOUTH (jeton statique, ring 3 inchange). Ring lie a l'IDENTIFIANT, jamais au nom ; chaque autorisation repasse par le consentement owner au tray. Reste EXPOSE a la membrane (sujets prives : client OAuth hors liste blanche). Retrait = supprimer l'entree (retour ring 3) ; coupure immediate = revocation au tray. NR tests/nr/test_mammouth_oauth_ring1_nr.py",
+      "_consentement": "consentement owner au tray 2026-11-20 13:56 : client 'Mammouth Code', redirection http://127.0.0.1:19876/mcp/oauth/callback"
+    },
+    "OAUTH_NKC_MAMMOUTH_HEADLESS_1": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_MAMMOUTH_HEADLESS_1",
+      "surface": "headless",
+      "mailbox": "OAUTH_NKC_MAMMOUTH_HEADLESS_1",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "2026-11-21 CHOIX OWNER (« ring 1, comme Mammouth Code ») : slot HEADLESS 1 de Mammouth, client OAuth PRE-INSCRIT nkc_mammouth_headless_1 (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; redirection fixe http://127.0.0.1:19876/mcp/oauth/callback, PKCE S256, client public). Identite PROPRE, distincte du client interactif OAUTH_NKC_MAMMOUTH_CODE et de MAMMOUTH (jeton statique, ring 3). Chaque autorisation repasse par le consentement owner au tray. Retrait = supprimer l'entree ; coupure immediate = revocation au tray. NR tests/nr/test_mammouth_oauth_ring1_nr.py",
+      "_consentement": "consentement owner au tray 2026-11-21 18:46 : client 'Mammouth headless (slot 1)', redirection http://127.0.0.1:19876/mcp/oauth/callback"
+    },
+    "OAUTH_NKC_CODEX_HEADLESS_1": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_CODEX_HEADLESS_1",
+      "surface": "headless",
+      "mailbox": "OAUTH_NKC_CODEX_HEADLESS_1",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "2026-11-21 CHOIX OWNER (« pre-inscrire nommes ») : slot HEADLESS 1 de Codex, client OAuth PRE-INSCRIT nkc_codex_headless_1 (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; bouclage http://127.0.0.1:19881/callback, PKCE S256, client public). Remplace l'inscription DCR OAUTH_NKC_RZHEACOPUIN9EKW_7MYD6I5U (a revoquer apres constat d'un appel hub du nouveau client). Chaque autorisation repasse par le consentement owner au tray. Retrait = supprimer l'entree ; coupure immediate = revocation au tray. NR tests/nr/test_slots_headless_preinscrits_nr.py",
+      "_consentement": "consentement owner au tray 2026-11-21 21:15 : client 'Codex headless (slot 1)', redirection http://127.0.0.1:19881/callback"
+    },
+    "OAUTH_NKC_AGY_HEADLESS_GCP": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_AGY_HEADLESS_GCP",
+      "surface": "headless",
+      "mailbox": "OAUTH_NKC_AGY_HEADLESS_GCP",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "2026-11-27 CHOIX OWNER (« 2e executeur ANTIGRAVITY_GCP », profil dedie + 1 consentement) : slot HEADLESS gcp d'AGY CLI (Vertex AI par ADC, credits GCP), client OAuth PRE-INSCRIT nkc_agy_headless_gcp (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; redirection https://antigravity.google/oauth-callback, client public sans secret). Service NokidoTaskExecutorAntigravityGcp (--agent ANTIGRAVITY_GCP, LAFORGE_AGY_SLOT=gcp). Chaque autorisation repasse par le consentement owner au tray. NR tests/nr/test_executeur_antigravity_gcp_nr.py",
+      "_consentement": "consentement owner au tray 2026-11-27 21:41 : client 'Antigravity CLI headless Vertex (slot gcp)', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_AGY_HEADLESS_1": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_AGY_HEADLESS_1",
+      "surface": "headless",
+      "mailbox": "OAUTH_NKC_AGY_HEADLESS_1",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "2026-11-21 CHOIX OWNER (« pre-inscrire nommes ») : slot HEADLESS 1 d'AGY CLI, client OAuth PRE-INSCRIT nkc_agy_headless_1 (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; redirection https://antigravity.google/oauth-callback, PKCE S256, client public sans secret). Remplace l'inscription DCR OAUTH_NKC_SXZ8GPBPZSLELAJWMADRVZVR (a revoquer apres constat d'un appel hub du nouveau client). Chaque autorisation repasse par le consentement owner au tray. NR tests/nr/test_slots_headless_preinscrits_nr.py",
+      "_consentement": "consentement owner au tray 2026-11-29 15:35 : client 'Antigravity CLI headless (slot 1)', redirection https://antigravity.google/oauth-callback"
     },
     "CLAUDE": {
       "ring": 1,
@@ -1401,6 +1466,21 @@
       "transport": "http",
       "machine": "local"
     },
+    "CLAUDE_HEADLESS_OAUTH": {
+      "ring": 1,
+      "kind": "daemon",
+      "actor": "CLAUDE",
+      "surface": "autonomous",
+      "mailbox": "CLAUDE",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "aliases": [
+        "agt_claude_headless_oauth",
+        "claude_headless_oauth"
+      ],
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local"
+    },
     "CLINE_CLI": {
       "ring": 1,
       "kind": "surface",
@@ -1973,7 +2053,7 @@
       "machine": "local"
     },
     "MAMMOUTH_HEADLESS": {
-      "ring": 3,
+      "ring": 1,
       "kind": "daemon",
       "actor": "MAMMOUTH",
       "surface": "autonomous",
@@ -2768,6 +2848,10 @@
       "machine": "local"
     },
     "WORKER_CODE": {
+      "suspendu": {
+        "depuis": "2026-12-02",
+        "motif": "relais vers ANTIGRAVITY, suspendu avec lui (owner 02/12 « laisse AGY de cote »). Lever = retirer cette cle sur decision owner."
+      },
       "ring": 2,
       "kind": "relay",
       "actor": "ANTIGRAVITY",
@@ -2791,7 +2875,8 @@
       "channel": "HTTP_DIRECT",
       "transport": "http",
       "machine": "local",
-      "_note": "consentement owner au tray 2026-11-03 02:14 : client 'Claude Code (nokido-oauth)', redirection http://localhost:40183/callback"
+      "_note": "consentement owner au tray 2026-11-03 02:14 : client 'Claude Code (nokido-oauth)', redirection http://localhost:40183/callback",
+      "_consentement": "consentement owner au tray 2026-12-07 20:14 : client 'Claude Code (nokido-oauth)', redirection http://localhost:40183/callback"
     },
     "OAUTH_NKC_QCRYXTKEXYXF1NIYYZT_CRSJ": {
       "ring": 1,
@@ -2803,72 +2888,6 @@
       "transport": "http",
       "machine": "local",
       "_note": "consentement owner au tray 2026-11-03 05:47 : client 'Codex', redirection http://127.0.0.1:61633/callback"
-    },
-    "OAUTH_NKC_I_6BR0TYQRAEOEVGQX-VE052": {
-      "ring": 1,
-      "kind": "oauth_client",
-      "actor": "OAUTH_NKC_I_6BR0TYQRAEOEVGQX-VE052",
-      "surface": "interactive",
-      "mailbox": "OAUTH_NKC_I_6BR0TYQRAEOEVGQX-VE052",
-      "channel": "HTTP_DIRECT",
-      "transport": "http",
-      "machine": "local",
-      "_note": "consentement owner au tray 2026-11-03 06:46 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
-    },
-    "OAUTH_NKC_DELUKKMIJWQLREI6T-HMEQMC": {
-      "ring": 1,
-      "kind": "oauth_client",
-      "actor": "OAUTH_NKC_DELUKKMIJWQLREI6T-HMEQMC",
-      "surface": "interactive",
-      "mailbox": "OAUTH_NKC_DELUKKMIJWQLREI6T-HMEQMC",
-      "channel": "HTTP_DIRECT",
-      "transport": "http",
-      "machine": "local",
-      "_note": "consentement owner au tray 2026-11-03 12:23 : client 'LM Studio', redirection http://127.0.0.1:33389/mcp-oauth-callback"
-    },
-    "OAUTH_NKC_KMEKBGJVKTY--HZM4L5N8VRO": {
-      "ring": 1,
-      "kind": "oauth_client",
-      "actor": "OAUTH_NKC_KMEKBGJVKTY--HZM4L5N8VRO",
-      "surface": "interactive",
-      "mailbox": "OAUTH_NKC_KMEKBGJVKTY--HZM4L5N8VRO",
-      "channel": "HTTP_DIRECT",
-      "transport": "http",
-      "machine": "local",
-      "_note": "consentement owner au tray 2026-11-03 12:35 : client 'Visual Studio Code', redirection http://127.0.0.1:33418/"
-    },
-    "OAUTH_NKC_WVMEFZPTJN7IT-FL0AALRVJN": {
-      "ring": 1,
-      "kind": "oauth_client",
-      "actor": "OAUTH_NKC_WVMEFZPTJN7IT-FL0AALRVJN",
-      "surface": "interactive",
-      "mailbox": "OAUTH_NKC_WVMEFZPTJN7IT-FL0AALRVJN",
-      "channel": "HTTP_DIRECT",
-      "transport": "http",
-      "machine": "local",
-      "_note": "consentement owner au tray 2026-11-03 13:02 : client 'Cline', redirection http://127.0.0.1:1456/mcp/oauth/callback"
-    },
-    "OAUTH_NKC_JAA_BD3AOBQ_S1L69NFNHKZK": {
-      "ring": 1,
-      "kind": "oauth_client",
-      "actor": "OAUTH_NKC_JAA_BD3AOBQ_S1L69NFNHKZK",
-      "surface": "interactive",
-      "mailbox": "OAUTH_NKC_JAA_BD3AOBQ_S1L69NFNHKZK",
-      "channel": "HTTP_DIRECT",
-      "transport": "http",
-      "machine": "local",
-      "_note": "consentement owner au tray 2026-11-03 13:44 : client 'OpenCode', redirection http://127.0.0.1:19876/mcp/oauth/callback"
-    },
-    "OAUTH_NKC_LDVV8CMGQNRUPWNWLIFCK6MP": {
-      "ring": 1,
-      "kind": "oauth_client",
-      "actor": "OAUTH_NKC_LDVV8CMGQNRUPWNWLIFCK6MP",
-      "surface": "interactive",
-      "mailbox": "OAUTH_NKC_LDVV8CMGQNRUPWNWLIFCK6MP",
-      "channel": "HTTP_DIRECT",
-      "transport": "http",
-      "machine": "local",
-      "_note": "consentement owner au tray 2026-11-06 15:12 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
     },
     "OAUTH_NKC_1E5ISR-FDYG6XHXB0LNASAHW": {
       "ring": 1,
@@ -2891,6 +2910,150 @@
       "transport": "http",
       "machine": "local",
       "_note": "consentement owner au tray 2026-11-07 00:27 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_C_FFTU0QM4SH49-IWQV1EHOB": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_C_FFTU0QM4SH49-IWQV1EHOB",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_C_FFTU0QM4SH49-IWQV1EHOB",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_consentement": "consentement owner au tray 2026-11-21 14:56 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback",
+      "_note": "consentement owner au tray 2026-11-21 14:56 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_QMIPAJ4MSGE10RFQHF6UN1-J": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_QMIPAJ4MSGE10RFQHF6UN1-J",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_QMIPAJ4MSGE10RFQHF6UN1-J",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_consentement": "consentement owner au tray 2026-11-21 15:19 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback",
+      "_note": "consentement owner au tray 2026-11-21 15:19 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_B-LE2HNII8WEDPSI_267WQT_": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_B-LE2HNII8WEDPSI_267WQT_",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_B-LE2HNII8WEDPSI_267WQT_",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_consentement": "consentement owner au tray 2026-11-21 18:46 : client 'Codex', redirection http://127.0.0.1:65034/callback",
+      "_note": "consentement owner au tray 2026-11-21 18:46 : client 'Codex', redirection http://127.0.0.1:65034/callback"
+    },
+    "OAUTH_NKC_RZHEACOPUIN9EKW_7MYD6I5U": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_RZHEACOPUIN9EKW_7MYD6I5U",
+      "surface": "headless",
+      "mailbox": "OAUTH_NKC_RZHEACOPUIN9EKW_7MYD6I5U",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_consentement": "consentement owner au tray 2026-11-21 18:51 : client 'Codex', redirection http://127.0.0.1:49185/callback",
+      "_note": "consentement owner au tray 2026-11-21 18:51 : client 'Codex', redirection http://127.0.0.1:49185/callback"
+    },
+    "OAUTH_NKC_SXZ8GPBPZSLELAJWMADRVZVR": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_SXZ8GPBPZSLELAJWMADRVZVR",
+      "surface": "headless",
+      "mailbox": "OAUTH_NKC_SXZ8GPBPZSLELAJWMADRVZVR",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_consentement": "consentement owner au tray 2026-11-21 19:20 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback",
+      "_note": "consentement owner au tray 2026-11-21 19:20 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_UKQBEQ3FMCE92XLZULFQ6XFU": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_UKQBEQ3FMCE92XLZULFQ6XFU",
+      "_consentement": "consentement owner au tray 2026-11-24 00:25 : client 'Nod', redirection http://127.0.0.1:62072/api/apps/callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_UKQBEQ3FMCE92XLZULFQ6XFU",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-11-24 00:25 : client 'Nod', redirection http://127.0.0.1:62072/api/apps/callback"
+    },
+    "OAUTH_NKC_LUB1UEJJDWKI1UCTDFJG-DI6": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_LUB1UEJJDWKI1UCTDFJG-DI6",
+      "_consentement": "consentement owner au tray 2026-11-24 18:13 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_LUB1UEJJDWKI1UCTDFJG-DI6",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-11-24 18:13 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_PJRXAEHZCS6KLRXRJ7FDAO0O": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_PJRXAEHZCS6KLRXRJ7FDAO0O",
+      "_consentement": "consentement owner au tray 2026-11-27 19:47 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_PJRXAEHZCS6KLRXRJ7FDAO0O",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-11-27 19:47 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_AGY_GCP": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_AGY_GCP",
+      "_consentement": "consentement owner au tray 2026-11-27 19:51 : client 'Antigravity CLI Vertex (agy-gcp, credits GCP)', redirection https://antigravity.google/oauth-callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_AGY_GCP",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-11-27 19:51 : client 'Antigravity CLI Vertex (agy-gcp, credits GCP)', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_JWL2UZ0Q98PCS9E739BD04IM": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_JWL2UZ0Q98PCS9E739BD04IM",
+      "_consentement": "consentement owner au tray 2026-12-06 03:48 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_JWL2UZ0Q98PCS9E739BD04IM",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-12-06 03:48 : client 'Google Antigravity', redirection https://antigravity.google/oauth-callback"
+    },
+    "OAUTH_NKC_DELUKKMIJWQLREI6T-HMEQMC": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_DELUKKMIJWQLREI6T-HMEQMC",
+      "_consentement": "consentement owner au tray 2026-12-09 21:52 : client 'LM Studio', redirection http://127.0.0.1:33389/mcp-oauth-callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_DELUKKMIJWQLREI6T-HMEQMC",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-12-09 21:52 : client 'LM Studio', redirection http://127.0.0.1:33389/mcp-oauth-callback"
+    },
+    "OAUTH_NKC_MOFSWLREGBZHBQR_1USSLV8_": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_MOFSWLREGBZHBQR_1USSLV8_",
+      "_consentement": "consentement owner au tray 2026-12-10 02:26 : client 'Codex', redirection http://127.0.0.1:52405/callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_MOFSWLREGBZHBQR_1USSLV8_",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-12-10 02:26 : client 'Codex', redirection http://127.0.0.1:52405/callback"
     }
   },
   "schema_version": 3,

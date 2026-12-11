@@ -66,8 +66,10 @@ DOMAINES = {
 
 # Outils qui CONSOMMENT (instrumentent, mesurent, executent) vs qui CONSULTENT.
 OUTILS_ACTION = ("__run", "__orchestrate", "__task", "__forge_spawn_swarm", "__auto_test")
+# `__introspect` : premiere etape de l'ordre de consultation (RULES_SHARED) ; il
+# manquait ici, donc l'appel recommande par le refus lui-meme ne levait rien.
 OUTILS_MEMOIRE = ("__rag", "__query", "__read_function_body", "__read", "__biblio",
-                  "__forge_deep_explore", "__skill")
+                  "__forge_deep_explore", "__skill", "__introspect")
 # Outils d'orchestration / assignation de tache : `task` portant `action=assign`
 # (ou variantes sans action explicite d'execution) ne fait qu'ecrire une consigne
 # pour un worker ; les mots qu'elle contient decrivent le contexte delegue, pas une
@@ -327,14 +329,14 @@ def main() -> int:
         est_script_neuf = bool(chemin and chemin.endswith(".py"))
         if est_module_depot or est_script_neuf:
             existe = (ROOT / chemin).exists() or Path(chemin).exists()
-            cle = "creation:" + chemin.rsplit("/", 1)[-1]
             # On juge la FRAICHEUR, pas la simple presence : voir
             # TTL_CONSULTATION_CREATION_S. Un drapeau vieux de 13 h vaut absence.
             _age_consult = time.time() - float(vus.get("__memoire__") or 0)
             _consulte_frais = _age_consult < TTL_CONSULTATION_CREATION_S
-            if not existe and not _consulte_frais and cle not in vus:
-                vus[cle] = time.time()  # marquer AVANT de refuser : un seul blocage
-                _ecrire(vus)
+            # INCONTOURNABLE (owner 23/11) : on ne marque plus la cle avant de
+            # refuser -- une relance nue passait sans rien consulter. Seule une
+            # consultation fraiche (OUTILS_MEMOIRE -> __memoire__) leve le refus.
+            if not existe and not _consulte_frais:
                 module = chemin.rsplit("/", 1)[-1]
                 _quoi = "module" if est_module_depot else "script d'instrument"
                 print(
@@ -354,8 +356,8 @@ def main() -> int:
                     f" WHERE rag_fts MATCH '<domaine>' LIMIT 8\"\n"
                     f"    2. lire les [[liens]] des memoires du domaine\n"
                     f"    3. lire le module Nokido qui couvre deja le domaine\n"
-                    f"  Un seul blocage : relance apres avoir consulte (ou tout de"
-                    f" suite si rien n'existe)."
+                    f"  Refus MAINTENU tant que rien n'est consulte (owner 23/11) :"
+                    f" un `introspect` suffit a le lever."
                     + _historique_module(charge),
                     file=sys.stderr,
                 )
@@ -369,11 +371,8 @@ def main() -> int:
     if not neufs:
         return 0
 
-    # Marquer AVANT de refuser : un seul blocage, jamais deux sur le meme domaine.
-    for d in neufs:
-        vus[d] = time.time()
-    _ecrire(vus)
-
+    # INCONTOURNABLE (owner 23/11) : plus de marquage avant refus. Le domaine n'est
+    # leve que par une consultation qui le NOMME (OUTILS_MEMOIRE, ci-dessus).
     d = neufs[0]
     print(
         f"[recon_first] STOP — domaine « {d} » instrumente sans consultation memoire.\n"
@@ -382,8 +381,8 @@ def main() -> int:
         f"WHERE rag_fts MATCH '{d} AND (solution OR bench OR fix)' LIMIT 8\"\n"
         f"  Mesure 24-07 : 14 mesures NPU et 4 scripts pour retrouver ce qu'une\n"
         f"  requete rendait — la note du 2026-05-02 disait deja quel environnement\n"
-        f"  fonctionnait. Ce blocage ne se repete pas : relance ton appel apres avoir\n"
-        f"  regarde (ou immediatement si la trace n'existe pas)."
+        f"  fonctionnait. Refus MAINTENU tant que le domaine n'est pas consulte :\n"
+        f"  la requete ci-dessus (ou un introspect qui nomme « {d} ») le leve."
         + _historique_module(charge),
         file=sys.stderr,
     )

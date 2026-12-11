@@ -93,8 +93,15 @@ def test_le_filtre_garde_le_neutre_meme_avec_un_emoji_compose():
 @pytest.fixture
 def base(tmp_path, monkeypatch):
     conn = sqlite3.connect(tmp_path / "factice.db")
-    conn.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, source TEXT, text TEXT, domain TEXT, created_at INTEGER)")
+    # schema reel depuis 70bc063e9 (30/11) : index() lit active/superseded_by (reactivation apres fiche-depot)
+    conn.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, source TEXT, text TEXT, domain TEXT, created_at INTEGER, "
+                 "active INTEGER DEFAULT 1, superseded_by TEXT)")
     conn.execute("CREATE TABLE rag_fts (chunk_id TEXT, text TEXT, source TEXT, domain TEXT)")
+    import importlib.util as _ilu  # rag_fts en contenu externe (2026-11-18)
+    _sp = _ilu.spec_from_file_location("forge_rag_fts_migration", Path(__file__).resolve().parents[2] / "tools" / "forge_rag_fts_migration.py")
+    _mig = _ilu.module_from_spec(_sp)
+    _sp.loader.exec_module(_mig)
+    assert _mig.migrer_base_factice(conn).get("ok")
     monkeypatch.setattr(I, "write_retry", lambda op: op(conn))
     yield conn
     conn.close()

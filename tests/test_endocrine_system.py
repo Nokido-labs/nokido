@@ -4,8 +4,9 @@ from app import forge_endocrine_system as fes
 
 
 @pytest.fixture(autouse=True)
-def reset_endocrine_state():
-    """Reset le rythme à NORMAL avant et après chaque test."""
+def reset_endocrine_state(tmp_path, monkeypatch):
+    """Utilise une base temporaire (restaurée après le test : pas de fuite vers les tests suivants) et reset le rythme."""
+    monkeypatch.setattr(fes, "DB", tmp_path / "endocrine_rhythm.db")
     try:
         fes.set_rhythm("NORMAL", reason="test_setup", source="pytest")
     except Exception:

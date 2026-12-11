@@ -258,7 +258,8 @@ def _idx_vers_json(idx) -> object:
         return None  # fichier casse : l'entree None se persiste aussi
     return {"alias": {k: sorted(v) for k, v in idx["alias"].items()},
             "fonctions": [[n, l, sorted(a), sorted(u)] for n, l, a, u in idx["fonctions"]],
-            "defs": [[c, n, l] for c, n, l in idx["defs"]]}
+            "defs": [[c, n, l] for c, n, l in idx["defs"]],
+            "sites": [list(s) for s in idx.get("sites", ())], "sites_v": idx.get("sites_v")}
 
 
 def _idx_depuis_json(d) -> "dict | None":
@@ -268,7 +269,9 @@ def _idx_depuis_json(d) -> "dict | None":
         return None
     return {"alias": {k: set(v) for k, v in d["alias"].items()},
             "fonctions": [(n, l, frozenset(a), frozenset(u)) for n, l, a, u in d["fonctions"]],
-            "defs": [(c, n, l) for c, n, l in d["defs"]]}
+            "defs": [(c, n, l) for c, n, l in d["defs"]],
+            **({"sites": tuple(tuple(tuple(x) if isinstance(x, list) else x for x in s) for s in d["sites"]),
+                "sites_v": d.get("sites_v")} if "sites" in d else {})}
 
 
 def _charger_cache_disque() -> None:
@@ -327,6 +330,83 @@ def _persister_index() -> None:
     _CACHE_MODIFIES.clear()
 
 
+_DYNAMIQUES_PAR_NOM = frozenset({"import_module", "__import__"})
+# v2 (lot 1b) : + premier argument litteral, noms des arguments nommes, presence de `**`. Un index d'une autre
+# version est RECALCULE (jamais servi avec des champs manquants).
+_SITES_VERSION = 2
+
+
+def _arg0(call: ast.Call) -> "str | None":
+    """Premier argument s'il est LITTERAL (chaine, f-string aux trous marques `{}`, 1er element d'une liste) ;
+    requete, fragment et identifiants d'URL retires : un litteral de code peut porter une cle."""
+    import re as _re
+    if not call.args:
+        return None
+    a = call.args[0]
+    if isinstance(a, (ast.List, ast.Tuple)) and a.elts:
+        a = a.elts[0]
+    if isinstance(a, ast.Constant) and isinstance(a.value, str):
+        s = a.value
+    elif isinstance(a, ast.JoinedStr):
+        s = "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "{}"
+                    for v in a.values)
+    else:
+        return None
+    s = s.split("?", 1)[0].split("#", 1)[0]
+    return _re.sub(r"(//)[^/@\s]+@", r"\1", s)[:160]
+
+
+def _texte(n: ast.AST, borne: int = 120) -> str:
+    try:
+        return ast.unparse(n)[:borne]
+    except Exception:  # muet-ok : expression non re-ecrivable, rendue par son type
+        return "<%s>" % type(n).__name__
+
+
+def _type_site(f: ast.AST) -> str:
+    """direct | methode | dynamique. Dynamique = la cible se calcule a l'execution (appel du resultat d'un appel,
+    d'un indice, d'une lambda ; chargement par nom) : jamais deduite ici."""
+    if isinstance(f, ast.Name):
+        return "dynamique" if f.id == "__import__" else "direct"
+    if isinstance(f, ast.Attribute):
+        return "dynamique" if f.attr in _DYNAMIQUES_PAR_NOM else "methode"
+    return "dynamique"
+
+
+def _sites_de(tree: ast.AST) -> tuple:
+    """Chaque appel du fichier : (englobante, ligne, col, expression appelee, type, receveur). Englobante = la
+    fonction la plus interne qui le contient, '<module>' hors fonction. Syntaxique SEULEMENT : le protocole et la
+    cible se classent ailleurs (forge_signal_atlas), `_call_name` reste le nom brut pour callers()."""
+    sites = []
+
+    def visiter(noeud, englobante):
+        for enfant in ast.iter_child_nodes(noeud):
+            if isinstance(enfant, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visiter(enfant, enfant.name)
+                continue
+            if isinstance(enfant, ast.Call):
+                f = enfant.func
+                sites.append((englobante, enfant.lineno, enfant.col_offset, _texte(f), _type_site(f),
+                              _texte(f.value) if isinstance(f, ast.Attribute) else None, _arg0(enfant),
+                              tuple(sorted(k.arg for k in enfant.keywords if k.arg)),
+                              any(k.arg is None for k in enfant.keywords)))
+            visiter(enfant, englobante)
+
+    visiter(tree, "<module>")
+    return tuple(sorted(sites, key=lambda s: (s[1], s[2])))
+
+
+def sites_appel(file_path: str) -> "list[dict] | None":
+    """Sites d'appel d'un fichier (index persistant). None = fichier ILLISIBLE (jamais [] : UNKNOWN != NO)."""
+    abs_path = file_path if os.path.isabs(file_path) else str(ROOT / file_path)
+    idx = _index_fichier(abs_path)
+    if idx is None:
+        return None
+    return [{"englobante": e, "ligne": l, "col": c, "expr": x, "type": t, "receveur": r, "arg0": a0,
+             "kwargs": list(kw), "kwargs_dynamiques": bool(dd)}
+            for e, l, c, x, t, r, a0, kw, dd in idx["sites"]]
+
+
 def _indexer_arbre(tree: ast.AST) -> dict:
     alias: dict = {}
     for n in ast.walk(tree):
@@ -355,7 +435,8 @@ def _indexer_arbre(tree: ast.AST) -> dict:
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defs.append((None, node.name, node.lineno))
-    return {"alias": alias, "fonctions": fonctions, "defs": defs}
+    return {"alias": alias, "fonctions": fonctions, "defs": defs, "sites": _sites_de(tree),
+            "sites_v": _SITES_VERSION}
 
 
 def _index_fichier(fp: str) -> "dict | None":
@@ -368,7 +449,8 @@ def _index_fichier(fp: str) -> "dict | None":
     except OSError:
         return None
     connu = _INDEX_CACHE.get(fp)
-    if connu is not None and connu[0] == st.st_mtime_ns and connu[1] == st.st_size:
+    if connu is not None and connu[0] == st.st_mtime_ns and connu[1] == st.st_size \
+            and (connu[2] is None or connu[2].get("sites_v") == _SITES_VERSION):  # autre version : recalcule
         return connu[2]
     try:
         idx = _indexer_arbre(ast.parse(Path(fp).read_text(encoding="utf-8", errors="replace")))

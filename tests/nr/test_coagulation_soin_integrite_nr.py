@@ -139,6 +139,23 @@ def test_commits_non_pousses_est_un_etat_pas_une_alerte():
     assert voie == "ack" and "etat" in raison.lower()
 
 
+def test_commits_non_pousses_git_muet_est_inconnu_jamais_resolu(monkeypatch):
+    """07/12 : le rescan lisait `rev-list --count` illisible (None) comme « constat absent » -> RESOLU -> acquitte.
+    Un compte illisible est INCONNU ; seul un compte LU sous le seuil resout."""
+    rep = {"rev-list": None}
+
+    def faux_git(repo, *args):
+        if args[0] == "rev-parse":
+            return "origin/main" if "--symbolic-full-name" in args else "main"
+        return rep.get(args[0])
+    monkeypatch.setattr(D, "_git", faux_git)
+    assert D.remesurer("commits_non_pousses", "main->origin/main")["etat"] == "INCONNU"
+    rep["rev-list"] = "0"
+    assert D.remesurer("commits_non_pousses", "main->origin/main")["etat"] == "RESOLU"
+    rep["rev-list"] = str(D.UNPUSHED_WARN)
+    assert D.remesurer("commits_non_pousses", "main->origin/main")["etat"] == "PERSISTE"
+
+
 def test_securite_et_service_restent_tries_avant_le_soin():
     assert C._triage(_ev("ci_en_echec", "gitleaks", fuite="secret exfil"))[0] == "escalate"
     ev = _ev("ci_en_echec")

@@ -191,6 +191,90 @@ def contenu_test_appui(rel: str, dep_absente: str | None = None) -> str:
     ) % (MARQUEUR, r, stem)
 
 
+# 21/11 (NR test_appui_exclut_effets_de_bord_nr) : appels qui, AFFECTES au niveau module, agissent hors du processus
+# (sous-processus, reseau, ecriture disque). Un appel nu, une boucle ou un `with` au niveau module sont signales sans liste.
+_APPELS_A_EFFET = {"run", "Popen", "call", "check_call", "check_output", "system", "urlretrieve", "urlopen",
+                   "download", "write_text", "write_bytes", "mkdir", "makedirs", "main", "start"}
+_BASES_RESEAU = {"requests", "httpx"}
+
+
+def _nom_appel(noeud):
+    f = getattr(noeud, "func", None)
+    if f is None:
+        return None, None
+    if hasattr(f, "attr"):
+        base = getattr(f.value, "id", None)
+        return f.attr, base
+    return getattr(f, "id", None), None
+
+
+def _appel_a_effet(valeur) -> bool:
+    import ast as _ast
+    for n in _ast.walk(valeur):
+        if isinstance(n, _ast.Call):
+            nom, base = _nom_appel(n)
+            if nom in _APPELS_A_EFFET or (base in _BASES_RESEAU and nom in {"get", "post", "put", "delete"}):
+                return True
+    return False
+
+
+def _garde_main(noeud) -> bool:
+    import ast as _ast
+    t = getattr(noeud, "test", None)
+    return (isinstance(t, _ast.Compare) and getattr(t.left, "id", None) == "__name__"
+            and any(getattr(c, "value", None) == "__main__" for c in t.comparators))
+
+
+def _effets_du_bloc(corps) -> str | None:
+    import ast as _ast
+    for s in corps:
+        if isinstance(s, (_ast.Import, _ast.ImportFrom, _ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef,
+                          _ast.Pass, _ast.Global, _ast.Nonlocal)):
+            continue
+        if isinstance(s, _ast.Expr):
+            if isinstance(s.value, _ast.Constant):
+                continue                    # docstring
+            return "L%d appel au chargement" % s.lineno
+        if isinstance(s, (_ast.For, _ast.AsyncFor, _ast.While, _ast.With, _ast.AsyncWith)):
+            return "L%d %s au chargement" % (s.lineno, type(s).__name__.lower())
+        if isinstance(s, (_ast.Assign, _ast.AnnAssign, _ast.AugAssign)):
+            if s.value is not None and _appel_a_effet(s.value):
+                return "L%d affectation qui appelle une primitive a effet" % s.lineno
+            continue
+        if isinstance(s, _ast.If):
+            if _garde_main(s):
+                sous = _effets_du_bloc(s.orelse)
+            else:
+                sous = _effets_du_bloc(s.body) or _effets_du_bloc(s.orelse)
+            if sous:
+                return sous
+            continue
+        if isinstance(s, _ast.Try):
+            sous = (_effets_du_bloc(s.body) or _effets_du_bloc(s.orelse) or _effets_du_bloc(s.finalbody)
+                    or next((x for h in s.handlers for x in [_effets_du_bloc(h.body)] if x), None))
+            if sous:
+                return sous
+            continue
+        return "L%d instruction %s au chargement" % (s.lineno, type(s).__name__)
+    return None
+
+
+def effets_de_bord_au_chargement(rel: str, racine=None) -> str | None:
+    """Motif « EFFETS_DE_BORD : ... » si importer `rel` agit hors du processus (appel nu, boucle, `with`, sous-processus,
+    reseau, ecriture) ; None sinon. STATIQUE (AST) : rien n'est execute -- la sonde d'import, elle, EXECUTE le script.
+    21/11 : download_phi35, create_sample_network_vsdx... passaient la sonde et recevaient un appui qui rejouait leurs
+    effets a chaque test. Fichier absent ou illisible : None (aucune preuve d'effet ; la sonde echouera sur l'absence).
+    NR tests/nr/test_appui_exclut_effets_de_bord_nr.py"""
+    import ast as _ast
+    r = Path(racine) if racine is not None else ROOT
+    try:
+        arbre = _ast.parse((r / str(rel).replace("\\", "/")).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError):
+        return None
+    motif = _effets_du_bloc(arbre.body)
+    return ("EFFETS_DE_BORD : %s (script a lancer, pas a importer)" % motif) if motif else None
+
+
 def sonder_import(rel: str, racine=None) -> tuple[bool, str]:
     """L'import se fait-il, VRAIMENT ? En SOUS-PROCESSUS : les effets de bord restent dehors."""
     r = Path(racine) if racine is not None else ROOT
@@ -271,6 +355,9 @@ def generer(rels, racine=None, sonde=None, appliquer: bool = False, valider=None
     def _un(rel):
         """Sonde, ecrit, valide UN module. Chaque cible a son propre fichier :
         aucun etat partage, donc parallelisable sans verrou."""
+        effet = effets_de_bord_au_chargement(rel, r)
+        if effet:
+            return rel, None, effet     # jamais sonde : la sonde executerait le script
         ok, motif = sonde(rel, r)
         dep = None if ok else dependance_tierce_absente(motif, r)
         if not ok and not dep:

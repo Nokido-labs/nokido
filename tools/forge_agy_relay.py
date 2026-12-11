@@ -53,21 +53,56 @@ def traiter(corps: dict, demander) -> dict:
     prompt = str((corps or {}).get("prompt") or "")
     if not prompt.strip():
         return {"error": "prompt vide"}
-    if len(prompt) > PROMPT_MAX:
-        return {"error": "prompt de %d car. > %d (limite argv d'agy) : envoyer un pointeur fichier:ligne"
-                         % (len(prompt), PROMPT_MAX)}
+    # 05/12 : plus de refus au-dela de la limite argv -- GeminiCLI.ask pose le prompt entier en fichier et ne passe
+    # que le POINTEUR a agy (forge_agent_proxy.prompt_par_pointeur, NR test_agy_prompt_par_pointeur_nr).
+    # 06/12 (owner « adapter model et effort a la tache » ; NR test_palier_jures_modele_observe_nr) : le palier de
+    # l'appelant (forge_palier_effort) traverse le relais ; le demandeur rend le modele SERVI quand la CLI le dit
+    opts = {k: (corps or {}).get(k) for k in ("model", "effort", "tache_organe") if (corps or {}).get(k)}
     try:
-        return {"response": demander(prompt, (corps or {}).get("system_prompt"))}
+        r = demander(prompt, (corps or {}).get("system_prompt"), **opts) if opts else \
+            demander(prompt, (corps or {}).get("system_prompt"))
+        return dict(r) if isinstance(r, dict) else {"response": r}
     except Exception as e:  # noqa: BLE001
         return {"error": "%s: %s" % (type(e).__name__, str(e)[:300])}
 
 
-def _demander_agy(prompt: str, system_prompt) -> str:
+def _cli_au_palier(cls, model, effort, tache_organe=False):
+    cli = cls()
+    if model:
+        cli.model = model
+    cli.effort = effort
+    cli.tache_organe = bool(tache_organe)  # 06/12 decision owner : pointeur conserve pour une tache d'organe
+    return cli
+
+
+def _demander_agy(prompt: str, system_prompt, model=None, effort=None, tache_organe=False) -> dict:
     os.environ["LAFORGE_AGY_RELAY_INTERNE"] = "1"   # GeminiCLI ne rappelle pas ce relais : il lance agy ici
     import asyncio
 
     from nokido_agent.app.forge_agent_proxy import GeminiCLI
-    return asyncio.run(GeminiCLI().ask(prompt, [], system_prompt, 4000, 1500)) or ""
+    cli = _cli_au_palier(GeminiCLI, model, effort, tache_organe)
+    txt = asyncio.run(cli.ask(prompt, [], system_prompt, 4000, 1500)) or ""
+    return {"response": txt, "modele_servi": getattr(cli, "modele_observe", None),
+            "prompt_sha12": getattr(cli, "prompt_sha12", None)}
+
+
+def _demander_claude(prompt: str, system_prompt, model=None, effort=None, tache_organe=False) -> dict:
+    """05/12 (owner, jures payants ; NR test_relais_owner_jures_payants_nr) : Claude Code OAuth en SESSION OWNER ; le
+    prompt passe par stdin (pas de limite argv). LAFORGE_AGY_RELAY_INTERNE : ClaudeCLI ne rappelle pas ce relais."""
+    os.environ["LAFORGE_AGY_RELAY_INTERNE"] = "1"
+    import asyncio
+
+    from nokido_agent.app.forge_agent_proxy import ClaudeCLI
+    cli = _cli_au_palier(ClaudeCLI, model, effort, tache_organe)
+    txt = asyncio.run(cli.ask(prompt, [], system_prompt, 4000, 1500)) or ""
+    return {"response": txt, "modele_servi": getattr(cli, "modele_observe", None),
+            "prompt_sha12": getattr(cli, "prompt_sha12", None)}
+
+
+def choisir_demandeur(provider):
+    """Aiguillage par fournisseur. Avant le 05/12 le relais ignorait `provider` : une demande claude_cli recevait une
+    reponse AGY etiquetee Claude. Fournisseur inconnu = None (refus dit), jamais un autre modele a sa place."""
+    return {"gemini_cli": _demander_agy, "claude_cli": _demander_claude}.get(str(provider or "gemini_cli"))
 
 
 def _journaliser(entree: dict) -> None:
@@ -99,10 +134,13 @@ class _Gestion(BaseHTTPRequestHandler):
             corps = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
             return self._repondre(400, {"error": "JSON illisible"})
+        demander = choisir_demandeur(corps.get("provider"))
+        if demander is None:
+            return self._repondre(400, {"error": "fournisseur non relaye : %r" % corps.get("provider")})
         t0 = time.time()
         with _VERROU:   # un seul agy a la fois (son workdir est partage)
             _etat["dernier"] = time.time()
-            rep = traiter(corps, _demander_agy)
+            rep = traiter(corps, demander)
             _etat["dernier"], _etat["appels"] = time.time(), _etat["appels"] + 1
         _journaliser({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "prompt_car": len(str(corps.get("prompt") or "")),
                       "duree_s": round(time.time() - t0, 1), "ok": "response" in rep,

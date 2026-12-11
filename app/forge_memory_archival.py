@@ -548,9 +548,11 @@ class ArchivalMemory:
 
     # --- Context composition ---
 
-    def compose_context(self, recall_query: Optional[str] = None, max_chars: int = 12000) -> str:
+    def compose_context(self, recall_query: Optional[str] = None, max_chars: int = 12000,
+                        session_filter: bool = False) -> str:
         """Compose prompt = core_memory + recalled_archival + main_buffer.
-        Format Letta-style avec headers explicites."""
+        Format Letta-style avec headers explicites. session_filter : le rappel reste dans la
+        session (08/12 : cowork partage agent_id='cowork' entre projets -> fuite inter-projets)."""
         parts = []
         core = self.get_core()
         if core.get("persona"):
@@ -561,7 +563,7 @@ class ArchivalMemory:
             parts.append(f"### Core facts\n{core['facts']}")
 
         if recall_query:
-            recalled = self.recall(recall_query, top_k=5)
+            recalled = self.recall(recall_query, top_k=5, session_filter=session_filter)
             if recalled:
                 parts.append("### Recalled from archival memory")
                 for m in recalled[:5]:

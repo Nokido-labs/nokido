@@ -101,7 +101,8 @@ def test_la_recherche_du_moteur_marque_sans_retirer(compress, monkeypatch):
     monkeypatch.setattr(FMA, "annoter", lambda docs, **_k: docs)
     monkeypatch.setattr(FRR, "observer", lambda *_a, **_k: None)
     moteur = RAGEngine.__new__(RAGEngine)
-    moteur.chunks = [{"id": i, "text": "contenu temoin assez long pour rester tel quel", "source": s, "domain": "general", "role_hint": "chat", "embedding": [1.0, 0.0], "quality_score": 1.0}
+    # Textes DISTINCTS : des textes identiques sont fondus en un resultat (regroupement du 2026-11-19), ce qui n'est pas un retrait de tiers.
+    moteur.chunks = [{"id": i, "text": f"contenu temoin {i} assez long pour rester tel quel", "source": s, "domain": "general", "role_hint": "chat", "embedding": [1.0, 0.0], "quality_score": 1.0}
                      for i, s in (("a", "github:o/d/README.md"), ("b", "session:2026-11-04:solution"))]
     moteur.bm25_index = object()
     moteur.session_ctxs = {}

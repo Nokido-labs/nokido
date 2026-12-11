@@ -38,6 +38,10 @@ GARDEES = {
     "tools/forge_cve_nvd_download.py", "tools/forge_deep_doc_enricher.py", "tools/forge_ingest_ai_prompts_landscape.py",
     "tools/forge_knowledge_pack_import.py", "tools/forge_metier_kb_ingest.py", "tools/forge_metier_pool.py", "tools/forge_vendor_kb_ingest.py",
     "tools/index_cve_rag.py", "tools/ingest_litellm_batch.py", "tools/nokido_hub.py", "tools/run_gitingest_index.py",
+    # 16/11 : le garde lui-meme ecrit la QUARANTAINE (doc officielle refusee -> rag_chunks active=0), apres son propre verdict.
+    "app/forge_prompt_guard.py",
+    # 17/11 : fiches-depots de l'index E: (nom et url lus dans l'en-tete du dump = tiers).
+    "tools/forge_veille_index_e.py",
 }
 # Passent par ecrire_chunk, donc par le garde : forge_hot_ingest, forge_kaggle_bridge, et les voies internes qui l'appellent.
 PAR_ECRIRE_CHUNK = {"app/forge_hot_ingest.py", "app/forge_kaggle_bridge.py", "app/forge_interaction_test.py", "app/forge_resonance_filter.py", "app/forge_swarm.py",
@@ -55,6 +59,10 @@ INTERNES = {
     "tools/forge_fts_repair.py", "tools/forge_golden_rules_ast.py", "tools/forge_knowledge_pack.py", "tools/forge_memory_consolidator.py",
     "tools/forge_module_cards.py", "tools/forge_post_commit.py", "tools/forge_rag_dedup_hash.py", "tools/gemini_poll_daemon.py",
     "tools/ingest_gitingest.py", "tools/precautionary_pr_controller.py",
+    # 17/11 : n'ecrit que dans sa base EN MEMOIRE (autotest du trigger forge_tier_guard), jamais dans V:.
+    "tools/forge_tier_guard_install.py",
+    # 23/11 : banc PPR (gain 8) : lit la base vivante en mode=ro, n'ecrit que dans sa base EN MEMOIRE (autotest).
+    "tools/bancs/banc_ppr_graines_rrf.py",
 }
 ECRITURE = r"INSERT( OR [A-Z]+)? INTO rag_chunks\b|ecrire_chunk\("
 

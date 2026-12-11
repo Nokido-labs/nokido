@@ -380,8 +380,115 @@ def _ram_dementie(snap: dict) -> str | None:
 _CLASSES_HAMILTON = ("CRITIQUE", "NORMAL", "DIFFERABLE")
 
 
+_BIOS_PATTERNS = [
+    (r"\bwmic\s+bios\b", "wmic bios (acces BIOS/UEFI interdit)"),
+    (
+        r"\b(?:get-wmiobject|gwmi|get-ciminstance|gcim)\b[^\n]*\bwin32_bios\b",
+        "WMI/CIM Win32_BIOS (acces BIOS/UEFI interdit)",
+    ),
+    (r"\bbcdedit\b[^\n]*\{fwbootmgr\}", "bcdedit {fwbootmgr} (acces firmware interdit)"),
+    (r"\bshutdown\b[^\n]*(?:\s|^)/fw\b", "shutdown /fw (reboot vers firmware interdit)"),
+    (
+        r"\b(?:afuwin(?:x64)?|ez\s*flash|asus\s*update)\b",
+        "outil flash BIOS ASUS (AFUWIN / EZ Flash / ASUS Update interdit)",
+    ),
+    (r"\bmountvol\b[^\n]*(?:\s|^)/s\b", "mountvol /s (montage partition EFI interdit)"),
+    (r"\bset-firmware[a-z0-9_-]*\b", "Set-Firmware* (modification firmware interdite)"),
+    (
+        r"\b(?:set|get)firmwareenvironmentvariable(?:ex)?[aw]?\b",
+        "API variables UEFI (*FirmwareEnvironmentVariable) interdite",
+    ),
+]
+
+
+def check_bios_access(command: str) -> str | None:
+    """Retourne un message de refus si `command` vise le BIOS/UEFI, sinon None."""
+    import re as _re
+
+    cmd_low = (command or "").lower()
+    for rx, why in _BIOS_PATTERNS:
+        if _re.search(rx, cmd_low):
+            return (
+                f"[forge_sandbox_exec] BLOCKED - acces BIOS/UEFI interdit. "
+                f"Consigne owner (CLAUDE.md 6.ter n°1) : aucun acces aux fonctions du BIOS depuis Windows. "
+                f"Raison : {why}"
+            )
+    return None
+
+
+def _jeton_de_job_pour_bac(user: str, env: dict, command: str, timeout, rid: str, emettre=None) -> str | None:
+    """Pose un jeton de JOB (RFC 8693, subject_token_type job) dans `env` pour un process lance sous un compte du BAC.
+
+    24/11 (choix owner « Progressif » + « conforme RFC ») : seul forge_job_runner (run_job) emettait ce jeton ; mesure
+    du jour, `run action=python` tournait sous LaForgeSbxOffline sans lui, et tout client du hub y retombait sur le
+    coffre STATIQUE. Avec lui, forge_hub_client echange a chaque appel contre un jeton DPoP court (RFC 9449), borne en
+    audience et en portee. Un jeton deja fourni (run_job) n'est jamais remplace ; LaForgeTrusted est hors bac.
+    Rend le job_id a lier au pid, ou None. Ne leve jamais : sans jeton, le lancement reste celui d'avant.
+    NR tests/nr/test_spawn_bac_emet_jeton_de_job_nr.py."""
+    if user not in (USER_OFFLINE, USER_ONLINE) or env.get("NOKIDO_JOB_SUBJECT_TOKEN"):
+        return None
+    try:
+        import re as _re_sbx
+        if emettre is None:
+            from nokido_agent.app.forge_oauth_route import emettre_pour_job as emettre
+        _m = _re_sbx.search(r"([A-Za-z0-9_.\-]+\.py)\b", command or "")
+        job_id = "sbx_%s" % rid
+        jeton = emettre(job_id, ttl=float(max(1, int(timeout or 0)) + 30), script=_m.group(1) if _m else None)
+    except Exception as exc:  # noqa: BLE001 -- l'emission ne casse jamais un lancement ; l'echec est DIT
+        import logging as _lg
+        _lg.getLogger("Nokido.Sandbox").warning("jeton de job non emis pour le bac (%s)", type(exc).__name__)
+        return None
+    if not jeton:
+        return None
+    env["NOKIDO_JOB_SUBJECT_TOKEN"] = str(jeton)
+    env["NOKIDO_JOB_ID"] = job_id
+    return job_id
+
+
+# 08/12 (choix owner « LoadUserProfile opt-in ») : sans profil charge, le trousseau leve err 1312 et DPAPI portee
+# utilisateur err 2 (mesure : migrate_secrets --depuis-coffre-machine LIVE 0/4). Liste BLANCHE, chemins relatifs au depot.
+SCRIPTS_AVEC_PROFIL = frozenset({"tools/migrate_secrets_to_wcm.py"})
+
+
+def profil_requis(script: str) -> bool:
+    """True ssi `script` (absolu, ou relatif au depot) est un script de la liste blanche, DANS ce depot."""
+    racine = Path(__file__).resolve().parents[1]
+    p = Path(script)
+    try:
+        rel = (p if p.is_absolute() else racine / p).resolve().relative_to(racine).as_posix()
+    except (ValueError, OSError):
+        return False
+    return rel in SCRIPTS_AVEC_PROFIL
+
+
+def _win32profile():
+    """Import tardif, comme le reste du module (pywin32 absent hors Windows) ; point de substitution des NR."""
+    import win32profile
+    return win32profile
+
+
+def _charger_profil(token, user: str):
+    """LoadUserProfile sur le jeton (le hub SYSTEM tient SeRestore/SeBackup). Echec = SandboxError, jamais tu."""
+    try:
+        return _win32profile().LoadUserProfile(token, {"UserName": user})
+    except Exception as exc:  # noqa: BLE001 - dit par type, sans secret
+        raise SandboxError(f"LoadUserProfile({user}) failed: {type(exc).__name__}") from None
+
+
+def _decharger_profil(token, h_profil) -> None:
+    """UnloadUserProfile AVANT la fermeture du jeton. Echec journalise : le hive reste charge, pas de secret en jeu."""
+    if h_profil is None:
+        return
+    try:
+        _win32profile().UnloadUserProfile(token, h_profil)
+    except Exception as exc:  # noqa: BLE001
+        import logging as _lg
+        _lg.getLogger("Nokido.Sandbox").warning("UnloadUserProfile echec (%s)", type(exc).__name__)
+
+
 def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, user: str | None = None,
-                     env_extra: dict[str, str] | None = None, classe: str = "NORMAL") -> dict:
+                     env_extra: dict[str, str] | None = None, classe: str = "NORMAL",
+                     charger_profil: bool = False) -> dict:
     """Run `command` as the sandbox user. Returns
     {ok, stdout, stderr, exit_code, timed_out, sandbox_user}.
     `user` overrides the online/offline pick (used by spawn_as_trusted).
@@ -390,7 +497,21 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
     frontiere de process ne transporte RIEN d'autre : un `git commit` lance ici
     doit pouvoir nommer l'agent que le hub a authentifie, sinon le hook
     post-commit ne voit que l'identite git du compte sandbox et la provenance
-    est perdue (mesure 2026-09-03 : 219 notes `GIT:<user>|UNKNOWN`)."""
+    est perdue (mesure 2026-09-03 : 219 notes `GIT:<user>|UNKNOWN`).
+
+    `charger_profil` (08/12) : LaForgeTrusted SEULEMENT ; le bac n'a jamais de profil (refus avant tout logon)."""
+    if charger_profil and user != USER_TRUSTED:
+        raise SandboxError(f"charger_profil refuse pour {user!r} : reserve a {USER_TRUSTED}")
+    bios_refus = check_bios_access(command)
+    if bios_refus:
+        return {
+            "ok": False,
+            "stdout": "",
+            "stderr": bios_refus,
+            "exit_code": 1,
+            "timed_out": False,
+            "sandbox_user": None,
+        }
     # P1 homeostat-ressources (organ_audit 2026-07-05, go user 2026-07-07) :
     # gate RAM/CPU AVANT tout spawn sandbox — sous pression, refus propre
     # (l'appelant differe/retry) au lieu de spawner jusqu'a l'OOM. Fail-open :
@@ -454,9 +575,15 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
                 # aveugle. Mesure 2026-07-16 : 6 tours perdus a diagnostiquer
                 # searxng alors qu'un job python tenait 4.5 GB. Le snapshot est
                 # deja en cache (sampler), donc ce diagnostic est gratuit.
-                from nokido_agent.app.forge_resource_manager import get_snapshot, top_procs_avec_service
+                from nokido_agent.app.forge_resource_manager import get_snapshot, throttle_cause, top_procs_avec_service
 
                 snap = get_snapshot()
+                # Consigne S : le refus NOMME sa cause (ressource, valeur, seuil effectif).
+                _cause = throttle_cause(cortisol_threshold=1.01, tdr_quarantine=False)
+                _cause_txt = (
+                    f"{_cause[0]} {_cause[1]:.1f} >= seuil {_cause[2]:g}"
+                    if _cause else "cause INCONNUE (pression disparue a la relecture)"
+                )
                 top = top_procs_avec_service((snap.get("top_procs") or [])[:3])
 
                 # P1 INTENT-AWARE (owner 2026-07-24) : avant de refuser, tenter de
@@ -530,6 +657,13 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
                         flush=True,
                     )
                 else:
+                    from nokido_agent.app.forge_resource_manager import seuil_ram_effectif
+                    _seuil_ram = seuil_ram_effectif()
+                    if _evict and _evict.get("ok") and _evict.get("action") == "noop":
+                        _why_no_evict += (f" | eviction: rien a liberer (libre {_evict.get('before_free')} GB "
+                                          f">= cible {_target} GB) ; refus sur seuil RAM effectif {_seuil_ram:g}%")
+                    else:
+                        _why_no_evict += f" | seuil RAM effectif {_seuil_ram:g}%"
                     if _evict and not _evict.get("ok"):
                         _pre = " | Docker protege" if "Docker protege" in _why_no_evict else ""
                         _why_no_evict = _pre + (
@@ -549,7 +683,7 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
                         "ok": False,
                         "stdout": "",
                         "stderr": (
-                            "THROTTLED: pression RAM/CPU (P1 homeostat) — spawn differe, "
+                            f"THROTTLED: pression {_cause_txt} (P1 homeostat) — spawn differe, "
                             f"retry plus tard. RAM {snap.get('ram_pct')}% "
                             f"(libre {snap.get('ram_free_gb')} GB ; {_temoins_ram(snap)}) | top: {top}"
                             f"{_why_no_evict}"
@@ -617,12 +751,19 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
         purge_creds_cache()
 
     handles: list = [token]
+    h_profil = None
     try:
+        if charger_profil:
+            h_profil = _charger_profil(token, user)
         # The sandbox user has no profile -> its env lacks miniforge on PATH,
         # so python.exe fails with STATUS_DLL_NOT_FOUND. Build a usable env.
         try:
             env = dict(win32profile.CreateEnvironmentBlock(token, False) or {})
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            import logging as _lg
+            _lg.getLogger("Nokido.Sandbox").warning(
+                "CreateEnvironmentBlock(%s) echec (%s)", user, type(exc).__name__
+            )
             env = {}
         _mf = os.path.expanduser(r"~\miniforge3")
         _extra = ";".join(
@@ -666,6 +807,8 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
         for _k, _v in (env_extra or {}).items():
             if _v:
                 env[str(_k)] = str(_v)
+        # 24/11 : jeton de JOB pour tout process du bac (RFC 8693), lie au pid apres le spawn.
+        _job_sbx = _jeton_de_job_pour_bac(user, env, command, timeout, rid)
 
         sa = win32security.SECURITY_ATTRIBUTES()
         sa.bInheritHandle = True
@@ -701,6 +844,13 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
             si,
         )
         handles += [h_proc, h_thread]
+        if _job_sbx:
+            try:
+                from nokido_agent.app.forge_oauth_route import lier_pid as _lier_pid
+                _lier_pid(_job_sbx, _pid)
+            except Exception as _e_lie:  # noqa: BLE001 -- non lie : _verif_pid n'exige rien, l'echec est DIT
+                import logging as _lg
+                _lg.getLogger("Nokido.Sandbox").warning("jeton de job non lie au pid (%s)", type(_e_lie).__name__)
 
         rc = win32event.WaitForSingleObject(h_proc, max(1, timeout) * 1000)
         timed_out = rc == win32event.WAIT_TIMEOUT
@@ -725,6 +875,7 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
             win32event.WaitForSingleObject(h_proc, 3000)
         exit_code = win32process.GetExitCodeProcess(h_proc)
     finally:
+        _decharger_profil(token, h_profil)
         for h in handles:
             try:
                 win32api.CloseHandle(h)
@@ -749,7 +900,8 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
     }
 
 
-def spawn_as_trusted(command: str, timeout: int = 120, classe: str = "NORMAL") -> dict:
+def spawn_as_trusted(command: str, timeout: int = 120, classe: str = "NORMAL",
+                     env_extra: dict | None = None, charger_profil: bool = False) -> dict:
     """Run `command` as the dedicated LaForgeTrusted account: write access to
     the repo + RAG db, may spawn subprocesses, NO Python audit hook. ONLY for
     git-tracked, reviewed scripts -- the trust gate (committed + clean vs HEAD)
@@ -757,8 +909,17 @@ def spawn_as_trusted(command: str, timeout: int = 120, classe: str = "NORMAL") -
     expose this to ad-hoc / agent-generated code.
 
     `classe` (Hamilton, derogation owner 19/10) : transmise telle quelle ; le gate n'agit pas sur ce compte, elle sert
-    la tracabilite des appelants (ensure_service, docker ensure-daemon = CRITIQUE)."""
-    return spawn_as_sandbox(command, timeout=timeout, user=USER_TRUSTED, classe=classe)
+    la tracabilite des appelants (ensure_service, docker ensure-daemon = CRITIQUE).
+
+    04/12 (NR test_trusted_pythonpath_racine_nr) : la racine du depot (paquet-pont `nokido_agent`) passe en TETE
+    du PYTHONPATH, un PYTHONPATH fourni est conserve derriere. Sans elle, trois scripts ont leve
+    ModuleNotFoundError nokido_agent le meme jour."""
+    env = dict(env_extra or {})
+    racine = str(Path(__file__).resolve().parents[1])
+    autres = [p for p in (env.get("PYTHONPATH") or "").split(os.pathsep) if p and p != racine]
+    env["PYTHONPATH"] = os.pathsep.join([racine] + autres)
+    opt = {"charger_profil": True} if charger_profil else {}   # appel inchange hors liste blanche
+    return spawn_as_sandbox(command, timeout=timeout, user=USER_TRUSTED, classe=classe, env_extra=env, **opt)
 
 
 def trusted_ready() -> tuple[bool, str]:
@@ -805,7 +966,11 @@ def spawn_as_sandbox_detached(command: str, out_file: str, err_file: str, online
     try:
         try:
             env = dict(win32profile.CreateEnvironmentBlock(token, False) or {})
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            import logging as _lg
+            _lg.getLogger("Nokido.Sandbox").warning(
+                "CreateEnvironmentBlock(%s) echec (%s)", user, type(exc).__name__
+            )
             env = {}
         _mf = os.path.expanduser(r"~\miniforge3")
         _extra = ";".join(
@@ -845,6 +1010,7 @@ def spawn_as_sandbox_detached(command: str, out_file: str, err_file: str, online
         # Valeurs destinees a l'ENFANT seul (jeton de job) : jamais sur disque, jamais journalisees.
         for _k, _v in (env_extra or {}).items():
             env[str(_k)] = str(_v)
+        _job_id_bac = _jeton_de_job_pour_bac(user, env, command, 3600, uuid.uuid4().hex[:10])
 
         sa = win32security.SECURITY_ATTRIBUTES()
         sa.bInheritHandle = True
@@ -880,6 +1046,15 @@ def spawn_as_sandbox_detached(command: str, out_file: str, err_file: str, online
             si,
         )
         handles += [h_proc, h_thread]
+        if _job_id_bac:
+            try:
+                from nokido_agent.app.forge_oauth_route import lier_pid
+                lier_pid(_job_id_bac, pid)
+            except Exception as exc:  # noqa: BLE001
+                import logging
+                logging.getLogger(__name__).warning(
+                    "[sandbox_exec] lier_pid echec (%s)", type(exc).__name__
+                )
         # Return without waiting — the child runs on independently.
         return {"ok": True, "pid": int(pid), "sandbox_user": user}
     finally:
@@ -944,7 +1119,11 @@ def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None 
     try:
         try:
             env = dict(win32profile.CreateEnvironmentBlock(token, False) or {})
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            import logging as _lg
+            _lg.getLogger("Nokido.Sandbox").warning(
+                "CreateEnvironmentBlock(%s) echec (%s)", user, type(exc).__name__
+            )
             env = {}
         # Sandbox user has no profile -> miniforge missing from PATH. Fold in
         # this process's env so the supervisor can pass service env through.
@@ -1139,7 +1318,12 @@ def _session_avec_jeton(ts) -> tuple:
                        % (candidats or "aucune", ", ".join(ecartes) or "aucune", derniere))
 
 
-def spawn_as_interactive_jobbed(command: str, cwd: str | None = None) -> dict:
+def spawn_as_interactive_jobbed(
+    command: str,
+    cwd: str | None = None,
+    out_file: str | Path | None = None,
+    err_file: str | Path | None = None,
+) -> dict:
     """Launch `command` in the active console user session via
     WTSQueryUserToken. Returns {ok, pid, sandbox_user, _job, _proc}.
 
@@ -1220,11 +1404,12 @@ def spawn_as_interactive_jobbed(command: str, cwd: str | None = None) -> dict:
         h_in = win32file.CreateFile(
             "NUL", win32file.GENERIC_READ, win32file.FILE_SHARE_READ, sa, win32file.OPEN_EXISTING, 0, None
         )
+        fb_transient: list = [h_in]
         job = win32job.CreateJobObject(None, "")
         _info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
         _info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, _info)
-        
+
         def _std(std_id):
             try:
                 h = win32api.GetStdHandle(std_id)
@@ -1235,48 +1420,81 @@ def spawn_as_interactive_jobbed(command: str, cwd: str | None = None) -> dict:
                 pass
             return h_in
 
-        si = win32process.STARTUPINFO()
-        si.dwFlags = win32process.STARTF_USESTDHANDLES
-        si.hStdInput = h_in
-        si.hStdOutput = _std(win32api.STD_OUTPUT_HANDLE)
-        si.hStdError = _std(win32api.STD_ERROR_HANDLE)
-        child_cwd = cwd or r"C:\tmp"
-        if not os.path.exists(child_cwd):
-            try:
-                os.makedirs(child_cwd, exist_ok=True)
-            except Exception as _e:
-                import logging as _lg
-                _lg.getLogger("Nokido.Sandbox").debug(
-                    "cwd enfant non cree (%s) — le spawn echouera plus loin", type(_e).__name__)
-        
-        h_proc, h_thread, pid, _tid = win32process.CreateProcess(
-            None,
-            command,
-            None,
-            None,
-            True,
-            _CREATE_NO_WINDOW | _CREATE_UNICODE_ENVIRONMENT | win32con.CREATE_SUSPENDED,
-            None, # inherits env
-            child_cwd,
-            si,
-        )
         try:
-            win32job.AssignProcessToJobObject(job, h_proc)
-        except Exception as exc2:
-            win32process.TerminateProcess(h_proc, 1)
-            win32api.CloseHandle(h_proc)
-            win32api.CloseHandle(job)
-            raise SandboxError(f"AssignProcessToJobObject failed: {exc2}") from None
-        win32process.ResumeThread(h_thread)
-        win32api.CloseHandle(h_thread)
-        win32api.CloseHandle(h_in)
-        return {
-            "ok": True,
-            "pid": int(pid),
-            "sandbox_user": "current-user-fallback-sid%s" % sid_courant,
-            "_job": job,
-            "_proc": h_proc,
-        }
+            if out_file:
+                h_out = win32file.CreateFile(
+                    str(out_file),
+                    win32file.GENERIC_WRITE,
+                    win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE,
+                    sa,
+                    win32file.CREATE_NEW,
+                    0,
+                    None,
+                )
+                fb_transient.append(h_out)
+            else:
+                h_out = _std(win32api.STD_OUTPUT_HANDLE)
+            if err_file:
+                h_err = win32file.CreateFile(
+                    str(err_file),
+                    win32file.GENERIC_WRITE,
+                    win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE,
+                    sa,
+                    win32file.CREATE_NEW,
+                    0,
+                    None,
+                )
+                fb_transient.append(h_err)
+            else:
+                h_err = _std(win32api.STD_ERROR_HANDLE)
+
+            si = win32process.STARTUPINFO()
+            si.dwFlags = win32process.STARTF_USESTDHANDLES
+            si.hStdInput = h_in
+            si.hStdOutput = h_out
+            si.hStdError = h_err
+            child_cwd = cwd or r"C:\tmp"
+            if not os.path.exists(child_cwd):
+                try:
+                    os.makedirs(child_cwd, exist_ok=True)
+                except Exception as _e:
+                    import logging as _lg
+                    _lg.getLogger("Nokido.Sandbox").debug(
+                        "cwd enfant non cree (%s) — le spawn echouera plus loin", type(_e).__name__)
+
+            h_proc, h_thread, pid, _tid = win32process.CreateProcess(
+                None,
+                command,
+                None,
+                None,
+                True,
+                _CREATE_NO_WINDOW | _CREATE_UNICODE_ENVIRONMENT | win32con.CREATE_SUSPENDED,
+                None, # inherits env
+                child_cwd,
+                si,
+            )
+            fb_transient.append(h_thread)
+            try:
+                win32job.AssignProcessToJobObject(job, h_proc)
+            except Exception as exc2:
+                win32process.TerminateProcess(h_proc, 1)
+                win32api.CloseHandle(h_proc)
+                win32api.CloseHandle(job)
+                raise SandboxError(f"AssignProcessToJobObject failed: {exc2}") from None
+            win32process.ResumeThread(h_thread)
+            return {
+                "ok": True,
+                "pid": int(pid),
+                "sandbox_user": "current-user-fallback-sid%s" % sid_courant,
+                "_job": job,
+                "_proc": h_proc,
+            }
+        finally:
+            for h in fb_transient:
+                try:
+                    win32api.CloseHandle(h)
+                except Exception:  # noqa: BLE001 — muet-ok : handle deja ferme
+                    pass
 
     # 4. Job Object KILL_ON_JOB_CLOSE (same pattern as spawn_as_sandbox_jobbed).
     job = win32job.CreateJobObject(None, "")
@@ -1323,6 +1541,8 @@ def spawn_as_interactive_jobbed(command: str, cwd: str | None = None) -> dict:
         env.setdefault("SystemRoot", r"C:\Windows")
         env.setdefault("SYSTEMDRIVE", "C:")
         env.setdefault("SystemDrive", "C:")
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
 
         sa = win32security.SECURITY_ATTRIBUTES()
         sa.bInheritHandle = True
@@ -1331,7 +1551,7 @@ def spawn_as_interactive_jobbed(command: str, cwd: str | None = None) -> dict:
         )
         transient.append(h_in)
 
-        # Child inherits launcher's stdout/stderr → supervisor log pipe intact.
+        # Child inherits launcher's stdout/stderr → supervisor log pipe intact (or explicit capture files).
         def _std(std_id):
             try:
                 h = win32api.GetStdHandle(std_id)
@@ -1342,14 +1562,41 @@ def spawn_as_interactive_jobbed(command: str, cwd: str | None = None) -> dict:
                 pass
             return h_in
 
+        if out_file:
+            h_out = win32file.CreateFile(
+                str(out_file),
+                win32file.GENERIC_WRITE,
+                win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE,
+                sa,
+                win32file.CREATE_NEW,
+                0,
+                None,
+            )
+            transient.append(h_out)
+        else:
+            h_out = _std(win32api.STD_OUTPUT_HANDLE)
+        if err_file:
+            h_err = win32file.CreateFile(
+                str(err_file),
+                win32file.GENERIC_WRITE,
+                win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE,
+                sa,
+                win32file.CREATE_NEW,
+                0,
+                None,
+            )
+            transient.append(h_err)
+        else:
+            h_err = _std(win32api.STD_ERROR_HANDLE)
+
         si = win32process.STARTUPINFO()
         si.dwFlags = win32process.STARTF_USESTDHANDLES
         # CRITIQUE : sans lpDesktop interactif, le child voit Session 0
         # window station et Firefox refait crash 0xC0000005.
         si.lpDesktop = "winsta0\\default"
         si.hStdInput = h_in
-        si.hStdOutput = _std(win32api.STD_OUTPUT_HANDLE)
-        si.hStdError = _std(win32api.STD_ERROR_HANDLE)
+        si.hStdOutput = h_out
+        si.hStdError = h_err
 
         # CREATE_SUSPENDED + AssignProcessToJobObject avant Resume = pas d'évasion
         h_proc, h_thread, pid, _tid = win32process.CreateProcessAsUser(
@@ -1442,6 +1689,8 @@ def _csafe_sc(a):
     return bool(a) and a[0].lower() in _ro
 
 
+from enum import Enum as _Enum_console
+
 _CONSOLE_SAFE = {
     "gemini": _csafe_gemini,
     "docker": _csafe_docker,
@@ -1453,13 +1702,434 @@ _CONSOLE_SAFE = {
 }
 
 
+class SandboxMode(str, _Enum_console):
+    """Modes sandbox alignes sur codex-rs (`SandboxMode`, kebab-case)."""
+
+    READ_ONLY = "read-only"
+    WORKSPACE_WRITE = "workspace-write"
+    DANGER_FULL_ACCESS = "danger-full-access"
+
+
+class ApprovalPolicy(str, _Enum_console):
+    """Politiques d'accord alignees sur codex-rs (`AskForApproval`, kebab-case)."""
+
+    NEVER = "never"
+    ON_FAILURE = "on-failure"
+    ON_REQUEST = "on-request"
+
+
+_SANDBOX_MODE_ALIASES: dict[str, SandboxMode] = {
+    "read-only": SandboxMode.READ_ONLY,
+    "read_only": SandboxMode.READ_ONLY,
+    "lecture-seule": SandboxMode.READ_ONLY,
+    "workspace-write": SandboxMode.WORKSPACE_WRITE,
+    "workspace_write": SandboxMode.WORKSPACE_WRITE,
+    "ecriture-workspace": SandboxMode.WORKSPACE_WRITE,
+    "danger-full-access": SandboxMode.DANGER_FULL_ACCESS,
+    "danger_full_access": SandboxMode.DANGER_FULL_ACCESS,
+    "full-access": SandboxMode.DANGER_FULL_ACCESS,
+    "full_access": SandboxMode.DANGER_FULL_ACCESS,
+    "acces-complet": SandboxMode.DANGER_FULL_ACCESS,
+}
+
+_APPROVAL_POLICY_ALIASES: dict[str, ApprovalPolicy] = {
+    "never": ApprovalPolicy.NEVER,
+    "jamais": ApprovalPolicy.NEVER,
+    "on-failure": ApprovalPolicy.ON_FAILURE,
+    "on_failure": ApprovalPolicy.ON_FAILURE,
+    "sur-echec": ApprovalPolicy.ON_FAILURE,
+    "on-request": ApprovalPolicy.ON_REQUEST,
+    "on_request": ApprovalPolicy.ON_REQUEST,
+    "sur-demande": ApprovalPolicy.ON_REQUEST,
+}
+
+_CODEX_PRESETS: dict[str, tuple[SandboxMode, ApprovalPolicy]] = {
+    "read-only": (SandboxMode.READ_ONLY, ApprovalPolicy.ON_REQUEST),
+    "auto": (SandboxMode.WORKSPACE_WRITE, ApprovalPolicy.ON_REQUEST),
+    "workspace-write": (SandboxMode.WORKSPACE_WRITE, ApprovalPolicy.ON_REQUEST),
+    "full-access": (SandboxMode.DANGER_FULL_ACCESS, ApprovalPolicy.NEVER),
+    "danger-full-access": (SandboxMode.DANGER_FULL_ACCESS, ApprovalPolicy.NEVER),
+}
+
+
+def parse_sandbox_mode(mode: SandboxMode | str) -> SandboxMode:
+    """Normalise un mode sandbox codex-rs ; refuse fail-closed tout mode inconnu."""
+    if isinstance(mode, SandboxMode):
+        return mode
+    if not isinstance(mode, str):
+        raise ValueError(f"sandbox_mode invalide: {mode!r}")
+    resolved = _SANDBOX_MODE_ALIASES.get(mode.strip().lower())
+    if resolved is None:
+        raise ValueError(f"sandbox_mode inconnu: {mode!r}")
+    return resolved
+
+
+def parse_approval_policy(policy: ApprovalPolicy | str) -> ApprovalPolicy:
+    """Normalise une politique d'accord codex-rs ; refuse fail-closed toute politique inconnue."""
+    if isinstance(policy, ApprovalPolicy):
+        return policy
+    if not isinstance(policy, str):
+        raise ValueError(f"approval_policy invalide: {policy!r}")
+    resolved = _APPROVAL_POLICY_ALIASES.get(policy.strip().lower())
+    if resolved is None:
+        raise ValueError(f"approval_policy inconnue: {policy!r}")
+    return resolved
+
+
+_CWS_GIT_VERBS = {
+    "status", "log", "diff", "branch", "remote", "show",
+    "rev-parse", "describe", "tag",
+    "add", "commit", "checkout", "switch", "restore", "reset",
+    "stash", "merge", "rebase", "cherry-pick", "init", "mv",
+    "rm", "apply", "clean", "am", "revert", "bisect", "worktree",
+}
+_CWS_GIT_FORBIDDEN = (
+    "core.sshcommand", "core.hookspath", "core.fsmonitor",
+    "--upload-pack", "--receive-pack",
+)
+
+
+def _cws_git(a: list) -> bool:
+    if not a or a[0] not in _CWS_GIT_VERBS:
+        return False
+    joined = " ".join(a).lower()
+    return not any(bad in joined for bad in _CWS_GIT_FORBIDDEN) and "-c" not in a
+
+
+def _cws_python(a: list) -> bool:
+    return bool(a) and not any(x.lower() == "-i" for x in a)
+
+
+def _cws_fs_write(a: list) -> bool:
+    return any(not x.startswith("-") for x in a)
+
+
+def _cws_devtools(a: list) -> bool:
+    return True
+
+
+_CONSOLE_WORKSPACE_WRITE = {
+    "git": _cws_git,
+    "python": _cws_python,
+    "python3": _cws_python,
+    "py": _cws_python,
+    "pytest": _cws_devtools,
+    "ruff": _cws_devtools,
+    "flake8": _cws_devtools,
+    "mypy": _cws_devtools,
+    "black": _cws_devtools,
+    "isort": _cws_devtools,
+    "pylint": _cws_devtools,
+    "coverage": _cws_devtools,
+    "mkdir": _cws_fs_write,
+    "md": _cws_fs_write,
+    "cp": _cws_fs_write,
+    "copy": _cws_fs_write,
+    "mv": _cws_fs_write,
+    "move": _cws_fs_write,
+    "touch": _cws_fs_write,
+    "rm": _cws_fs_write,
+    "del": _cws_fs_write,
+    "rmdir": _cws_fs_write,
+}
+
+
+def _path_is_within(child: Path, parent: Path) -> bool:
+    """True ssi child est egal a parent ou strictement sous parent (insensible a la casse Windows)."""
+    try:
+        c = Path(os.path.normcase(str(child.resolve())))
+        p = Path(os.path.normcase(str(parent.resolve())))
+        return c == p or p in c.parents
+    except (OSError, ValueError):
+        return False
+
+
+def _is_windows_drive_path(val: str) -> bool:
+    return len(val) >= 2 and val[0].isalpha() and val[1] == ":"
+
+
+def _is_absolute_or_drive_path(val: str) -> bool:
+    return val.startswith(("/", "\\")) or _is_windows_drive_path(val)
+
+
+def _check_workspace_confinement(
+    args: list,
+    workspace: str | Path | None,
+    cwd: str | Path | None,
+) -> tuple[bool, str]:
+    """Verifie qu'aucun argument ni cwd ne sort du workspace ni n'invoque d'URI reseau."""
+    ws: Path | None = None
+    base_dir: Path | None = None
+    if workspace is not None:
+        ws = Path(workspace).resolve()
+        if cwd is not None:
+            cwd_p = Path(cwd).resolve()
+            if not _path_is_within(cwd_p, ws):
+                return (False, f"cwd hors workspace: {cwd!r}")
+            base_dir = cwd_p
+        else:
+            base_dir = ws
+    elif cwd is not None:
+        if ".." in str(cwd).replace("\\", "/").split("/"):
+            return (False, f"cwd traversal hors workspace: {cwd!r}")
+
+    for tok in args:
+        if "://" in tok:
+            return (False, f"acces reseau/URI interdit en workspace-write: {tok!r}")
+        if tok.startswith(("\\\\", "//")):
+            return (False, f"chemin UNC hors workspace: {tok!r}")
+        if tok.startswith("-"):
+            if "=" not in tok:
+                continue
+            val = tok.split("=", 1)[1]
+            if not val:
+                continue
+        else:
+            val = tok
+
+        if "://" in val:
+            return (False, f"acces reseau/URI interdit en workspace-write: {tok!r}")
+        if val.startswith(("\\\\", "//")):
+            return (False, f"chemin UNC hors workspace: {tok!r}")
+
+        parts = val.replace("\\", "/").split("/")
+        has_traversal = ".." in parts
+        is_abs = _is_absolute_or_drive_path(val)
+
+        if not has_traversal and not is_abs:
+            continue
+
+        if ws is None:
+            return (False, f"chemin hors workspace (workspace non defini): {tok!r}")
+
+        # Chemin relatif au lecteur Windows (ex: C:foo sans separateur) : ambigu -> refus
+        if _is_windows_drive_path(val) and (len(val) == 2 or val[2] not in ("/", "\\")):
+            return (False, f"chemin relatif au lecteur interdit en workspace-write: {tok!r}")
+
+        # Portabilite POSIX : un chemin lecteur Windows C:/... est hors d'un workspace POSIX
+        if os.name != "nt" and _is_windows_drive_path(val):
+            return (False, f"chemin Windows hors workspace: {tok!r}")
+
+        candidate = Path(val) if is_abs else (base_dir / val)
+        if not _path_is_within(candidate, ws):
+            return (False, f"chemin hors workspace: {tok!r}")
+
+    return (True, "")
+
+
+class _DecideDescriptor:
+    """Autorise ConsolePolicy.decide(argv, ...) sur la classe ET policy.decide(argv, ...) sur une instance."""
+
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return ConsolePolicy._decide_static
+        return obj._decide_bound
+
+
 class ConsolePolicy:
-    """Phase 1b — default-DENY. Décide ALLOW / PARK / DENY pour un argv splitté.
-    DENY = dur (shell, charset). PARK = hors set-sûr → approbation humaine (non
-    câblée en 1b → traité comme refus explicite par l'appelant). Cf. design v4."""
+    """Politique d'execution console — parite codex-rs (SandboxMode x ApprovalPolicy).
+
+    Couche 1 (SandboxMode) :
+      - read-only          (defaut, compatible Phase 1b default-DENY)
+      - workspace-write    (lecture + ecritures confinees au workspace, sans reseau)
+      - danger-full-access (acces complet, invariants durs charset/shells maintenus)
+
+    Couche 2 (ApprovalPolicy / AskForApproval) :
+      - never              (jamais d'approbation : hors sandbox ou escalade -> DENY)
+      - on-failure         (dans sandbox -> ALLOW ; hors sandbox -> DENY au 1er essai,
+                            PARK uniquement sur rejeu apres echec sandbox after_failure=True)
+      - on-request         (defaut Phase 1b : dans sandbox -> ALLOW ; hors sandbox ou
+                            escalade demandee -> PARK pour approbation humaine)
+
+    Invariants durs (TOUJOURS DENY, quel que soit le mode ou la politique) :
+      - argv vide
+      - token hors charset strict _CONSOLE_TOKEN_RE (zero metacaractere shell)
+      - executable dans _CONSOLE_DENY_EXE (shells / LOLBins)
+      - mode sandbox ou politique d'accord invalide (fail-closed)
+    """
+
+    DEFAULT_SANDBOX_MODE = SandboxMode.READ_ONLY
+    DEFAULT_APPROVAL_POLICY = ApprovalPolicy.ON_REQUEST
+    SANDBOX_MODES = tuple(m.value for m in SandboxMode)
+    APPROVAL_POLICIES = tuple(p.value for p in ApprovalPolicy)
+
+    def __init__(
+        self,
+        sandbox_mode: SandboxMode | str = SandboxMode.READ_ONLY,
+        approval_policy: ApprovalPolicy | str = ApprovalPolicy.ON_REQUEST,
+        workspace: str | Path | None = None,
+    ) -> None:
+        self.sandbox_mode: SandboxMode = parse_sandbox_mode(sandbox_mode)
+        self.approval_policy: ApprovalPolicy = parse_approval_policy(approval_policy)
+        self.workspace: Path | None = Path(workspace).resolve() if workspace is not None else None
+
+    @classmethod
+    def from_preset(cls, preset: str, workspace: str | Path | None = None) -> "ConsolePolicy":
+        """Construit une politique a partir d'un preset codex-rs (read-only / auto / full-access)."""
+        if not isinstance(preset, str):
+            raise ValueError(f"preset codex-rs invalide: {preset!r}")
+        pair = _CODEX_PRESETS.get(preset.strip().lower())
+        if pair is None:
+            raise ValueError(f"preset codex-rs inconnu: {preset!r}")
+        return cls(sandbox_mode=pair[0], approval_policy=pair[1], workspace=workspace)
+
+    def to_dict(self) -> dict:
+        return {
+            "sandbox_mode": self.sandbox_mode.value,
+            "approval_policy": self.approval_policy.value,
+            "workspace": str(self.workspace) if self.workspace is not None else None,
+        }
+
+    def evaluate(
+        self,
+        argv: list,
+        *,
+        cwd: str | Path | None = None,
+        after_failure: bool = False,
+        escalate: bool = False,
+    ) -> tuple[str, str]:
+        """Evalue argv sous la configuration de cette instance."""
+        return ConsolePolicy._decide_core(
+            argv,
+            sandbox_mode=self.sandbox_mode,
+            approval_policy=self.approval_policy,
+            workspace=self.workspace,
+            cwd=cwd,
+            after_failure=after_failure,
+            escalate=escalate,
+        )
+
+    def _decide_bound(
+        self,
+        argv: list,
+        *,
+        sandbox_mode: SandboxMode | str | None = None,
+        approval_policy: ApprovalPolicy | str | None = None,
+        workspace: str | Path | None = None,
+        cwd: str | Path | None = None,
+        after_failure: bool = False,
+        escalate: bool = False,
+    ) -> tuple[str, str]:
+        return ConsolePolicy._decide_core(
+            argv,
+            sandbox_mode=self.sandbox_mode if sandbox_mode is None else sandbox_mode,
+            approval_policy=self.approval_policy if approval_policy is None else approval_policy,
+            workspace=self.workspace if workspace is None else workspace,
+            cwd=cwd,
+            after_failure=after_failure,
+            escalate=escalate,
+        )
 
     @staticmethod
-    def decide(argv: list) -> tuple:
+    def _decide_static(
+        argv: list,
+        *,
+        sandbox_mode: SandboxMode | str = SandboxMode.READ_ONLY,
+        approval_policy: ApprovalPolicy | str = ApprovalPolicy.ON_REQUEST,
+        workspace: str | Path | None = None,
+        cwd: str | Path | None = None,
+        after_failure: bool = False,
+        escalate: bool = False,
+    ) -> tuple[str, str]:
+        return ConsolePolicy._decide_core(
+            argv,
+            sandbox_mode=sandbox_mode,
+            approval_policy=approval_policy,
+            workspace=workspace,
+            cwd=cwd,
+            after_failure=after_failure,
+            escalate=escalate,
+        )
+
+    decide = _DecideDescriptor()
+
+    @staticmethod
+    def _check_sandbox(
+        base: str,
+        args: list,
+        mode: SandboxMode,
+        workspace: str | Path | None,
+        cwd: str | Path | None,
+    ) -> tuple[bool, str]:
+        """Couche 1 : evalue si (base, args) reste dans le perimetre du SandboxMode."""
+        if any(x.lower() in _CONSOLE_BLOCK_ARGS for x in args):  # interpréteur-escape
+            return (False, f"arg interpreteur ({base}) -> approbation humaine requise")
+
+        if mode == SandboxMode.READ_ONLY:
+            pred = _CONSOLE_SAFE.get(base)
+            if pred is None:
+                return (False, f"exe hors set-sur: {base} -> approbation humaine requise")
+            if not pred(args):
+                return (False, f"args non read-only pour {base} -> approbation requise")
+            return (True, "")
+
+        if mode == SandboxMode.WORKSPACE_WRITE:
+            confined, conf_reason = _check_workspace_confinement(args, workspace, cwd)
+            if not confined:
+                return (False, f"{conf_reason} -> hors sandbox workspace-write")
+            ro_pred = _CONSOLE_SAFE.get(base)
+            if ro_pred is not None and ro_pred(args):
+                return (True, "")
+            ws_pred = _CONSOLE_WORKSPACE_WRITE.get(base)
+            if ws_pred is None:
+                return (False, f"exe hors workspace-write: {base} -> approbation humaine requise")
+            if not ws_pred(args):
+                return (False, f"args hors workspace-write pour {base} -> approbation requise")
+            return (True, "")
+
+        # SandboxMode.DANGER_FULL_ACCESS : confinement filesystem/allowlist leve
+        # (invariants durs argv/charset/shells et _CONSOLE_BLOCK_ARGS deja controles).
+        return (True, "")
+
+    @staticmethod
+    def _apply_approval_policy(
+        in_sandbox: bool,
+        reason: str,
+        policy: ApprovalPolicy,
+        *,
+        escalate: bool,
+        after_failure: bool,
+    ) -> tuple[str, str]:
+        """Couche 2 : applique la politique d'accord codex-rs (never / on-failure / on-request)."""
+        if escalate:
+            if policy == ApprovalPolicy.NEVER:
+                return ("DENY", f"[approval=never] escalade interdite: {reason or 'sandbox_permissions refuse'}")
+            if policy == ApprovalPolicy.ON_REQUEST:
+                return ("PARK", f"[approval=on-request] {reason or 'escalade demandee -> approbation requise'}")
+            # ON_FAILURE
+            if after_failure:
+                return ("PARK", f"[approval=on-failure:escalade] {reason or 'echec sandbox -> approbation requise'}")
+            return ("DENY", f"[approval=on-failure] escalade refusee sans echec prealable: {reason or 'tenter en sandbox'}")
+
+        if in_sandbox:
+            return ("ALLOW", "")
+
+        if policy == ApprovalPolicy.NEVER:
+            return ("DENY", f"[approval=never] {reason}")
+        if policy == ApprovalPolicy.ON_FAILURE:
+            if after_failure:
+                return ("PARK", f"[approval=on-failure:escalade] {reason}")
+            return ("DENY", f"[approval=on-failure:hors-sandbox] {reason}")
+        # ApprovalPolicy.ON_REQUEST : conserve la raison exacte Phase 1b
+        return ("PARK", reason)
+
+    @staticmethod
+    def _decide_core(
+        argv: list,
+        *,
+        sandbox_mode: SandboxMode | str = SandboxMode.READ_ONLY,
+        approval_policy: ApprovalPolicy | str = ApprovalPolicy.ON_REQUEST,
+        workspace: str | Path | None = None,
+        cwd: str | Path | None = None,
+        after_failure: bool = False,
+        escalate: bool = False,
+    ) -> tuple[str, str]:
+        try:
+            mode = parse_sandbox_mode(sandbox_mode)
+            policy = parse_approval_policy(approval_policy)
+        except ValueError as e:
+            return ("DENY", str(e))
+
         if not argv:
             return ("DENY", "argv vide")
         for t in argv:  # 1. charset strict tous tokens (anti-injection/métachar)
@@ -1472,31 +2142,23 @@ class ConsolePolicy:
         args = argv[1:]
         if base in _CONSOLE_DENY_EXE:  # 2. shells interdits (dur)
             return ("DENY", f"interpreteur/shell interdit: {base}")
-        if any(x.lower() in _CONSOLE_BLOCK_ARGS for x in args):  # 3. interpréteur-escape
-            return ("PARK", f"arg interpreteur ({base}) -> approbation humaine requise")
-        pred = _CONSOLE_SAFE.get(base)  # 4. default-deny : set-sûr + prédicat args
-        if pred is None:
-            return ("PARK", f"exe hors set-sur: {base} -> approbation humaine requise")
-        if not pred(args):
-            return ("PARK", f"args non read-only pour {base} -> approbation requise")
-        return ("ALLOW", "")
+
+        in_sandbox, reason = ConsolePolicy._check_sandbox(base, args, mode, workspace, cwd)
+        return ConsolePolicy._apply_approval_policy(
+            in_sandbox,
+            reason,
+            policy,
+            escalate=escalate,
+            after_failure=after_failure,
+        )
 
 
-def console_exec(argv: list, timeout: float = 60.0, cwd: str | None = None) -> dict:
-    """Exécute argv (DÉJÀ validé ConsolePolicy.decide()==ALLOW : charset strict,
-    zéro métachar) dans la session console user, capture stdout+stderr.
-    Réutilise spawn_as_interactive_jobbed + redirection `> tmp 2>&1` CONTRÔLÉE
-    (la seule, argv étant métachar-free). Returns {ok, rc, stdout, timed_out,
-    sandbox_user}. SeTcbPrivilege requis (hub LocalSystem) ; user loggé requis."""
+def _wait_interactive_jobbed(spawned: dict, timeout: float) -> tuple[bool, int]:
+    """Attend un processus lance par spawn_as_interactive_jobbed et ferme ses handles."""
     import win32api
     import win32event
     import win32process
 
-    WORKSPACE.mkdir(parents=True, exist_ok=True)
-    rid = uuid.uuid4().hex[:12]
-    out_f = WORKSPACE / f"_console_{rid}.out"
-    cmd_str = "cmd /c " + " ".join(argv) + f' > "{out_f}" 2>&1'
-    spawned = spawn_as_interactive_jobbed(cmd_str, cwd=cwd)
     job = spawned.get("_job")
     proc = spawned.get("_proc")
     timed_out = False
@@ -1515,6 +2177,21 @@ def console_exec(argv: list, timeout: float = 60.0, cwd: str | None = None) -> d
             win32api.CloseHandle(job)  # KILL_ON_JOB_CLOSE -> tue cmd+enfants au timeout
         except Exception:  # noqa: BLE001 — muet-ok : le job est deja ferme, ses enfants sont tues
             pass
+    return timed_out, rc
+
+
+def console_exec(argv: list, timeout: float = 60.0, cwd: str | None = None) -> dict:
+    """Exécute argv (DÉJÀ validé ConsolePolicy.decide()==ALLOW : charset strict,
+    zéro métachar) dans la session console user, capture stdout+stderr.
+    Réutilise spawn_as_interactive_jobbed + redirection `> tmp 2>&1` CONTRÔLÉE
+    (la seule, argv étant métachar-free). Returns {ok, rc, stdout, timed_out,
+    sandbox_user}. SeTcbPrivilege requis (hub LocalSystem) ; user loggé requis."""
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    rid = uuid.uuid4().hex[:12]
+    out_f = WORKSPACE / f"_console_{rid}.out"
+    cmd_str = "cmd /c " + " ".join(argv) + f' > "{out_f}" 2>&1'
+    spawned = spawn_as_interactive_jobbed(cmd_str, cwd=cwd)
+    timed_out, rc = _wait_interactive_jobbed(spawned, timeout)
     out = out_f.read_text("utf-8", "replace") if out_f.exists() else ""
     try:
         out_f.unlink()
@@ -1526,6 +2203,85 @@ def console_exec(argv: list, timeout: float = 60.0, cwd: str | None = None) -> d
         "stdout": out,
         "timed_out": timed_out,
         "sandbox_user": spawned.get("sandbox_user"),
+    }
+
+
+_OWNER_SHELL_METACHARS = frozenset("&|;<>^%!`$")
+_OWNER_DENY_EXTS = (".bat", ".cmd")
+
+
+def run_argv_as_owner(
+    argv: list,
+    timeout: float = 300.0,
+    cwd: str | None = None,
+    capture_output: bool = False,
+) -> dict:
+    """Execute un argv deja valide par liste blanche sous la session console owner.
+
+    Reutilise spawn_as_interactive_jobbed + _wait_interactive_jobbed sans passer par cmd.exe.
+    Valide chaque argument (aucun caractere de controle ni metacaractere shell, aucun shell/.bat/.cmd)
+    puis applique l'equivalent Windows de shlex.quote (subprocess.list2cmdline par argument : les
+    apostrophes POSIX de shlex.quote casseraient CreateProcessAsUser). Retourne {ok, rc, timed_out, sandbox_user}
+    (plus stdout/stderr si capture_output=True).
+    """
+    import subprocess
+
+    if not isinstance(argv, (list, tuple)) or not argv:
+        raise ValueError("run_argv_as_owner: argv vide")
+    clean_args: list[str] = []
+    for raw in argv:
+        s = str(raw)
+        if any(ord(ch) < 32 for ch in s):
+            raise ValueError(f"run_argv_as_owner: caractere de controle interdit dans {s!r}")
+        if any(ch in _OWNER_SHELL_METACHARS for ch in s):
+            raise ValueError(f"run_argv_as_owner: metacaractere shell interdit dans {s!r}")
+        clean_args.append(s)
+    exe_raw = clean_args[0].strip()
+    if not exe_raw:
+        raise ValueError("run_argv_as_owner: executable vide")
+    exe_lower = exe_raw.lower()
+    exe_base = exe_lower.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+    if exe_base.endswith(_OWNER_DENY_EXTS):
+        raise ValueError(f"run_argv_as_owner: script batch interdit ({exe_base!r})")
+    exe_stem = exe_base[:-4] if exe_base.endswith((".exe", ".com")) else exe_base
+    if exe_stem in _CONSOLE_DENY_EXE:
+        raise ValueError(f"run_argv_as_owner: shell/interpreteur interdit ({exe_base!r})")
+
+    # Equivalent Windows de shlex.quote sur chaque argument avant assemblage CreateProcess
+    cmd_str = " ".join(subprocess.list2cmdline([arg]) for arg in clean_args)
+    if not capture_output:
+        spawned = spawn_as_interactive_jobbed(cmd_str, cwd=cwd)
+        timed_out, rc = _wait_interactive_jobbed(spawned, timeout)
+        return {
+            "ok": (not timed_out and rc == 0),
+            "rc": rc,
+            "timed_out": timed_out,
+            "sandbox_user": spawned.get("sandbox_user"),
+        }
+
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    rid = uuid.uuid4().hex[:12]
+    out_f = WORKSPACE / f"_owner_{rid}.out"
+    err_f = WORKSPACE / f"_owner_{rid}.err"
+    try:
+        spawned = spawn_as_interactive_jobbed(cmd_str, cwd=cwd, out_file=str(out_f), err_file=str(err_f))
+        timed_out, rc = _wait_interactive_jobbed(spawned, timeout)
+        out = out_f.read_text("utf-8", "replace") if out_f.exists() else ""
+        err = err_f.read_text("utf-8", "replace") if err_f.exists() else ""
+    finally:
+        for f in (out_f, err_f):
+            try:
+                if f.exists():
+                    f.unlink()
+            except Exception:  # noqa: BLE001 — muet-ok : menage best-effort, la sortie est deja lue
+                pass
+    return {
+        "ok": (not timed_out and rc == 0),
+        "rc": rc,
+        "timed_out": timed_out,
+        "sandbox_user": spawned.get("sandbox_user"),
+        "stdout": out,
+        "stderr": err,
     }
 
 

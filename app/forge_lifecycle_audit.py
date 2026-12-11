@@ -52,13 +52,19 @@ def _callers() -> list:
     """Chaine d'appel lisible (module:fonction:ligne), la plus proche d'abord."""
     out = []
     try:
-        import inspect
+        import sys
 
-        for fr in inspect.stack()[2 : 2 + _MAX_FRAMES]:
-            mod = Path(fr.filename).name
-            if mod == Path(__file__).name or mod == "forge_docker_audit.py":
-                continue  # ne pas polluer avec les couches du journal lui-meme
-            out.append("%s:%s:%d" % (mod, fr.function, fr.lineno))
+        # 09/12 (CI 48259154760, worker gw1 tue a 30 s) : `inspect.stack()` lit le SOURCE de chaque cadre et resout
+        # (realpath) le fichier de chaque module charge -- des dizaines de secondes sous charge disque. Les cadres
+        # bruts donnent le meme module:fonction:ligne sans toucher au disque.
+        fr = sys._getframe(2)
+        for _ in range(_MAX_FRAMES):
+            if fr is None:
+                break
+            mod = Path(fr.f_code.co_filename).name
+            if mod != Path(__file__).name and mod != "forge_docker_audit.py":  # pas les couches du journal
+                out.append("%s:%s:%d" % (mod, fr.f_code.co_name, fr.f_lineno))
+            fr = fr.f_back
     except Exception:  # noqa: BLE001
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_lifecycle_audit.py', 62, exc_info=True)
     return out

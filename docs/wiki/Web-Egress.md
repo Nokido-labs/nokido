@@ -1,10 +1,10 @@
 ---
 type: guide
 title: Web Egress Gateway — `:7779`
-status: draft
+status: deprecated
 resource: repo://docs/wiki/Web-Egress.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 2312ad580cfa2e7e
 ---
 
 # Web Egress Gateway — `:7779`

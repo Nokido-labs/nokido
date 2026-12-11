@@ -117,7 +117,9 @@ def _ring_allowed(entity_id: str, max_ring: int = 2) -> tuple[bool, str]:
 
         m = get_mapping(entity_id)
     except Exception as e:
-        return True, f"rbac unavailable ({e})"
+        # Fail-closed (08/12, audit du partage owner) : un RBAC illisible ne vaut pas autorisation.
+        # UNKNOWN != OUI -- le PTY est une execution de code, il refuse quand il ne sait pas.
+        return False, f"rbac unavailable ({e}) : PTY refuse (fail-closed)"
     if not m:
         return False, f"entity inconnue: {entity_id}"
     ring = m.get("ring_level", 4)

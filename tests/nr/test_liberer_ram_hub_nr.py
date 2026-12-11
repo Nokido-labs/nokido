@@ -38,6 +38,9 @@ def test_appel_dans_le_hub_sans_delegation(monkeypatch):
         return {"ok": True, "action": ["ollama:x"]}
 
     monkeypatch.setattr(rm, "request_resources", faux)
+    # 30/11 : le besoin couvre aussi le seuil % de l'admission (test_liberer_ram_seuil_pct_nr) ; seuil 100 % ici pour
+    # garder CE test sur son objet (delegation, besoin transmis) independamment de la RAM de la machine.
+    monkeypatch.setattr(rm, "seuil_ram_effectif", lambda *a, **k: 100.0)
     r = rm.liberer_ram_pour_hub(4.5, prouve=True)
     assert r["ok"] is True and r["action"] == ["ollama:x"]
     assert vus == {"needed": 4.5, "evict": True, "deleguer": False}

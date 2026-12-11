@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -152,13 +153,78 @@ async def probe(name: str, spec: dict) -> dict:
         return {"server": name, "ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+# 04/12 (NR test_federation_entete_coffre_nr, MCP d'instance n8n) : en-tete d'authentification tire du COFFRE a
+# l'appel ; la config versionnee ne porte que le gabarit (« Bearer {N8N_MCP_TOKEN} »), jamais la valeur.
+_RX_SECRET = re.compile(r"\{([A-Z0-9_]+)\}")
+
+
+def _lire_secret(cle: str):
+    try:
+        from nokido_agent.app.forge_secrets import get_secret
+    except ImportError:
+        # 04/12 (NR test_coffre_joignable_hors_racine) : lance en script, la racine du depot (paquet-pont
+        # nokido_agent) manquait au sys.path -> ModuleNotFoundError. On la retrouve, une fois.
+        import sys as _sys
+        if str(ROOT) not in _sys.path:
+            _sys.path.insert(0, str(ROOT))
+        from nokido_agent.app.forge_secrets import get_secret
+    return get_secret(cle)
+
+
+def _resoudre_entetes(spec: dict):
+    """(en-tetes, valeurs secretes) ; KeyError(cle) si un secret manque : jamais d'appel sans authentification."""
+    entetes = dict(spec.get("headers") or {})
+    valeurs: list = []
+    for nom, gabarit in (spec.get("headers_secrets") or {}).items():
+        manquant: list = []
+
+        def _sub(m, manquant=manquant):
+            v = _lire_secret(m.group(1))
+            if not v:
+                manquant.append(m.group(1))
+                return ""
+            valeurs.append(v)
+            return v
+
+        val = _RX_SECRET.sub(_sub, str(gabarit))
+        if manquant:
+            raise KeyError(manquant[0])
+        entetes[nom] = val
+    return entetes, valeurs
+
+
+def _masquer(texte: str, valeurs: list) -> str:
+    for v in valeurs:
+        texte = texte.replace(v, "***")
+    return texte
+
+
+async def lister_outils(spec: dict) -> dict:
+    try:
+        entetes, valeurs = _resoudre_entetes(spec)
+    except KeyError as e:
+        return {"ok": False, "etat": "ILLISIBLE", "error": "secret %s absent du coffre" % e.args[0]}
+    except Exception as e:  # noqa: BLE001 - coffre illisible : aucun appel
+        return {"ok": False, "etat": "ILLISIBLE", "error": "coffre illisible (%s)" % type(e).__name__}
+    try:
+        return {"ok": True, "outils": await _list_http(spec["url"], entetes)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "etat": "ILLISIBLE", "error": _masquer(f"{type(e).__name__}: {e}", valeurs)}
+
+
 async def call(name: str, spec: dict, tool: str, args: dict) -> dict:
     """Proxie un appel d'outil externe."""
     from mcp import ClientSession
     try:
+        entetes, valeurs = _resoudre_entetes(spec)
+    except KeyError as e:
+        return {"ok": False, "etat": "ILLISIBLE", "error": "secret %s absent du coffre" % e.args[0]}
+    except Exception as e:  # noqa: BLE001 - coffre illisible : aucun appel
+        return {"ok": False, "etat": "ILLISIBLE", "error": "coffre illisible (%s)" % type(e).__name__}
+    try:
         if spec.get("transport") == "http":
             from mcp.client.streamable_http import streamablehttp_client
-            async with streamablehttp_client(spec["url"], headers=spec.get("headers") or None) as (r, w, _):
+            async with streamablehttp_client(spec["url"], headers=entetes or None) as (r, w, _):
                 async with ClientSession(r, w) as s:
                     await s.initialize()
                     res = await s.call_tool(tool, args or {})
@@ -174,9 +240,11 @@ async def call(name: str, spec: dict, tool: str, args: dict) -> dict:
         else:
             return {"ok": False, "error": "transport inconnu"}
         out = "".join(getattr(c, "text", "") for c in getattr(res, "content", []) if getattr(c, "type", "") == "text")
-        return {"ok": not getattr(res, "isError", False), "result": out[:8000]}
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return {"ok": not getattr(res, "isError", False), "result": _masquer(out[:8000], valeurs)}
+    except BaseException as e:  # noqa: BLE001 - ExceptionGroup d'anyio compris ; jamais le secret dans l'erreur
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        return {"ok": False, "error": _masquer(f"{type(e).__name__}: {e}", valeurs)}
 
 
 def main() -> int:
@@ -184,9 +252,21 @@ def main() -> int:
     ap.add_argument("--discover", action="store_true")
     ap.add_argument("--probe", action="store_true", help="discover + connecte chaque serveur")
     ap.add_argument("--json", action="store_true", help="sortie JSON brute")
+    ap.add_argument("--outils", metavar="SERVEUR", help="liste les outils d'un serveur federe")
+    ap.add_argument("--call", nargs=2, metavar=("SERVEUR", "OUTIL"), help="appelle un outil d'un serveur federe")
+    ap.add_argument("--args", default="{}", help="arguments JSON de --call")
     a = ap.parse_args()
 
     servers = discover()
+    if a.outils or a.call:
+        nom = a.outils or a.call[0]
+        spec = servers.get(nom)
+        if not spec:
+            print(json.dumps({"ok": False, "etat": "ILLISIBLE", "error": "serveur %s inconnu" % nom}))
+            return 2
+        r = asyncio.run(lister_outils(spec) if a.outils else call(nom, spec, a.call[1], json.loads(a.args)))
+        print(json.dumps(r, ensure_ascii=False)[:9000])
+        return 0 if r.get("ok") else 1
     if a.probe:
         results = asyncio.run(_probe_all(servers))
         print(json.dumps({"servers": servers, "probe": results}, ensure_ascii=False, indent=2))

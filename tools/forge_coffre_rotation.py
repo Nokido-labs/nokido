@@ -51,6 +51,9 @@ GENERATEURS = {
     "LAFORGE_DB_KEY": lambda: secrets.token_urlsafe(48),
 }
 HORS_ROTATION = {
+    # 2026-12-04 : cle importee (lot 3, 9da078b1c) ; tourner = nouvelle cle cote GitHub puis re-scellement.
+    "NOKIDO_AGENT_APP_PRIVATE_KEY": "cle privee RSA de la GitHub App nokido-agent, generee par GitHub : "
+                                    "rotation par une nouvelle cle cote GitHub puis re-scellement",
     "FORGE_ENCRYPT_KEY": "des donnees chiffrees avec elle doivent etre re-chiffrees d'abord "
                          "(migration dediee)",
     "LAFORGE_JWT_ED25519_PRIVE": "nee le 2026-09-28 au coffre reserve, jamais exposee",

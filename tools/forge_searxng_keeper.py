@@ -86,6 +86,26 @@ def _log(msg: str) -> None:
         print(line.encode("ascii", "replace").decode("ascii"), flush=True)
 
 
+_CONFIG_DOCKER_PUBLIQUE = Path(__file__).resolve().parents[1] / "sandbox" / "docker_config_publique"
+
+
+def _env_docker() -> dict | None:
+    """16/11 (bascule Docker VMM, NR test_searxng_keeper_image_publique_nr) : sous le compte de service, la config docker
+    par defaut impose un credsStore lie a une session ouverte -> « A specified logon session does not exist » au pull de
+    l'image PUBLIQUE searxng/searxng. Config dediee, vide (sans credsStore ni currentContext : npipe par defaut)."""
+    import os as _os
+
+    try:
+        _CONFIG_DOCKER_PUBLIQUE.mkdir(parents=True, exist_ok=True)
+        f = _CONFIG_DOCKER_PUBLIQUE / "config.json"
+        if not f.exists():
+            f.write_text("{}", encoding="utf-8")
+        return dict(_os.environ, DOCKER_CONFIG=str(_CONFIG_DOCKER_PUBLIQUE))
+    except OSError as e:
+        _log(f"config docker publique indisponible ({type(e).__name__}) : config par defaut, pull public peut echouer")
+        return None
+
+
 def _docker(*args: str, capture: bool = True, timeout: int = 15) -> subprocess.CompletedProcess:
     # CONTEXTE DOCKER PAR DÉFAUT (npipe Docker Desktop) — ne JAMAIS forcer
     # DOCKER_HOST=tcp://127.0.0.1:2375. Le pivot dockerd-natif-WSL (8ef7a38d,
@@ -101,7 +121,7 @@ def _docker(*args: str, capture: bool = True, timeout: int = 15) -> subprocess.C
     # fait crasher le _readerthread de subprocess (anti-regression incident 47GB,
     # signale par le gate firehose au commit du 2026-07-25).
     return subprocess.run(["docker", *args], capture_output=capture, text=True,
-                          errors="replace", timeout=timeout)
+                          errors="replace", timeout=timeout, env=_env_docker())
 
 
 def _docker_daemon_up() -> bool:
@@ -121,6 +141,29 @@ def _container_state() -> str:
     return r.stdout.strip() or "absent"
 
 
+DEFAULT_REQUEST_TIMEOUT_S = 5.0
+DEFAULT_MAX_REQUEST_TIMEOUT_S = 20.0
+
+
+def _outgoing_timeouts() -> tuple[float, float]:
+    """Lit les timeouts outgoing depuis l'environnement (repli sur des valeurs sures)."""
+    def _lire_pos(var: str, defaut: float) -> float:
+        brut = os.environ.get(var, "").strip()
+        if not brut:
+            return defaut
+        try:
+            val = float(brut)
+            return val if val > 0 else defaut
+        except ValueError:
+            return defaut
+
+    req_to = _lire_pos("LAFORGE_SEARXNG_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT_S)
+    max_to = _lire_pos("LAFORGE_SEARXNG_MAX_REQUEST_TIMEOUT", DEFAULT_MAX_REQUEST_TIMEOUT_S)
+    if max_to < req_to:
+        max_to = req_to
+    return req_to, max_to
+
+
 def _write_settings() -> None:
     """Écrit settings.yml (API json activée + limiter off) si absent.
 
@@ -134,7 +177,16 @@ def _write_settings() -> None:
     SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
     secret = secrets.token_hex(32)
     SETTINGS_FILE.write_text(
-        "use_default_settings: true\n"
+        # 19/11 : ahmia/torch exigent Tor (absent) -> « can't register engine » a chaque demarrage ; un moteur
+        # seulement « disabled » est quand meme charge, il faut le RETIRER. wikipedia/wikidata/openstreetmap
+        # refusent de se charger sans general.contact_url (choix owner : le depot public, aucune donnee perso).
+        "use_default_settings:\n"
+        "  engines:\n"
+        "    remove:\n"
+        "      - ahmia\n"
+        "      - torch\n"
+        "general:\n"
+        '  contact_url: "https://github.com/Nokido-labs/nokido"\n'
         "server:\n"
         f'  secret_key: "{secret}"\n'
         "  limiter: false\n"
@@ -142,7 +194,12 @@ def _write_settings() -> None:
         "search:\n"
         "  formats:\n"
         "    - html\n"
-        "    - json\n",
+        "    - json\n"
+        # 30/11 (job_9a120daffbc3, job_d84dfe42bb96) : request_timeout=3.0s par defaut faisait expirer arxiv et
+        # wikidata ; max_request_timeout=20.0s (configurable via LAFORGE_SEARXNG_MAX_REQUEST_TIMEOUT) laisse
+        # la marge aux moteurs academiques lents tout en bornant les moteurs a 30s par defaut (crossref).
+        # Aucune donnee perso ni cle.
+        + _bloc_outgoing() + _BLOC_API,
         encoding="utf-8",
     )
     _log(f"settings.yml généré → {SETTINGS_FILE}")
@@ -174,17 +231,60 @@ def rotate_secret() -> dict:
 
 
 _MARQUEUR_API = "# nokido: moteurs a API dans general (decision owner 2026-10-18)"
+# 30/11 (NR test_searxng_bloc_api_migration_nr) : bloc VERSIONNE -- une version anterieure est REMPLACEE dans le
+# settings.yml vivant ; sans cela un gabarit corrige n'atteignait jamais l'instance en service.
+_VERSION_BLOC_API = "# nokido-bloc-api: v2-20261130"
 _BLOC_API = (
     "engines:\n"
+    "  " + _VERSION_BLOC_API + "\n"
     "  " + _MARQUEUR_API + " -- la categorie general est bloquee (brave, duckduckgo,\n"
     "  # startpage, karmasearch : CAPTCHA/suspension) ; ces moteurs passent par une API officielle, aucun CAPTCHA\n"
     "  # contourne. Mesure 18/10 : it/science repondaient (50 et 30 resultats) quand general rendait 0.\n"
+    "  # Mesure 30/11 (image 2026.11.15) : arxiv/semantic scholar/wikidata a timeout 3.0s par defaut ; openalex et\n"
+    "  # crossref presents dans l'image (sans cle) mais desactives (et crossref a timeout=30s) ; google scholar\n"
+    "  # (unexpected crash), google cse (too many requests), qwant (access denied), yep (HTTP error), duckduckgo\n"
+    "  # (CAPTCHA) cassent ou suspendent les veilles.\n"
     "  - name: github\n"
     "    categories: [general, it]\n"
+    "    timeout: 8.0\n"
+    "    disabled: false\n"
     "  - name: arxiv\n"
     "    categories: [general, science]\n"
+    "    timeout: 12.0\n"
+    "    disabled: false\n"
     "  - name: semantic scholar\n"
     "    categories: [general, science]\n"
+    "    timeout: 12.0\n"
+    "    disabled: false\n"
+    "  - name: openalex\n"
+    "    categories: [general, science]\n"
+    "    timeout: 10.0\n"
+    "    disabled: false\n"
+    "  - name: crossref\n"
+    "    categories: [general, science]\n"
+    "    timeout: 12.0\n"
+    "    disabled: false\n"
+    "  - name: wikidata\n"
+    "    categories: [general]\n"
+    "    timeout: 8.0\n"
+    "    disabled: false\n"
+    "  - name: wikipedia\n"
+    "    categories: [general]\n"
+    "    timeout: 6.0\n"
+    "    disabled: false\n"
+    "  - name: gentoo\n"
+    "    timeout: 5.0\n"
+    "    disabled: false\n"
+    "  - name: google scholar\n"
+    "    disabled: true\n"
+    "  - name: google cse\n"
+    "    disabled: true\n"
+    "  - name: qwant\n"
+    "    disabled: true\n"
+    "  - name: yep\n"
+    "    disabled: true\n"
+    "  - name: duckduckgo\n"
+    "    disabled: true\n"
 )
 
 
@@ -199,18 +299,49 @@ def ensure_engines_api() -> dict:
         txt = SETTINGS_FILE.read_text(encoding="utf-8")
     except OSError as e:
         return {"ok": False, "motif": "settings.yml illisible (%s)" % type(e).__name__}
+    if _VERSION_BLOC_API in txt:
+        return {"ok": True, "motif": "deja a jour", "migre": False}
+    lignes = txt.splitlines(keepends=True)
+    migre = False
     if _MARQUEUR_API in txt:
-        return {"ok": True, "motif": "deja present"}
-    if any(l.startswith("engines:") for l in txt.splitlines()):
+        # bloc d'une version anterieure : de la ligne `engines:` qui precede le marqueur jusqu'a la cle de premier
+        # niveau suivante (ou la fin) ; le reste du fichier (secret_key, general, server) est garde tel quel.
+        i_m = next(i for i, l in enumerate(lignes) if _MARQUEUR_API in l)
+        debuts = [i for i in range(i_m + 1) if lignes[i].startswith("engines:")]
+        if not debuts:
+            return {"ok": False, "motif": "marqueur sans cle engines: : fusion a faire a la main"}
+        fin = next((j for j in range(i_m + 1, len(lignes)) if lignes[j][:1] not in (" ", "-", "#", "\n", "\r")),
+                   len(lignes))
+        txt = "".join(lignes[:debuts[-1]] + lignes[fin:])
+        migre = True
+    elif any(l.startswith("engines:") for l in lignes):
         return {"ok": False, "motif": "une cle engines: existe deja sans le marqueur : fusion a faire a la main"}
-    SETTINGS_FILE.write_text(txt + ("" if txt.endswith("\n") else "\n") + _BLOC_API, encoding="utf-8")
-    return {"ok": _MARQUEUR_API in SETTINGS_FILE.read_text(encoding="utf-8"),
+    if not any(l.startswith("outgoing:") for l in txt.splitlines()):
+        txt = txt + ("" if (not txt or txt.endswith("\n")) else "\n") + _bloc_outgoing()
+    SETTINGS_FILE.write_text(txt + ("" if (not txt or txt.endswith("\n")) else "\n") + _BLOC_API, encoding="utf-8")
+    return {"ok": _VERSION_BLOC_API in SETTINGS_FILE.read_text(encoding="utf-8"), "migre": migre,
             "effet": "au prochain demarrage du conteneur searxng"}
 
 
+def _bloc_outgoing() -> str:
+    """Section `outgoing:` (timeouts bornes, configurables) ; l'agent utilisateur pointe le depot public (choix owner
+    19/11 pour contact_url, aucune donnee perso)."""
+    req_to, max_to = _outgoing_timeouts()
+    return ("outgoing:\n"
+            f"  request_timeout: {req_to}\n"
+            f"  max_request_timeout: {max_to}\n"
+            "  pool_connections: 100\n"
+            "  enable_http2: true\n"
+            '  useragent_suffix: "Nokido (+https://github.com/Nokido-labs/nokido)"\n')
+
+
 def _settings_mounted() -> bool:
-    """Le container tourne-t-il avec NOTRE settings.yml monté ? Vérif STABLE via
-    `docker inspect .Mounts` — jamais une probe HTTP fragile."""
+    """Le container porte-t-il NOTRE configuration, montée en DOSSIER sur /etc/searxng ? Vérif STABLE via
+    `docker inspect .Mounts` — jamais une probe HTTP fragile.
+
+    03/12 : le montage du FICHIER settings.yml seul coïncidait 3 fois sur 3 avec la mort du backend Docker VMM
+    (sailor_fs_cache os error 183, puis backend exit < 1 s) ; le keeper Docker suspendait alors toute relance.
+    Un conteneur qui monte encore le fichier n'est donc PAS bien configuré : il sera recréé."""
     r = _docker(
         "inspect",
         "--format",
@@ -218,7 +349,8 @@ def _settings_mounted() -> bool:
         CONTAINER,
         timeout=DAEMON_PROBE_TIMEOUT_S,
     )
-    return r.returncode == 0 and "/etc/searxng/settings.yml" in (r.stdout or "")
+    destinations = (r.stdout or "").split()
+    return r.returncode == 0 and "/etc/searxng" in destinations and "/etc/searxng/settings.yml" not in destinations
 
 
 def _ensure_running() -> None:
@@ -240,16 +372,21 @@ def _ensure_running() -> None:
         # docker reporte "exited"/"created"/"dead"/"paused"/"restarting" —
         # JAMAIS "stopped". L'ancien test `== "stopped"` ne matchait donc rien
         # et tombait dans `docker run --name` → "Conflict: name already in use".
-        _log(f"container {CONTAINER}: {state} → start")
-        r = _docker("start", CONTAINER, timeout=30)
-        if r.returncode == 0:
-            return
-        # start KO (container dead/corrompu) → rm -f puis run frais (fall-through)
-        _log(f"start failed ({r.stderr.strip()}) → rm -f + run frais")
-        _docker("rm", "-f", CONTAINER, timeout=30)
-    # run frais avec settings.yml monté (json + limiter off).
+        if not _settings_mounted():
+            # Ancien montage (fichier seul) : relancer tel quel referait tomber Docker VMM. On recrée.
+            _log(f"container {CONTAINER}: {state} avec l'ancien montage → rm -f + run frais (dossier)")
+            _docker("rm", "-f", CONTAINER, timeout=30)
+        else:
+            _log(f"container {CONTAINER}: {state} → start")
+            r = _docker("start", CONTAINER, timeout=30)
+            if r.returncode == 0:
+                return
+            # start KO (container dead/corrompu) → rm -f puis run frais (fall-through)
+            _log(f"start failed ({r.stderr.strip()}) → rm -f + run frais")
+            _docker("rm", "-f", CONTAINER, timeout=30)
+    # run frais avec le DOSSIER de configuration monté (settings.yml dedans : json + limiter off).
     _write_settings()
-    _log(f"container {CONTAINER}: run -d ({IMAGE}) + settings.yml")
+    _log(f"container {CONTAINER}: run -d ({IMAGE}) + dossier {SETTINGS_DIR.as_posix()}")
     r = _docker(
         "run",
         "-d",
@@ -258,7 +395,7 @@ def _ensure_running() -> None:
         "-p",
         f"{HOST_PORT}:8080",
         "-v",
-        f"{SETTINGS_FILE.as_posix()}:/etc/searxng/settings.yml",
+        f"{SETTINGS_DIR.as_posix()}:/etc/searxng",
         "--restart",
         "unless-stopped",
         IMAGE,
@@ -266,6 +403,103 @@ def _ensure_running() -> None:
     )
     if r.returncode != 0:
         raise RuntimeError(f"docker run failed: {r.stderr.strip()}")
+
+
+_PROXIES_DOCKER = ("com.docker.backend", "wslrelay", "vpnkit", "docker-proxy", "wslhost")
+
+
+def _ecouteurs_port(port: int = HOST_PORT) -> list[int]:
+    """Pids en LISTEN sur le port (psutil)."""
+    import psutil
+    return sorted({c.pid for c in psutil.net_connections("tcp")
+                   if c.status == "LISTEN" and c.pid and c.laddr and c.laddr.port == port})
+
+
+def _est_descendant(pid: int) -> bool:
+    import psutil
+    me = os.getpid()
+    if pid == me:
+        return True
+    try:
+        return any(p.pid == me for p in psutil.Process(pid).parents())
+    except Exception:  # muet-ok : preuve impossible = non prouve
+        return False
+
+
+def _nom_processus(pid: int) -> str:
+    import psutil
+    try:
+        return psutil.Process(pid).name().lower()
+    except Exception:  # muet-ok : nom illisible = inconnu
+        return ""
+
+
+def _conteneur_publie_port() -> bool:
+    """Le conteneur CONTAINER (meme arrete) est-il declare publier HOST_PORT ? (docker inspect)"""
+    try:
+        r = _docker("inspect", "-f", "{{json .HostConfig.PortBindings}}", CONTAINER, timeout=15)
+        if r.returncode != 0:
+            return False
+        liaisons = json.loads(r.stdout.strip() or "null") or {}
+    except Exception:  # muet-ok : preuve impossible = non prouve
+        return False
+    return any(str(b.get("HostPort")) == str(HOST_PORT)
+               for lst in liaisons.values() for b in (lst or []))
+
+
+def _classer_ecouteur(pid: int) -> str | None:
+    """'descendant' (arbre du keeper, tuable) | 'proxy_conteneur' (proxy Docker/WSL d'un
+    conteneur NOTRE publiant HOST_PORT : la propriete se prouve par le conteneur, pas par
+    l'ascendance ; jamais tue) | None (tiers)."""
+    if _est_descendant(pid):
+        return "descendant"
+    nom = _nom_processus(pid)
+    if any(nom.startswith(p) for p in _PROXIES_DOCKER) and _conteneur_publie_port():
+        return "proxy_conteneur"
+    return None
+
+
+def _tuer_arbre(pid: int) -> None:
+    import psutil
+    p = psutil.Process(pid)
+    for c in p.children(recursive=True):
+        try:
+            c.kill()
+        except Exception:  # muet-ok : deja mort
+            pass
+    p.kill()
+
+
+def redemarrer_sans_orphelin(*, delai_s: float = 20.0, pas_s: float = 1.0) -> dict:
+    """Arrete, ATTEND la liberation du port, puis relance : jamais deux ecouteurs.
+
+    Ecouteur restant : descendant du keeper -> arbre tue ; proxy du conteneur NOTRE ->
+    relance autorisee (Docker rebind) ; processus etranger -> refus PORT_TENU_PAR_TIERS."""
+    def _attendre_libre() -> list[int]:
+        ecoule = 0.0
+        pids = list(_ecouteurs_port())
+        while pids and ecoule < delai_s:
+            time.sleep(pas_s)
+            ecoule += pas_s
+            pids = list(_ecouteurs_port())
+        return pids
+
+    _docker("stop", CONTAINER, timeout=30)
+    restants = _attendre_libre()
+    if restants:
+        classes = {p: _classer_ecouteur(p) for p in restants}
+        tiers = [p for p, c in classes.items() if c is None]
+        if tiers:
+            _log(f"redemarrage refuse : port {HOST_PORT} tenu par {tiers} (non prouve nous)")
+            return {"ok": False, "refus": "PORT_TENU_PAR_TIERS", "pids": tiers}
+        for p, c in classes.items():
+            if c == "descendant":
+                _tuer_arbre(p)
+        restants = [p for p in _attendre_libre() if classes.get(p) != "proxy_conteneur"]
+        if restants:
+            return {"ok": False, "refus": "PORT_NON_LIBERE", "pids": restants}
+    _ensure_running()
+    return {"ok": True}
 
 
 def _probe_http() -> tuple[bool, str]:
@@ -321,10 +555,26 @@ def main() -> int:
         return 0 if r.get("ok") else 1
     recover_once = "--recover" in sys.argv or "--once" in sys.argv
 
+    def _code_prothese_retiree() -> int:
+        try:
+            contrat = Path(__file__).resolve().parents[1] / "config" / "codes_sortie_organes.json"
+            return int(json.loads(contrat.read_text(encoding="utf-8"))["PROTHESE_RETIREE"])
+        except Exception:  # noqa: BLE001 -- contrat illisible : repli sur la valeur du contrat
+            return 69
+
     if not _docker_daemon_up():
-        _log("Docker daemon DOWN (npipe inaccessible). Exit non-zero, supervisor relancera.")
-        _heartbeat({"health": "crit", "reason": "docker_daemon_down"})
-        return 2
+        if recover_once:
+            _log("Docker daemon DOWN (npipe inaccessible) en mode ponctuel : rien fait, code non nul.")
+            _heartbeat({"health": "crit", "reason": "docker_daemon_down"})
+            return 2
+        # 19/11 : sortir en erreur ici faisait relancer le gardien en boucle (rafales toute la nuit, puis quarantaine a
+        # 10 redemarrages) alors que Docker etait eteint PAR POLITIQUE (a la demande). Meme regle qu'en cours de route
+        # (16/11) : arret propre et DIT ; le reveil appartient a la demande (`ensure_service searxng`, qui reclame Docker).
+        # 19/11 bis : rendre 0 ne suffisait pas (43 relances, quarantaine) : le superviseur compte toute sortie rapide
+        # en echec. Le contrat config/codes_sortie_organes.json porte le code PROTHESE_RETIREE qu'il distingue.
+        _log("Docker eteint au demarrage -> arret propre du keeper (reveil a la demande)")
+        _heartbeat({"health": "stopped", "reason": "docker_endormi", "au_demarrage": True})
+        return _code_prothese_retiree()
 
     try:
         _ensure_running()
@@ -357,6 +607,13 @@ def main() -> int:
                 }
             )
         else:
+            # 16/11 : Docker endormi par regulation EN COURS DE ROUTE -> le keeper bouclait « revendique mais sourd »
+            # (pouls frais, port muet). Arret propre et DIT ; le prochain reveil a la demande le relance.
+            # NR test_searxng_keeper_docker_endormi_nr.
+            if not _docker_daemon_up():
+                _log("Docker endormi en cours de route -> arret propre du keeper (reveil a la demande)")
+                _heartbeat({"health": "stopped", "reason": "docker_endormi", "iter": iter_})
+                return 0
             consecutive_fails += 1
             _log(f"probe FAIL #{consecutive_fails}: {info}")
             _heartbeat(
@@ -371,7 +628,9 @@ def main() -> int:
             if consecutive_fails >= 3:
                 _log("3 fails → docker restart")
                 try:
-                    _docker("restart", CONTAINER, timeout=30)
+                    r = redemarrer_sans_orphelin()
+                    if not r.get("ok"):
+                        _log(f"restart refuse : {r}")
                     consecutive_fails = 0
                 except Exception as e:
                     _log(f"restart failed: {e}")

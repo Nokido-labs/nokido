@@ -113,6 +113,53 @@ def _format_alert(provider: str, status: dict, threshold: float) -> str:
     )
 
 
+_EXCLUSIONS_ILLISIBLES_DITES = False
+
+
+def _exclusion_datee(provider: str):
+    """Exclusion DECIDEE par l'owner (DISABLED_BY_POLICY != RESOURCE_UNAVAILABLE) : date ISO de fin, sinon None.
+
+    Registre existant (forge_watch_agent._EXCLUSIONS_DATEES, ex. gemini_cli jusqu'au 13/12). Illisible -> aucun
+    fournisseur exclu, et c'est dit une fois sur le journal du daemon.
+    """
+    global _EXCLUSIONS_ILLISIBLES_DITES
+    try:
+        from nokido_agent.app.forge_watch_agent import _exclu_jusqu_au
+        return _exclu_jusqu_au(provider)
+    except Exception as e:  # noqa: BLE001
+        if not _EXCLUSIONS_ILLISIBLES_DITES:
+            print(f"[quota-alert] exclusions datees ILLISIBLES ({e}) : aucun fournisseur exclu", flush=True)
+            _EXCLUSIONS_ILLISIBLES_DITES = True
+        return None
+
+
+def pression_cloud_globale(reports, exclu=None) -> dict:
+    """Pression cloud GLOBALE (choix owner 08/12) : moyenne de min(pct_max, 1) sur les fournisseurs MESURES et NON EXCLUS.
+
+    Avant : level = max(pct_max) -- un seul fournisseur a sec (meme exclu par decision) mettait tout le corps en stress
+    cloud. INCONNU (pas de pct_max) n'est jamais compte sain ; aucun mesure -> level None (UNKNOWN, pas d'emission).
+    Le pire fournisseur reste nomme. NR tests/nr/test_cortisol_quota_pression_globale_nr.py.
+    """
+    exclu = exclu or _exclusion_datee
+    mesures, exclus, inconnus = {}, {}, []
+    for s in reports or []:
+        p = s.get("provider", "?")
+        fin = exclu(p)
+        if fin:
+            exclus[p] = fin
+            continue
+        pct = s.get("pct_max")
+        try:
+            mesures[p] = min(1.0, max(0.0, float(pct)))
+        except (TypeError, ValueError):
+            inconnus.append(p)
+    if not mesures:
+        return {"level": None, "pire": None, "mesures": {}, "exclus": exclus, "inconnus": inconnus}
+    pire = max(mesures, key=mesures.get)
+    return {"level": sum(mesures.values()) / len(mesures), "pire": pire, "mesures": mesures,
+            "exclus": exclus, "inconnus": inconnus}
+
+
 def check_and_alert() -> None:
     """Une iteration : check tous providers + alerte si seuils franchis."""
     try:
@@ -151,18 +198,23 @@ def check_and_alert() -> None:
     # ── P2 ECONOME (2026-07-05) : SOURCE endocrinienne CORTISOL_QUOTA_CLOUD ──
     # Les efferents existent deja (orchestration_gate bloque l'escalade cloud,
     # should_throttle freine les spawns >=0.85) — il manquait la GLANDE.
-    # Emission si un provider depasse 80% de son quota ; level = pct max (0..1),
-    # TTL = defaut endocrine (2h). Best-effort : jamais casser l'alerte mailbox.
+    # Emission si la pression GLOBALE (fournisseurs mesures, non exclus) depasse 80 % ; TTL = defaut endocrine (2h).
+    # 08/12 (owner) : plus le pire fournisseur seul -- cf. pression_cloud_globale. Best-effort : jamais casser l'alerte.
     try:
-        _pcts = [float(s.get("pct_max", 0) or 0) for s in reports]
-        _worst = max(_pcts) if _pcts else 0.0
-        if _worst >= 0.8:
+        _pg = pression_cloud_globale(reports)
+        _lvl = _pg["level"]
+        _detail = (f"globale sur {len(_pg['mesures'])} mesure(s) ; pire {_pg['pire']} ; "
+                   f"exclus {sorted(_pg['exclus'])} ; inconnus {len(_pg['inconnus'])}")
+        if _lvl is None:
+            print(f"[quota-alert] pression cloud ILLISIBLE (aucun fournisseur mesure) : pas d'emission ; {_detail}",
+                  flush=True)
+        elif _lvl >= 0.8:
             from nokido_agent.app.forge_endocrine import release as _release
-            _wp = next((s["provider"] for s in reports
-                        if float(s.get("pct_max", 0) or 0) == _worst), "?")
-            _release("CORTISOL_QUOTA_CLOUD", level=min(1.0, _worst),
-                     source="quota_alert_daemon", reason=f"{_wp} pct_max={_worst:.2f}")
-            print(f"[quota-alert] hormone CORTISOL_QUOTA_CLOUD level={_worst:.2f} ({_wp})", flush=True)
+            _release("CORTISOL_QUOTA_CLOUD", level=min(1.0, _lvl),
+                     source="quota_alert_daemon", reason=f"{_lvl:.2f} {_detail}")
+            print(f"[quota-alert] hormone CORTISOL_QUOTA_CLOUD level={_lvl:.2f} ({_detail})", flush=True)
+        else:
+            print(f"[quota-alert] pression cloud {_lvl:.2f} < 0.80 : pas d'emission ({_detail})", flush=True)
     except Exception as _he:  # noqa: BLE001
         print(f"[quota-alert] hormone emit skipped: {_he}", flush=True)
 

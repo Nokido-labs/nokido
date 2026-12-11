@@ -283,7 +283,13 @@ def test_le_chemin_REEL_lance_pytest_et_conclut_sur_le_rapport(tmp_path):
 
     nr = tmp_path / "test_faux_nr.py"
     nr.write_text("def test_vrai():\n    assert True\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")   # borne : tmp_path est sous le depot en CI
+    vu = tmp_path / "inipath.txt"
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_configure(config):\n    open(%r, 'w', encoding='utf-8').write(str(config.inipath))\n" % str(vu),
+        encoding="utf-8")
     bilan, empreinte = fcv.mesurer(nr, tmp_path)
+    assert Path(vu.read_text(encoding="utf-8")).resolve() == (tmp_path / "pytest.ini").resolve(), vu.read_text("utf-8")
     assert empreinte != "ABSENT"
     assert bilan is not None, "le rapport JUnit doit avoir ete ECRIT et relu"
     assert bilan["failures"] == 0 and bilan["tests"] == 1

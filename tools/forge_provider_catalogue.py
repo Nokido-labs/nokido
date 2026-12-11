@@ -255,9 +255,9 @@ def classer_reponse(code: int, detail: str) -> str:
         return "DEBIT"                     # limite de debit : PAS un refus, a re-sonder
     if code in (401, 403) or "api key" in d or "unauthorized" in d:
         return "CLEF_REFUSEE"
-    if code == 404 or "not found" in d or "does not exist" in d:
-        return "MODELE_ABSENT"
-    return "INCONNU"
+    if code in (404, 410) or "not found" in d or "does not exist" in d:
+        return "MODELE_ABSENT"                 # 410 Gone : modele retire (census 27/11 : nvidia llama)
+    return "INCONNU"                           # 5xx/423 : INCONNU ICI (la matrice y attache son motif) ; TRANSPORT au census
 
 
 def _quota_journalier(d: str) -> bool:

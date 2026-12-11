@@ -94,7 +94,7 @@ def test_un_bloc_avec_des_erreurs_est_ERROR_et_non_FAIL(ci):
 
 def test_un_bloc_tue_par_timeout_est_TIMEOUT_et_jamais_FAIL(ci):
     """LE test de ce fichier : le cas exact du run 34784517659."""
-    v = ci.verdict_bloc(1, SORTIE_TIMEOUT, None)
+    v = ci.verdict_bloc(1, SORTIE_TIMEOUT, None, delai_depasse=True)
     assert v == "TIMEOUT", "un bloc tue n'a pas mesure d'echec, il a ete coupe"
     assert v != "FAIL"
 
@@ -168,7 +168,7 @@ def test_contre_epreuve_les_cinq_etats_sont_REELLEMENT_distingues(ci):
         ci.verdict_bloc(0, "", _bilan(tests=3)),
         ci.verdict_bloc(1, "", _bilan(tests=3, failures=1)),
         ci.verdict_bloc(1, "", _bilan(tests=3, errors=1)),
-        ci.verdict_bloc(1, SORTIE_TIMEOUT, None),
+        ci.verdict_bloc(1, SORTIE_TIMEOUT, None, delai_depasse=True),
         ci.verdict_bloc(1, "", None),
     }
     assert rendus == {"PASS", "FAIL", "ERROR", "TIMEOUT", "UNKNOWN"}

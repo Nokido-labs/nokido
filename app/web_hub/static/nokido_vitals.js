@@ -2,6 +2,10 @@
 // (a) loader : fetch /api/vital/<signal> par panneau -> remplit .lf-rows (5s).
 // (b) tokens : SSE /api/vitals/sse -> CSS variables (Design System vivant).
 (function () {
+  function esc(s) {
+    var m = {"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"};
+    return String(s == null ? "" : s).replace(/[&<>'\"]/g, function (c) { return m[c]; });
+  }
   function meter(v, k) {
     var n = (typeof v === 'number') ? v : parseFloat(v);
     if (isNaN(n)) return '';
@@ -22,8 +26,22 @@
     for (var k in data) {
       if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
       var v = data[k];
-      var vs = (v !== null && typeof v === 'object') ? JSON.stringify(v) : String(v);
-      html += '<div class="lf-row"><span class="lf-k">' + k + '</span>' + meter(v, k) + '<span class="lf-v">' + vs + '</span></div>';
+      var vs;
+      if (Array.isArray(v)) {
+        vs = v.length ? v.map(function (item) {
+          if (item && typeof item === 'object') {
+            if (item.name != null) {
+              return item.name + ': ' + (item.status || '?')
+                + (item.runs != null ? ' (' + (item.ok != null ? item.ok + '/' : '') + item.runs + ')' : '');
+            }
+            return JSON.stringify(item);
+          }
+          return String(item);
+        }).join(' · ') : '(aucune)';
+      } else {
+        vs = (v !== null && typeof v === 'object') ? JSON.stringify(v) : String(v);
+      }
+      html += '<div class="lf-row"><span class="lf-k">' + esc(k) + '</span>' + meter(v, k) + '<span class="lf-v">' + esc(vs) + '</span></div>';
     }
     rows.innerHTML = html || '<div class="lf-row"><span class="lf-v">(vide)</span></div>';
     var fills = rows.querySelectorAll('.lf-meter-fill');

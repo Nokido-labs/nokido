@@ -77,7 +77,8 @@ GARDE_OLLAMA_SEC = 900
 JOURNAL_GARDIEN_OLLAMA = ROOT / "logs" / "gardien_maj_ollama.jsonl"
 #: 3/11 E4 (plan OAuth MCP) : ordres qui demandent une DECISION de l'owner (fenetre Oui/Non), renvoyee au hub par
 #: `demander_ordre decision-oui|decision-non` -- jamais une action du panneau. Miroir de forge_ordres_bureau.DECISIONS.
-DECISIONS_TRAY = ("oauth-consentement", "oauth-revocation", "ci-lancement")
+DECISIONS_TRAY = ("oauth-consentement", "oauth-revocation", "ci-lancement", "release-chaine-execution",
+                  "go-accord", "integrer-critique", "pair-ordre", "moltbook-publier")
 ACTIONS_PANNEAU = ("start", "stop", "restart", "restart-hub", "status",
                    # Tailscale (2026-09-29) : seule la session owner peut le piloter.
                    "tailscale-statut", "funnel-ouvrir", "funnel-fermer",
@@ -339,23 +340,41 @@ def _poll_hub():
         _state["mode_why"] = str(exc)[:80]
 
 
+# Le message n'entre JAMAIS dans le texte du script PowerShell : il passe par une variable d'environnement, que le
+# script CONSTANT lit avec $env:. Revue du 13/11 (job_5dea2fb56c89) : doubler l'apostrophe ASCII ne suffisait pas,
+# PowerShell ferme aussi une chaine entre apostrophes sur U+2018, U+2019, U+201A et U+201B, et la suite du message
+# s'executait comme du code. Un script qui ne contient aucune donnee n'a plus rien a echapper.
+_VAR_NOTIFICATION = "NOKIDO_NOTIF_MSG"
+_SCRIPT_NOTIFICATION = (
+    "Add-Type -AssemblyName System.Windows.Forms\n"
+    "$n = New-Object System.Windows.Forms.NotifyIcon\n"
+    "$n.Icon = [System.Drawing.SystemIcons]::Information\n"
+    "$n.Visible = $true\n"
+    "$n.ShowBalloonTip(3000, 'Nokido', $env:" + _VAR_NOTIFICATION + ", 'Info')\n"
+    "Start-Sleep 4\n"
+    "$n.Dispose()\n"
+)
+
+
+def _texte_notification(msg: str) -> str:
+    """Texte affiche par la notification. Pure : caracteres de controle (0-31) remplaces par une espace, borne a
+    240 caracteres. Aucun echappement : le texte ne traverse plus l'analyseur PowerShell."""
+    return "".join(" " if ord(c) < 32 else c for c in str(msg))[:240]
+
+
 def _notify(msg: str):
-    """Notification Windows toast via PowerShell."""
+    """Notification Windows toast via PowerShell ; le message passe par l'environnement, jamais par le script."""
     try:
-        ps = f"""
-Add-Type -AssemblyName System.Windows.Forms
-$n = New-Object System.Windows.Forms.NotifyIcon
-$n.Icon = [System.Drawing.SystemIcons]::Information
-$n.Visible = $true
-$n.ShowBalloonTip(3000, 'Nokido', '{msg}', 'Info')
-Start-Sleep 4
-$n.Dispose()
-"""
+        import os as _os
+
+        env = dict(_os.environ)
+        env[_VAR_NOTIFICATION] = _texte_notification(msg)
         subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", _SCRIPT_NOTIFICATION],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
+            env=env,
         )
     except Exception:  # muet-ok : une notification perdue ne doit pas tuer le tray
         pass
@@ -508,6 +527,35 @@ def _restart_fleet(icon, item):
         _notify(f"Erreur restart flotte: {e}")
 
 
+def _etat_moltbook() -> str:
+    """Libelle du bouton Moltbook ; l'etat est lu a chaque construction du menu (jamais un cache du tray)."""
+    try:
+        from nokido_agent.tools import forge_moltbook as _mb
+        e = _mb.etat()["etat"]
+    except Exception as exc:  # noqa: BLE001 -- module illisible : dit, jamais « actif » par defaut
+        return "🦞 Moltbook : ILLISIBLE (%s)" % type(exc).__name__
+    return {"ACTIF": "🦞 Moltbook : ACTIF — cliquer pour DÉSACTIVER",
+            "DESACTIVE": "🦞 Moltbook : DÉSACTIVÉ — cliquer pour RÉACTIVER"}.get(e, "🦞 Moltbook : %s" % e)
+
+
+def _basculer_moltbook(icon, item):
+    """Owner 07/12 « desactivable, bouton au tray » : un clic ici EST le geste owner (session owner). Coupe ou rouvre
+    TOUT Moltbook (lecture, capture, redaction, publication) ; notifie l'etat CONSTATE apres le geste."""
+    try:
+        from nokido_agent.tools import forge_moltbook as _mb
+        r = _mb.basculer(par="OWNER_TRAY")
+    except Exception as exc:  # noqa: BLE001
+        _notify("Moltbook : bascule impossible (%s)" % type(exc).__name__)
+        return
+    _notify("Moltbook : %s → %s%s" % (r.get("avant"), r.get("apres"),
+                                      "" if r.get("ok") else " (%s)" % r.get("raison")))
+    try:
+        icon.menu = _build_menu(icon)
+        icon.update_menu()
+    except Exception:  # noqa: BLE001  # muet-ok : le menu se reconstruit au prochain sondage
+        pass
+
+
 def _set_mode(mode: str):
     def _action(icon, item):
         # 2026-09-26 : cet appel MUTANT partait SANS jeton (identite DECLAREE, jamais
@@ -633,7 +681,8 @@ def _copier_commande(cid: str) -> None:
         return
     texte = str(c.get("texte") or "")
     try:
-        from nokido_agent.app.forge_ordres_bureau import texte_caviarde
+        from nokido_agent.app.forge_ordres_bureau import sans_identifiant, texte_caviarde
+        texte = sans_identifiant(texte)
         altere = texte_caviarde(texte)
     except Exception:  # noqa: BLE001
         altere = True  # controle impossible : on ne copie pas a l'aveugle
@@ -641,22 +690,107 @@ def _copier_commande(cid: str) -> None:
         _notify("Copie REFUSÉE : texte caviardé en transit — relire logs/commandes_owner.jsonl")
         return
     if _presse_papier(texte):
-        _notify(f"Copiée — à coller toi-même : {c.get('raison') or cid}")
+        _notify(f"Copiée — à coller toi-même : {texte[:150]}")
     else:
         _notify("Copie impossible : presse-papier occupé, réessayer")
 
 
-def _marquer_commande(cid: str) -> None:
-    try:
-        r = _mcp("hub", {"action": "demander_ordre", "ordre": "commande-faite", "cible": cid})
-    except Exception as exc:
-        _notify(f"Marquage impossible : {exc}"[:120])
+#: Les commandes deposees AVANT ce demarrage ne sont pas recopiees (chaque relance doublonnerait l'historique Ditto).
+_DEMARRAGE = time.time()
+#: Ditto releve le presse-papier sur notification : deux ecritures collees pourraient n'en laisser qu'une.
+PAUSE_ENTRE_COPIES_S = 0.6
+
+
+def _copier_nouvelles_commandes() -> None:
+    """08/12 (owner : « j'utilise Ditto ») : chaque NOUVELLE commande va au presse-papier, une copie par commande, dans
+    l'ordre de depot. Texte seul (CF_UNICODETEXT), rien n'est execute, rien n'est ecrit dans la base de Ditto."""
+    deja = _state.setdefault("copiees", set())
+    depuis = _state.get("demarrage", _DEMARRAGE)
+    nouvelles = [c for c in _state.get("commandes") or []
+                 if c.get("id") not in deja and float(c.get("depose_a") or 0) >= depuis]
+    if not nouvelles:
         return
+    try:
+        from nokido_agent.app.forge_ordres_bureau import sans_identifiant, texte_caviarde
+    except Exception as exc:  # noqa: BLE001 - controle impossible : on ne copie pas a l'aveugle
+        _notify(f"Copie suspendue : contrôle du texte impossible ({type(exc).__name__})")
+        return
+    copiees = 0
+    for c in nouvelles:
+        texte = sans_identifiant(c.get("texte"))
+        if not texte or texte_caviarde(texte):
+            deja.add(c.get("id"))
+            _notify("Copie REFUSÉE : texte vide ou caviardé — relire logs/commandes_owner.jsonl")
+            continue
+        if copiees:
+            time.sleep(PAUSE_ENTRE_COPIES_S)
+        if not _presse_papier(texte):
+            break  # presse-papier occupé : reprise au prochain relevé, l'ordre de dépôt est gardé
+        deja.add(c.get("id"))
+        copiees += 1
+    if copiees:
+        _notify("%d commande(s) au presse-papier (historique Ditto)" % copiees)
+
+
+def _marquer_commande(cid: str, silencieux: bool = False, texte: str | None = None) -> bool:
+    args = {"action": "demander_ordre", "ordre": "commande-faite", "cible": cid}
+    if texte:
+        args["texte"] = texte
+    try:
+        r = _mcp("hub", args)
+    except Exception as exc:
+        if not silencieux:
+            _notify(f"Marquage impossible : {exc}"[:120])
+        return False
     if isinstance(r, dict) and r.get("etat") == "FAITE":
         _state["commandes"] = [x for x in _state.get("commandes") or [] if x.get("id") != cid]
-        _notify("Commande marquée faite")
-    else:
+        (_state.get("selection") or set()).discard(cid)
+        if not silencieux:
+            _notify("Commande marquée faite")
+        return True
+    if not silencieux:
         _notify("Marquage refusé : %s" % ((r or {}).get("raison") if isinstance(r, dict) else r))
+    return False
+
+
+def libelle_commande(n: int, c: dict) -> str:
+    """04/12 (owner : « pas numérotées, je ne peux pas les identifier ») : `N. la commande  [id court]`, ≤ 78 car.
+    L'id court (4 car. après « cmd- ») est celui que l'agent cite ; 08/12 : il suit la commande, jamais devant."""
+    court = str(c.get("id") or "").replace("cmd-", "")[:4] or "?"
+    texte = " ".join(str(c.get("texte") or c.get("raison") or "?").split())
+    tete, queue = "%d. " % n, "  [%s]" % court
+    place = 78 - len(tete) - len(queue)
+    return tete + (texte if len(texte) <= place else texte[:place - 1] + "…") + queue
+
+
+def retirer_selection(ids, marquer) -> tuple[int, int]:
+    """Retrait groupé (owner 04/12) : un marquage par id sélectionné, par la voie existante ; échecs COMPTÉS."""
+    ok = ko = 0
+    for cid in list(ids):
+        if marquer(cid):
+            ok += 1
+        else:
+            ko += 1
+    return ok, ko
+
+
+def _basculer_selection(cid: str) -> None:
+    sel = _state.setdefault("selection", set())
+    if cid in sel:
+        sel.discard(cid)
+    else:
+        sel.add(cid)
+
+
+def _retirer_selection_menu(icon=None, item=None) -> None:
+    sel = sorted(_state.get("selection") or ())
+    if not sel:
+        _notify("Aucune commande sélectionnée")
+        return
+    ok, ko = retirer_selection(sel, lambda c: _marquer_commande(c, silencieux=True,
+                                                                 texte="ANNULÉE : retrait groupé par l'owner au tray"))
+    _state["selection"] = set()
+    _notify("%d commande(s) retirée(s)%s" % (ok, (", %d refusée(s)" % ko) if ko else ""))
 
 
 def _action_commande(fn, cid):
@@ -671,11 +805,29 @@ def _menu_commandes():
     if not cmds:
         why = f" ({_state['commandes_why']})" if _state.get("commandes_why") else ""
         return pystray.MenuItem("📋 Commandes à taper : aucune" + why, None, enabled=False)
-    return pystray.MenuItem(f"📋 Commandes à taper ({len(cmds)})", pystray.Menu(*[
-        pystray.MenuItem(f"{c.get('raison') or '?'} — {c.get('demandeur')}", pystray.Menu(
-            pystray.MenuItem("Copier dans le presse-papier", _action_commande(_copier_commande, c.get("id"))),
-            pystray.MenuItem("✓ Marquer comme faite", _action_commande(_marquer_commande, c.get("id"))),
-        )) for c in cmds]))
+    def _coche(cid):
+        return lambda item: cid in (_state.get("selection") or ())
+
+    items = []
+    for n, c in enumerate(cmds, 1):
+        cid = c.get("id")
+        items.append(pystray.MenuItem(libelle_commande(n, c), pystray.Menu(
+            pystray.MenuItem(("Raison : %s — %s" % (c.get("raison") or "?", c.get("demandeur") or "?"))[:110],
+                             None, enabled=False),
+            pystray.MenuItem("Copier dans le presse-papier", _action_commande(_copier_commande, cid)),
+            pystray.MenuItem("Sélectionner (retrait groupé)", _action_commande(_basculer_selection, cid),
+                             checked=_coche(cid)),
+            pystray.MenuItem("✓ Marquer comme faite", _action_commande(_marquer_commande, cid)),
+        )))
+    tous = [c.get("id") for c in cmds]
+    items += [
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem(lambda item: "🗑 Retirer la sélection (%d)" % len(_state.get("selection") or ()),
+                         _retirer_selection_menu, enabled=lambda item: bool(_state.get("selection"))),
+        pystray.MenuItem("☑ Tout sélectionner", lambda icon, item: _state.__setitem__("selection", set(tous))),
+        pystray.MenuItem("☐ Tout désélectionner", lambda icon, item: _state.__setitem__("selection", set())),
+    ]
+    return pystray.MenuItem(f"📋 Commandes à taper ({len(cmds)})", pystray.Menu(*items))
 
 
 def _prendre_ordre():
@@ -719,6 +871,33 @@ def _prendre_ordre():
             return
         if action == "ci-lancement":
             _notify(f"Lancement CI {'ACCORDÉ' if oui else 'refusé'} ({ordre.get('cible') or ordre.get('id')}) — hub : {etat2}")
+            return
+        if action == "go-accord":
+            _notify(f"GO owner {'ACCORDÉ' if oui else 'refusé'} ({ordre.get('cible') or ordre.get('id')}) — hub : {etat2}")
+            return
+        if action == "release-chaine-execution":
+            # 11/11 : le RESULTAT de l'ecriture revient dans `retour` ; ok=False se dit, un Oui n'est pas un succes.
+            retour = r2.get("retour") if isinstance(r2, dict) else None
+            reussi = isinstance(retour, dict) and retour.get("ok") is True
+            suite = "refusée" if not oui else ("FAITE" if reussi else "EN ÉCHEC : %s" % str(retour)[:120])
+            _notify(f"Écriture de release {suite} ({ordre.get('cible') or ordre.get('id')}) — hub : {etat2}")
+            return
+        if action == "integrer-critique":
+            # 25/11 : le RESULTAT de la reconciliation revient dans `retour` ; ok=False se dit, un Oui != succes.
+            retour = r2.get("retour") if isinstance(r2, dict) else None
+            reussi = isinstance(retour, dict) and retour.get("ok") is True
+            detail_echec = (retour.get("decision") or retour.get("error") or retour) if isinstance(retour, dict) else retour
+            suite = "refusée" if not oui else ("FAITE" if reussi else "EN ÉCHEC : %s" % str(detail_echec)[:120])
+            _notify(f"Intégration critique {suite} ({ordre.get('cible') or ordre.get('id')}) — hub : {etat2}")
+            return
+        if action == "pair-ordre":
+            # 03/12 : le RESULTAT de l'envoi au pair revient dans `retour` ; ok=False se dit, un Oui != succes.
+            retour = r2.get("retour") if isinstance(r2, dict) else None
+            reussi = isinstance(retour, dict) and retour.get("ok") is True
+            detail_echec = (retour.get("decision") or retour.get("resultat") or retour) if isinstance(retour, dict) \
+                else retour
+            suite = "refusé" if not oui else ("FAIT" if reussi else "EN ÉCHEC : %s" % str(detail_echec)[:120])
+            _notify(f"Ordre du pair {suite} ({ordre.get('cible') or ordre.get('id')}) — hub : {etat2}")
             return
         _notify(f"Client OAuth {'AUTORISÉ' + (' (ring 1)' if eleves else ' (ring 3)') if oui else 'refusé'} "
                 f"({ordre.get('id')}) — hub : {etat2}")
@@ -770,6 +949,70 @@ def _valider_par_fenetre(ordre: dict) -> bool:
                 f"Raison : {ordre.get('raison') or '-'}\n\n"
                 f"Attention : le lancement consomme du quota GitHub Actions.\n\n"
                 f"Lancer ce workflow ?"
+            )
+        elif action == "go-accord":
+            texte = (
+                f"GO owner demandé pour l'item : {ordre.get('cible') or '?'}\n"
+                f"Demandeur : {ordre.get('demandeur') or '?'}\n"
+                f"Raison : {ordre.get('raison') or '-'}\n\n"
+                f"Oui : l'item est inscrit à go_owner et débloqué pour le PUCT.\n\n"
+                f"Accorder ce GO ?"
+            )
+        elif action == "release-chaine-execution":
+            texte = (
+                f"Écriture sur le dépôt PUBLIC Nokido-labs/nokido demandée :\n"
+                f"Opération : {ordre.get('cible') or '?'}\n"
+                f"Demandeur : {ordre.get('demandeur') or '?'}\n"
+                f"Raison : {ordre.get('raison') or '-'}\n\n"
+                f"Attention : une publication ne se retire pas (cache, miroirs, PyPI).\n\n"
+                f"Exécuter cette écriture ?"
+            )
+        elif action == "integrer-critique":
+            params = ordre.get("parametres") if isinstance(ordre.get("parametres"), dict) else {}
+            mode = params.get("mode") or "reconcilier"
+            ref = params.get("sha") if mode == "reconcilier" else (params.get("sauvegarde") or ordre.get("cible"))
+            critiques = params.get("critiques") or params.get("fichiers") or []
+            fichiers = params.get("fichiers") or []
+            tests = params.get("tests") or []
+            sujet = params.get("sujet") or "-"
+            agent_p = params.get("agent") or ordre.get("demandeur") or "?"
+            texte = (
+                f"Intégration CRITIQUE dans alpha demandée (dérogation allow_critical) :\n"
+                f"Mode : {mode}\n"
+                f"Cible (sha/sauvegarde) : {ref or ordre.get('cible') or '?'}\n"
+                f"Agent : {agent_p} (demandeur : {ordre.get('demandeur') or '?'})\n"
+                f"Sujet : {sujet}\n"
+                f"Fichiers critiques : {', '.join(map(str, critiques)) or '-'}\n"
+                f"Fichiers du lot : {', '.join(map(str, fichiers)) or '-'}\n"
+                f"Tests : {', '.join(map(str, tests)) or '-'}\n\n"
+                f"Attention : dérogation CRITICAL_FILE sur la branche alpha.\n"
+                f"Oui : le hub exécute la réconciliation (apply=True). Non : rien n'est appliqué.\n\n"
+                f"Autoriser cette intégration critique ?"
+            )
+        elif action == "moltbook-publier":
+            # 07/12 (choix owner « tray apres ») : le TEXTE EXACT qui sera publie, jamais un resume.
+            params = ordre.get("parametres") if isinstance(ordre.get("parametres"), dict) else {}
+            corps = str(params.get("texte") or "-")
+            texte = (
+                f"Publication sur Moltbook (compte Nokido) demandée :\n"
+                f"{params.get('cible') or ordre.get('cible') or '?'}\n"
+                f"Brouillon : {params.get('brouillon') or '?'} — empreinte {params.get('sha12') or '?'}\n"
+                f"Demandeur : {params.get('demandeur') or ordre.get('demandeur') or '?'}\n\n"
+                f"TEXTE EXACT qui sera publié :\n{corps[:6000]}"
+                + ("\n[… affichage tronqué : refusez et relisez le brouillon]" if len(corps) > 6000 else "")
+                + "\n\nOui : le hub envoie ce texte UNE fois (défi résolu par un grand modèle). "
+                  "Non : rien n'est envoyé.\n\nPublier ?"
+            )
+        elif action == "pair-ordre":
+            params = ordre.get("parametres") if isinstance(ordre.get("parametres"), dict) else {}
+            sortie = params.get("ordre") == "pair-repondre"
+            texte = (
+                f"{'Réponse à ENVOYER' if sortie else 'Dépôt à APPROUVER'} — pair : {params.get('cible') or '?'}\n"
+                f"Demandeur : {params.get('demandeur') or ordre.get('demandeur') or '?'}\n"
+                + (f"Pointeur : {params.get('pointeur') or '-'}\n\nTexte qui SORT vers le cloud :\n"
+                   f"{str(params.get('texte') or '-')[:900]}\n\n" if sortie else "\n")
+                + f"Oui : le hub exécute. Non : rien n'est {'envoyé' if sortie else 'approuvé'}.\n\n"
+                f"Valider ?"
             )
         else:
             texte = ("Nokido demande : %s\nDemandé par %s%s\n\nValider cet ordre ?"
@@ -911,7 +1154,11 @@ def _ligne_agent(e: dict) -> str:
             qui = f"{e['nom_reel']} ({e['agent']})"
     except Exception:  # noqa: BLE001  # muet-ok : repli affichage historique
         qui = f"{e['nom_reel']} ({e['agent']})" if e.get("nom_reel") else e["agent"]
-    return f"{qui} — {quand} — {prov} — ring {e.get('ring', '?')}{outil}"
+    if e.get("anonyme") or e.get("ring") is None and str(e.get("agent") or "").upper() == "NO_AUTH":
+        ring_txt = "anonyme (sans jeton)"  # jamais « ring -1 » : -1 est le ring MAITRE
+    else:
+        ring_txt = f"ring {e.get('ring', '?')}"
+    return f"{qui} — {quand} — {prov} — {ring_txt}{outil}"
 
 
 def _ligne_ordre(o: dict) -> str:
@@ -989,6 +1236,7 @@ def _build_menu(icon) -> pystray.Menu:
         _sous_menu("Ordres récents (journal)", [_ligne_ordre(o) for o in reversed(_state.get("ordres") or [])],
                    "Ordres récents : aucun"),
         pystray.MenuItem("🔎 Activer l'audit des processus (UAC)", _panneau("audit-processus")),
+        pystray.MenuItem(_etat_moltbook(), _basculer_moltbook),  # owner 07/12 : Moltbook desactivable au tray
         _menu_commandes(),
         *(
             [pystray.MenuItem(f"Ordres : {_state['ordre_why']}", None, enabled=False)]
@@ -1011,6 +1259,7 @@ def _poll_loop(icon: pystray.Icon):
         _poll_hub()
         _prendre_ordre()
         _relever_commandes()
+        _copier_nouvelles_commandes()
         _relever_alertes()
         _relever_gardien_funnel()
         _garder_funnel()

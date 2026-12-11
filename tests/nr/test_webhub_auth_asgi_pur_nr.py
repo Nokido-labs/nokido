@@ -81,6 +81,13 @@ def _construire(tmp_path, cfg, publics=(), payload=None, jeton="jeton"):
     mod.verify_token = lambda _cfg, _t: payload
     mod._apply_security_headers = _entetes
     mod._X_USER = "x-laforge-user"
+    # Dependances ajoutees par la verification d'origine des ecritures (CSRF, 46bb0d227) :
+    # la classe extraite seule ne les voit pas. `_os` est le vrai module ; l'origine est
+    # doublee « admise » : ce NR eprouve l'authentification, l'origine a ses propres NR
+    # (test_webhub_origine_ecriture_nr).
+    mod._os = __import__("os")
+    mod.origine_ecriture = lambda method, headers, scheme, host, strict=False: (True, "double")
+    mod.schema_ecriture = lambda scheme, hote: scheme
     mod.Request = Request
     mod.JSONResponse = JSONResponse
     mod.RedirectResponse = RedirectResponse

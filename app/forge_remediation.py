@@ -244,7 +244,7 @@ def check_oauth(armed: bool) -> dict:
         "gemini_cli": home / ".gemini" / "oauth_creds.json",
         "copilot_cli (gh)": home / "AppData" / "Roaming" / "GitHub CLI" / "hosts.yml",
     }
-    missing, illisible = [], []
+    missing, illisible, perimee = [], [], []
     try:
         home.stat()
         profil_lisible = True
@@ -257,10 +257,18 @@ def check_oauth(armed: bool) -> dict:
         try:
             p.stat()
         except FileNotFoundError:
-            missing.append(name)
+            # 28/11 : Gemini CLI remplace par AGY CLI (23/10) -- l'ancien oauth_creds.json absent avec un profil
+            # antigravity-cli present = sonde PERIMEE (INCERTAIN), ni login manquant ni login prouve (un profil n'est
+            # pas un login). NR tests/nr/test_oauth_atrophie_sonde_gemini_perimee_nr.py.
+            agy = home / ".gemini" / "antigravity-cli"
+            try:
+                agy_present = name == "gemini_cli" and agy.is_dir()
+            except OSError:
+                agy_present = False
+            (perimee if agy_present else missing).append(name)
         except OSError:  # acces refuse : INCONNU, jamais absent
             illisible.append(name)
-    out = {"missing_login": missing, "illisible": illisible}
+    out = {"missing_login": missing, "illisible": illisible, "sonde_perimee": perimee}
     if missing:
         out["signaled"] = _signal("oauth_cli_atrophy", "warn",
                                   {"missing": missing, "remedy": "re-login : gh auth login / gemini / claude"})

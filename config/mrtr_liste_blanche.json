@@ -1,0 +1,5 @@
+{
+ "_doc": "Decision owner 07/12 « Liste blanche + tray en repli » : agents dont l'accord MRTR (MCP 2026-07-28) vaut accord owner. Seulement la session Claude Code INTERACTIVE de l'owner ; jamais un client headless (claude -p, agy --print, opencode). Vide ou illisible = personne : repli tray. NR tests/nr/test_mrtr_confirmation_owner_nr.py.",
+ "_mesure_2026-12-07": "VIDEE apres 3 essais reels (sandbox/logs/mrtr.jsonl) : Claude Code 2.1.337 affiche la fenetre et relance le tools/call, mais SANS inputResponses ni requestState (ni _meta), sur Non comme sur Oui. A remplir de nouveau (OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o) quand une version transmet la reponse : rejouer l'essai hub action=confirmer_owner.",
+ "agents": []
+}

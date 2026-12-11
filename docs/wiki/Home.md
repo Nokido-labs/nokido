@@ -1,10 +1,10 @@
 ---
 type: guide
 title: Nokido Wiki
-status: draft
+status: stable
 resource: repo://docs/wiki/Home.md
-generated: {by: forge_wiki_modules@INCONNU, at: 2026-09-22T13:02:47+00:00}
-empreinte: INCONNUE
+generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+empreinte: 3bd5e222d3454505
 ---
 
 # Nokido Wiki

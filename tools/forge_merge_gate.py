@@ -41,10 +41,10 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT))
 
 
-def _git(args, cwd=None):
+def _git(args, cwd=None, env=None):
     r = subprocess.run(["git", "-c", "safe.directory=*", *args],
                        cwd=str(cwd or ROOT), capture_output=True, text=True,
-                       errors="replace", timeout=120)
+                       errors="replace", timeout=120, env=env)
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
@@ -78,22 +78,69 @@ def _observer_arene(ev):
 
 def _avis_arene(fichiers_contenus, provenance: dict) -> dict:
     """Scan AST + regle de promotion de l'arene sur des (fichier, contenu) .py, journalises en OBSERVATION. Jamais
-    bloquant. 19/10 : aussi appele par la reconciliation -- l'arene n'avait vu AUCUNE integration reelle."""
+    bloquant. 19/10 : aussi appele par la reconciliation -- l'arene n'avait vu AUCUNE integration reelle.
+    24/11 : applique le ring de la PROVENANCE lu au registre (jamais par chemin). ring <= 1 -> NON_APPLICABLE_RING ;
+    ring >= 4 ou ring illisible -> scan Ring 4 strict (UNKNOWN != NO)."""
+    prov = provenance if isinstance(provenance, dict) else {}
+
+    def _ring_registre(agent_nom):
+        if not isinstance(agent_nom, str):
+            return None
+        cible = agent_nom.strip().upper()
+        if not cible or cible == "?":
+            return None
+        try:
+            from nokido_agent.app import forge_videur as _fv
+            reg = json.loads(_fv._STORE.read_text(encoding="utf-8"))
+            agents = reg.get("agents")
+            if not isinstance(agents, dict):
+                return None
+            ent = None
+            for cle, v in agents.items():
+                if isinstance(v, dict) and str(cle).upper() == cible:
+                    ent = v
+                    break
+            if ent is None:
+                for v in agents.values():
+                    if isinstance(v, dict) and any(str(a).upper() == cible for a in (v.get("aliases") or [])):
+                        ent = v
+                        break
+            if ent is None:
+                return None
+            r = ent.get("ring")
+            if r is None or isinstance(r, (bool, float)):
+                return None
+            return int(r)
+        except Exception:  # noqa: BLE001 — registre illisible : ring inconnu -> strict (UNKNOWN != NO)
+            return None
+
+    ring = _ring_registre(prov.get("agent"))
     fichiers = []
     for rel, contenu in fichiers_contenus:
-        try:
-            from nokido_agent.app.forge_darwinian_arena import _ast_safety_scan
-            sain, motif = _ast_safety_scan(contenu)
-            verdict = "NON_PROMOUVABLE" if sain else "REFUS_AST"
-            motif = "0/3 tests synthetiques" if sain else motif
-        except Exception as e:  # arene illisible : INCONNU, jamais un refus ni un accord
-            verdict, motif = "INCONNU", "%s: %s" % (type(e).__name__, str(e)[:120])
+        if ring is not None and 0 <= ring <= 1:
+            verdict = "NON_APPLICABLE_RING"
+            motif = "ring %d <= 1 (scan Ring 4 non applicable)" % ring
+        else:
+            try:
+                from nokido_agent.app.forge_darwinian_arena import _ast_safety_scan
+                sain, motif = _ast_safety_scan(contenu)
+                verdict = "NON_PROMOUVABLE" if sain else "REFUS_AST"
+                motif = "0/3 tests synthetiques" if sain else motif
+            except Exception as e:  # arene illisible : INCONNU, jamais un refus ni un accord
+                verdict, motif = "INCONNU", "%s: %s" % (type(e).__name__, str(e)[:120])
         fichiers.append({"fichier": rel, "verdict": verdict, "motif": motif})
-    obs = {"mode": "observation", "fichiers": fichiers}
+    # 16/11 : "ts" ISO -- le journal etait compte SANS date par audit_journal_timestamps (NR test_journal_arene_horodate_nr).
+    from datetime import datetime as _dt
+    obs = {
+        "ts": _dt.now().isoformat(timespec="seconds"),
+        "mode": "observation",
+        "ring_provenance": ring,
+        "fichiers": fichiers,
+    }
     try:
         JOURNAL_ARENE.parent.mkdir(parents=True, exist_ok=True)
         with open(JOURNAL_ARENE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(dict(obs, **provenance), ensure_ascii=False) + "\n")
+            f.write(json.dumps(dict(obs, **prov), ensure_ascii=False) + "\n")
     except OSError as e:
         obs["journal"] = "non ecrit : %s" % e
     return obs
@@ -222,7 +269,13 @@ def _motif_git(err: str, out: str = "") -> str:
     la sienne sur STDOUT (132 736 car. de stderr, tous des avertissements). Borne dite."""
     brut = (out or "") + "\n" + (err or "")
     utiles = [l for l in brut.splitlines() if l.strip() and not l.startswith("warning:")]
-    return "%s [%d car. au total]" % (("\n".join(utiles) or brut.strip())[-300:], len(brut.strip()))
+    motif = "%s [%d car. au total]" % (("\n".join(utiles) or brut.strip())[-300:], len(brut.strip()))
+    # 19/11 : « unable to unlink ... Invalid argument » = le compte d'execution n'ecrit pas ce chemin (LaForgeTrusted :
+    # RX sur app/, docs/rapports/mesure_acl_laforge_trusted_20261119.md). Le dire, sinon on cherche une panne.
+    if "unable to unlink" in brut:
+        motif = ("REFUS DE DROITS (le compte d'execution n'ecrit pas ce chemin : passer par la voie hub run action=integrer) : "
+                 + motif)
+    return motif
 
 
 def _remettre_alpha(fichiers, root) -> None:
@@ -262,7 +315,227 @@ def _garde_critique_integration(fichiers, allow_critical, root, tracer=False) ->
     return critiques
 
 
-def reconcilier(sha, fichiers_nommes, apply=False, agent="?", sujet="", tests=None, root=None, allow_critical=False):
+def _consigner_decision(r, verdict, origine, root) -> None:
+    """R0-a : consigne la decision de l'INTEGRATEUR (source=integrateur) dans le registre du Q du PUCT. Appelee
+    seulement APRES l'effet (commit present sur alpha, ou rejet constate), jamais sur une intention. Un echec
+    d'ecriture est DIT (r['consignation']) et sur stderr, jamais avale."""
+    try:
+        try:
+            from nokido_agent.app import forge_motivation as _fm
+        except ImportError:
+            sys.path.insert(0, str(Path(root) / "app"))
+            import forge_motivation as _fm
+        if os.environ.get("NOKIDO_MOTIVATION_RESULTATS"):
+            _fm.RESULTATS = Path(os.environ["NOKIDO_MOTIVATION_RESULTATS"])
+        o = origine or {}
+        job = o.get("job_id") or o.get("sha") or o.get("sauvegarde")
+        rep = o.get("agent") or "INCONNU"
+        _fm.recompenser_resultat(rep, "M:ecrit", verdict, preuve=str(r.get("decision", ""))[:200],
+                                 job_id=job, sha=o.get("sha"), source="integrateur")
+        r["consignation"] = "%s consignee" % verdict
+    except Exception as e:  # noqa: BLE001
+        r["consignation"] = "ECHEC consignation %s : %s: %s" % (verdict, type(e).__name__, str(e)[:160])
+        print("[merge_gate] " + r["consignation"], file=sys.stderr)
+
+
+def _version_alpha_dans_livraison(fichier, base, sha, root) -> bool:
+    """Vrai si le blob d'alpha pour `fichier` figure dans un commit de la livraison (base..sha] : la livraison est
+    partie de cette version, l'extraction par fichier entier n'efface donc rien d'alpha. Illisible -> Faux (refus)."""
+    rc, blob, _ = _git(["rev-parse", "alpha:" + fichier], root)
+    if rc != 0 or not (blob or "").strip():
+        return False
+    rc, revs, _ = _git(["rev-list", base + ".." + sha], root)
+    if rc != 0:
+        return False
+    for c in (revs or "").split():
+        rc_c, b, _ = _git(["rev-parse", c + ":" + fichier], root)
+        if rc_c == 0 and (b or "").strip() == blob.strip():
+            return True
+    return False
+
+
+_OID_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+_STAGE_CONFLIT_RE = re.compile(r"^\d{6}\s+[0-9a-fA-F]+\s+[123]\t(.+)$")
+_MSG_CONFLIT_RE = re.compile(r"^CONFLICT \([^)]+\): (?:Merge conflict in (.+)|(.+?) (?:deleted|renamed) in )")
+
+
+def _parser_conflits_merge_tree(out: str) -> list[str]:
+    """Extrait la liste ordonnee et dedupliquee des chemins en conflit depuis stdout de `git merge-tree --write-tree`."""
+    conflits: list[str] = []
+    for line in (out or "").splitlines():
+        m = _STAGE_CONFLIT_RE.match(line)
+        if m:
+            p = m.group(1).strip()
+            if p.startswith('"') and p.endswith('"') and len(p) >= 2:
+                p = p[1:-1]
+            if p:
+                conflits.append(p)
+    if not conflits:
+        for line in (out or "").splitlines():
+            m = _MSG_CONFLIT_RE.match(line)
+            if m:
+                p = (m.group(1) or m.group(2) or "").strip()
+                if p:
+                    conflits.append(p)
+    return list(dict.fromkeys(conflits))
+
+
+def _merge_tree_3_voies(base: str, ref_a: str, ref_b: str, root: Path) -> dict:
+    """Execute `git merge-tree --write-tree --merge-base=<base> <ref_a> <ref_b>` sans toucher le worktree.
+    Retourne {"statut": "propre"|"conflit"|"indisponible", "tree": str|None, "conflits": list[str], ...}."""
+    rc, out, err = _git(["merge-tree", "--write-tree", f"--merge-base={base}", ref_a, ref_b], root)
+    lignes = (out or "").splitlines()
+    first = lignes[0].strip() if lignes else ""
+    oid = first if _OID_RE.match(first) else None
+    if rc == 0 and oid:
+        return {"statut": "propre", "tree": oid, "conflits": []}
+    if rc == 1:
+        conflits = _parser_conflits_merge_tree(out)
+        if conflits:
+            return {"statut": "conflit", "tree": oid, "conflits": conflits}
+    return {"statut": "indisponible", "tree": None, "conflits": [], "erreur": _motif_git(err, out)}
+
+
+def predire_conflits(shas, root=None, alpha: str = "alpha") -> dict:
+    """Pour N livraisons en attente, predit les conflits contre `alpha` via merge-tree --write-tree sans rien appliquer.
+    Retourne {"alpha": alpha, "resultats": {sha: {"statut": ..., "conflits": [...]}}, "ordre_suggere": [...]}."""
+    root = Path(root) if root else Path(__file__).resolve().parent.parent
+    resultats: dict[str, dict] = {}
+    propres: list[str] = []
+    conflits_shas: list[tuple[int, str]] = []
+    erreurs: list[str] = []
+    for sha in shas:
+        rc_b, base, err_b = _git(["merge-base", alpha, sha], root)
+        if rc_b != 0 or not (base or "").strip():
+            resultats[sha] = {"statut": "erreur", "conflits": [], "erreur": _motif_git(err_b, base)}
+            erreurs.append(sha)
+            continue
+        mt = _merge_tree_3_voies(base.strip(), alpha, sha, root)
+        if mt["statut"] == "propre":
+            resultats[sha] = {"statut": "propre", "conflits": [], "tree": mt["tree"]}
+            propres.append(sha)
+        elif mt["statut"] == "conflit":
+            resultats[sha] = {"statut": "conflit", "conflits": mt["conflits"]}
+            conflits_shas.append((len(mt["conflits"]), sha))
+        else:
+            resultats[sha] = {"statut": "erreur", "conflits": [], "erreur": mt.get("erreur", "merge-tree indisponible")}
+            erreurs.append(sha)
+    conflits_shas.sort(key=lambda x: x[0])
+    ordre_suggere = propres + [s for _, s in conflits_shas] + erreurs
+    return {"alpha": alpha, "resultats": resultats, "ordre_suggere": ordre_suggere}
+
+
+def _fichiers_ignores(fichiers, root):
+    """Retourne [(chemin, regle)] pour les fichiers du plan ignores par git (.gitignore, etc.)."""
+    if not fichiers:
+        return []
+    rc, out, _ = _git(["check-ignore", "-v", "--"] + list(fichiers), root)
+    if rc != 0 or not out:
+        return []
+    ignores = []
+    for ligne in out.splitlines():
+        if "\t" in ligne:
+            regle, chemin = ligne.split("\t", 1)
+            ignores.append((chemin.strip(), regle.strip()))
+        elif ligne.strip():
+            ignores.append((ligne.strip(), "gitignore"))
+    return ignores
+
+
+TASKS_DB = ROOT / "sandbox" / "tasks.db"
+
+
+def _tache_remplacee_de(sha, root):
+    """DELEG-REAFF-002 : (task_id, remplacante|None, trouvee). Tache lue dans le message (« Tache <id>, ») puis tasks.db."""
+    import sqlite3
+    rc, msg, _ = _git(["show", "-s", "--format=%B", sha], root)
+    m = re.search(r"Tache (\S+?),", msg or "") if rc == 0 else None
+    if not m:
+        return None, None, False
+    tid = m.group(1)
+    try:
+        c = sqlite3.connect(str(TASKS_DB), timeout=5)
+        try:
+            cols = {x[1] for x in c.execute("PRAGMA table_info(tasks)")}
+            champ = "remplacee_par" if "remplacee_par" in cols else "NULL"
+            row = c.execute("SELECT status, %s FROM tasks WHERE id=?" % champ, (tid,)).fetchone()
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return tid, None, False
+    if not row:
+        return tid, None, False
+    return tid, (str(row[1] or "?") if row[0] == "superseded" else None), True
+
+
+import threading as _threading
+
+_VERROU_INTEGRATION = _threading.Lock()
+
+
+def _dossier_verrou(racine: Path) -> Path:
+    """Repertoire git COMMUN de `racine`, jamais l'arbre de travail. Sous-module ou worktree, `.git` est un FICHIER
+    (`gitdir: <...>`, `commondir` pour un worktree) : le verrou tombait a la racine de l'arbre et la CI de reference
+    refusait la capture (`nokido_integration.lock [INATTENDU]`, rejeu 7f0fca394). Illisible -> dossier temporaire :
+    jamais l'arbre juge."""
+    import tempfile
+
+    gd = racine / ".git"
+    if gd.is_dir():
+        return gd
+    try:
+        ligne = gd.read_text(encoding="utf-8").strip()
+        if ligne.startswith("gitdir:"):
+            wt = Path(ligne.split(":", 1)[1].strip())
+            wt = wt if wt.is_absolute() else (racine / wt)
+            commun = wt / "commondir"
+            if commun.is_file():
+                c = Path(commun.read_text(encoding="utf-8").strip())
+                return (c if c.is_absolute() else (wt / c)).resolve()
+            return wt.resolve()
+    except OSError:  # muet-ok : repli temporaire rendu juste en dessous
+        pass
+    return Path(tempfile.gettempdir())
+
+
+def reconcilier(sha, fichiers_nommes, apply=False, agent="?", sujet="", tests=None, root=None,
+                allow_critical=False, job_id=None):
+    """Serialise les integrations : un seul reconcilier a la fois (verrou process + fichier) ; un second ATTEND
+    au lieu d'echouer sur index.lock."""
+    _root = Path(root) if root else Path(__file__).resolve().parent.parent
+    with _VERROU_INTEGRATION:
+        fh = None
+        try:
+            try:
+                fh = open(_dossier_verrou(_root) / "nokido_integration.lock", "a+")
+                try:
+                    import msvcrt
+                    fh.seek(0)
+                    while True:
+                        try:
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                            break
+                        except OSError:  # muet-ok : LK_LOCK rend la main apres ~10 s, on continue d'ATTENDRE le verrou
+                            continue
+                except ImportError:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            except OSError as exc:
+                # Sans verrou FICHIER, seul le verrou de processus serialise : le dire, ne pas l'avaler.
+                print("[merge-gate] verrou fichier indisponible (%s) : serialisation intra-processus seule"
+                      % type(exc).__name__, file=sys.stderr, flush=True)
+            return _reconcilier_impl(sha, fichiers_nommes, apply=apply, agent=agent, sujet=sujet, tests=tests,
+                                     root=root, allow_critical=allow_critical, job_id=job_id)
+        finally:
+            if fh is not None:
+                try:
+                    fh.close()
+                except OSError:  # muet-ok : fermeture du descripteur de verrou, le travail est deja rendu
+                    pass
+
+
+def _reconcilier_impl(sha,fichiers_nommes, apply=False, agent="?", sujet="", tests=None, root=None, allow_critical=False,
+                job_id=None):
     root = Path(root) if root else Path(__file__).resolve().parent.parent
     # 9/11 : l'executeur livre en DEUX commits (RED : le test ; puis le code). Le plan couvre toute la livraison
     # (alpha...sha) -- toujours filtree par les fichiers NOMMES ; repli sur le seul commit si alpha est illisible.
@@ -273,10 +546,24 @@ def reconcilier(sha, fichiers_nommes, apply=False, agent="?", sujet="", tests=No
         return {"sha": sha, "applique": False, "decision": "ABANDON : commit illisible (%s)" % (err or out)[:160]}
     plan = plan_reconciliation(out.splitlines(), fichiers_nommes)
     r = {"sha": sha, "plan": plan, "applique": False}
+    _tid, _rempl, _vu = _tache_remplacee_de(sha, root)
+    if _rempl:
+        r["decision"] = "REFUSE"
+        r["motif"] = "Tâche remplacée par %s" % _rempl
+        r["tache_origine"] = _tid
+        return r
+    if _tid and not _vu:
+        r["note_tache"] = "task not found : %s (comportement inchange)" % _tid
     critiques = _garde_critique_integration(plan["a_integrer"], allow_critical, root, tracer=apply)
     r["critiques"] = critiques
     if not plan["a_integrer"]:
         r["decision"] = "RIEN A INTEGRER : aucun fichier nomme dans le commit"
+        return r
+    ignores = _fichiers_ignores(plan["a_integrer"], root)
+    if ignores:
+        r["ignores"] = [{"fichier": f, "regle": reg} for f, reg in ignores]
+        r["decision"] = "ABANDON : %d fichier(s) ignore(s) par git (%s) -- regle(s) : %s" % (
+            len(ignores), ", ".join(f for f, _ in ignores), ", ".join(reg for _, reg in ignores))
         return r
     if not apply:
         r["decision"] = "DRY-RUN : %d fichier(s) a integrer, %d ecarte(s) hors consigne" % (
@@ -291,24 +578,114 @@ def reconcilier(sha, fichiers_nommes, apply=False, agent="?", sujet="", tests=No
         r["decision"] = "ABANDON : le canonique n'est pas sur alpha (HEAD=%s)" % head
         return r
     # 9/11 : l'extraction est par FICHIER ENTIER. Un fichier du plan modifie dans alpha depuis la base de la livraison
-    # serait ECRASE (commits d'alpha perdus en silence ; cas reel : livraison AGY 236c816c3). Refus, voie dite.
+    # serait ECRASE. 02/12 : si un fichier du plan a avance dans alpha, tenter une fusion 3 voies sans worktree via
+    # `git merge-tree --write-tree` et n'extraire que les fichiers du plan depuis l'arbre fusionne.
+    source_ref = sha
     rc_b, base, _ = _git(["merge-base", "alpha", sha], root)
     if rc_b == 0 and (base or "").strip():
         _, chg, _ = _git(["diff", "--name-only", base.strip(), "alpha", "--"] + plan["a_integrer"], root)
         avances = [f for f in (chg or "").splitlines() if f.strip()]
+        # 23/11 : une livraison FILLE d'un lot deja integre sous un autre sha (E part de B ; B entre par 076b65dc6)
+        # a pour merge-base un ancetre d'avant B. Le fichier « avance » n'est en danger que si la version d'alpha
+        # MANQUE a l'historique de la livraison : presente telle quelle (meme blob), la livraison en derive, rien
+        # ne s'ecrase.
+        avances = [f for f in avances if not _version_alpha_dans_livraison(f, base.strip(), sha, root)]
         if avances:
-            r["decision"] = ("ABANDON : %s modifie(s) dans alpha depuis la base de la livraison ; l'extraction par "
-                             "fichier entier ecraserait alpha -- fusion 3 voies requise (git cherry-pick -n des "
-                             "commits de la livraison), puis relecture" % ", ".join(avances))
-            return r
-    rc, _, err = _git(["checkout", sha, "--"] + plan["a_integrer"], root)
+            mt = _merge_tree_3_voies(base.strip(), "alpha", sha, root)
+            if mt["statut"] == "propre" and mt["tree"]:
+                source_ref = mt["tree"]
+                r["fusion_3_voies"] = {"base": base.strip(), "tree": mt["tree"], "avances": avances}
+            elif mt["statut"] == "conflit":
+                conflits_plan = [c for c in mt["conflits"] if c in plan["a_integrer"]]
+                if not conflits_plan and mt["tree"]:
+                    source_ref = mt["tree"]
+                    r["fusion_3_voies"] = {
+                        "base": base.strip(),
+                        "tree": mt["tree"],
+                        "avances": avances,
+                        "conflits_hors_plan_ignores": mt["conflits"],
+                    }
+                else:
+                    r["conflits"] = conflits_plan or mt["conflits"]
+                    r["decision"] = "ABANDON : conflits de fusion 3 voies sur %s" % ", ".join(r["conflits"])
+                    return r
+            else:
+                r["decision"] = ("ABANDON : %s modifie(s) dans alpha depuis la base de la livraison ; l'extraction par "
+                                 "fichier entier ecraserait alpha -- fusion 3 voies indisponible (%s)"
+                                 % (", ".join(avances), mt.get("erreur", "merge-tree illisible")))
+                return r
+    rc, _, err = _git(["checkout", source_ref, "--"] + plan["a_integrer"], root)
     if rc != 0:
         _remettre_alpha(plan["a_integrer"], root)
         r["decision"] = "ABANDON : extraction refusee (%s) -- arbre remis a l'etat d'alpha" % _motif_git(err)
         return r
     if allow_critical and critiques:
         r["derogation_critique"] = True
-    return _achever(r, plan, root, tests, message_reconciliation(sha, agent, sujet), origine={"sha": sha})
+    return _achever(r, plan, root, tests, message_reconciliation(sha, agent, sujet),
+                    origine={"sha": sha, "agent": _agent_origine(agent), "job_id": job_id})
+
+
+def _agent_origine(agent):
+    """Agent d'origine du lot pour le message de commit : None (-> INCONNU) si absent ou « ? » (defaut CLI)."""
+    a = (agent or "").strip()
+    return a if a and a != "?" else None
+
+
+_RE_SECRET_ROUGE = re.compile(r"(bearer|token|secret|key=)", re.IGNORECASE)
+_RE_TB_LINE = re.compile(r"^.+?:\d+:\s+\S+")
+
+
+def _extraire_rouges(sortie: str, max_lignes: int = 20, max_car: int = 200) -> tuple[list[str], int]:
+    """Extrait les lignes FAILED/ERROR et exceptions d'une sortie pytest, filtrees des assertions et secrets."""
+    texte = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", sortie or "")
+    rouges: list[str] = []
+    ecartees = 0
+    for brut in texte.splitlines():
+        ligne = brut.strip()
+        if not ligne or (ligne.startswith("==") and ligne.endswith("==")):
+            continue
+        nettoyee = ligne.strip("_ \t")
+        est_rouge = (
+            ligne.startswith("FAILED ")
+            or ligne.startswith("ERROR ")
+            or "ERROR at setup of " in nettoyee
+            or "ERROR at teardown of " in nettoyee
+            or bool(re.match(r"^E\s+", brut.lstrip()))
+            or bool(_RE_TB_LINE.match(ligne))
+        )
+        est_assert = bool(re.match(r"^(?:E\s+|>\s*)?assert\b", ligne))
+        if est_rouge or est_assert:
+            if "==" in ligne or "!=" in ligne or " in " in ligne or _RE_SECRET_ROUGE.search(ligne):
+                ecartees += 1
+                continue
+            if est_rouge:
+                cible = nettoyee if ("ERROR at setup of " in nettoyee or "ERROR at teardown of " in nettoyee) else ligne
+                tronquee = cible[:max_car]
+                if len(rouges) < max_lignes and tronquee not in rouges:
+                    rouges.append(tronquee)
+        elif _RE_SECRET_ROUGE.search(ligne):
+            ecartees += 1
+    return rouges, ecartees
+
+
+def _vitalite_reconciliation(ok: bool, erreur: str = "") -> None:
+    """Vitalite du pipeline officiel `reconciliation_merge_gate` (config/pipelines_officiels.json, owner 23/11).
+
+    Une invocation REELLE de la reconciliation est consignee : sans elle dans sa fenetre, le pipeline
+    est ANERGIQUE au demarrage de chaque surface. Un rejet pour tests rouges est le pipeline qui
+    FONCTIONNE (ok) ; seul un commit refuse est un echec du pipeline. Jamais bloquant.
+    """
+    try:
+        try:
+            from nokido_agent.app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        except ImportError:
+            _racine = str(Path(__file__).resolve().parent.parent)
+            if _racine not in sys.path:
+                sys.path.insert(0, _racine)
+            from app.forge_pipelines_gate import enregistrer_invocation_si_reel as _enreg_pipe
+        _enreg_pipe("reconciliation_merge_gate", ok, erreur=erreur[:160])
+    except Exception:  # noqa: BLE001 - muet-ok : la vitalite ne casse jamais une reconciliation
+        pass
 
 
 def _achever(r, plan, root, tests, message, origine=None) -> dict:
@@ -317,16 +694,27 @@ def _achever(r, plan, root, tests, message, origine=None) -> dict:
         # 19/10 : « nothing added to commit » lu COMMIT REFUSE, trois rejeux d'un rapport deja integre (71ff63262).
         r["decision"] = ("DEJA DANS ALPHA : %d fichier(s) identique(s) a HEAD, rien a committer"
                          % len(plan["a_integrer"]))
+        _vitalite_reconciliation(True)
         return r
     if tests:
-        t = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"] + list(tests),
+        t = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rfE", "--tb=line", "-p", "no:cacheprovider"] + list(tests),
                            cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace")
-        r["tests"] = (t.stdout.strip().splitlines() or [""])[-1]
+        r["tests"] = (t.stdout.strip().splitlines() or t.stderr.strip().splitlines() or [""])[-1]
+        rouges, ecartees = _extraire_rouges((t.stdout or "") + "\n" + (t.stderr or ""))
+        r["rouges"] = rouges
+        r["rouges_ecartees"] = ecartees
         if t.returncode != 0:
             _remettre_alpha(plan["a_integrer"], root)
             r["decision"] = "REJET : tests rouges apres integration -- fichiers remis a l'etat d'alpha"
+            _consigner_decision(r, "REJETEE", origine, root)
+            _vitalite_reconciliation(True)
             return r
-    rc, out, err = _git(["commit", "-q", "-m", message, "--"] + plan["a_integrer"], root)
+    _env_commit = dict(os.environ, LAFORGE_AGENT_CHANNEL="RECONCILE")
+    _orig_agent = (origine or {}).get("agent") or "INCONNU"
+    rc, out, err = _git(
+        ["commit", "-q", "-m", message, "-m", f"agent d'origine du lot : {_orig_agent}", "--"] + plan["a_integrer"],
+        root, env=_env_commit,
+    )
     r["applique"] = rc == 0
     if rc != 0:
         _remettre_alpha(plan["a_integrer"], root)
@@ -335,7 +723,20 @@ def _achever(r, plan, root, tests, message, origine=None) -> dict:
         r["arene"] = _avis_arene([(f, _git(["show", "HEAD:%s" % f], root)[1]) for f in py], dict(origine, integre=True))
     r["decision"] = ("INTEGRE" if rc == 0 else "COMMIT REFUSE : %s -- arbre remis a l'etat d'alpha"
                      % _motif_git(err, out))
+    if rc == 0:
+        rc_h, tete, _ = _git(["rev-parse", "HEAD"], root)
+        if rc_h == 0:
+            r["commit"] = (tete or "").strip()   # sha d'alpha apres integration, consigne par la soif (integre_sha)
+        _consigner_decision(r, "INTEGREE", origine, root)
+    _vitalite_reconciliation(rc == 0, "" if rc == 0 else str(r.get("decision", "")))
     return r
+
+
+# 26/11 : RAG/embeddings.db de l'arbre = MEME fichier que %NOKIDO_DATA%\embeddings.db (48 Go) ; les sauvegardes d'executeurs
+# portent des bases de TEST vides que l'alerte reconciliateur proposait de fusionner avec --apply. Une base ou une
+# donnee de test regeneree n'entre JAMAIS par une fusion. NR tests/nr/test_fusion_sauvegarde_refuse_bases_nr.py.
+DONNEES_JAMAIS_FUSIONNEES = ("*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.sqlite", "*.sqlite3", "*.sqlite-*",
+                             "RAG/*", "data_nr/*")
 
 
 def reconcilier_sauvegarde(dossier, fichiers_nommes, apply=False, agent="?", sujet="", tests=None, root=None, allow_critical=False):
@@ -350,6 +751,16 @@ def reconcilier_sauvegarde(dossier, fichiers_nommes, apply=False, agent="?", suj
         man = json.loads((d / "manifeste.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         return {"sauvegarde": str(d), "applique": False, "decision": "ABANDON : manifeste illisible (%s)" % type(e).__name__}
+    import fnmatch
+    # 30/11 (NR test_base_seulement_au_manifeste_n_empeche_pas_le_reste) : le refus ne porte que sur les fichiers
+    # NOMMES -- seuls integres par plan_reconciliation. Le manifeste d'une sauvegarde AGY porte toujours RAG/*.db : le
+    # compter refusait TOUTE integration (P1b, D17-A recopies a la main). Une base nommee reste refusee.
+    _bases = sorted({str(f).replace("\\", "/").strip() for f in list(fichiers_nommes or [])
+                     if any(fnmatch.fnmatch(str(f).replace("\\", "/").strip(), m) for m in DONNEES_JAMAIS_FUSIONNEES)})
+    if _bases:
+        return {"sauvegarde": str(d), "tache": man.get("tache"), "applique": False,
+                "decision": "REFUS : %d base(s)/donnee(s) de test jamais fusionnee(s) : %s -- retirer de --fichiers"
+                            % (len(_bases), _bases)}
     plan = plan_reconciliation(man.get("fichiers") or [], fichiers_nommes)
     r = {"sauvegarde": str(d), "tache": man.get("tache"), "plan": plan, "applique": False}
     critiques = _garde_critique_integration(plan["a_integrer"], allow_critical, root, tracer=apply)
@@ -360,6 +771,12 @@ def reconcilier_sauvegarde(dossier, fichiers_nommes, apply=False, agent="?", suj
         return r
     if not plan["a_integrer"]:
         r["decision"] = "RIEN A INTEGRER : aucun fichier nomme dans la sauvegarde"
+        return r
+    ignores = _fichiers_ignores(plan["a_integrer"], root)
+    if ignores:
+        r["ignores"] = [{"fichier": f, "regle": reg} for f, reg in ignores]
+        r["decision"] = "ABANDON : %d fichier(s) ignore(s) par git (%s) -- regle(s) : %s" % (
+            len(ignores), ", ".join(f for f, _ in ignores), ", ".join(reg for _, reg in ignores))
         return r
     if not apply:
         r["decision"] = "DRY-RUN : %d fichier(s) a integrer, %d ecarte(s) hors consigne" % (
@@ -383,7 +800,8 @@ def reconcilier_sauvegarde(dossier, fichiers_nommes, apply=False, agent="?", suj
         return r
     _git(["add", "--"] + plan["a_integrer"], root)
     message = "integre(%s): %s (sauvegarde %s, fichiers nommes seuls)" % (agent, sujet or "livraison", man.get("tache"))
-    return _achever(r, plan, root, tests, message, origine={"sauvegarde": man.get("tache")})
+    return _achever(r, plan, root, tests, message,
+                    origine={"sauvegarde": man.get("tache"), "agent": _agent_origine(agent)})
 
 
 # ── ORACLE GELE (chantier 5, decision owner 18/10) ──────────────────────────────
@@ -489,7 +907,110 @@ def _norm_rel(p) -> str:
     return s
 
 
-def verifier_livraison(depot, task_id, sha, base, fichiers, tests, attempt=1, timeout=600, sortie=None) -> dict:
+def _est_test(rel):
+    n = rel.replace("\\", "/")
+    return n.startswith("tests/") or "/tests/" in n or n.rsplit("/", 1)[-1].startswith("test_")
+
+
+def _lignes_ajoutees(depot, base, sha) -> dict:
+    """{fichier: {numeros de ligne AJOUTES au sha}} d'apres `git diff -M -U0` (renommages suivis)."""
+    rc, out, _e = _git(["diff", "-M", "-U0", "--no-color", base, sha], cwd=depot)
+    res, cur = {}, None
+    if rc:
+        return res
+    for lg in out.splitlines():
+        if lg.startswith("+++ "):
+            p = lg[4:].strip()
+            cur = None if p == "/dev/null" else _norm_rel(p[2:] if p.startswith("b/") else p)
+            if cur:
+                res.setdefault(cur, set())
+        elif lg.startswith("@@") and cur:
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", lg)
+            if m:
+                d, n = int(m.group(1)), int(m.group(2) or 1)
+                res[cur].update(range(d, d + n))
+    return res
+
+
+def pre_revue(depot, base, sha, fichiers=None, alpha=None, compte_rendu="", bloquant=False) -> dict:
+    """Pre-revue deterministe (AST + diff) AVANT tout test/copie. Violation : {regle, fichier, ligne, bloquant}.
+    Mode observation par defaut (`bloquant` False : verdict journalise, jamais refus). UNKNOWN si git illisible.
+    Regles de CONTENU (except, alias, tmp_path, commentaire) : lignes AJOUTEES par la livraison seulement --
+    mesure 26/11 sur 8 refus : 30/51 violations etaient preexistantes quand le fichier entier etait scanne.
+    test_existant_modifie : signale, non bloquant si le compte rendu le justifie (cite le fichier)."""
+    import ast
+    depot, viol = Path(depot), []
+    fichiers = [_norm_rel(f) for f in (fichiers or [])]
+
+    def _v(regle, fichier, ligne=0, dur=True):
+        viol.append({"regle": regle, "fichier": fichier, "ligne": ligne, "bloquant": dur})
+
+    rc, ns, _e = _git(["diff", "-M", "--name-status", base, sha], cwd=depot)
+    if rc:
+        return {"verdict": "UNKNOWN", "violations": [], "mode": "bloquant" if bloquant else "observation",
+                "refuse": False}
+    ajout = _lignes_ajoutees(depot, base, sha)
+    for l in ns.splitlines():
+        parts = l.split("\t")
+        if len(parts) < 2:
+            continue
+        st, f = parts[0][:1], _norm_rel(parts[-1])
+        nom = f.rsplit("/", 1)[-1]
+        neuf = ajout.get(f, set())
+        if fichiers and f not in fichiers:
+            _v("fichier_hors_contrat", f)
+        if re.search(r"\.(db|sqlite3?)([-.]|$)", nom, re.I):
+            _v("fichier_db", f)
+        if "/" not in f and nom.startswith("_") and nom.endswith(".py"):
+            _v("script_racine_underscore", f)
+        if st == "M" and _est_test(f):
+            _v("test_existant_modifie", f, 0, f not in (compte_rendu or ""))
+        if st in ("A", "M", "R", "C") and f.endswith(".py"):
+            rc2, src, _e2 = _git(["show", "%s:%s" % (sha, f)], cwd=depot)
+            if rc2:
+                continue
+            prod = not _est_test(f)
+            if prod:
+                for i, lg in enumerate(src.splitlines(), 1):
+                    if i in neuf and re.search(r"#.*pour les tests", lg, re.I):
+                        _v("commentaire_pour_les_tests_en_prod", f, i)
+            try:
+                arbre = ast.parse(src)
+            except SyntaxError as ex:
+                _v("syntaxe_invalide", f, ex.lineno or 0)
+                continue
+            defs = {n.name for n in arbre.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            al = [n for n in arbre.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name)
+                  and n.value.id in defs and all(isinstance(t, ast.Name) for t in n.targets)]
+            if len(al) >= 2 and any(n.lineno in neuf for n in al):
+                for n in al:
+                    if n.lineno in neuf:
+                        _v("alias_en_serie", f, n.lineno)
+            for n in ast.walk(arbre):
+                if isinstance(n, ast.ExceptHandler):
+                    for r in (x for x in ast.walk(n) if isinstance(x, ast.Return)):
+                        c = r.value
+                        if r.lineno in neuf and isinstance(c, ast.Constant) and not (c.value is False) and (
+                                c.value is True or c.value == 0 or c.value in ("DISPONIBLE", "OK")):
+                            _v("except_valeur_saine", f, r.lineno)
+                if prod and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.lineno in neuf:
+                    if any(a.arg == "tmp_path" for a in n.args.args + n.args.kwonlyargs):
+                        _v("tmp_path_en_production", f, n.lineno)
+    if alpha:
+        rc3, ch, _e3 = _git(["diff", "--name-only", base, alpha], cwd=depot)
+        if not rc3:
+            deja = {_norm_rel(x) for x in ch.splitlines()}
+            _rc4, liv, _e4 = _git(["diff", "--name-only", base, sha], cwd=depot)
+            for f in (_norm_rel(x) for x in liv.splitlines()):
+                if f in deja:
+                    _v("alpha_modifie_depuis_base", f)
+    dur = [x for x in viol if x["bloquant"]]
+    return {"verdict": "REFUS" if dur else "OK", "violations": viol,
+            "mode": "bloquant" if bloquant else "observation", "refuse": bool(bloquant and dur)}
+
+
+def verifier_livraison(depot, task_id, sha, base, fichiers, tests, attempt=1, timeout=600, sortie=None,
+                       alpha=None, pre_revue_bloquante=False) -> dict:
     """Verifie une livraison d'executeur -- ENVELOPPE d'oracle_gele, schema nokido.delivery-verdict/1 (decision owner
     21/10 : `OK_DONE` dit « tentative finie », c'est le corps qui etablit l'acceptation). Seuls les fichiers NOMMES
     sont lus au sha ; les tests viennent de la BASE (tests/ protege) ; PASS seulement si la suite a tourne et passe ;
@@ -498,7 +1019,8 @@ def verifier_livraison(depot, task_id, sha, base, fichiers, tests, attempt=1, ti
     depot, fichiers, tests = Path(depot), [_norm_rel(f) for f in (fichiers or [])], [str(t) for t in (tests or [])]
     res = {"schema": "nokido.delivery-verdict/1", "task_id": str(task_id), "attempt": int(attempt),
            "commit_sha": str(sha), "base_sha": str(base), "verdict": "UNKNOWN", "raison": "",
-           "tests": {"passed": 0, "failed": 0, "incomplete": True}, "failed_tests": [], "hors_consigne": [],
+           "tests": {"passed": 0, "failed": 0, "incomplete": True}, "failed_tests": [],
+           "rouges": [], "rouges_ecartees": 0, "hors_consigne": [],
            "promotion": "NOT_ATTEMPTED", "duree_s": 0.0}
 
     def _rendre(**champs):
@@ -521,10 +1043,14 @@ def verifier_livraison(depot, task_id, sha, base, fichiers, tests, attempt=1, ti
         if rc:
             return _rendre(verdict="FAIL", raison="fichier nomme absent du commit %s : %s" % (commit_sha[:12], rel))
         candidat[rel] = contenu
+    res["pre_revue"] = pre_revue(depot, base_sha, commit_sha, fichiers, alpha=alpha, bloquant=pre_revue_bloquante)
+    if res["pre_revue"].get("refuse"):
+        v = next(x for x in res["pre_revue"]["violations"] if x["bloquant"])
+        return _rendre(verdict="FAIL", raison="pre-revue : %s %s:%s" % (v["regle"], v["fichier"], v["ligne"]))
     rc_d, diff, _e = _git(["diff", "--name-only", base_sha, commit_sha], cwd=depot)
     res["hors_consigne"] = [f for f in (_norm_rel(l) for l in diff.splitlines() if l.strip()) if f not in candidat] \
         if not rc_d else []
-    rec = oracle_gele(depot, base_sha, candidat, [sys.executable, "-m", "pytest", *tests, "-q", "-rf",
+    rec = oracle_gele(depot, base_sha, candidat, [sys.executable, "-m", "pytest", *tests, "-q", "-rfE", "--tb=line",
                                                   "-p", "no:cacheprovider", "-o", "addopts="], timeout=int(timeout))
     ov, orc, pourquoi = rec.get("verdict"), rec.get("rc"), rec.get("pourquoi") or ""
     if ov == "CORRECTNESS_PASS":
@@ -547,11 +1073,27 @@ def verifier_livraison(depot, task_id, sha, base, fichiers, tests, attempt=1, ti
     raison = pourquoi or {"FAIL": "%d test(s) en echec" % failed,
                           "SUITE_INCOMPLETE": "aucun test collecte ou usage pytest (rc %s)" % orc,
                           "ERROR": "erreur d'execution pytest (rc %s)" % orc}.get(verdict, "")
-    return _rendre(verdict=verdict, raison=raison, failed_tests=echecs, duree_s=rec.get("duree_s") or 0.0,
+    rouges, ecartees = _extraire_rouges(sortie_pytest)
+    return _rendre(verdict=verdict, raison=raison, failed_tests=echecs, rouges=rouges,
+                   rouges_ecartees=ecartees, duree_s=rec.get("duree_s") or 0.0,
                    tests={"passed": passed, "failed": failed, "incomplete": verdict not in ("PASS", "FAIL")})
 
 
-def main():
+def main(argv=None):
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "predire":
+        ap_p = argparse.ArgumentParser(
+            prog="forge_merge_gate.py predire",
+            description="Predire les conflits de fusion 3 voies contre alpha pour une liste de SHAs",
+        )
+        ap_p.add_argument("shas", nargs="+", help="SHAs ou refs des livraisons en attente")
+        ap_p.add_argument("--depot", default=str(ROOT), help="Racine du depot (defaut: ce depot)")
+        ap_p.add_argument("--alpha", default="alpha", help="Branche cible (defaut: alpha)")
+        pa = ap_p.parse_args(args_list[1:])
+        res = predire_conflits(pa.shas, root=pa.depot or str(ROOT), alpha=pa.alpha)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        has_err = any(v.get("statut") == "erreur" for v in res["resultats"].values())
+        return 1 if has_err else 0
     ap = argparse.ArgumentParser(
         description="Porte de merge wip/<agent> -> alpha, jugee sur le gain ; ou reconciliation d'un commit relu")
     ap.add_argument("--agent", default=None)
@@ -574,19 +1116,24 @@ def main():
     ap.add_argument("--attempt", type=int, default=1, help="verifier-livraison : numero de tentative")
     ap.add_argument("--timeout", type=int, default=600, help="verifier-livraison : borne de la suite en secondes")
     ap.add_argument("--sortie", default=None, help="verifier-livraison : fichier .rc du verdict JSON")
-    a = ap.parse_args()
+    a = ap.parse_args(args_list)
     if a.verifier_livraison:
         v = verifier_livraison(a.depot or str(ROOT), a.task_id, a.commit or "", a.base or "", a.fichiers or [],
                                a.tests or [], attempt=a.attempt, timeout=a.timeout, sortie=a.sortie)
         print(json.dumps(v, ensure_ascii=False, indent=2))
         return 0 if v.get("verdict") == "PASS" else 1
     if a.commit or a.sauvegarde:
+        depot = a.depot or str(ROOT)
         if a.sauvegarde:
             r = reconcilier_sauvegarde(a.sauvegarde, a.fichiers or [], apply=a.apply, agent=a.agent or "?",
-                                       sujet=a.sujet, tests=a.tests, allow_critical=a.allow_critical)
+                                       sujet=a.sujet, tests=a.tests, root=depot, allow_critical=a.allow_critical)
         else:
             r = reconcilier(a.commit, a.fichiers or [], apply=a.apply, agent=a.agent or "?", sujet=a.sujet,
-                            tests=a.tests, allow_critical=a.allow_critical)
+                            tests=a.tests, root=depot, allow_critical=a.allow_critical,
+                            job_id=os.environ.get("NOKIDO_JOB_ID"))
+        if a.sortie:
+            Path(a.sortie).parent.mkdir(parents=True, exist_ok=True)
+            Path(a.sortie).write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(r, ensure_ascii=False, indent=1))
         return 0 if (r.get("applique") or not a.apply) and not str(r.get("decision", "")).startswith(("ABANDON", "REJET")) else 1
     if not a.agent:

@@ -38,7 +38,18 @@ def client():
 # ---------------------------------------------------------------
 # Hub
 # ---------------------------------------------------------------
+def _page_dashboard() -> str:
+    """08/12 : l'URL /dashboard est un ALIAS de /hub (middleware de navigation, 308) depuis le menu unique ;
+    le gabarit tuiles reste servi par son handler, qu'on appelle directement pour garder ses contrats."""
+    from app.web_hub.app import dashboard
+    return dashboard()
+
+
 class TestHub:
+    def test_dashboard_url_redirige_vers_hub(self, client):
+        r = client.get("/dashboard", follow_redirects=False)
+        assert r.status_code in (307, 308) and r.headers.get("location") == "/hub", (r.status_code, r.headers)
+
     def test_health(self, client):
         r = client.get("/health")
         assert r.status_code == 200
@@ -55,18 +66,16 @@ class TestHub:
         # changement de code. La sonde est doublee : le contrat teste est « graph vivant => tuile graph presente ».
         import app.web_hub.dashboard_html as _dh
         monkeypatch.setattr(_dh, "probe_service", lambda cfg, *a, **k: {"state": "live"})
-        r = client.get("/dashboard")
-        assert r.status_code == 200
-        html = r.text.lower()
+        html = _page_dashboard().lower()
         for kw in ("<html", "nokido hub", "function pollstatus", 'data-service="graph"'):
             assert kw in html, f"dashboard missing {kw!r}"
 
     def test_dashboard_polling_interval(self, client):
-        html = client.get("/dashboard").text
+        html = _page_dashboard()
         assert re.search(r"setInterval\(\s*refreshAll\s*,\s*15000\s*\)", html), "sondage refreshAll 15 s absent"
 
     def test_chaque_tuile_du_tableau_a_sa_cle_dans_status(self, client):
-        tuiles = set(re.findall(r'data-service="(\w+)"', client.get("/dashboard").text))
+        tuiles = set(re.findall(r'data-service="(\w+)"', _page_dashboard()))
         cles = set(client.get("/status").json())
         assert tuiles, "aucune tuile data-service : la page n'est plus celle qu'on croit"
         assert tuiles <= cles, f"tuiles sans cle /status : {sorted(tuiles - cles)}"
@@ -133,11 +142,17 @@ class TestSecurity:
         "%00../secret",
     ])
     def test_path_traversal_ctf_detail(self, client, bad):
-        # Le registre expose seulement les slugs explicites du disque ;
-        # toute forme path-traversal doit retourner 404 (pas 500/200).
-        r = client.get(f"/ctf/c/{bad}")
-        assert r.status_code in (404, 422), (
-            f"path traversal doit etre refuse, got {r.status_code} for {bad!r}")
+        # /ctf est un RELAIS vers nokido-redteam depuis le 22/08 (registre extrait) : silo absent = 503.
+        # Invariant garde (08/12) : une traversee n'est JAMAIS servie (200) ni ne fait planter (500).
+        # Une URL que le client refuse lui-meme (octet nul) est un refus, pas un trou.
+        import httpx
+
+        try:
+            r = client.get(f"/ctf/c/{bad}")
+        except httpx.InvalidURL:
+            return
+        assert r.status_code not in (200, 500), (
+            f"path traversal servi ou plantage : {r.status_code} for {bad!r}")
 
     def test_html_escape_description(self, client):
         # Les templates doivent escape les champs du challenge.json.
