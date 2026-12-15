@@ -64,8 +64,113 @@ def chemin_tmp_sandbox() -> str:
     return force or str(WORKSPACE / "tmp")
 CREDS_FILE = ROOT / "sandbox" / ".sandbox_creds"
 
+
+def _depot_principal(racine: Path) -> "Path | None":
+    """Racine du depot PRINCIPAL quand `racine` est un worktree git (fichier `.git` = « gitdir: <principal>/.git/
+    worktrees/<nom> ») ; None sinon ou si illisible. Lecture du fichier seule, aucun appel git."""
+    marque = racine / ".git"
+    try:
+        if not marque.is_file():
+            return None
+        texte = marque.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not texte.startswith("gitdir:"):
+        return None
+    gitdir = Path(texte[len("gitdir:"):].strip())
+    if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
+        return None
+    return gitdir.parent.parent.parent
+
+
+def _fichier_creds() -> Path:
+    """Fichier d'identifiants du bac a LIRE. Repro CI 13/12 (job_bd51ffa04626) : dans le worktree de preuve,
+    `<worktree>/sandbox/.sandbox_creds` (non versionne) n'existe pas -> bac « indisponible » alors que le meme test
+    passe dans l'arbre principal sous le meme compte. Ordre : `LAFORGE_SANDBOX_CREDS` si pose ; CREDS_FILE s'il
+    existe ou s'il a ete FORCE (test, setup : jamais remplace) ; sinon celui du depot principal du worktree ;
+    sinon CREDS_FILE, que l'erreur nommera. NR : tests/nr/test_sandbox_creds_worktree_nr.py."""
+    explicite = (os.environ.get("LAFORGE_SANDBOX_CREDS") or "").strip()
+    if explicite:
+        return Path(explicite)
+    defaut = ROOT / "sandbox" / ".sandbox_creds"
+    if CREDS_FILE.exists() or Path(CREDS_FILE) != defaut:
+        return Path(CREDS_FILE)
+    principal = _depot_principal(ROOT)
+    if principal is not None and (principal / "sandbox" / ".sandbox_creds").exists():
+        return principal / "sandbox" / ".sandbox_creds"
+    return Path(CREDS_FILE)
+
 USER_ONLINE = "LaForgeSbxOnline"
 USER_OFFLINE = "LaForgeSbxOffline"
+#: Compte du CODE NON FIABLE (`run python` hors ligne) : hors ligne et SANS secrets (DENY sur le coffre machine,
+#: tools/forge_sandbox_setup.py). Mesure 12/12 (audit externe R5) : sous USER_OFFLINE, le code execute lisait les
+#: jetons d'agents du coffre machine (DPAPI LocalMachine + ACL de lecture heritee).
+USER_EXEC = "LaForgeSbxExec"
+_R5_SIGNALE = False
+
+
+def compte_code_non_fiable(online: bool, creds=None) -> str:
+    """Compte sous lequel executer du code NON FIABLE.
+
+    Hors ligne : USER_EXEC des que ses identifiants sont provisionnes ; avant le geste owner (provisionnement
+    admin), repli SIGNALE sur USER_OFFLINE pour ne pas casser `run python` -- l'ecart reste visible (journal
+    R5_COMPTE_EXEC_ABSENT), jamais tu. En ligne : USER_ONLINE (absent de l'ACL du coffre, mesure 12/12)."""
+    global _R5_SIGNALE
+    if online:
+        return USER_ONLINE
+    illisible = None
+    try:
+        connus = creds if creds is not None else _load_creds()
+    except Exception as exc:  # noqa: BLE001 -- creds illisibles : meme repli, mais DIT illisible (UNKNOWN != NO)
+        connus, illisible = {}, exc
+    if USER_EXEC in connus:
+        return USER_EXEC
+    if not _R5_SIGNALE:
+        _R5_SIGNALE = True
+        journal = __import__("logging").getLogger(__name__)
+        if illisible is not None:
+            # 12/12 : console owner NON elevee -> .sandbox_creds (SYSTEM+Admins) illisible, et le message disait
+            # « non provisionne » d'un compte que le hub utilisait. Illisible n'est pas absent.
+            journal.warning("R5_COMPTE_EXEC_ILLISIBLE : identifiants du bac illisibles depuis ce processus (%s) -- "
+                            "presence de %s INCONNUE ; repli sur %s", type(illisible).__name__, USER_EXEC,
+                            USER_OFFLINE)
+        else:
+            journal.warning("R5_COMPTE_EXEC_ABSENT : %s non provisionne, code non fiable sous %s (coffre LISIBLE) -- "
+                            "geste owner : tools/forge_sandbox_setup.py en console admin", USER_EXEC, USER_OFFLINE)
+    return USER_OFFLINE
+
+
+_RACINE_DEPOT = Path(__file__).resolve().parents[1]
+#: EXG-C16 G4 : interrupteur GLOBAL lu a chaque appel. Dans config/, ou le bac n'a que RX : du code non fiable ne
+#: peut ni l'eteindre ni l'allumer. Present = tout code lance sous LaForgeSbxExec passe par le lanceur de conteneur.
+INTERRUPTEUR_CONTENEUR = _RACINE_DEPOT / "config" / "bac_conteneur.on"
+LANCEUR_CONTENEUR = _RACINE_DEPOT / "tools" / "forge_lanceur_conteneur.py"
+#: Dossier de travail du conteneur (G3 : (M) pour le SID du conteneur, pose par forge_sandbox_setup --conteneur).
+DOSSIER_CONTENEUR = _RACINE_DEPOT / "sandbox" / "conteneur"
+
+
+def conteneur_actif() -> bool:
+    return INTERRUPTEUR_CONTENEUR.is_file()
+
+
+def dossier_scripts_bac() -> Path:
+    """Ou ecrire un script destine au code non fiable. Conteneur actif : DOSSIER_CONTENEUR, seul dossier que le SID du
+    conteneur lit et ecrit (G3) -- un script dans WORKSPACE lui est illisible (run python muet, 12/12). Sinon
+    WORKSPACE, comme avant."""
+    dossier = DOSSIER_CONTENEUR if conteneur_actif() else WORKSPACE
+    dossier.mkdir(parents=True, exist_ok=True)
+    return dossier
+
+
+def commande_en_conteneur(command: str, timeout: int, python: str | None = None) -> str:
+    """Enveloppe `command` dans le lanceur de confiance (EXG-C16 G2). Le lanceur s'arrete 2 s avant l'expiration du
+    spawn pour rendre lui-meme CONTENEUR_EXPIRE (arbre tue par son job object)."""
+    import base64 as _b64
+    import sys as _sys
+
+    charge = _b64.b64encode(command.encode("utf-8")).decode("ascii")
+    return (f'"{python or _sys.executable}" -I "{LANCEUR_CONTENEUR}" "{DOSSIER_CONTENEUR}" {charge} '
+            f'{max(1, int(timeout) - 2)}')
 USER_TRUSTED = "LaForgeTrusted"  # dedicated account for git-tracked scripts
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -93,11 +198,12 @@ def _load_creds() -> dict:
     global _creds_cache, _creds_cache_ts
     if _creds_cache is not None and (_time_purge.time() - _creds_cache_ts) < _CREDS_CACHE_TTL_S:
         return _creds_cache
-    if not CREDS_FILE.exists():
-        raise SandboxError(f"{CREDS_FILE} missing -- run tools/forge_sandbox_setup.py")
+    fichier = _fichier_creds()
+    if not fichier.exists():
+        raise SandboxError(f"{fichier} missing -- run tools/forge_sandbox_setup.py")
     import win32crypt
 
-    blob = CREDS_FILE.read_bytes()
+    blob = fichier.read_bytes()
     _desc, plain = win32crypt.CryptUnprotectData(blob, None, None, None, 0)
     creds: dict = {}
     for line in plain.decode("utf-8").splitlines():
@@ -140,16 +246,42 @@ def wasm_pret() -> bool:
             and (WASM_CPYTHON / "lib").is_dir())
 
 
+def argv_wasm(dossier, code: str | None = None, delai_s: int = 20, memoire_octets: int = 256 * 2 ** 20,
+              script: str | None = None) -> list:
+    """Ligne de commande CPython WASI (seule source : executer_wasm ET l'oracle G6 en conteneur). Montages : /lib en
+    lecture et `dossier` en /outil, rien d'autre ; cache=n (aucune ecriture), memoire et duree plafonnees.
+    `script` = nom d'un fichier de `dossier` (execute /outil/<script>), sinon `code` passe par -c."""
+    argv = [WASMTIME, "run", "-C", "cache=n", "-W", "max-memory-size=%d" % int(memoire_octets),
+            "-W", "timeout=%ds" % int(delai_s), "--dir", "%s::/lib" % (WASM_CPYTHON / "lib"),
+            "--dir", "%s::/outil" % dossier, "--env", "PYTHONHOME=/", "--env", "PYTHONPATH=/lib/python3.14",
+            str(WASM_CPYTHON / "python.wasm")]
+    return argv + (["/outil/" + script] if script else ["-c", code or ""])
+
+
+_IMPORT_FORGE_G6 = None
+TAILLE_MAX_EXTRAIT_WASM = 64_000  # l'extrait part en FICHIER (/outil), pas en ligne de commande
+
+
+def oracle_en_wasm(code: str, user: str) -> bool:
+    """EXG-C16 G6 : l'extrait part dans CPython WASI DANS le conteneur si le conteneur est actif pour le compte Exec,
+    qu'il n'importe aucun `forge_*` (WASI ne voit pas le depot) et que WASM est present. Sinon : Python natif dans le
+    conteneur (toujours confine)."""
+    global _IMPORT_FORGE_G6
+    if _IMPORT_FORGE_G6 is None:
+        import re as _re
+
+        _IMPORT_FORGE_G6 = _re.compile(r"\bforge_\w+")
+    return (user == USER_EXEC and conteneur_actif() and not _IMPORT_FORGE_G6.search(code)
+            and len(code) <= TAILLE_MAX_EXTRAIT_WASM and wasm_pret())
+
+
 def executer_wasm(dossier, code: str, delai_s: int = 20, memoire_octets: int = 256 * 2 ** 20):
     """Execute `code` dans CPython WASI : seuls la bibliotheque (/lib) et `dossier` (/outil) sont montes, aucun reseau,
     memoire et duree plafonnees. Rend (rc, stdout, stderr). Leve SandboxError si WASM est indisponible."""
     import subprocess
     if not wasm_pret():
         raise SandboxError("WASM indisponible : wasmtime ou python.wasm absent")
-    argv = [WASMTIME, "run", "-C", "cache=n", "-W", "max-memory-size=%d" % int(memoire_octets),
-            "-W", "timeout=%ds" % int(delai_s), "--dir", "%s::/lib" % (WASM_CPYTHON / "lib"),
-            "--dir", "%s::/outil" % dossier, "--env", "PYTHONHOME=/", "--env", "PYTHONPATH=/lib/python3.14",
-            str(WASM_CPYTHON / "python.wasm"), "-c", code]
+    argv = argv_wasm(dossier, code=code, delai_s=delai_s, memoire_octets=memoire_octets)
     p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=int(delai_s) + 15)
     return p.returncode, p.stdout, p.stderr
@@ -486,6 +618,107 @@ def _decharger_profil(token, h_profil) -> None:
         _lg.getLogger("Nokido.Sandbox").warning("UnloadUserProfile echec (%s)", type(exc).__name__)
 
 
+# ── EXG-C19 (13/12) : heritage de handles LIMITE aux handles standard de l'enfant ───────────────────────────
+# Mesure job_1425d936ddeb : avec bInheritHandles=True et sans liste, un handle TEMOIN heritable du parent est
+# present chez l'enfant ; avec PROC_THREAD_ATTRIBUTE_HANDLE_LIST, il ne l'est plus (erreur 6). Le hub tourne en
+# SYSTEM et lance des bacs en parallele : sans liste, un bac herite des fichiers de sortie d'un AUTRE bac, ou de
+# tout handle rendu heritable a cet instant. Remplacants drop-in de _creer_processus(AsUser).
+_ATTR_HANDLE_LIST = 0x00020002
+_EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+
+
+def _bloc_env(env) -> "object":
+    import ctypes
+    if env is None:
+        return None
+    texte = "".join("%s=%s\0" % (k, v) for k, v in sorted(env.items(), key=lambda kv: str(kv[0]).upper()))
+    return ctypes.create_unicode_buffer(texte + "\0", len(texte) + 1)
+
+
+def _handles_std(si) -> list:
+    vus = []
+    for champ in ("hStdInput", "hStdOutput", "hStdError"):
+        h = getattr(si, champ, None)
+        v = int(h) if h else 0
+        if v and v not in vus:
+            vus.append(v)
+    return vus
+
+
+def _creer_processus_as_user(token, app, commande, _pa, _ta, heriter, flags, env, cwd, si):
+    """Comme win32process.CreateProcessAsUser, mais l'enfant n'herite QUE de ses handles standard (si.hStd*).
+    token=None : CreateProcessW (meme compte). Rend (h_proc, h_thread, pid, tid) en PyHANDLE, comme pywin32."""
+    import ctypes
+    import ctypes.wintypes as W
+    import pywintypes
+
+    class _SI(ctypes.Structure):
+        _fields_ = [("cb", W.DWORD), ("lpReserved", W.LPWSTR), ("lpDesktop", W.LPWSTR), ("lpTitle", W.LPWSTR),
+                    ("dwX", W.DWORD), ("dwY", W.DWORD), ("dwXSize", W.DWORD), ("dwYSize", W.DWORD),
+                    ("dwXCountChars", W.DWORD), ("dwYCountChars", W.DWORD), ("dwFillAttribute", W.DWORD),
+                    ("dwFlags", W.DWORD), ("wShowWindow", W.WORD), ("cbReserved2", W.WORD),
+                    ("lpReserved2", ctypes.c_void_p), ("hStdInput", W.HANDLE), ("hStdOutput", W.HANDLE),
+                    ("hStdError", W.HANDLE)]
+
+    class _SIEX(ctypes.Structure):
+        _fields_ = [("StartupInfo", _SI), ("lpAttributeList", ctypes.c_void_p)]
+
+    class _PI(ctypes.Structure):
+        _fields_ = [("hProcess", W.HANDLE), ("hThread", W.HANDLE), ("dwProcessId", W.DWORD),
+                    ("dwThreadId", W.DWORD)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    six = _SIEX()
+    six.StartupInfo.cb = ctypes.sizeof(_SIEX)
+    six.StartupInfo.dwFlags = int(getattr(si, "dwFlags", 0) or 0)
+    bureau = getattr(si, "lpDesktop", None)
+    six.StartupInfo.lpDesktop = bureau or None
+    for champ in ("hStdInput", "hStdOutput", "hStdError"):
+        h = getattr(si, champ, None)
+        setattr(six.StartupInfo, champ, int(h) if h else None)
+    transmis = _handles_std(si) if heriter else []
+    garde = []
+    if transmis:
+        taille = ctypes.c_size_t()
+        k32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(taille))
+        liste = (ctypes.c_byte * taille.value)()
+        if not k32.InitializeProcThreadAttributeList(liste, 1, 0, ctypes.byref(taille)):
+            raise pywintypes.error(ctypes.get_last_error(), "InitializeProcThreadAttributeList", "EXG-C19")
+        hs = (W.HANDLE * len(transmis))(*transmis)
+        if not k32.UpdateProcThreadAttribute(liste, 0, _ATTR_HANDLE_LIST, hs, ctypes.sizeof(hs), None, None):
+            raise pywintypes.error(ctypes.get_last_error(), "UpdateProcThreadAttribute", "EXG-C19 HANDLE_LIST")
+        six.lpAttributeList = ctypes.addressof(liste)
+        flags |= _EXTENDED_STARTUPINFO_PRESENT
+        garde += [liste, hs]
+    pi = _PI()
+    tampon = ctypes.create_unicode_buffer(commande)
+    bloc = _bloc_env(env)
+    if bloc is not None:
+        flags |= 0x00000400  # CREATE_UNICODE_ENVIRONMENT : le bloc construit ici est en UTF-16 (sinon erreur 87)
+    try:
+        if token is None:
+            ok = k32.CreateProcessW(app, tampon, None, None, bool(transmis), W.DWORD(flags), bloc, cwd,
+                                    ctypes.byref(six), ctypes.byref(pi))
+            nom = "CreateProcessW"
+        else:
+            ok = adv.CreateProcessAsUserW(W.HANDLE(int(token)), app, tampon, None, None, bool(transmis),
+                                          W.DWORD(flags), bloc, cwd, ctypes.byref(six), ctypes.byref(pi))
+            nom = "CreateProcessAsUserW"
+        if not ok:
+            raise pywintypes.error(ctypes.get_last_error(), nom, "EXG-C19 heritage limite")
+    finally:
+        if transmis:
+            k32.DeleteProcThreadAttributeList(garde[0])
+    return (pywintypes.HANDLE(pi.hProcess), pywintypes.HANDLE(pi.hThread), int(pi.dwProcessId),
+            int(pi.dwThreadId))
+
+
+def _creer_processus(app, commande, pa, ta, heriter, flags, env, cwd, si):
+    """Comme win32process.CreateProcess, heritage limite aux handles standard (EXG-C19)."""
+    return _creer_processus_as_user(None, app, commande, pa, ta, heriter, flags, env, cwd, si)
+
+
 def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, user: str | None = None,
                      env_extra: dict[str, str] | None = None, classe: str = "NORMAL",
                      charger_profil: bool = False) -> dict:
@@ -499,9 +732,16 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
     post-commit ne voit que l'identite git du compte sandbox et la provenance
     est perdue (mesure 2026-09-03 : 219 notes `GIT:<user>|UNKNOWN`).
 
-    `charger_profil` (08/12) : LaForgeTrusted SEULEMENT ; le bac n'a jamais de profil (refus avant tout logon)."""
-    if charger_profil and user != USER_TRUSTED:
-        raise SandboxError(f"charger_profil refuse pour {user!r} : reserve a {USER_TRUSTED}")
+    `charger_profil` (08/12) : LaForgeTrusted ; (owner 12/12, EXG-C16) aussi LaForgeSbxExec, dont le lanceur de
+    confiance doit creer le profil AppContainer (sans profil Windows : CreateProcess en conteneur = erreur 2). Les
+    autres comptes du bac n'ont jamais de profil (refus avant tout logon)."""
+    if charger_profil and user not in (USER_TRUSTED, USER_EXEC):
+        raise SandboxError(f"charger_profil refuse pour {user!r} : reserve a {USER_TRUSTED} et {USER_EXEC}")
+    if user == USER_EXEC and conteneur_actif():
+        # EXG-C16 G4 : le code non fiable part dans l'AppContainer sans reseau ; le lanceur (hors conteneur) exige
+        # le profil Windows du compte. Le lanceur refuse plutot que d'executer hors conteneur.
+        command = commande_en_conteneur(command, timeout)
+        charger_profil = True
     bios_refus = check_bios_access(command)
     if bios_refus:
         return {
@@ -831,7 +1071,7 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
         si.hStdOutput = h_out
         si.hStdError = h_err
 
-        h_proc, h_thread, _pid, _tid = win32process.CreateProcessAsUser(
+        h_proc, h_thread, _pid, _tid = _creer_processus_as_user(
             token,
             None,
             command,
@@ -1033,7 +1273,7 @@ def spawn_as_sandbox_detached(command: str, out_file: str, err_file: str, online
         si.hStdOutput = h_out
         si.hStdError = h_err
 
-        h_proc, h_thread, pid, _tid = win32process.CreateProcessAsUser(
+        h_proc, h_thread, pid, _tid = _creer_processus_as_user(
             token,
             None,
             command,
@@ -1184,7 +1424,7 @@ def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None 
 
         # CREATE_SUSPENDED: assign to the job before the child runs a single
         # instruction, so it can never escape the job.
-        h_proc, h_thread, pid, _tid = win32process.CreateProcessAsUser(
+        h_proc, h_thread, pid, _tid = _creer_processus_as_user(
             token,
             None,
             command,
@@ -1462,7 +1702,7 @@ def spawn_as_interactive_jobbed(
                     _lg.getLogger("Nokido.Sandbox").debug(
                         "cwd enfant non cree (%s) — le spawn echouera plus loin", type(_e).__name__)
 
-            h_proc, h_thread, pid, _tid = win32process.CreateProcess(
+            h_proc, h_thread, pid, _tid = _creer_processus(
                 None,
                 command,
                 None,
@@ -1599,7 +1839,7 @@ def spawn_as_interactive_jobbed(
         si.hStdError = h_err
 
         # CREATE_SUSPENDED + AssignProcessToJobObject avant Resume = pas d'évasion
-        h_proc, h_thread, pid, _tid = win32process.CreateProcessAsUser(
+        h_proc, h_thread, pid, _tid = _creer_processus_as_user(
             primary,
             None,
             command,

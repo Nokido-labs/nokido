@@ -3,7 +3,7 @@ type: guide
 title: 17 — First launch
 status: deprecated
 resource: repo://docs/wiki/17-First-Launch.md
-generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@175bece5068208c033079fc118c79bb5d427fe15, at: 2026-09-22T13:02:47+00:00}
 empreinte: d60e416d4a76fdb7
 ---
 

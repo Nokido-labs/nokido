@@ -4,13 +4,18 @@ Ce guide est l'index central pour la maintenance, l'auto-réparation et la conti
 
 ## 🗂️ Index des Ressources Critiques
 
-> Les variables d'environnement utilisées ci-dessous (`%NOKIDO_ROOT%`, `%NOKIDO_WORKSPACE%`, `%NOKIDO_DATA%`, `%USERPROFILE%`) sont définies dans `PATHS.md`.
+> `%NOKIDO_ROOT%` (racine du dépôt) et `%NOKIDO_WORKSPACE%` (son dossier parent) sont des gabarits : la publication
+> remplace par eux les chemins machine (`tools/forge_dist_publish.py`, `_GEN_SUBS`) ; leurs valeurs par défaut sont
+> posées par `app/forge_install_prerequis.py`. Le dossier de données se règle par `NOKIDO_DATA_DIR`
+> (`app/forge_db_path.py`, `racine_donnees`).
 
 - **Dernières Leçons Apprises** : `%NOKIDO_ROOT%/logs/lessons_learned.md`
 - **Protocole de Session (LLM)** : `%NOKIDO_WORKSPACE%/CLAUDE.md`
 - **État du Système** : `%NOKIDO_WORKSPACE%/SITUATION.md`
-- **Mémoire Privée** : `%USERPROFILE%/.gemini/tmp/script-python-ia/memory/memory.md`
-- **Skill de Sauvetage** : `laforge-rescue` (dans `.gemini/skills/`)
+- **Mémoire de l'agent** : propre à chaque CLI (Gemini CLI n'existe plus : c'est AGY CLI) ; la mémoire partagée de
+  Nokido est le RAG, interrogé par l'outil `rag` du hub.
+- **Skill de Sauvetage** : `forge-rescue` (`docs/skills/forge-rescue/SKILL.md` ; l'ancien `laforge-rescue` est au
+  grenier `docs/skills_attic/`)
 
 ## 🛠️ Auto-Réparation Rapide (First Aid)
 
@@ -20,14 +25,19 @@ Si un script ne peut pas écrire ses logs ou accéder à un dossier :
 icacls "%NOKIDO_WORKSPACE%\logs" /grant "${env:USERNAME}:(OI)(CI)M" /T
 ```
 
-### 2. Services HS ou Bloqués (NSSM)
-Vérifier et redémarrer les coeurs de Nokido :
-- `nssm restart LaForgeMCP` (Hub MCP :8766)
-- `nssm restart NokidoWebHub` (Interface Web :7400)
-- `nssm restart NokidoLlamaNative` (Llama local :8091)
-- `nssm restart NokidoOrchestrator` (Homéostasie/MAPE-K)
+### 2. Services HS ou Bloqués
+Le superviseur `LaForge-Master` (:8765) est le **seul propriétaire** du hub et des services Nokido :
+- **Hub ou pile entière** : `nssm restart LaForge-Master` (relance la pile, hub :8766 compris).
+  **Jamais** `nssm restart LaForgeMCP` : un hub relancé hors du superviseur entre en conflit sur le port 8766
+  (boucle de crash).
+- **Un seul service** (`NokidoWebHub` :7400, `NokidoHomeostasis`…) : `POST :8765/supervisor/service/start/<Nom>`.
+- `NokidoLlamaNative` (:8091) est **désactivé par défaut** et se lance à la demande (`disabled = true`,
+  `proxy_deno/core/services.toml`).
+- L'homéostasie est le service `NokidoHomeostasis` (il n'existe pas de service `NokidoOrchestrator`).
 
 ### 3. Libérer un Port Bloqué
+Seulement si `LaForge-Master` ne reprend pas le port : il relance ensuite le hub lui-même. Ne jamais lancer un second
+hub à la main.
 ```powershell
 Stop-Process -Id (Get-NetTCPConnection -LocalPort 8766).OwningProcess -Force
 ```
@@ -36,7 +46,9 @@ Stop-Process -Id (Get-NetTCPConnection -LocalPort 8766).OwningProcess -Force
 
 1.  **PAS DE NUMÉROTATION** : Ne jamais livrer un script ou un bloc de code avec des numéros de ligne au début. PowerShell/Python ne les interprètent pas.
 2.  **PYTHON ABSOLU** : Toujours utiliser `%USERPROFILE%/miniforge3/python.exe` (ou la variable `LAFORGE_PYTHON`). Ne jamais taper juste `python`.
-3.  **RAG FIRST** : Avant de créer un fichier dans `app/`, faire : `RAGEngine.search(keywords)` ou `SELECT source FROM rag_chunks WHERE text LIKE '%keywords%'`. **Ne pas réinventer la roue.**
+3.  **CONSULTER D'ABORD** : Avant de créer un fichier dans `app/`, interroger l'existant par les outils du hub :
+    `introspect`, puis `rag` (ou `rag_fts`). **Jamais** `RAGEngine` dans un script (il charge toute la base) ni de
+    `SELECT … LIKE '%…%'` sur `rag_chunks` (balayage complet). **Ne pas réinventer la roue.**
 4.  **PRIMARY KEYS** : Pour `rag_chunks`, l'ID est un `TEXT`. Utiliser `forge_self_correction._make_id(text, source)`.
 5.  **CHEMINS WINDOWS** : Utiliser des `r"raw strings"` pour les chemins avec des backslashes 
 ou privilégier les forward slashes `/`. Attention aux espaces dans les chemins.

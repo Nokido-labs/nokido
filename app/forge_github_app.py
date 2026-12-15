@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -1048,6 +1049,57 @@ def bot_ref_via_hub(
         },
     )
     return _extraire_reponse_hub(rep, client, "bot_ref")
+
+
+NOTES_RELEASE_MAX = 20000
+
+
+def marqueur_notes(version: str) -> str:
+    return "<!-- notes-synthese %s -->" % version
+
+
+def _http_release(methode: str, url: str, jeton: str, corps: dict | None = None) -> tuple[int, dict[str, Any]]:
+    import urllib.request as _ur
+
+    req = _ur.Request(url, data=json.dumps(corps).encode("utf-8") if corps is not None else None, method=methode,
+                      headers={"Authorization": "Bearer %s" % jeton, "Accept": "application/vnd.github+json",
+                               "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json",
+                               "User-Agent": "nokido-agent-bot"})
+    with _ur.urlopen(req, timeout=60) as r:
+        brut = r.read()
+        return r.status, (json.loads(brut.decode("utf-8")) if brut else {})
+
+
+def prefixer_notes_release(depot: str, version: str, notes: str, role: str | None = None, *,
+                           jeton: str | None = None, http: Callable[..., tuple[int, dict[str, Any]]] | None = None,
+                           api_url: str = GITHUB_API_URL) -> dict[str, Any]:
+    """Cote HOTE (owner 12/12) : met `notes` en tete du corps de la release du tag `version`, corps existant
+    conserve dessous, idempotent par marqueur, sous l'identite nokido-agent[bot] (jeton d'installation). Le jeton
+    ne se fabrique qu'ici : la cle de l'App n'est lisible que par le hub."""
+    notes = (notes or "").strip()
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", str(version or "")):
+        raise GitHubAppError("version invalide pour les notes : %r" % version)
+    if not notes or len(notes) > NOTES_RELEASE_MAX:
+        raise GitHubAppError("notes vides ou > %d caracteres" % NOTES_RELEASE_MAX)
+    http = http or _http_release
+    jeton = jeton or get_installation_token(depot=depot)
+    base = "%s/repos/%s/releases" % (api_url.rstrip("/"), depot)
+    _, release = http("GET", "%s/tags/%s" % (base, version), jeton)
+    corps = release.get("body") or ""
+    if corps.startswith(marqueur_notes(version)):
+        return {"ecrit": False, "release": release.get("id"), "note": "deja en tete"}
+    neuf = "%s\n%s\n\n---\n\n%s" % (marqueur_notes(version), notes, corps)
+    statut, _ = http("PATCH", "%s/%s" % (base, release["id"]), jeton, {"body": neuf})
+    return {"ecrit": True, "release": release.get("id"), "statut": statut, "caracteres": len(neuf)}
+
+
+def bot_release_notes_via_hub(depot: str, version: str, notes: str, role: str | None = "publieur", *,
+                              hub_client: Any = None) -> dict[str, Any]:
+    """Delegue `prefixer_notes_release` a l'action hub `github action=bot_release_notes` (aucune cle locale)."""
+    client = hub_client or _client_hub_defaut(role)
+    rep = client.appel_outil("github", {"action": "bot_release_notes", "depot": depot, "version": version,
+                                        "ref": "refs/tags/%s" % version, "notes": notes, "role": role})
+    return _extraire_reponse_hub(rep, client, "bot_release_notes")
 
 
 def bot_publier_arbre_via_hub(

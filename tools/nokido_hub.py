@@ -1374,6 +1374,21 @@ def _resoudre_jwt_standard(parts: list) -> tuple[int, str]:
         _ring_jeton = int(_ring_jeton) if isinstance(_ring_jeton, int) and _ring_jeton >= 1 else 3
         _ring = max(int(_agent_ring(_sujet, 3)), _ring_jeton, 1)
         try:
+            _fn_outils = getattr(_oh, "outils_autorises_client", None)
+            if callable(_fn_outils):
+                from app import forge_oauth_clients as _oc
+                _oc.OUTILS_OAUTH_REQUETE.set(_fn_outils(str(_charge.get("client_id") or ""), _charge))
+        except Exception as _eo:  # noqa: BLE001
+            # Lot C A1 : FAIL-CLOSED. Variable non posee = aucune restriction pour _check_portee ; on pose donc
+            # l'ensemble VIDE (aucun outil) plutot que de laisser passer tous les outils.
+            logger.warning("outils autorises client OAuth non poses (%s) : aucun outil (fail-closed)",
+                           type(_eo).__name__)
+            try:
+                from app import forge_oauth_clients as _oc_ferme
+                _oc_ferme.OUTILS_OAUTH_REQUETE.set(frozenset())
+            except Exception as _eo2:  # noqa: BLE001
+                logger.error("outils OAuth : fermeture impossible (%s)", type(_eo2).__name__)
+        try:
             from nokido_agent.app.forge_videur import capture as _vcap
             _vcap({"agent": _sujet, "ring": _ring, "via": "oauth_rfc9068", "channel": "HTTP_DIRECT",
                    "transport": "http", "token_h": _hl.sha256(_jeton.encode()).hexdigest()[:16]},
@@ -1383,6 +1398,60 @@ def _resoudre_jwt_standard(parts: list) -> tuple[int, str]:
         return _ring, _sujet
     logger.warning("bearer a 3 parties hors format maison refuse (JWT standard non pris en charge)")
     return -1, "jwt_standard_non_pris_en_charge"
+
+
+_COMPTES_LOOPBACK_CACHE: list = [0.0, frozenset()]
+
+
+def _comptes_loopback_autorises() -> frozenset:
+    """LISTE BLANCHE des comptes Windows dont un processus local peut appeler sans jeton les routes `run`.
+
+    = le compte du hub + le(s) compte(s) de session interactive (proprietaire d'un explorer.exe : le navigateur de
+    l'owner). Un compte du bac (LaForgeSbx*, ouverture de session batch) n'a jamais d'explorer.exe : il n'y est pas.
+    Cache 60 s. Rien de lisible -> ensemble vide -> tout refuse (fail-closed)."""
+    import time as _t
+    if _t.monotonic() - _COMPTES_LOOPBACK_CACHE[0] < 60 and _COMPTES_LOOPBACK_CACHE[1]:
+        return _COMPTES_LOOPBACK_CACHE[1]
+    comptes = set()
+    try:
+        import psutil as _ps
+        comptes.add(_ps.Process().username().lower())
+        for _p in _ps.process_iter(["name", "username"]):
+            if (_p.info.get("name") or "").lower() == "explorer.exe" and _p.info.get("username"):
+                comptes.add(_p.info["username"].lower())
+    except Exception as _e_cpt:  # noqa: BLE001
+        logger.warning("[loopback] comptes autorises illisibles (%s) : exemption refusee", type(_e_cpt).__name__)
+    _COMPTES_LOOPBACK_CACHE[:] = [_t.monotonic(), frozenset(comptes)]
+    return _COMPTES_LOOPBACK_CACHE[1]
+
+
+def _appelant_loopback_du_proprietaire(request) -> bool:
+    """EXG-C15 (12/12) : l'exemption loopback des routes `run` est reservee aux processus de l'owner.
+
+    Mesure 12/12 (job_ede1e75ec4b4) : le loopback est exempte du pare-feu (WFP) pour les comptes du bac, qui
+    joignent donc 127.0.0.1:8766. Sans ce controle, un code sous LaForgeSbxExec/Offline appelait /api/swarm/run
+    (fan-out LLM distant = sortie de donnees malgre le blocage reseau), /api/recon/run et /api/ctf/run (exegol) sans
+    jeton. On remonte la connexion (port client -> pid -> compte) ; vrai SEULEMENT si le compte est dans la liste
+    blanche. Connexion introuvable, pid absent, psutil en erreur : FAUX (fail-closed, jamais « local donc sur »)."""
+    try:
+        import psutil as _ps
+        cli = request.client
+        port_cli = int(cli.port) if cli and cli.port else 0
+        serveur = request.scope.get("server") or (None, 0)
+        port_srv = int(serveur[1] or 0)
+        if not port_cli or not port_srv:
+            return False
+        for _c in _ps.net_connections("tcp"):
+            if (_c.laddr and _c.laddr.port == port_cli and _c.raddr and _c.raddr.port == port_srv and _c.pid):
+                compte = (_ps.Process(_c.pid).username() or "").lower()
+                ok = compte in _comptes_loopback_autorises()
+                if not ok:
+                    logger.warning("[loopback] appel sans jeton refuse : compte %s hors liste blanche", compte)
+                return ok
+        return False
+    except Exception as _e_lb:  # noqa: BLE001
+        logger.warning("[loopback] appelant non identifie (%s) : exemption refusee", type(_e_lb).__name__)
+        return False
 
 
 def _resolve_ring(request) -> tuple[int, str]:
@@ -4673,7 +4742,8 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
         tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         valid = bool(tok) and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN]))
         client = (request.client.host if request.client else "") or ""
-        if not valid and client not in ("127.0.0.1", "::1", "localhost", ""):
+        if not valid and (client not in ("127.0.0.1", "::1", "localhost", "")
+                          or not _appelant_loopback_du_proprietaire(request)):  # EXG-C15 : pas le compte du bac
             # TRACE DU REFUS — 2026-09-21, mesure P1-P. `_admin_tok_ok` trace
             # les siens depuis ce jour ; ces trois routes `run` refusaient sans
             # laisser la moindre ligne, alors qu'elles declenchent un fan-out
@@ -4757,7 +4827,8 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
         tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         valid = bool(tok) and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN]))
         client = (request.client.host if request.client else "") or ""
-        if not valid and client not in ("127.0.0.1", "::1", "localhost", ""):
+        if not valid and (client not in ("127.0.0.1", "::1", "localhost", "")
+                          or not _appelant_loopback_du_proprietaire(request)):  # EXG-C15 : pas le compte du bac
             # Meme trace que `swarm_run` : appelant mesure
             # `recon_demo.html:131`, porteur SOUS CONDITION lui aussi.
             _journaliser_refus_admin(request, tok, "recon_run_hors_loopback")
@@ -4847,7 +4918,8 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
         tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         valid = bool(tok) and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN]))
         client = (request.client.host if request.client else "") or ""
-        if not valid and client not in ("127.0.0.1", "::1", "localhost", ""):
+        if not valid and (client not in ("127.0.0.1", "::1", "localhost", "")
+                          or not _appelant_loopback_du_proprietaire(request)):  # EXG-C15 : pas le compte du bac
             # Meme trace. PARTICULARITE MESUREE : `/api/ctf/run` n'a AUCUN
             # appelant au depot -- ni UI, ni CLI, ni script. C'est le seul
             # candidat au retrait de l'exemption, mais un client HORS depot
@@ -7321,6 +7393,7 @@ Retourne exactement ce JSON:
         try:
             from app import forge_oauth_http as _oh
             from nokido_agent.app import forge_ordres_bureau as _ob
+            from nokido_agent.app import forge_ring_admin as _ra
         except Exception as _e:  # noqa: BLE001 - dit : sans ces routes, le hub reste « Bearer only »
             logger.warning("[oauth-clients] routes non montees (%s)", type(_e).__name__)
             return []
@@ -7398,7 +7471,16 @@ Retourne exactement ce JSON:
         except Exception as _e:  # noqa: BLE001 - dit : sans ce decideur, seul l'ordre release-chaine est indisponible
             logger.warning("route release indisponible, ordre release-chaine sans decideur : %s", type(_e).__name__)
         _ob.enregistrer_decideur("integrer-critique", _ob.decideur_integrer_critique)  # 25/11 : repli tray allow_critical
-        return _oh.routes(_autorite, _emetteur, delegue_jeton=_oauth_token_route, notifier=_notifier)
+        return (
+            _oh.routes(_autorite, _emetteur, delegue_jeton=_oauth_token_route, notifier=_notifier)
+            + _oh.routes_admin_clients(
+                _autorite,
+                _appelant_loopback_du_proprietaire,
+                ordres_bureau=_ob,
+                ring_admin=_ra,
+                emetteur=_emetteur,
+            )
+        )
 
     app = Starlette(
         routes=[

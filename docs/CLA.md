@@ -3,7 +3,7 @@
 **Version 1.0 · 2026-05-26**
 
 By contributing to the **Nokido** project (the "Project") maintained at
-<https://github.com/user/Nokido>, you ("Contributor") agree to the
+<https://github.com/Nokido-labs/nokido>, you ("Contributor") agree to the
 following terms. The signed agreement is recorded automatically when
 you post the **`I have read and agree to the CLA`** comment on your
 first pull request, as enforced by the CLA Assistant workflow.

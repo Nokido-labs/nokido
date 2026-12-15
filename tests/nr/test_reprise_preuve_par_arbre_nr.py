@@ -24,7 +24,7 @@ AUTRE = "e2e37e248b9f" + "0" * 28
 ARBRE = "a" * 40
 MACHINE = {"os": "Windows 11", "arch": "AMD64", "modele_cpu": "AMD Ryzen 7 8700G", "processeur": "AMD64 Family 25"}
 ATTENDU = {"plan": "plan-1", "contrat": "contrat-1", "lock": "lock-1", "match": "CONFORME",
-           "substrat": dict(MACHINE), "tree": ARBRE}
+           "substrat": dict(MACHINE), "tree": ARBRE, "contexte": "ctx-1"}
 
 
 def _preuve(**sur):
@@ -32,7 +32,8 @@ def _preuve(**sur):
                 test_plan_hash="plan-1", ci_contract_hash="contrat-1", environment_fingerprint="env-job",
                 observed_head=SHA, observed_tree=ARBRE, failure_stage=None, proof_root="x",
                 execution_id="ci-reference-abc", dependency_lock_hash="lock-1", dependency_match="CONFORME",
-                contrat_illisible=[], extra=None, substrat=dict(MACHINE), proof_write_error=None)
+                contrat_illisible=[], extra=None, substrat=dict(MACHINE), proof_write_error=None,
+                contexte_reprise_hash="ctx-1")
     base.update(sur)
     return P.manifeste(**base)
 

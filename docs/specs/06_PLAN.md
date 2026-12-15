@@ -1,6 +1,6 @@
 # 06 — Plan : items restants de la roadmap
 
-> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `ca2ec3fcf`, 2026-12-10 01:48. Ne pas editer : relancer l'extracteur.
+> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `87fb2681a`, 2026-12-15 11:48. Ne pas editer : relancer l'extracteur.
 
 
 <!-- nokido:dynamique -->

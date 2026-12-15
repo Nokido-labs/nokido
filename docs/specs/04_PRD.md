@@ -1,6 +1,6 @@
 # 04 — PRD : perimetre produit, anatomie et acteurs mesures
 
-> Genere par `tools/forge_spec_extractor.py` (introspection deterministe, aucun horodatage) -- commit `ca2ec3fcf`. Ne pas editer : relancer l'extracteur.
+> Genere par `tools/forge_spec_extractor.py` (introspection deterministe, aucun horodatage) -- commit `87fb2681a`. Ne pas editer : relancer l'extracteur.
 
 
 ## 1. ETAT STATIQUE — Architecture, capacites et contrats (genere au commit)
@@ -57,7 +57,7 @@ Outils declares au contrat CI (detail complet dans `01_SCHEMA.md`) : `absorb_rfc
 | `CLINE` | cli_agent | 1 | interactive | `app/`, `tests/`, `src/`, `sandbox/`, `docs/` |
 | `CODEX` | cli_agent | 1 | interactive | `app/`, `tools/`, `proxy_deno/`, `src/`, `tests/`... |
 | `COLLAB_BROKER` | relay | 2 | internal | -- |
-| `COPILOT` | cli_agent | 3 | interactive | -- |
+| `COPILOT` | cli_agent | 2 | interactive | -- |
 | `GEMINI` | cli_agent | 1 | interactive | `sandbox/`, `docs/`, `tests/`, `logs/`, `migrations/`... |
 | `GEMINI_RELAY` | relay | 2 | internal | -- |
 | `MAMMOUTH` | cli_agent | 3 | interactive | `sandbox/`, `docs/`, `tests/` |

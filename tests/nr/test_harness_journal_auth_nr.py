@@ -20,7 +20,9 @@ for _p in (str(ROOT), str(ROOT / "app")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-VALEUR = "sk-ant-ne-doit-jamais-apparaitre-0123456789"
+# Chaines adjacentes : meme valeur a l'execution, aucun motif de cle en clair pour les scanners de secrets
+# (rapport codeclanker 13/12). NR : tests/nr/test_leurres_sans_motif_de_secret_nr.py.
+VALEUR = "sk-" "ant-ne-doit-jamais-apparaitre-0123456789"
 
 
 @pytest.fixture

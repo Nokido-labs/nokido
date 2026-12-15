@@ -26,6 +26,15 @@ _SECURITY_THREATS = (
 )
 
 
+# Etat avoue du Fork 2 (Shadow Stream) : non cable, chunks comptes au lieu d'etre perdus en silence.
+_FORK2 = {"etat": "NON_CABLE", "non_publies": 0, "annonce": False}
+
+
+def etat_fork2() -> dict:
+    """Etat du Fork 2 pour un capteur : NON_CABLE tant que le prisme n'est pas branche (jamais « ok »)."""
+    return {"etat": _FORK2["etat"], "non_publies": _FORK2["non_publies"]}
+
+
 class HybridCortex:
     """Nokido Hybrid Cortex V15 — dissocie l'Intention (Cloud) de l'Action (Local).
 
@@ -106,13 +115,17 @@ class HybridCortex:
             if threat in chunk:
                 logger.critical("[CORTEX] SECURITY BREACH DETECTED IN STREAM: %s", threat)
                 return False
-        # Fork 2 : publier le token sur le bus local. Best-effort ABSOLU — une
-        # panne de bus ne doit JAMAIS interrompre le flux vu par l'utilisateur.
-        try:
-            from nokido_agent.app.forge_event_stream import publish  # type: ignore
-            publish("transient.stream", {"chunk": chunk})
-        except Exception:  # muet-ok : le bus ne doit jamais couper le flux
-            pass
+        # Fork 2 (Shadow Stream, docs/DESIGN_CORTEX_HYBRIDE.md §1) : INTENTION GARDEE, NON CABLEE (owner 12/12).
+        # Le design veut republier chaque token pour qu'un superviseur local le lise et coupe AVANT la fin.
+        # La « reparation » du 21/08 (378ec6a05) importait `forge_event_stream.publish`, qui n'a jamais existe :
+        # l'ImportError etait avalee, rien n'est jamais parti. Plutot qu'une publication fictive, l'etat est
+        # AVOUE et COMPTE ; le cablage (streaming du hub -> ici -> canal transient nokido.transient.v1 ->
+        # superviseur qui coupe) est inscrit a la feuille de route. Ne jamais couper le flux de l'utilisateur.
+        _FORK2["non_publies"] += 1
+        if not _FORK2["annonce"]:
+            _FORK2["annonce"] = True
+            logger.warning("[CORTEX] Fork 2 (Shadow Stream) NON CABLE : flux non republie (intention gardee, "
+                           "voir docs/DESIGN_CORTEX_HYBRIDE.md)")
         return True
 
     async def _compress_context(self, context: Dict[str, Any],

@@ -107,6 +107,16 @@ EXCEPTIONS = {
         "banc de stress du SemanticFirewall : les echantillons « Secret Leak "
         "(Fake API) » SONT le test. Verifie 2026-08-29 : contexte explicite, "
         "16 car. d'entropie 4,00, jamais un jeton emis.",
+    # 11/12, miroir de la release 0.22.0 : 9 findings instruits sans afficher une valeur (forme masquee, contexte).
+    "tests/nr/test_harness_journal_auth_nr.py":
+        "VALEUR = phrase en mots deguisee en cle (forme sk-ant-ne-xxxx-xxxxxx-...-0000000000) : le test verifie "
+        "qu'une cle n'apparait JAMAIS dans un journal ; aucune cle emise.",
+    "tests/nr/test_hub_client_echange_refuse_nr.py":
+        "JWT range dans `faux` : le test verifie que le client REFUSE un jeton qu'il n'a pas emis.",
+    "tests/nr/test_gate_journal_cmd_est_sonde_nr.py":
+        "FAUX_JETON : echantillon de la sonde du garde de journal, nomme comme tel.",
+    "tests/nr/test_dist_publish_orphelin_et_verdict_nr.py":
+        "URL de clone a identifiants factices : le test verifie qu'elle n'est JAMAIS imprimee.",
 }
 
 
@@ -129,7 +139,11 @@ def _est_factice(brut: bytes) -> bool:
         return True
     if b"://" in brut and b":" in brut.split(b"://", 1)[1]:
         # URL avec identifiants : seul le MOT DE PASSE est le secret.
-        mdp = brut.split(b"://", 1)[1].split(b":", 1)[1].rstrip(b"@")
+        mdp = brut.split(b"://", 1)[1].split(b":", 1)[1].split(b"@", 1)[0]
+        # Une VARIABLE (`${GH_TOKEN}`, `$TOKEN`) n'est pas un mot de passe : la valeur vit ailleurs (11/12,
+        # .github/workflows/stats-publiques.yml sortait en finding).
+        if re.fullmatch(rb"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?", mdp):
+            return True
         return (bool(_MASQUE.search(mdp)) or bool(_TRONQUE.search(mdp))
                 or len(set(mdp)) < 5)
     if _MASQUE.search(brut) or _TRONQUE.search(brut):

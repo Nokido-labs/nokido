@@ -3,8 +3,8 @@ type: guide
 title: 07 — Modèle de sécurité
 status: deprecated
 resource: repo://docs/wiki/07-Security-Model.fr.md
-generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
-empreinte: 80f905f90202175c
+generated: {by: forge_wiki_modules@175bece5068208c033079fc118c79bb5d427fe15, at: 2026-09-22T13:02:47+00:00}
+empreinte: 289e38532ec10027
 ---
 
 # 07 — Modèle de sécurité
@@ -103,7 +103,7 @@ Tous deux fail-closed : un secret suspect bloque le commit.
 PreToolUse hook pour Bash/PowerShell. Deux layers :
 
 - **Layer 1 (inconditionnel)** — denylist patterns leak secrets (`git remote -v`, `cat .env`, `printenv`, `gci env:`, URLs avec `userinfo`, echo de `*TOKEN`/`*SECRET`/`*KEY`).
-- **Layer 2 (routing)** — chaque segment de commande doit être passthrough sanctionné (curl `:8766`, `nssm restart Nokido*`, `git`, `gh`, `schtasks Nokido-*`).
+- **Layer 2 (routing)** — chaque segment de commande doit être passthrough sanctionné (curl `:8766`, `git`, `gh`, `schtasks Nokido-*`, et le recours NSSM « hub mort » limité à trois services exacts : `NokidoMCP`, `LaForge-Master`, `Nokido` — `tools/bash_guard.py`).
 
 Dev mode (`sandbox/.bash_guard_armed`, TTL 30 min) bypass layer 2 seulement — layer 1 toujours appliqué.
 

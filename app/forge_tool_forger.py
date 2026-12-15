@@ -17,6 +17,7 @@ import importlib.util  # sous-module : sans cet import explicite, importlib.util
 import logging
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -224,12 +225,23 @@ def _registry_save(registry: dict) -> None:
     _REGISTRY_PATH.write_text(json.dumps(registry, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _chemin_publiable(path) -> str:
+    """Chemin RELATIF a la racine (format posix) : le registre est suivi et publie, un chemin absolu y
+    ecrivait le profil de l'owner (EXG-C13, 12/12). Le champ est informatif : `_load_tool` resout par
+    `_tool_path(name)`. Hors racine : le seul nom de fichier, jamais le chemin hote."""
+    p = Path(path)
+    try:
+        return p.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return p.name
+
+
 def _registry_add(name: str, description: str, signature: str, path: str) -> None:
     r = _registry_load()
     r[name] = {
         "description": description,
         "signature": signature,
-        "path": path,
+        "path": _chemin_publiable(path),
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "hash": hashlib.sha256(Path(path).read_bytes()).hexdigest()[:8],
     }
@@ -399,47 +411,71 @@ def forge_forge_tool(name: str, description: str, signature: str) -> dict:
     }
 
 
+# CI ref 13/12 (31521c596) : chaque None du bac portait un motif PERDU (`except: return None`), 4 NR rouges en CI sur
+# « execution en bac sans resultat », cause illisible. Le motif est laisse ICI, par fil, pour l'appelant : la signature
+# de `_call_sandboxed` (point de substitution des NR, porteur de `user=compte_code_non_fiable(`) ne change pas.
+_MOTIF_BAC = threading.local()
+
+
+def _sans_resultat(motif: str):
+    _MOTIF_BAC.dernier = motif
+    return None
+
+
+def _motif_exception(e: BaseException) -> str:
+    """Motif d'une exception du bac, REDIGE : un message de lanceur peut porter un identifiant (revue Copilot v3).
+    Redaction indisponible = type seul, jamais le message brut."""
+    brut = "%s: %s" % (type(e).__name__, str(e)[:200])
+    try:
+        from nokido_agent.app.forge_semantic_firewall import redact_text
+        return redact_text(brut)[0]
+    except Exception:  # noqa: BLE001
+        return "%s (message masque : redaction indisponible)" % type(e).__name__
+
+
 def _call_sandboxed(name: str, kwargs: dict):
     """Exécute l'outil forgé dans un sous-process SANDBOX (isolation forte, idée Ironsmith).
-    None -> l'appelant retombe in-process (kwargs non-JSON, sandbox KO, etc. -> jamais bloquer)."""
+    None -> aucun résultat du bac, motif dans `_MOTIF_BAC.dernier` ; l'appelant refuse, jamais de repli (EXG-C15)."""
     import json as _json
     import tempfile
     import uuid
 
     try:
         _kj = _json.dumps(kwargs)
-    except Exception:
-        return None
+    except Exception as e:  # noqa: BLE001
+        return _sans_resultat("arguments non JSON (%s)" % type(e).__name__)
     try:
         from nokido_agent.app.forge_python_bin import LAFORGE_PYTHON
-        from nokido_agent.app.forge_sandbox_exec import spawn_as_sandbox
-    except Exception:
-        return None
+        from nokido_agent.app.forge_sandbox_exec import compte_code_non_fiable, spawn_as_sandbox
+    except Exception as e:  # noqa: BLE001
+        return _sans_resultat("lanceur du bac non importable (%s)" % _motif_exception(e))
     tp = _tool_path(name)
     if not tp.exists():
-        return None
+        return _sans_resultat("outil absent : %s" % tp.name)
     runner = Path(__file__).resolve().parent.parent / "tools" / "forge_dynamic_tool_runner.py"
     base = Path(tempfile.gettempdir())
     kp = base / f"forgekw_{uuid.uuid4().hex[:8]}.json"
     op = base / f"forgeout_{uuid.uuid4().hex[:8]}.json"
     try:
         kp.write_text(_kj, encoding="utf-8")
+        # EXG-C15 (12/12) : un outil FORGE par un modele est du code non fiable -> compte sans acces aux secrets.
         spawn_as_sandbox([str(LAFORGE_PYTHON), str(runner), str(tp), name, str(kp), str(op)],
-                         online=False, timeout=30)
+                         online=False, timeout=30, user=compte_code_non_fiable(False))
         if op.exists():
             r = _json.loads(op.read_text(encoding="utf-8") or "{}")
             r["tool"] = name
             r["sandboxed"] = True
+            _MOTIF_BAC.dernier = "ok"
             return r
-    except Exception:
-        return None
+    except Exception as e:  # noqa: BLE001
+        return _sans_resultat(_motif_exception(e))
     finally:
         for _f in (kp, op):
             try:
                 _f.unlink()
             except Exception:
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_tool_forger.py', 411, exc_info=True)
-    return None
+    return _sans_resultat("le bac n'a ecrit aucune sortie")
 
 
 # Pilote WASM S19 (owner 29/10) : interrupteur GLOBAL. Present = l'outil dynamique s'execute en WASM, et un echec WASM
@@ -550,18 +586,37 @@ def forge_call_dynamic(name: str, *, sandboxed: bool = True, **kwargs) -> dict:
     if _wasm_arme():
         return _call_wasm(name, kwargs)  # pilote S19 : WASM ou refus, jamais in-process
 
-    # SANDBOX-FORCED-DEFAULT (idée Ironsmith) : un outil GÉNÉRÉ s'exécute ISOLÉ par défaut.
-    # Opt-out explicite (sandboxed=False). Fallback in-process si sandbox indispo -> jamais bloquer.
-    if sandboxed:
+    # EXG-C15 (12/12) : un outil GENERE par un modele ne s'execute JAMAIS dans le processus appelant (le hub, compte
+    # owner) sauf mode dev ATTESTE. Avant : sandbox indisponible ou retour None -> repli in-process silencieux, et
+    # `sandboxed=False` suffisait a sortir du bac. Desormais : bac, ou refus nomme (jamais un repli muet).
+    try:
+        from nokido_agent.app.forge_mcp_security import _mode_dev_atteste
+
+        _dev = bool(_mode_dev_atteste())
+    except Exception:  # noqa: BLE001  # muet-ok : attestation illisible -> pas de dev, fail-closed
+        _dev = False
+    if sandboxed or not _dev:
+        _motif = "bac indisponible"
         try:
             from nokido_agent.app.forge_sandbox_exec import sandbox_ready
 
-            if sandbox_ready():
+            # CI ref 13/12 : sandbox_ready() rend (bool, motif) -- un tuple est TOUJOURS vrai, le bac non pret etait
+            # lance quand meme et « bac indisponible » jamais dit.
+            _pr = sandbox_ready()
+            # Contrat : (bool, motif). Une substitution booleenne (NR) reste lue correctement, jamais en TypeError.
+            _pret, _motif_pret = _pr if isinstance(_pr, tuple) else (bool(_pr), "")
+            if not _pret:
+                _motif = "bac indisponible (%s)" % (str(_motif_pret)[:200] or "motif non dit")
+            else:
+                _MOTIF_BAC.dernier = "motif non transmis par le bac"
                 _r = _call_sandboxed(name, kwargs)
                 if _r is not None:
                     return _r
+                _motif = "execution en bac sans resultat (%s)" % _MOTIF_BAC.dernier
         except Exception as _se:  # noqa: BLE001
-            logger.debug(f"sandbox forgé indispo, fallback in-process: {_se}")
+            _motif = f"bac en erreur ({type(_se).__name__})"
+        return {"error": f"outil forge NON execute : {_motif} ; aucun repli dans le processus appelant (EXG-C15)",
+                "tool": name}
 
     mod = _load_tool(name)
     if not mod:

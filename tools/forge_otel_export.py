@@ -122,6 +122,38 @@ def _lancer_sonde_fond(endpoint: str) -> None:
             _probe_inflight = False
 
 
+# 12/12 (texte owner « Confrontation avec le reel », constat verifie) : l'export creait un span OTel NEUF au moment
+# de l'export (ids aleatoires, duree en simple attribut) -- la parente span_id/parent_id d'audit.db se perdait a la
+# frontiere, Jaeger ne pouvait pas montrer l'arbre. Les ids Nokido sont deja au format W3C (trace 32 hex, span 16 hex,
+# forge_audit_log.gen_*) : le generateur ci-dessous les REPREND, le parent devient le contexte OTel.
+import contextvars as _cv
+
+_IDS_FORCES = _cv.ContextVar("nokido_otel_ids_forces", default=(None, None))
+
+
+def _hex_ou_none(v, n: int):
+    s = str(v or "").strip().lower()
+    if len(s) == n and all(c in "0123456789abcdef" for c in s) and s.strip("0"):
+        return int(s, 16)
+    return None
+
+
+def _generateur_ids():
+    """IdGenerator OTel qui reprend les ids Nokido forces pour le span en cours d'emission (sinon aleatoire)."""
+    from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
+
+    class _GenerateurNokido(RandomIdGenerator):
+        def generate_span_id(self) -> int:
+            sid = _IDS_FORCES.get()[1]
+            return sid if sid is not None else super().generate_span_id()
+
+        def generate_trace_id(self) -> int:
+            tid = _IDS_FORCES.get()[0]
+            return tid if tid is not None else super().generate_trace_id()
+
+    return _GenerateurNokido()
+
+
 def _get_tracer():
     global _tracer, _disabled_reason, _sdk_inerte
     if _tracer is not None:
@@ -155,7 +187,8 @@ def _get_tracer():
             )
 
             provider = TracerProvider(resource=Resource.create(
-                {"service.name": os.environ.get("OTEL_SERVICE_NAME", "laforge-hub")}))
+                {"service.name": os.environ.get("OTEL_SERVICE_NAME", "laforge-hub")}),
+                id_generator=_generateur_ids())
             provider.add_span_processor(BatchSpanProcessor(
                 OTLPSpanExporter(endpoint=endpoint.rstrip("/") + "/v1/traces")))
             trace.set_tracer_provider(provider)
@@ -171,14 +204,30 @@ def _get_tracer():
 
 def export_span(name: str, trace_id: str, duration_ms: float = 0.0,
                 agent: str = "", target: str = "", status_ok: bool = True,
-                attributes: dict | None = None) -> None:
-    """Émet un span OTLP corrélé par nokido.trace_id. Fail-open."""
+                attributes: dict | None = None, span_id: str = "", parent_id: str = "",
+                start_ns: int | None = None, end_ns: int | None = None) -> None:
+    """Émet un span OTLP corrélé par nokido.trace_id. Fail-open.
+
+    Avec `span_id`/`parent_id` (W3C hex, ceux d'audit.db) : le span OTel PORTE ces ids et son parent, donc Jaeger
+    reconstruit le meme arbre que forge_trace_viz. `start_ns`/`end_ns` : horodatages reels (sinon instant d'export).
+    """
     try:
         tracer = _get_tracer()
         if tracer is None:
             return
-        from opentelemetry.trace import Status, StatusCode
-        with tracer.start_as_current_span(name) as span:
+        from opentelemetry import trace as _trace
+        from opentelemetry.trace import (NonRecordingSpan, SpanContext, Status, StatusCode, TraceFlags)
+        tid, sid, pid = _hex_ou_none(trace_id, 32), _hex_ou_none(span_id, 16), _hex_ou_none(parent_id, 16)
+        ctx = None
+        if tid is not None and pid is not None:
+            ctx = _trace.set_span_in_context(NonRecordingSpan(SpanContext(
+                trace_id=tid, span_id=pid, is_remote=True, trace_flags=TraceFlags(TraceFlags.SAMPLED))))
+        jeton = _IDS_FORCES.set((tid, sid))
+        try:
+            span = tracer.start_span(name, context=ctx, start_time=start_ns)
+        finally:
+            _IDS_FORCES.reset(jeton)
+        try:
             span.set_attribute("nokido.trace_id", trace_id or "")
             if agent:
                 span.set_attribute("nokido.agent", agent)
@@ -192,6 +241,8 @@ def export_span(name: str, trace_id: str, duration_ms: float = 0.0,
                     __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_otel_export.py', 89, exc_info=True)
             if not status_ok:
                 span.set_status(Status(StatusCode.ERROR))
+        finally:
+            span.end(end_time=end_ns)
     except Exception as exc:  # noqa: BLE001 - ne jamais casser l'appelant
         logger.debug("[otel] export skip: %s", exc)
 

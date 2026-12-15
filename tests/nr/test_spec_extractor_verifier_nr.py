@@ -63,6 +63,7 @@ def test_le_drapeau_cli_verifier_signale_et_n_ecrit_rien(tmp_path, monkeypatch, 
 
 def test_le_gate_est_branche_non_bloquant_dans_ci_local():
     src = (ROOT / "tools" / "ci_local.py").read_text(encoding="utf-8")
-    i = src.find('"tools/forge_spec_extractor.py", "--verifier"')
-    assert i > 0, "gate specs absent de ci_local"
-    assert "blocking=False" in src[i:i + 200]
+    cible = '"tools/forge_spec_extractor.py", "--verifier"'
+    occ = [i for i in range(len(src)) if src.startswith(cible, i)]
+    assert occ, "gate specs absent de ci_local"
+    assert all("blocking=False" in src[i:i + 200] or "], False)" in src[i:i + 200] for i in occ)

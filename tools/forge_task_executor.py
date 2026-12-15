@@ -10978,6 +10978,25 @@ def refuser_si_recopie(texte: str, racine=None) -> tuple:
     return corps, None
 
 
+def _empreinte_consigne_actuelle(nom: str):
+    """13/12 : sha12 du texte ACTUEL de `sandbox/consignes/<nom>` (meme recette et meme confinement que
+    `_resoudre_pointeurs_fichier`), ou None si absent, hors dossier ou illisible. Le refus d'assignation la DIT :
+    sans elle, le delegant devait la calculer lui-meme, et pendant une CI aucun calcul ne passait (owner 13/12)."""
+    import hashlib
+    try:
+        chemin = (_CONSIGNES_DIR / str(nom)).resolve()
+        if chemin.parent != Path(_CONSIGNES_DIR).resolve():
+            return None
+        return hashlib.sha256(chemin.read_text(encoding="utf-8").encode("utf-8")).hexdigest()[:12]
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _pointeurs_actuels(noms) -> str:
+    vus = ["consigne:%s@%s" % (n, e) for n, e in ((n, _empreinte_consigne_actuelle(n)) for n in noms) if e]
+    return (" ; empreinte du texte actuel : %s (relis la consigne avant de la pointer)" % ", ".join(vus)) if vus else ""
+
+
 def servir_consignes_a_l_assignation(desc: str) -> tuple:
     """22/11 : valide `consigne:<nom>@<empreinte>` a l'assignation (presence, confinement, taille, sha12)
     SANS inliner le corps dans la description persistee en base (tasks.db / jobs_state / agent_messages).
@@ -10986,14 +11005,15 @@ def servir_consignes_a_l_assignation(desc: str) -> tuple:
     sans_empreinte = list(dict.fromkeys(_RE_POINTEUR_SANS_EMPREINTE.findall(texte)))
     if sans_empreinte:
         return texte, ("consigne(s) sans empreinte a l'assignation : %s (forme attendue "
-                       "`consigne:<nom>@<sha256[:12]>`)" % ", ".join("consigne:%s" % n for n in sans_empreinte))
+                       "`consigne:<nom>@<sha256[:12]>`)%s" % (", ".join("consigne:%s" % n for n in sans_empreinte),
+                                                             _pointeurs_actuels(sans_empreinte)))
     trouves = list(dict.fromkeys(_RE_POINTEUR_FICHIER.findall(texte)))
     if trouves:
         blocs = _resoudre_pointeurs_fichier(texte)
         inresolus = [nom for (nom, _e), b in zip(trouves, blocs) if b.startswith("--- POINTEUR INRESOLU")]
         if inresolus:
             return texte, ("consigne(s) inresolue(s) a l'assignation : %s (fichier absent de sandbox/consignes, nom "
-                           "invalide ou empreinte differente)" % ", ".join(inresolus))
+                           "invalide ou empreinte differente)%s" % (", ".join(inresolus), _pointeurs_actuels(inresolus)))
     texte, err_recopie = refuser_si_recopie(texte)
     if err_recopie:
         return texte, err_recopie
@@ -11347,7 +11367,7 @@ def _derniers_actes(agent: str, n: int = 30) -> tuple[list[str], str]:
     return out[-n:], ""
 
 
-def conseil_en_cours(agent: str, question: str, task_id: str = "", consigne: str = "") -> dict:
+def conseil_en_cours(agent: str, question: str, task_id: str = "", consigne: str = "", roles=None) -> dict:
     """Conseil TIRE par un executeur bloque (outil hub `conseiller`). Plafond `_CONSEIL_EN_COURS_MAX` par tache
     (ou par agent sans task_id) ; interrupteur LAFORGE_CONSEILLER ; sans avis = DIT (ok False), jamais invente.
     NR : tests/nr/test_conseil_en_cours_nr.py."""
@@ -11369,8 +11389,15 @@ def conseil_en_cours(agent: str, question: str, task_id: str = "", consigne: str
     parties.append("Derniers appels d'outils de l'executeur :\n%s"
                    % ("\n".join(actes) if actes else "(aucun lu%s)" % (" : " + note if note else "")))
     ctx = "\n\n".join(parties)[:_CONSEIL_CTX_MAX]
-    r = _appeler_conseiller(q[:500], "en_cours", ctx)
+    r = _appeler_conseiller(q[:500], "en_cours", ctx, roles=roles) if roles else _appeler_conseiller(q[:500], "en_cours", ctx)
     avis = str(r.get("avis") or "")
+    if roles:   # EX-ADV-04 : un avis par prisme, chacun DIT (avis vide + erreur quand il manque)
+        par_role = r.get("roles") or []
+        avis = "\n\n".join("[%s] %s" % (a.get("role"), a.get("avis")) for a in par_role if a.get("avis"))
+        log.info(f"  [conseiller] en_cours {cle} multi-roles : {sum(1 for a in par_role if a.get('avis'))}/"
+                 f"{len(par_role)} avis")
+        return {"ok": bool(avis), "avis": avis, "roles": par_role, "appel": n + 1, "plafond": _CONSEIL_EN_COURS_MAX,
+                "capsule_car": len(ctx), "erreur": None if avis else (r.get("erreur") or "aucun role n'a rendu d'avis")}
     log.info(f"  [conseiller] en_cours {cle} appel {n + 1}/{_CONSEIL_EN_COURS_MAX} : "
              f"{'avis de ' + str(r.get('fournisseur')) if avis else 'SANS avis'}")
     return {"ok": bool(avis), "avis": avis, "fournisseur": r.get("fournisseur"), "appel": n + 1,
@@ -11383,8 +11410,9 @@ def conseil_en_cours(agent: str, question: str, task_id: str = "", consigne: str
 CONSEIL_DELAI_S = float(os.environ.get("LAFORGE_CONSEIL_DELAI_S", "90"))
 
 
-def _appeler_conseiller(tache: str, etape: str, contexte: str) -> dict:
-    """Seul point d'appel du conseiller (doublable). Ne leve jamais, BORNE EN DUREE : echec = {avis:'', fournisseur:None}."""
+def _appeler_conseiller(tache: str, etape: str, contexte: str, roles=None) -> dict:
+    """Seul point d'appel du conseiller (doublable). Ne leve jamais, BORNE EN DUREE : echec = {avis:'', fournisseur:None}.
+    `roles` (EX-ADV-04) : un appel par role, donc la borne vaut CONSEIL_DELAI_S par role ; la sortie porte `roles`."""
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as _Delai
     try:
         try:
@@ -11394,13 +11422,20 @@ def _appeler_conseiller(tache: str, etape: str, contexte: str) -> dict:
         # PAS de bloc with : sa sortie attendrait la tache malgre le delai (C2.1, audit 29/10)
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="conseiller")
         try:
-            r = pool.submit(conseiller, tache, etape, contexte).result(timeout=CONSEIL_DELAI_S) or {}
+            if roles:
+                delai = CONSEIL_DELAI_S * max(1, min(len(roles), 6))
+                r = pool.submit(conseiller, tache, etape, contexte, roles=roles).result(timeout=delai) or {}
+            else:
+                delai = CONSEIL_DELAI_S
+                r = pool.submit(conseiller, tache, etape, contexte).result(timeout=delai) or {}
         except _Delai:
-            log.warning("[conseil] %s : DELAI %.0f s depasse -- la delegation continue sans avis", etape,
-                        CONSEIL_DELAI_S)
-            return {"avis": "", "fournisseur": None, "escalade": [], "erreur": "DELAI %.0fs" % CONSEIL_DELAI_S}
+            log.warning("[conseil] %s : DELAI %.0f s depasse -- la delegation continue sans avis", etape, delai)
+            return {"avis": "", "fournisseur": None, "escalade": [], "erreur": "DELAI %.0fs" % delai}
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+        if roles:
+            return {"avis": "", "fournisseur": None, "escalade": [], "roles": r.get("roles") or [],
+                    "roles_ignores": r.get("roles_ignores") or []}
         return {"avis": str(r.get("avis") or "").strip(), "fournisseur": r.get("fournisseur"),
                 "escalade": r.get("escalade") or []}
     except Exception as e:  # noqa: BLE001 - le conseil n'est jamais bloquant

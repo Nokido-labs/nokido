@@ -181,6 +181,23 @@ def test_route_non_jugee_n_est_pas_un_succes(tmp_path, monkeypatch):
     assert frg.ctrl_parcours_ui()[0] == frg.ILLISIBLE
 
 
+def test_mot_de_passe_variable_d_une_url_n_est_pas_un_secret():
+    from nokido_agent.tools import forge_history_secret_audit as fhs
+    assert fhs._est_factice(b"https://x-access-token:" + b"${GH_TOKEN}" + b"@github.com")
+    assert fhs._est_factice(b"https://u:" + b"$TOKEN" + b"@hote")
+    # Un mot de passe litteral a forte entropie reste un secret, meme s'il commence par $.
+    assert not fhs._est_factice(b"https://u:" + b"Zq8vR2mXk4Lp9wT7" + b"@hote")
+    assert not fhs._est_factice(b"https://u:" + b"$Zq8v-R2mX!k4Lp" + b"@hote")
+
+
+def test_exceptions_du_detecteur_sont_nommees_et_justifiees():
+    from nokido_agent.tools import forge_history_secret_audit as fhs
+    for chemin in ("tests/nr/test_harness_journal_auth_nr.py", "tests/nr/test_dist_publish_orphelin_et_verdict_nr.py"):
+        assert len(fhs.EXCEPTIONS[chemin]) > 40, chemin
+    assert all(not c.startswith(("app/forge_", "tools/forge_")) or c == "app/stress_test_firewall.py"
+               for c in fhs.EXCEPTIONS), "une exception ne couvre jamais un module de production"
+
+
 def test_contrat_ui_du_workflow_livre_est_sans_echappatoire():
     """Sans coffre ni jeton, le job echoue : le gate le constate sans demander l'etat d'un secret a GitHub."""
     assert frg.ctrl_ui_gate_arme() == (frg.VERT, "contrat UI sans echappatoire")

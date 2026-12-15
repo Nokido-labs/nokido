@@ -47,7 +47,7 @@ from pathlib import Path
 
 __FORGE_COLOR__ = "moteur/ordres confirmes par l'owner, executes dans sa session par le tray"
 
-for _nom in ("forge_ordres_bureau", "nokido_agent.app.forge_ordres_bureau"):
+for _nom in ("forge_ordres_bureau", "app.forge_ordres_bureau", "nokido_agent.app.forge_ordres_bureau"):
     sys.modules.setdefault(_nom, sys.modules[__name__])
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,6 +104,11 @@ DECISIONS = {
                                  "sur le depot PUBLIC. Non : rien n'est ecrit."),
     # 20/11 R0-b (owner : « toi seul, via le tray ») : GO de l'owner sur un item en attente ; un agent DEMANDE,
     # l'owner decide, le decideur ecrit go_owner/<cle>. Aucun agent ne forge un GO.
+    # 15/12 (owner, choix « Ordre au tray ») : ouvrir un CHANTIER de l'owner = worktree nokido_worktrees/<nom> sur
+    # chantier/<nom> ; un agent DEMANDE (ordre chantier-ouvrir), l'owner decide, forge_worktree.ouvrir_chantier cree.
+    "chantier-ouverture": ("Ouvrir un chantier (worktree de l'owner)",
+                           "Oui : le worktree nokido_worktrees/<nom> est cree sur la branche chantier/<nom> depuis "
+                           "alpha ; governed_edit y ecrit, alpha reste la reconciliation. Non : rien n'est cree."),
     "go-accord": ("Accorder un GO owner a un item en attente",
                   "Oui : la cle est inscrite a la zone go_owner (le PUCT debloque l'item). Non : rien ne change."),
     # 25/11 (choix owner, option 1) : repli tray Oui/Non pour `run action=integrer allow_critical` quand l'elicitation
@@ -126,6 +131,15 @@ DECISIONS = {
     "gordon-consulter": ("Consulter Gordon (lecture seule, session owner)",
                          "Oui : le hub pose UNE fois la question affichee a Gordon, en lecture seule. "
                          "Non : rien n'est lance."),
+    # 13/12 (IDN-PAGE-002) : administration locale des clients OAuth depuis la page owner -> tray obligatoire
+    "oauth-client-admin": ("Administrer un client OAuth local (page Clients OAuth)",
+                           "Oui : applique l'operation OAuth affichee (inscription, perimetre ou revocation). "
+                           "Non : aucun fichier n'est modifie."),
+    # 13/12 (owner « les deux ») : repli tray d'une negociation du pare-feu d'intention quand l'elicitation est
+    # INDISPONIBLE (Claude Code 2.1.346 ne rend pas la reponse MRTR). NR test_negociation_par_elicitation_nr.
+    "negociation-pare-feu": ("Autoriser UNE fois un geste bloque par le pare-feu d'intention",
+                             "Oui : l'appel affiche (outil et arguments exacts) passe UNE fois, pour cet agent "
+                             "et cette session, dans les 15 min. Non : il reste bloque."),
 }
 #: Ordres deposes SANS question : lecture seule, rien n'est expose ni coupe.
 SANS_CONFIRMATION = frozenset({"tailscale-statut"})
@@ -333,6 +347,30 @@ def deposer(action: str, demandeur: str, raison: str = "", maintenant: float | N
     return retour
 
 
+def consommer_empreinte(ordre_id: str, parametres: dict | None) -> str | None:
+    """Verifie et consomme le sceau HMAC d'un ordre a decision. Rend None si integre, sinon le motif du refus."""
+    with _VERROU:
+        attendue = _EMPREINTES_ORDRES.pop(ordre_id, None) if ordre_id else None
+    if not isinstance(parametres, dict):
+        return "REFUS : parametres absents"
+    if attendue is None:
+        return "REFUS : empreinte du depot absente (hub redemarre ou ordre inconnu)"
+    if not hmac.compare_digest(_empreinte_parametres(parametres), attendue):
+        return "REFUS : parametres alteres apres depot"
+    return None
+
+
+def deposer_oauth_client_admin(demandeur: str, op: str, cible: str, parametres: dict,
+                               motif: str = "") -> dict:
+    """13/12 (IDN-PAGE-002) : depose une decision `oauth-client-admin` a valider au tray. Parametres scelles
+    en memoire du hub par HMAC ; aucun fichier n'est modifie sans le Oui de l'owner."""
+    params = dict(parametres or {})
+    params["op"] = str(op or "")
+    params["cible"] = str(cible or "")
+    return deposer("oauth-client-admin", demandeur, motif or ("%s %s" % (op, cible))[:300],
+                   a_valider=True, cible=str(cible or op), parametres=params)
+
+
 def recents(n: int = 8, journal: Path | None = None) -> list:
     """Lecture SEULE des n derniers evenements du journal (depose, pris, execute_hub, refuse...) : ce que le tray
     affiche (demande owner 15/10 : « les ordres ne s'affichent pas »). La file en attente vit en memoire du hub,
@@ -527,6 +565,19 @@ def decideur_go_accorder(cible: str, oui: bool, ordre_id: str = "") -> dict | st
     except ImportError:
         from app.forge_swarm_blackboard import ecrire_go_owner
     return ecrire_go_owner(cible, ordre_id)
+
+
+def _decideur_chantier_ouverture(cible: str, oui: bool, ring: int | None = None) -> dict | str:
+    """15/12 : decideur de `chantier-ouverture`, arme ICI a l'import (le hub, CRITICAL_FILE, n'a rien a cabler) ;
+    l'unique createur reste forge_worktree.ouvrir_chantier."""
+    try:
+        from nokido_agent.tools.forge_worktree import decideur_chantier_ouverture as _d
+    except ImportError:
+        from forge_worktree import decideur_chantier_ouverture as _d
+    return _d(cible, oui, ring=ring)
+
+
+_DECIDEURS.setdefault("chantier-ouverture", _decideur_chantier_ouverture)
 
 
 _RE_SHA_INTEGRER = re.compile(r"^[0-9a-f]{7,40}$")
@@ -859,7 +910,7 @@ def decideur_integrer_critique(
 
 
 def decider(consommateur: str, ordre_id: str, oui: bool, maintenant: float | None = None,
-            ring: int | None = None) -> dict:
+            ring: int | None = None, expire: bool = False) -> dict:
     """3/11 E4 : decision de l'owner, rapportee par le consommateur PROUVE qui a pris l'ordre -- et lui seul.
 
     Un agent ne peut pas approuver son propre client OAuth : sans cette restriction le consentement ne protegerait
@@ -867,6 +918,11 @@ def decider(consommateur: str, ordre_id: str, oui: bool, maintenant: float | Non
     """
     qui = str(consommateur or "").upper().strip()
     t = time.time() if maintenant is None else maintenant
+    # 14/12 (choix owner) : fenetre du tray EXPIREE sans reponse = NON pour le decideur (rien n'est accorde), mais
+    # jamais attribue a l'owner : ordre-68dec972432c etait consigne « refuse par l'owner » alors qu'il n'avait rien
+    # decide. NR tests/nr/test_ordre_expire_n_est_pas_refus_nr.py
+    if expire:
+        oui = False
     # 3/11 (decision owner « ring choisi au tray ») : ring CHOISI par l'owner a la fenetre ; 1..3 seulement, jamais 0
     if ring is not None and (not isinstance(ring, int) or ring < 1 or ring > 3):
         _consigner("decision_refusee", id=ordre_id, consommateur=qui or "?", motif="ring hors borne %r" % (ring,))
@@ -896,7 +952,8 @@ def decider(consommateur: str, ordre_id: str, oui: bool, maintenant: float | Non
     try:
         if ordre["action"] == "go-accord":
             retour = fonction(ordre.get("cible", ""), bool(oui), ordre_id=ordre_id)  # provenance du GO
-        elif ordre["action"] in ("integrer-critique", "pair-ordre", "moltbook-publier", "gordon-consulter"):
+        elif ordre["action"] in ("integrer-critique", "pair-ordre", "moltbook-publier", "gordon-consulter",
+                                 "oauth-client-admin", "negociation-pare-feu"):
             retour = fonction(ordre.get("cible", ""), bool(oui),
                               parametres=ordre.get("parametres"), ordre_id=ordre_id)
         elif ring is None:
@@ -914,19 +971,25 @@ def decider(consommateur: str, ordre_id: str, oui: bool, maintenant: float | Non
     # (ordre-03c6dd8579ea : Oui owner, rien integre, cause illisible). L'issue est consignee ET notifiee.
     if isinstance(retour, dict):
         bilan = {k: (str(retour[k])[:300] if isinstance(retour[k], str) else retour[k])
-                 for k in ("ok", "applique", "decision", "error", "etat") if k in retour}
+                 for k in ("ok", "applique", "decision", "error", "motif", "etat") if k in retour}
     elif isinstance(retour, str):
         bilan = {"decision": retour[:300]}
     else:
         bilan = None
+    if expire:
+        bilan = dict(bilan or {}, decision="EXPIRE sans reponse de l'owner : NON par defaut, rien n'est fait")
     _consigner("decide", id=ordre_id, action=ordre["action"], consommateur=qui, oui=bool(oui), ring=ring,
-               resultat=bilan)
+               resultat=bilan, **({"expire": True} if expire else {}))
     if ordre.get("demandeur"):
         echec = isinstance(retour, dict) and retour.get("ok") is False
         _notifier_demandeur(ordre["demandeur"], json.dumps({
-            "intent": "ERR_INTERNAL" if echec else "OK_DONE", "pointer_ref": "ordre:%s" % ordre_id,
+            "intent": "ERR_TIMEOUT" if expire else "ERR_INTERNAL" if echec else "OK_DONE",
+            "pointer_ref": "ordre:%s" % ordre_id,
             "action": ordre["action"], "oui": bool(oui), "resultat": bilan}, ensure_ascii=False, default=str))
-    return {"etat": "DECIDE", "oui": bool(oui), "retour": retour if isinstance(retour, (str, dict)) else None}
+    rendu = {"etat": "DECIDE", "oui": bool(oui), "retour": retour if isinstance(retour, (str, dict)) else None}
+    if expire:
+        rendu["expire"] = True
+    return rendu
 
 
 async def redemarrer_stack(demandeur: str, raison: str = "", confirmer=None, demandeur_prouve: bool = False,
@@ -1294,6 +1357,19 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
             c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
                 "note": "fenetre de validation au tray : rien n'est ecrit sans le Oui de l'owner"}
+    if ordre == "chantier-ouvrir":
+        # 15/12 : DEMANDE d'ouverture de chantier -> decision owner au tray ; rien n'est cree sans le Oui.
+        try:
+            from nokido_agent.tools.forge_worktree import nom_chantier_valide as _nom_ok
+        except ImportError:
+            from forge_worktree import nom_chantier_valide as _nom_ok
+        c = str(cible or "").strip()
+        if not _nom_ok(c):
+            return {"etat": REFUSE, "raison": "chantier-ouvrir exige `cible` = nom [a-z0-9][a-z0-9_-]{0,39} (pas `taches`)"}
+        o = deposer("chantier-ouverture", demandeur, "Ouvrir le chantier %s (worktree chantier/%s)%s" % (
+            c, c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
+        return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
+                "note": "fenetre de validation au tray : rien n'est cree sans le Oui de l'owner"}
     if ordre == "ci-lancer":
         # 6/11 : DEMANDE de lancement CI GitHub -> cible obligatoire de forme <workflow>.yml@<ref>
         # Validation stricte par regex, puis decision owner a la fenetre du tray ; rien n'est lance sans le Oui.
@@ -1315,12 +1391,13 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
         c = str(cible or "")
         if analyser_cible is None or analyser_cible(c) is None:
             return {"etat": REFUSE, "raison": "release-chaine exige `cible` parmi dist-pousser@vX.Y.Z, "
-                                              "release-brouillon@vX.Y.Z, release-pieces@vX.Y.Z, wiki-pousser"}
+                                              "release-brouillon@vX.Y.Z, release-pieces@vX.Y.Z, "
+                                              "release-notes@vX.Y.Z, wiki-pousser"}
         o = deposer("release-chaine-execution", demandeur, "Ecriture de release %s%s" % (
             c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
                 "note": "fenetre de validation au tray : rien n'est ecrit sans le Oui de l'owner"}
-    if ordre in ("decision-oui", "decision-non", "decision-oui-ring1"):
+    if ordre in ("decision-oui", "decision-non", "decision-oui-ring1", "decision-expiree"):
         # 3/11 E4 (plan OAuth MCP) : REPONSE du tray a une DECISION (oauth-consentement), cible = id de l'ordre.
         # Aucune elicitation : l'owner a deja tranche dans la fenetre du tray. `decider` n'admet QUE le consommateur
         # prouve qui a pris l'ordre -- un agent qui appelle cette porte est refuse (il ne s'auto-approuve pas).
@@ -1328,13 +1405,18 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
         if ordre == "decision-oui-ring1":
             import asyncio as _aio
             return await _aio.to_thread(decider, demandeur, cible, True, ring=1)
+        if ordre == "decision-expiree":
+            # 14/12 : fenetre du tray expiree sans reponse -- NON par defaut, consigne EXPIRE (pas un refus owner)
+            import asyncio as _aio
+            return await _aio.to_thread(decider, demandeur, cible, False, expire=True)
         import asyncio as _aio
         # le decideur (ex. integrer-critique : pytest) est bloquant : jamais sur la boucle du hub
         return await _aio.to_thread(decider, demandeur, cible, ordre == "decision-oui")
     if ordre not in ACTIONS and ordre not in ORDRES_HUB:
         # Les ordres de COMMANDE (traites plus haut) sont listes aussi (21/10) : sans eux, la route du tray
         # n'etait connue que de la memoire d'un agent, jamais d'une installation neuve.
-        ordres_speciaux = {"ci-lancer", "release-chaine", "oauth-revoquer", "go-accorder", *ORDRES_COMMANDES}
+        ordres_speciaux = {"ci-lancer", "release-chaine", "oauth-revoquer", "go-accorder", "chantier-ouvrir",
+                           *ORDRES_COMMANDES}
         connus = sorted(set(ACTIONS) | set(ORDRES_HUB) | ordres_speciaux)
         return {"etat": REFUSE, "raison": "ordre inconnu %r (connus : %s)" % (ordre, ", ".join(connus))}
     if ordre in ORDRES_HUB and not cible:

@@ -3,8 +3,8 @@ type: guide
 title: 09 — TUI reference
 status: deprecated
 resource: repo://docs/wiki/09-TUI-Reference.md
-generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
-empreinte: 8cc3b73eab7b780b
+generated: {by: forge_wiki_modules@175bece5068208c033079fc118c79bb5d427fe15, at: 2026-09-22T13:02:47+00:00}
+empreinte: f9ed8e059d913f71
 ---
 
 # 09 — TUI reference
@@ -92,7 +92,7 @@ Type any of these in the compose box. Source : `app/tui_adapters/commands_adapte
 | `/nlu <text>` | Classify intent via `forge_nlu` (chat / action / rag) |
 | `/estim` | Token-cost monitor report |
 | `/chain <agents...>` | `forge_handoff` swarm execution |
-| `/scan` | Opens `:7400/recon` — a page removed with the offensive-surface separation (2026-09-27) : dead link, to fix in the adapter |
+| `/scan` | Retired: the `:7400/recon` page was removed with the offensive-surface separation (2026-09-27); the command says so and opens nothing |
 | `/cmds` | List every slash command |
 | `/ssh <host>` | PTY SSH |
 | `/clear` · `/help` | Clear the pane · help modal (F1) |

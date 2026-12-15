@@ -26,7 +26,18 @@ def _module():
             sys.modules.pop("dist_promotion", None)
         else:
             sys.modules["dist_promotion"] = precedent
+    # 12/12 : le juge des criteres est forge_ci_proof.certifie() (NR test_promotion_certifie_canonique_nr). Ces cas
+    # jugent l'IDENTITE (sha, unicite, cible courte) : doublure declaree du juge, aux criteres d'avant.
+    mod._juge = _juge_doublure
+    # 15/12 FERMETURE_167 lot 1 : signature jugee par test_promotion_preuve_signee_nr ; doublure declaree ici.
+    mod._signature = lambda p, sha, octets: (True, "doublure")
     return mod
+
+
+def _juge_doublure(j):
+    ok = (j.get("certification_state") == "SUITE_COMPLETE" and j.get("process_state") == "CAPTURED"
+          and not j.get("incoherences"))
+    return ok, "" if ok else "doublure : preuve incomplete"
 
 
 SHA = "d8e8b7b0c" + "0" * 31

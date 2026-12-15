@@ -39,6 +39,35 @@ def test_un_job_est_refuse_pendant_une_ci_et_le_motif_le_dit(adm, monkeypatch):
     assert "jamais run_job" in v["react"]
 
 
+def test_pendant_une_ci_seule_une_charge_de_ci_est_refusee(adm, monkeypatch, tmp_path):
+    """13/12 (owner « la CI doit vivre de son cote ») : le refus EN BLOC murait tout le poste ~1 h (un calcul
+    d'empreinte cite `tools/ci_local.py` dans une chaine). Seul un job qui LANCE pytest/ci_local est refuse ;
+    le reste passe l'admission ressources (ici simulee ok)."""
+    jr, la = adm
+    monkeypatch.setattr(la, "ci_en_cours", lambda: "pid 7 ci_local.py")
+    leger = tmp_path / "empreinte.py"
+    leger.write_text("import hashlib\nT = 'lis tools/ci_local.py puis pytest'\nprint(hashlib.sha256(T.encode()))\n",
+                     encoding="utf-8")
+    assert jr.admettre_lancement(script=str(leger))["ok"] is True
+    lourd = tmp_path / "nr.py"
+    lourd.write_text("import subprocess, sys\nsubprocess.run([sys.executable, '-m', 'pytest', 'tests/nr'])\n",
+                     encoding="utf-8")
+    for script in (str(lourd), "tools/forge_ci_reference.py", "tools/ci_local.py"):
+        v = jr.admettre_lancement(script=script)
+        assert v["ok"] is False and "CI en cours" in v["reason"] and "pytest, ci_local" in v["reason"], script
+
+
+def test_mode_ferme_rend_l_ancien_refus_en_bloc(adm, monkeypatch, tmp_path):
+    jr, la = adm
+    monkeypatch.setattr(la, "ci_en_cours", lambda: "pid 7 ci_local.py")
+    leger = tmp_path / "leger.py"
+    leger.write_text("print(1)\n", encoding="utf-8")
+    for mode in ("ferme", "valeur-inconnue"):
+        monkeypatch.setenv("LAFORGE_ADMISSION_CI_MODE", mode)
+        v = jr.admettre_lancement(script=str(leger))
+        assert v["ok"] is False and "refus en bloc" in v["reason"], mode
+
+
 def test_sans_ci_l_admission_suit_son_cours(adm, monkeypatch):
     jr, la = adm
     monkeypatch.setattr(la, "ci_en_cours", lambda: None)
@@ -125,7 +154,10 @@ def test_orphelin_de_ci_nomme_avec_son_age(monkeypatch):
 
 def test_ci_lancee_depuis_un_shell_n_est_pas_orpheline(monkeypatch):
     _, la = _modules()
-    p = _PFil(7, "python.exe", ["tools/ci_local.py"], [_Q(8, "pwsh.exe", 9), _Q(9, "WindowsTerminal.exe", 1)])
+    # CI ref 13/12 : argv[0] = l'interpreteur, comme toute vraie ligne de commande Windows ; depuis le correctif du
+    # 13/12 (pid 21660, agy.exe citant ci_local.py) la marque se cherche dans argv[1:], la fixture sans interpreteur
+    # n'etait plus une CI pour ci_en_cours -> None -> TypeError.
+    p = _PFil(7, "python.exe", ["python", "tools/ci_local.py"], [_Q(8, "pwsh.exe", 9), _Q(9, "WindowsTerminal.exe", 1)])
     _faux_psutil(monkeypatch, [p])
     sys.modules["psutil"].pid_exists = lambda pid: False
     d = la.ci_en_cours(exclure_ancetres=False)

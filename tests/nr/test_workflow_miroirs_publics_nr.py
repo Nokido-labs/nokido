@@ -68,9 +68,9 @@ def test_les_cibles_sont_celles_de_publish_multi():
     assert set(_miroirs_publics()) == set(NAMESPACES), "forge sans secret d'espace de noms : %s" % set(_miroirs_publics())
     for nom, cible in _miroirs_publics().items():
         assert urlsplit(cible["url"]).hostname in t, "%s : hote absent du workflow" % nom
-        assert "secrets.%s" % NAMESPACES[nom] in t, "%s : espace de noms non lu d'un secret" % nom
+        assert "vars.%s" % NAMESPACES[nom] in t, "%s : espace de noms non lu d'une variable d'environnement" % nom
         assert re.search(r"::error::%s absent" % NAMESPACES[nom], t), "%s absent doit etre DIT" % NAMESPACES[nom]
-    assert "secrets.MIROIR_HF_SPACE" in t and re.search(r"::error::MIROIR_HF_SPACE absent", t)
+    assert "vars.MIROIR_HF_SPACE" in t and re.search(r"::error::MIROIR_HF_SPACE absent", t)
 
 
 def test_aucun_workflow_du_dist_n_est_altere_par_la_generisation():

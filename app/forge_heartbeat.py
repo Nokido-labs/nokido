@@ -632,13 +632,24 @@ def kill_stale_agents(stale_seconds: int = 120) -> list:
         if not pid or drift_ms < 0:
             continue
         if drift_ms > stale_seconds * 1000:
+            # Audit Copilot 12/12 : `pid` vient du fichier de pouls d'un agent ; interpole dans une commande
+            # shell=True, un pouls forge (« "pid": "1 & ... " ») executait ce qu'il voulait sous le compte du
+            # heartbeat. Entier verifie, arguments en LISTE, aucun shell.
+            try:
+                pid = int(pid)
+            except (TypeError, ValueError):
+                __import__("logging").getLogger(__name__).warning(
+                    "pouls %s : pid ILLISIBLE %r -- agent NON arrete", agent, str(pid)[:40])
+                continue
+            if pid <= 4:
+                continue
             try:
                 r = _sp.run(
-                    f'tasklist /FI "PID eq {pid}" /FO CSV /NH', shell=True,
+                    ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                     capture_output=True, text=True, errors="replace", timeout=5,
                 )
-                if str(pid) in r.stdout:
-                    _sp.Popen(f"taskkill /PID {pid} /T /F", shell=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                if f'"{pid}"' in r.stdout:
+                    _sp.Popen(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
                     killed.append(f"{agent} PID={pid} drift={drift_ms // 1000}s")
             except Exception as exc:  # noqa: BLE001 - un agent en derive NON arrete doit se lire
                 import logging as _lg

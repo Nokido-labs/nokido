@@ -242,6 +242,60 @@ def _etat_preuve(cap: dict) -> str:
     return "DECLARED"
 
 
+# Contrat docs/maturite/CONTRAT_MATURITE_NTP_TRL.md (owner 13/12) : niveau de TENUE DE PROMESSE (NTP 0-9), extension
+# de J2 ci-dessus. Un niveau se CALCULE depuis les preuves, jamais ne se declare ; aucun saut ; seul True prouve.
+NIVEAUX_NTP = ("envisagee", "declaree", "specifiee", "implementee", "atteignable", "observee", "verifiee",
+               "validee", "effet", "durable")
+ETATS_LACUNE = frozenset({"NOT_IMPLEMENTED", "NOT_REACHABLE", "NOT_OBSERVED", "NOT_VERIFIED", "STALE_EVIDENCE",
+                          "BLOCKED", "DISABLED_BY_POLICY", "FAILED", "ROLES_CONFONDUS", "UNKNOWN"})
+_ROLES = ("producteur", "observateur", "verificateur")
+
+
+def _preuve_tenue(nom: str, valeur) -> tuple:
+    """(tenue: bool, etat_si_non). Liste BLANCHE (EX-NTP-04) : seul `True` prouve ; un etat du vocabulaire garde son
+    nom ; toute autre valeur (absente, « oui », 1) est UNKNOWN -- jamais du cote sain, jamais « non tenue ».
+    NTP 6 (`verifiee`) exige trois roles DISTINCTS (EX-NTP-05, Preuve3Roles) : un `True` nu est une auto-certification."""
+    if nom == "verifiee" and valeur is not None and not isinstance(valeur, str):
+        if isinstance(valeur, dict) and all(valeur.get(r) for r in _ROLES) \
+                and len({str(valeur[r]) for r in _ROLES}) == len(_ROLES):
+            return True, None
+        return False, "ROLES_CONFONDUS"
+    if valeur is True:
+        return True, None
+    if isinstance(valeur, str) and valeur in ETATS_LACUNE:
+        return False, valeur
+    return False, "UNKNOWN"
+
+
+def niveau_ntp(preuves: dict, target_ntp=None) -> dict:
+    """NTP verifie d'une capacite (EX-NTP-01..05). Fonction PURE : `preuves` = {niveau: True | etat de lacune}.
+    Rend {verified_ntp, target_ntp, trou}. `verified_ntp` = -1 si meme l'intention manque ; `trou` = premier niveau
+    non tenu et son etat (None si 9 est tenu). La cible est rendue A COTE, jamais confondue (EX-NTP-02)."""
+    preuves = preuves or {}
+    atteint, trou = -1, None
+    for i, nom in enumerate(NIVEAUX_NTP):
+        tenue, etat = _preuve_tenue(nom, preuves.get(nom))
+        if not tenue:
+            trou = {"niveau": i, "etat": etat}
+            break
+        atteint = i
+    return {"verified_ntp": atteint, "target_ntp": target_ntp, "trou": trou}
+
+
+def niveau_profil(capacites: dict, indispensables) -> dict:
+    """NTP d'un profil = celui de sa capacite INDISPENSABLE la plus faible (EX-NTP-09), jamais une moyenne ; une
+    capacite optionnelle ne compte pas. Un indispensable sans fiche ou de niveau non entier rend le profil UNKNOWN
+    (et le nomme) : l'absence de preuve ne fabrique ni un niveau ni une panne."""
+    pire, nom_pire = None, None
+    for nom in indispensables or ():
+        n = (capacites.get(nom) or {}).get("verified_ntp")
+        if not isinstance(n, int) or isinstance(n, bool):
+            return {"verified_ntp": "UNKNOWN", "maillon_faible": nom}
+        if pire is None or n < pire:
+            pire, nom_pire = n, nom
+    return {"verified_ntp": "UNKNOWN" if pire is None else pire, "maillon_faible": nom_pire}
+
+
 def actions_prouvees(crosswalk: dict, allowed_methods, contracts: dict = None) -> dict:
     """JOINT : croise les capacites PROUVEES (crosswalk) avec la whitelist PLANIFIABLE (ALLOWED_METHODS).
 
@@ -331,6 +385,224 @@ def annotation_preference(methods_available, allowed_methods, stats) -> str:
     return ("\n\nPREFERENCE -- methodes EPROUVEES par l'usage (succes en trajectoire entre parentheses) : "
             + liste + ".\nA qualite egale, prefere-les ; tu PEUX employer les autres methodes autorisees si "
             "la tache l'exige. Cette liste oriente, elle ne restreint pas.")
+
+
+def preuves_depuis_registres(
+    cap: dict | None,
+    contrat: dict | None,
+    atteignabilite: dict | None,
+    promesse: dict | None,
+) -> dict:
+    """Traduit les enregistrements des registres existants en dict de preuves NTP.
+
+    Fonction PURE : aucune I/O. Retourne {niveau_ntp: True | etat de lacune}
+    pour les cles envisagee, declaree, specifiee, implementee, atteignable, observee.
+    Une donnee absente reste absente (jamais False). Une mention de test ne prouve
+    pas specifiee, et la presence d'un fichier ne prouve aucun niveau (EX-NTP-08).
+    """
+    preuves: dict = {}
+
+    has_cap_decl = isinstance(cap, dict) and bool(cap.get("id") or cap.get("tool"))
+
+    # NTP 0 : envisagee (mention dans une intention : promesse / roadmap, ou declaration au registre)
+    if (isinstance(promesse, dict) and promesse) or has_cap_decl:
+        preuves["envisagee"] = True
+
+    # NTP 1 : declaree (promesse explicite + organe, ou capacite declaree au crosswalk)
+    has_promesse_decl = (
+        isinstance(promesse, dict)
+        and bool(promesse.get("promise_ref") or promesse.get("id"))
+        and bool(promesse.get("owner_organ") or promesse.get("organe"))
+    )
+    if has_promesse_decl or has_cap_decl:
+        preuves["declaree"] = True
+
+    # NTP 2 : specifiee (contrat testable : preconditions + effet + criteres)
+    # Note : cap["tests"] (mention de test) n'est PAS un contrat.
+    if isinstance(contrat, dict) and contrat:
+        if contrat.get("specifiee") is True or (
+            bool(contrat.get("preconditions"))
+            and bool(contrat.get("expected_effect"))
+            and bool(contrat.get("acceptance_criteria"))
+        ):
+            preuves["specifiee"] = True
+        elif contrat.get("capacite_ok") is False or contrat.get("etat") == "degraded":
+            preuves["specifiee"] = "FAILED"
+
+    # NTP 3 : implementee (handler present et branche, pas simple fichier)
+    if isinstance(cap, dict) and "handler" in cap:
+        if cap.get("handler"):
+            preuves["implementee"] = True
+        else:
+            preuves["implementee"] = "NOT_IMPLEMENTED"
+    elif isinstance(atteignabilite, dict) and atteignabilite:
+        if atteignabilite.get("implementee") is True or atteignabilite.get("etat") in (
+            "PROVEN",
+            "OFFERT_NON_PROUVE",
+            "UNPROVEN",
+        ):
+            preuves["implementee"] = True
+        elif atteignabilite.get("etat") == "ORPHELIN":
+            preuves["implementee"] = "NOT_IMPLEMENTED"
+
+    # NTP 4 : atteignable (invocable par un chemin reel et autorise)
+    raw_calls = cap.get("calls_au_gel") if isinstance(cap, dict) else None
+    calls_au_gel: int | None = None
+    if isinstance(raw_calls, int) and not isinstance(raw_calls, bool):
+        calls_au_gel = raw_calls
+    elif isinstance(raw_calls, str):
+        try:
+            calls_au_gel = int(raw_calls.strip())
+        except ValueError:
+            calls_au_gel = None
+
+    reachable_meta = cap.get("reachable_from") if isinstance(cap, dict) else None
+    if (calls_au_gel is not None and calls_au_gel > 0) or (
+        isinstance(reachable_meta, dict) and reachable_meta.get("au_catalogue") is True
+    ):
+        preuves["atteignable"] = True
+    elif isinstance(atteignabilite, dict) and atteignabilite:
+        etat_att = atteignabilite.get("etat")
+        if atteignabilite.get("atteignable") is True or etat_att in ("PROVEN", "OFFERT_NON_PROUVE"):
+            preuves["atteignable"] = True
+        elif etat_att in ("DISABLED_BY_POLICY", "BLOCKED"):
+            preuves["atteignable"] = etat_att
+        elif etat_att in ("ORPHELIN", "NOT_REACHABLE"):
+            preuves["atteignable"] = "NOT_REACHABLE"
+    elif isinstance(cap, dict) and "ring_non_declare" in (cap.get("trous") or ()):
+        preuves["atteignable"] = "NOT_REACHABLE"
+
+    # NTP 5 : observee (execution reelle capturee, attribuee, tracee)
+    if calls_au_gel is not None and calls_au_gel > 0:
+        preuves["observee"] = True
+    elif isinstance(atteignabilite, dict) and atteignabilite:
+        etat_att = atteignabilite.get("etat")
+        if atteignabilite.get("observee") is True or etat_att == "PROVEN":
+            preuves["observee"] = True
+        elif etat_att == "STALE_EVIDENCE":
+            preuves["observee"] = "STALE_EVIDENCE"
+        elif "etat" in atteignabilite:
+            preuves["observee"] = "NOT_OBSERVED"
+    elif isinstance(cap, dict) and calls_au_gel is not None:
+        preuves["observee"] = "NOT_OBSERVED"
+
+    return preuves
+
+
+def carte_maturite(
+    capacites: dict | list,
+    contrats: dict | None,
+    atteignabilite: dict | None,
+    promesses: dict | list | None,
+    niveau,
+) -> dict:
+    """Construit la carte de maturite NTP en lecture seule (EX-MAP-01).
+
+    Fonction PURE : aucune lecture/ecriture disque, aucun nouveau magasin.
+    `niveau(preuves, target_ntp=None) -> {verified_ntp, target_ntp, trou}` est injectee.
+    """
+    contrats_map = contrats if isinstance(contrats, dict) else {}
+    atteign_map = atteignabilite if isinstance(atteignabilite, dict) else {}
+
+    if isinstance(capacites, dict):
+        cap_items = list(capacites.values())
+    elif isinstance(capacites, list):
+        cap_items = list(capacites)
+    else:
+        cap_items = []
+
+    if isinstance(promesses, dict):
+        prom_list = list(promesses.values())
+    elif isinstance(promesses, list):
+        prom_list = list(promesses)
+    else:
+        prom_list = []
+
+    prom_by_cap: dict = {}
+    prom_by_ref: dict = {}
+    for p in prom_list:
+        if not isinstance(p, dict):
+            continue
+        pref = p.get("promise_ref") or p.get("id")
+        if pref:
+            prom_by_ref[pref] = p
+        cid = p.get("capability_id")
+        if cid:
+            prom_by_cap[cid] = p
+
+    fiches: list = []
+    sans_promesse: list = []
+    caps_vues: set = set()
+
+    for cap in cap_items:
+        if not isinstance(cap, dict):
+            continue
+        cap_id = cap.get("id") or cap.get("capability_id") or (f"CAP-{cap['tool']}" if cap.get("tool") else None)
+        if not cap_id:
+            continue
+        caps_vues.add(cap_id)
+        tool = cap.get("tool")
+
+        contrat = contrats_map.get(cap_id) or (contrats_map.get(tool) if tool else None)
+        att = atteign_map.get(cap_id) or (atteign_map.get(tool) if tool else None)
+        prom = (
+            prom_by_cap.get(cap_id)
+            or (prom_by_ref.get(cap.get("promise_ref")) if cap.get("promise_ref") else None)
+            or (prom_by_cap.get(tool) if tool else None)
+        )
+
+        promise_ref = (prom.get("promise_ref") or prom.get("id")) if isinstance(prom, dict) else cap.get("promise_ref")
+        owner_organ = (
+            (prom.get("owner_organ") or prom.get("organe")) if isinstance(prom, dict) else None
+        ) or cap.get("owner_organ")
+        target_ntp = (prom.get("target_ntp") if isinstance(prom, dict) else None) or cap.get("target_ntp")
+
+        preuves = preuves_depuis_registres(cap, contrat, att, prom)
+        calc = niveau(preuves, target_ntp=target_ntp)
+
+        trous = list(calc.get("trous") or [])
+        if not trous and calc.get("trou") is not None:
+            trous = [calc["trou"]]
+
+        c_dict = contrat if isinstance(contrat, dict) else {}
+        fiches.append({
+            "capability_id": cap_id,
+            "promise_ref": promise_ref,
+            "owner_organ": owner_organ,
+            "runtime_dependencies": list(c_dict.get("runtime_dependencies") or cap.get("runtime_dependencies") or []),
+            "evidence_dependencies": list(c_dict.get("evidence_dependencies") or cap.get("evidence_dependencies") or []),
+            "profiles": list(c_dict.get("profiles") or cap.get("profiles") or []),
+            "preconditions": list(c_dict.get("preconditions") or []),
+            "expected_effect": c_dict.get("expected_effect"),
+            "acceptance_criteria": list(c_dict.get("acceptance_criteria") or []),
+            "evidence_refs": list(c_dict.get("evidence_refs") or cap.get("evidence_refs") or []),
+            "verified_ntp": calc.get("verified_ntp"),
+            "target_ntp": calc.get("target_ntp", target_ntp),
+            "trl": calc.get("trl", "UNKNOWN"),
+            "trous": trous,
+        })
+
+        if _etat_preuve(cap) == "INVOCABLE" and not promise_ref:
+            sans_promesse.append({
+                "capability_id": cap_id,
+                "tool": tool,
+                "etat_preuve": "INVOCABLE",
+            })
+
+    promesses_orphelines: list = []
+    for p in prom_list:
+        if not isinstance(p, dict):
+            continue
+        cid = p.get("capability_id")
+        organ = p.get("owner_organ") or p.get("organe")
+        if (not cid or cid not in caps_vues) and not organ:
+            promesses_orphelines.append(p)
+
+    return {
+        "capacites": fiches,
+        "sans_promesse": sans_promesse,
+        "promesses_orphelines": promesses_orphelines,
+    }
 
 
 def main() -> int:

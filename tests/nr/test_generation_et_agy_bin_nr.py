@@ -41,6 +41,10 @@ def gen(tmp_path, monkeypatch):
     """Le module, avec son dossier de generations isole."""
     mod = pytest.importorskip("forge_generation")
     monkeypatch.setattr(mod, "DOSSIER", tmp_path / "generations")
+    # 12/12 : STABLE exige un arbre propre (test_generation_stable_exige_arbre_propre_nr). Ces cas jugent la
+    # deduction par les TESTS : l'etat de l'arbre partage (souvent sale) ne doit pas decider de leur verdict.
+    _vrai_git = mod._git
+    monkeypatch.setattr(mod, "_git", lambda *a, **k: "" if a[:1] == ("status",) else _vrai_git(*a, **k))
     return mod
 
 

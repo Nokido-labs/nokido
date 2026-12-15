@@ -13,8 +13,8 @@
 # du proprietaire dans tout le dist (`_GEN_SUBS`, defense residuelle fail-closed) -- les cibles ecrites en dur
 # partaient vers `codeberg.org/user/...`, `ssh://user@...`, `spaces/user/...`. Les espaces de noms vivent dans des
 # SECRETS du depot public (masques dans les journaux, qui sont publics) :
-#   MIROIR_CODEBERG  <compte>/<depot>      MIROIR_GITLAB   <groupe>/<depot>
-#   MIROIR_SF_USER   <compte SourceForge>  MIROIR_HF_SPACE <compte>/<space>
+#   MIROIR_CODEBERG  <compte>/<depot>      MIROIR_GITLAB   <groupe>/<depot>      (VARIABLES de l'environnement
+#   MIROIR_SF_USER   <compte SourceForge>  MIROIR_HF_SPACE <compte>/<space>      « miroirs », plus des secrets)
 # Secrets d'acces, poses par l'OWNER (jamais par un agent) : CODEBERG_TOKEN, GITLAB_TOKEN, HF_TOKEN, SF_DEPLOY_KEY
 # (cle SSH DEDIEE a ce workflow, partie publique sur le compte SourceForge).
 # Un secret ABSENT n'est pas saute en silence : la forge est dite NON PUBLIEE et le job finit en echec. Une forge en
@@ -45,13 +45,18 @@ jobs:
       github.repository == 'Nokido-labs/nokido' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
+    # Secrets des miroirs dans l'environnement « miroirs », RESERVE a main (owner 12/12) : au niveau depot, tout
+    # workflow pousse sous une identite en ecriture (Copilot CLI sur audit/*) les lisait sans approbation.
+    environment: miroirs
     timeout-minutes: 30
     env:
       SOURCE: https://github.com/${{ github.repository }}.git
-      CODEBERG: ${{ secrets.MIROIR_CODEBERG }}
-      GITLAB: ${{ secrets.MIROIR_GITLAB }}
-      SF_USER: ${{ secrets.MIROIR_SF_USER }}
-      HF_SPACE: ${{ secrets.MIROIR_HF_SPACE }}
+      # Identifiants PUBLICS (deja dans vitrine/hf_space/README.md) : variables lisibles et verifiables de
+      # l'environnement « miroirs », plus des secrets (owner 12/12). Seuls les jetons et la cle restent secrets.
+      CODEBERG: ${{ vars.MIROIR_CODEBERG }}
+      GITLAB: ${{ vars.MIROIR_GITLAB }}
+      SF_USER: ${{ vars.MIROIR_SF_USER }}
+      HF_SPACE: ${{ vars.MIROIR_HF_SPACE }}
     steps:
       - name: Source = depot public, clone anonyme (branches + tags)
         run: git clone --bare "$SOURCE" src.git

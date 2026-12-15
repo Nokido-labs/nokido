@@ -63,13 +63,17 @@ def emettre_jeton_job(job_id: str, identite: str, ttl: float, secret: bytes,
 
 def emettre_jeton_lie(sujet: str, ring: int, scopes: Iterable[str], jkt: str, ttl: float,
                       secret: bytes, now: Optional[float] = None,
-                      act: Optional[Dict[str, str]] = None) -> str:
+                      act: Optional[Dict[str, str]] = None, aud: Optional[str] = None) -> str:
     now = time.time() if now is None else now
     charge = {"typ": "access", "sub": sujet, "ring": ring, "scope": " ".join(scopes),
               "cnf": {"jkt": jkt}, "iat": now, "exp": now + ttl,
               "jti": secrets.token_urlsafe(12)}
     if act:
         charge["act"] = act
+    # 13/12 (IDN-DELEG-001, revue pair) : l'audience controlee par `echanger` etait perdue a l'emission ;
+    # elle est inscrite dans le jeton (RFC 8707 / RFC 9068 §2.2). NR tests/nr/test_echange_audience_inscrite_nr.py
+    if aud:
+        charge["aud"] = aud
     return _signer(charge, secret)
 
 
@@ -121,7 +125,7 @@ def echanger(grant_type, subject_token, subject_token_type, job_id_appelant, aud
     ttl = max(1, min(TTL_MAX_ECHANGE, int(sub["exp"] - now)))
     jeton = emettre_jeton_lie(sub["ident"], pol["ring"], demandees,
                               forge_dpop.thumbprint(dpop_jwk), ttl, secret, now,
-                              act={"sub": "job:%s" % sub["job_id"]})
+                              act={"sub": "job:%s" % sub["job_id"]}, aud=audience)
     base["corps"] = {"access_token": jeton, "issued_token_type": TYPE_ACCESS,
                      "token_type": "DPoP", "expires_in": ttl, "scope": " ".join(demandees)}
     return base

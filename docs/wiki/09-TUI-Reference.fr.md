@@ -3,8 +3,8 @@ type: guide
 title: 09 — Référence TUI
 status: deprecated
 resource: repo://docs/wiki/09-TUI-Reference.fr.md
-generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
-empreinte: 2cf8ea1456d647c2
+generated: {by: forge_wiki_modules@175bece5068208c033079fc118c79bb5d427fe15, at: 2026-09-22T13:02:47+00:00}
+empreinte: 0875fda0edb58968
 ---
 
 # 09 — Référence TUI
@@ -94,7 +94,7 @@ La liste `BINDINGS` de `tools/nokido_tui.py`, au 2026-09-29 :
 | `/nlu <texte>` | Classe l'intention via `forge_nlu` (chat / action / rag) |
 | `/estim` | Rapport du moniteur de coût en tokens |
 | `/chain <agents...>` | Exécution en essaim `forge_handoff` |
-| `/scan` | Ouvre `:7400/recon` — page retirée avec la séparation de la surface offensive (2026-09-27) : lien mort, à corriger dans l'adaptateur |
+| `/scan` | Retirée : la page `:7400/recon` a été supprimée avec la séparation de la surface offensive (2026-09-27) ; la commande le dit et n'ouvre rien |
 | `/cmds` | Liste toutes les commandes slash |
 | `/ssh <hôte>` | SSH en PTY |
 | `/clear` · `/help` | Vide le pane · aide (F1) |

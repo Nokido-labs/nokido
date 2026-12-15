@@ -142,6 +142,7 @@ PROPRES_STATIC = (
     _S + "hub-compiled.js", _S + "providers.js", _S + "nokido*.js", _S + "nokido*.css",
     _S + "laforge-*.css", _S + "laforge-ds/*",
     _S + "hub_services_live.js", _S + "service_demand.js", _S + "ui_playground.js",
+    _S + "clients_oauth.js",
 )
 
 

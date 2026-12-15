@@ -493,7 +493,8 @@ def _protheses(vivants: dict) -> dict:
 
 
 # Processus d'EXECUTION dont le corps doit pouvoir dire qui ils sont (owner 19/10 : « TOUT doit etre identifiable »).
-RUNTIMES = frozenset({"python.exe", "pythonw.exe", "py.exe", "opencode.exe", "deno.exe", "node.exe",
+# 13/12 (owner « les llm du hub doivent facilement s'identifier ») : les CLI d'agents lances par les executeurs.
+RUNTIMES = frozenset({"agy.exe", "copilot.exe", "codex.exe", "claude.exe", "python.exe", "pythonw.exe", "py.exe", "opencode.exe", "deno.exe", "node.exe",
                       "llama-server.exe", "ollama.exe", "qdrant.exe"})
 _JOB_TOLERANCE_S = 120.0      # le wrapper run_job demarre son worker en quelques secondes
 # Le nom du PARENT comme preuve (inventaire reel 19/10) : le superviseur est lance par NSSM et absent de son propre
@@ -577,6 +578,20 @@ def _parse_ts(val, default=0.0):
     return default
 
 
+def identite_enfant_executeur(b: dict) -> str:
+    """Identite d'un enfant d'executeur, lue dans SON pouls (owner 13/12 : « les llm du hub doivent facilement
+    s'identifier ... la chaine de parent doit etre plus predictive »). Une seule tache en cours : l'enfant est le CLI
+    de CET agent pour CETTE tache. Plusieurs : on les nomme sans en attribuer une au hasard. Aucune : l'executeur."""
+    execu = b.get("identite") or b.get("executeur") or "executeur"
+    agent = str(b.get("agent") or "").strip()
+    taches = [str(t) for t in (b.get("taches_en_cours") or []) if t]
+    if agent and agent != "*" and len(taches) == 1:
+        return "%s tache %s (via %s)" % (agent, taches[0], execu)
+    if agent and agent != "*" and taches:
+        return "%s, une des %d taches %s (via %s)" % (agent, len(taches), ",".join(taches[:3]), execu)
+    return execu
+
+
 def identifier_processus(vivants, pid_service, jobs, battements, maintenant=None, profondeur=8):
     """(identites {pid: {identite, preuve}}, non_identifies [...]) pour les RUNTIMES, par cascade de preuves :
     superviseur -> job -> battement -> parente. Un job ou un battement n'identifie un pid que s'il est COHERENT dans le
@@ -609,8 +624,7 @@ def identifier_processus(vivants, pid_service, jobs, battements, maintenant=None
         if pid in enfants_par_pid:
             ts_enf, b_enf = enfants_par_pid[pid]
             if cree is None or not ts_enf or ts_enf >= float(cree) - _JOB_TOLERANCE_S:
-                ident = b_enf.get("identite") or b_enf.get("executeur") or "executeur"
-                return {"identite": ident, "preuve": "battement_enfant"}
+                return {"identite": identite_enfant_executeur(b_enf), "preuve": "battement_enfant"}
         return None
 
     ids, non = {}, []

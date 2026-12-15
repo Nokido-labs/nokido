@@ -133,7 +133,8 @@ def test_forge_tool_gate_point_d_entree_reel(tmp_path):
     ev = {"session_id": "s-nr-rappel", "tool_name": "Read",
           "tool_input": {"file_path": str(ROOT / "tools" / "ci_local.py"), "offset": 1, "limit": 5}}
     import os
-    env = dict(os.environ, LAFORGE_HOOK_RAPPEL_DIR=str(tmp_path))
+    env = dict(os.environ, LAFORGE_HOOK_RAPPEL_DIR=str(tmp_path),
+               LAFORGE_RECON_BUCKETS_DIR=str(tmp_path / "recon"))   # 13/12 : compteur de recon isole aussi
     sorties = []
     for _ in range(2):
         p = subprocess.run([sys.executable, str(ROOT / "tools" / "forge_tool_gate.py")], input=json.dumps(ev),
@@ -144,3 +145,30 @@ def test_forge_tool_gate_point_d_entree_reel(tmp_path):
         return   # ce Read n'appelle pas de conseil sur ce poste : rien a dedoublonner (le cas est couvert en unitaire)
     assert "additionalContext" not in sorties[1]
     assert "permissionDecision" not in sorties[1]
+
+
+def test_un_compteur_vivant_ne_fait_pas_un_nouveau_conseil(tmp_path):
+    """13/12 : « recon repetee (4/read) » puis « (5/read) » = le MEME conseil (il etait re-injecte a chaque appel,
+    et ce test-ci dependait du compteur vivant de la machine)."""
+    import importlib
+    R = importlib.import_module("tools.forge_hook_rappel")
+    t1 = "[forge-tool-gate] DEPORT conseille (recon Nokido repetee (4/read))"
+    t2 = "[forge-tool-gate] DEPORT conseille (recon Nokido repetee (5/read))"
+    assert R.filtrer(t1, "s-nr-cpt", maintenant=1000.0, etat_dir=tmp_path) == t1
+    assert R.filtrer(t2, "s-nr-cpt", maintenant=1001.0, etat_dir=tmp_path) is None
+
+
+def test_une_valeur_qui_change_reste_une_nouvelle(tmp_path):
+    import importlib
+    R = importlib.import_module("tools.forge_hook_rappel")
+    R.filtrer("[etat] score 82/100", "s-nr-val", maintenant=1000.0, etat_dir=tmp_path)
+    assert R.filtrer("[etat] score 70/100", "s-nr-val", maintenant=1001.0, etat_dir=tmp_path) == "[etat] score 70/100"
+
+
+def test_un_conseil_different_passe_toujours(tmp_path):
+    import importlib
+    R = importlib.import_module("tools.forge_hook_rappel")
+    t1 = "[forge-tool-gate] DEPORT conseille (recon Nokido repetee (4/read))"
+    t3 = "[forge-tool-gate] ECRITURE refusee : passe par governed_edit"
+    R.filtrer(t1, "s-nr-diff", maintenant=1000.0, etat_dir=tmp_path)
+    assert R.filtrer(t3, "s-nr-diff", maintenant=1001.0, etat_dir=tmp_path) == t3

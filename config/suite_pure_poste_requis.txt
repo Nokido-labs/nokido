@@ -290,3 +290,16 @@ tests/nr/test_watch_agent_point_entree_cwd_etranger_nr.py  # lance un sous-proce
 tests/nr/test_wolfram_action_hub_nr.py  # vise un service local par son port
 tests/nr/test_worker_veille_sans_dep_searxng_nr.py  # vise un service local par son port, pilote docker ou un service Windows
 tests/nr/test_wt_tache_sans_git_reliquat_nr.py  # lance un sous-processus
+tests/nr/test_artefacts_confiance_sandbox_nr.py  # suppose Windows : bac a sable et ACL du poste (13/12, job_9bd4557ae264)
+tests/nr/test_bac_conteneur_nr.py  # suppose Windows : conteneur du bac et API Windows (13/12)
+tests/nr/test_caddy_admin_coupe_nr.py  # vise un service local par son port
+tests/nr/test_docker_tcp_sentinelle_nr.py  # vise un service local par son port, pilote docker ou un service Windows
+tests/nr/test_exec_code_non_fiable_partout_nr.py  # sollicite un backend LLM
+tests/nr/test_identite_signal_jamais_droit_nr.py  # vise un service local par son port
+tests/nr/test_integrer_hors_boucle_nr.py  # lance un sous-processus
+tests/nr/test_loopback_compte_du_bac_nr.py  # vise un service local par son port, suppose le compte du bac Windows
+tests/nr/test_oauth_rfc7592_nr.py  # routes du hub en TestClient avec emetteur a port fixe (marqueur statique) : a reclasser apres essai sur la suite pure
+tests/nr/test_ollama_sortie_coupee_nr.py  # vise un service local par son port, sollicite un backend LLM
+tests/nr/test_page_clients_oauth_nr.py  # routes du hub en TestClient, emetteur a port fixe, lit tools/nokido_hub.py (marqueur statique) : a reclasser apres essai sur la suite pure
+tests/nr/test_propagation_acl_idempotente_nr.py  # suppose Windows : icacls et ACL du poste (13/12)
+tests/nr/test_qdrant_cle_nr.py  # vise un service local par son port

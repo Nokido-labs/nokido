@@ -67,8 +67,18 @@ def git(*args, racine: Path = ROOT) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+_RE_INTEGRE = re.compile(r"^integre\([^)]*\):\s*(?P<source>.+?)\s*\((?:reconcilie|sauvegarde) [^()]*\)\s*$")
+
+
 def rubrique(sujet: str) -> tuple[str, str]:
-    """(rubrique, ligne) d'un sujet de commit. Un type inconnu va dans « Autres », sujet entier."""
+    """(rubrique, ligne) d'un sujet de commit. Un type inconnu va dans « Autres », sujet entier.
+    15/12 REL-NOTES : un commit d'integration `integre(<agent>): <sujet source> (reconcilie <sha>, ...)` est range
+    selon le TYPE du sujet source (feat -> Nouveautes...) ; « livraison » seule ou source sans type : « Autres »."""
+    mi = _RE_INTEGRE.match(sujet.strip())
+    if mi and mi.group("source").strip().lower() != "livraison":
+        nom, ligne = rubrique(mi.group("source"))
+        if nom != AUTRES:
+            return nom, ligne
     m = _RE_SUJET.match(sujet.strip())
     if not m:
         return AUTRES, sujet.strip()

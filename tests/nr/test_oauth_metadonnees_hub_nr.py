@@ -68,3 +68,36 @@ def test_defi_www_authenticate_rfc9728_et_6750():
     assert 'error="invalid_token"' in d2
     with pytest.raises(ValueError):
         O.defi_www_authenticate(BASE, "/mcp", erreur="nimporte")
+
+
+def test_ressource_protegee_n_annonce_que_la_portee_du_hub():
+    """14/12 : sur /mcp -> Authenticate, Claude Code 2.1.346 n'a pas de 401 neuf et demande TOUTES les
+    `scopes_supported` de la ressource protegee (RFC 9728) -> `mcp:hub mcp:tools_scoped ring:2` refuse a son client
+    DCR (`mcp:hub` seul). La ressource n'annonce que la portee du hub ; l'autorite (RFC 8414) garde la liste
+    complete pour les clients a perimetre."""
+    extra = ["mcp:tools_scoped", "ring:2", "tool:rag"]
+    assert O.metadonnees_ressource(BASE, "/mcp", scopes_extra=extra)["scopes_supported"] == ["mcp:hub"]
+    assert set(extra) <= set(O.metadonnees_autorite(BASE, TOUS, scopes_extra=extra)["scopes_supported"])
+
+
+def test_defi_bearer_indique_la_portee_a_demander():
+    """14/12 : Claude Code 2.1.346 suit la spec MCP (portee du defi WWW-Authenticate d'abord, sinon TOUTES les
+    `scopes_supported`). Sans `scope` dans le defi, il demandait `mcp:hub mcp:tools_scoped ring:2` ; son client DCR
+    n'admet que `mcp:hub` -> invalid_scope a chaque Authenticate, hub injoignable. RFC 6750 §3 : attribut `scope`."""
+    import re
+    d = O.defi_www_authenticate(BASE, "/mcp")
+    m = re.search(r'scope="([^"]+)"', d)
+    assert m is not None and m.group(1) == "mcp:hub", d
+    # la portee indiquee est ACCORDEE a un client DCR ordinaire (celui de la CLI)
+    redir = "http://localhost:46856/callback"
+    c, err = O.valider_inscription({"redirect_uris": [redir]})
+    assert err is None
+    c["client_id"] = "dcr"
+    p = {"response_type": "code", "client_id": "dcr", "redirect_uri": redir, "code_challenge_method": "S256",
+         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "resource": BASE + "/mcp",
+         "scope": m.group(1)}
+    dem, e, _ = O.valider_autorisation(p, {"dcr": c}, BASE + "/mcp")
+    assert e is None and dem["scope"] == "mcp:hub"
+    # politique INCHANGEE : une demande au-dela de la portee du client reste refusee
+    p["scope"] = "mcp:hub mcp:tools_scoped ring:2"
+    assert O.valider_autorisation(p, {"dcr": c}, BASE + "/mcp")[1] == "invalid_scope"

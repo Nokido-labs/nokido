@@ -32,6 +32,7 @@ import os
 import sqlite3
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -303,12 +304,16 @@ def _provider_score(provider: str) -> dict[str, Any]:
 
 
 def _modeles_suivis_agy() -> tuple[str, ...]:
-    """Liste de modeles AGY issus de la table forge_palier_effort."""
+    """Liste de modeles AGY issus de la table forge_palier_effort.
+
+    Cause du ModuleNotFoundError historique (forge_econome.etat_agy -> INCONNU) :
+    l'import de repli `from nokido_agent.tools.forge_palier_effort`
+    (app/forge_quota_tracker.py:~311) fait appel a un package `nokido_agent`
+    inexistant dans ce worktree. Seul `tools.forge_palier_effort` est valide ;
+    le repli invalide est supprime.
+    """
     try:
-        try:
-            from nokido_agent.tools.forge_palier_effort import TABLE, REPLIS
-        except ImportError:
-            from tools.forge_palier_effort import TABLE, REPLIS
+        from tools.forge_palier_effort import TABLE, REPLIS
         mods = []
         for pair in TABLE.get("agy", {}).values():
             if pair and pair[0] and pair[0] not in mods:
@@ -351,16 +356,225 @@ def _ok_frais(entry: dict, now: float) -> bool:
         return False
 
 
-def _fetch_agy_models_quota() -> dict[str, Any]:
-    """Lit l'etat de quota des modeles AGY depuis surfaces_indisponibles.json.
+# États du quota AGY lus depuis `agy usage --json`.
+ETAT_AGY_VRAI = "VRAI"   # quota disponible (remaining_fraction > 0)
+ETAT_AGY_FAUX = "FAUX"   # epuise (remaining_fraction == 0 sur un bucket lu)
+ETAT_AGY_ILLISIBLE = "ILLISIBLE"  # donnees corrompues ou manquantes
+
+
+def _normaliser_remaining_fraction(valeur: Any) -> float | str:
+    """Normalise remaining_fraction d'un bucket AGY.
+
+    - entier 0 ou 1 -> 0.0 / 1.0
+    - flottant dans [0, 1] -> tel quel
+    - tout le reste (entier hors borne, hors [0,1], string, bool, absent) -> ILLISIBLE
+    Jamais 0 ni 1 inventes.
+    """
+    if isinstance(valeur, bool):
+        return ETAT_AGY_ILLISIBLE
+    if isinstance(valeur, int):
+        if valeur == 0 or valeur == 1:
+            return float(valeur)
+        return ETAT_AGY_ILLISIBLE
+    if isinstance(valeur, float):
+        return valeur if 0.0 <= valeur <= 1.0 else ETAT_AGY_ILLISIBLE
+    return ETAT_AGY_ILLISIBLE
+
+
+def lire_agy_usage(doc: dict, maintenant: float) -> dict:
+    """Fonction pure : parse la sortie JSON d'`agy usage --json` par groupe et par bucket.
+
+    Accepte `doc: dict` et `maintenant: float`. Ne conserve aucune adresse e-mail.
+    Rend :
+      {
+        "groupes": [{"name": str, "buckets": int}, ...],
+        "buckets": [
+          {
+            "groupe": str,
+            "bucket_id": str|"ILLISIBLE",
+            "window": str|"ILLISIBLE",
+            "remaining_fraction": float|"ILLISIBLE",
+            "reset_time": str|"ILLISIBLE",
+            "observed_at": str,  # ISO 8601 (UTC)
+            "version_cli": str|"ILLISIBLE",
+            "etat": "VRAI"|"FAUX"|"ILLISIBLE",
+          }, ...
+        ],
+      }
+
+    Tout champ absent ou de type inattendu -> ILLISIBLE pour ce bucket, jamais 0 ni 1 inventes.
+    `observed_at` vient du SEUL champ `doc["observed_at"]` (horodatage de capture, pose par qui lance
+    `agy usage --json`) : absent ou invalide -> ILLISIBLE, jamais `maintenant` (13/12 : `agy usage --json` ne porte
+    pas d'horodatage ; le remplacer par l'heure de lecture faisait passer pour frais un releve de n'importe quel age).
+    """
+    maintenant = float(maintenant) if isinstance(maintenant, (int, float)) and not isinstance(maintenant, bool) else time.time()
+
+    if not isinstance(doc, dict):
+        return {"groupes": [], "buckets": [], "etat": ETAT_AGY_ILLISIBLE}
+
+    command = doc.get("command")
+    data = command.get("data") if isinstance(command, dict) else None
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        return {"groupes": [], "buckets": [], "etat": ETAT_AGY_ILLISIBLE}
+
+    observed_brut = doc.get("observed_at")
+    if isinstance(observed_brut, (int, float)) and not isinstance(observed_brut, bool) and observed_brut > 0:
+        observed_at = datetime.utcfromtimestamp(float(observed_brut)).isoformat()
+    else:
+        observed_at = ETAT_AGY_ILLISIBLE
+
+    groupes = []
+    buckets = []
+
+    for groupe in groups:
+        if not isinstance(groupe, dict):
+            continue
+        nom_groupe = groupe.get("name")
+        liste_buckets = groupe.get("buckets")
+        if not isinstance(liste_buckets, list):
+            continue
+        groupes.append({"name": nom_groupe, "buckets": len(liste_buckets)})
+
+        for bucket in liste_buckets:
+            buckets.append(_lire_bucket_agy(bucket, nom_groupe, observed_at))
+
+    # Etat racine agrege : FAUX si au moins un bucket epuise, ILLISIBLE si au moins
+    # un bucket illisible (et aucun epuise), VRAI si tous disponibles, sinon ILLISIBLE.
+    etats = [b.get("etat") for b in buckets]
+    if any(e == ETAT_AGY_FAUX for e in etats):
+        etat_racine = ETAT_AGY_FAUX
+    elif any(e == ETAT_AGY_ILLISIBLE for e in etats):
+        etat_racine = ETAT_AGY_ILLISIBLE
+    elif etats:
+        etat_racine = ETAT_AGY_VRAI
+    else:
+        etat_racine = ETAT_AGY_ILLISIBLE
+
+    return {"groupes": groupes, "buckets": buckets, "observed_at": observed_at, "etat": etat_racine}
+
+
+def _lire_bucket_agy(bucket: Any, groupe: str | None, observed_at: str) -> dict:
+    """Parse un bucket unique. Champ absent/type inattendu -> ILLISIBLE pour ce bucket."""
+    if not isinstance(bucket, dict):
+        return {
+            "groupe": groupe,
+            "bucket_id": ETAT_AGY_ILLISIBLE,
+            "window": ETAT_AGY_ILLISIBLE,
+            "remaining_fraction": ETAT_AGY_ILLISIBLE,
+            "reset_time": ETAT_AGY_ILLISIBLE,
+            "observed_at": observed_at,
+            "version_cli": ETAT_AGY_ILLISIBLE,
+            "etat": ETAT_AGY_ILLISIBLE,
+        }
+
+    bucket_id = bucket.get("id")
+    if not isinstance(bucket_id, str):
+        bucket_id = ETAT_AGY_ILLISIBLE
+    window = bucket.get("window")
+    if not isinstance(window, str):
+        window = ETAT_AGY_ILLISIBLE
+    reset_time = bucket.get("reset_time")
+    if not isinstance(reset_time, str):
+        reset_time = ETAT_AGY_ILLISIBLE
+
+    remaining = _normaliser_remaining_fraction(bucket.get("remaining_fraction"))
+
+    version_cli = bucket.get("version_cli")
+    if not isinstance(version_cli, str):
+        version_cli = ETAT_AGY_ILLISIBLE
+
+    if remaining is ETAT_AGY_ILLISIBLE:
+        etat = ETAT_AGY_ILLISIBLE
+    elif remaining == 0.0:
+        etat = ETAT_AGY_FAUX
+    else:
+        etat = ETAT_AGY_VRAI
+
+    return {
+        "groupe": groupe,
+        "bucket_id": bucket_id,
+        "window": window,
+        "remaining_fraction": remaining,
+        "reset_time": reset_time,
+        "observed_at": observed_at,
+        "version_cli": version_cli,
+        "etat": etat,
+    }
+
+
+def _famille_bucket_agy(bucket_id: Any) -> str | None:
+    """Famille de modeles couverte par un bucket `agy usage` : 'gemini-*' -> gemini, '3p-*' -> tiers (Claude, GPT).
+    Identifiant inconnu -> None (le bucket ne parle d'aucun modele, jamais de tous)."""
+    if not isinstance(bucket_id, str):
+        return None
+    b = bucket_id.lower()
+    if b.startswith("gemini"):
+        return "gemini"
+    if b.startswith("3p"):
+        return "tiers"
+    return None
+
+
+def _famille_modele_agy(modele: str) -> str:
+    return "gemini" if str(modele).lower().startswith("gemini") else "tiers"
+
+
+def _statut_famille(etats: list) -> str:
+    """Liste BLANCHE : 'ok' seulement si au moins un bucket lu et tous VRAI ; un FAUX -> quota_reached ;
+    sinon (aucun bucket, ou un ILLISIBLE) -> inconnu / illisible."""
+    if any(e == ETAT_AGY_FAUX for e in etats):
+        return "quota_reached"
+    if not etats:
+        return "inconnu"
+    if all(e == ETAT_AGY_VRAI for e in etats):
+        return "ok"
+    return "illisible"
+
+
+def _fetch_agy_models_quota(doc_usage: dict | None = None, maintenant: float | None = None,
+                            indispo_file: Path | None = None) -> dict[str, Any]:
+    """Lit l'etat de quota des modeles AGY.
+
+    Prioritaire : un releve frais d'`agy usage --json` (doc_usage) lu par
+    `lire_agy_usage` (fraicheur bornee par _ttl_ok_s ; releve perime = INCONNU,
+    on retombe alors sur le registre). Sinon : surfaces_indisponibles.json.
     Liste BLANCHE des modeles suivis issue de la table.
     Rend:
-      - 'quota_reached' si une indisponibilite non expiree est prouvee en registre.
-      - 'ok' UNIQUEMENT si une preuve explicite de validite existe (ex: entry.status == 'ok').
-      - 'illisible' si le fichier existe mais est corrompu/illisible ou valeur corrompue.
+      - 'quota_reached' si une indisponibilite non expiree est prouvee en registre ou
+        si un bucket du releve est epuise (remaining_fraction == 0).
+      - 'ok' UNIQUEMENT si une preuve explicite de validite existe (releve frais avec
+        buckets disponibles, ou entry.status == 'ok' frais en registre).
+      - 'illisible' si le doc est invalide/corrompu ou le registre est illisible.
       - 'inconnu' si aucune marque n'existe (absence de preuve != ok).
     """
-    indispo_file = ROOT / "sandbox" / "surfaces_indisponibles.json"
+    now = (
+        float(maintenant)
+        if isinstance(maintenant, (int, float)) and not isinstance(maintenant, bool)
+        else time.time()
+    )
+
+    # --- Releve frais d'`agy usage --json` (contrat adaptateur quota AGY reel) ---
+    if doc_usage is not None:
+        releve = lire_agy_usage(doc_usage, now)
+        if releve.get("etat") == ETAT_AGY_ILLISIBLE:
+            return {m: {"status": "illisible"} for m in _modeles_suivis_agy()}
+        observed_iso = releve.get("observed_at", "")
+        try:
+            observed = datetime.fromisoformat(str(observed_iso)).replace(tzinfo=timezone.utc).timestamp()
+        except (TypeError, ValueError):
+            observed = None  # horodatage de capture ILLISIBLE : jamais frais (13/12)
+        if observed is not None and 0 <= now - observed < _ttl_ok_s():
+            par_famille: dict[str, list] = {"gemini": [], "tiers": []}
+            for b in releve.get("buckets", []):
+                fam = _famille_bucket_agy(b.get("bucket_id"))
+                if fam is not None:
+                    par_famille[fam].append(b.get("etat"))
+            return {m: {"status": _statut_famille(par_famille[_famille_modele_agy(m)]), "source": "agy_usage"}
+                    for m in _modeles_suivis_agy()}
+        # releve perime ou non horodate : INCONNU pour cette source, on retombe sur le registre ci-dessous.
+
+    indispo_file = indispo_file if indispo_file is not None else ROOT / "sandbox" / "surfaces_indisponibles.json"
     data = None
     illisible = False
     if indispo_file.exists():

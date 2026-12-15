@@ -3,8 +3,8 @@ type: guide
 title: 10 — Docker profiles
 status: deprecated
 resource: repo://docs/wiki/10-Docker-Profiles.md
-generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
-empreinte: 5574be41e94d5cb6
+generated: {by: forge_wiki_modules@175bece5068208c033079fc118c79bb5d427fe15, at: 2026-09-22T13:02:47+00:00}
+empreinte: b92861e0db45d469
 ---
 
 # 10 — Docker profiles
@@ -117,7 +117,7 @@ The Dockerfile uses **two stages** for layer caching and small final images :
 1. **builder** (Python 3.12-slim + apt build deps) :
    - Installs `gcc`, `g++`, `libffi-dev`, `libssl-dev`, `git`, `curl`.
    - Pre-downloads wheels into `/wheels` for the requested `VARIANT`.
-   - Builds the `laforge-agent` wheel itself.
+   - Builds the `nokido-agent` wheel itself.
 
 2. **runtime** (Python 3.12-slim, minimal apt) :
    - Only `curl` (healthcheck) + `libgomp1` (faiss).

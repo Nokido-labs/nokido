@@ -48,9 +48,31 @@ def _push_branches(on):
     return [str(b) for b in br] if isinstance(br, list) else [str(br)]
 
 
+def _workflows_dist() -> set:
+    """Noms des workflows embarques vers le depot PUBLIC (`forge_dist_publish.WORKFLOWS_DIST`), lus par AST.
+
+    Exemption declaree (owner 12/12, CI-PUBLIC-MAIN-001) : ces workflows tournent sur le depot public, ou `main` est
+    la branche vivante (forge_dist_publish reecrit deja le badge alpha -> main). Dans le prive, `main` n'est jamais
+    pousse : leur declencheur y reste inerte."""
+    import ast
+    arbre = ast.parse((ROOT / "tools" / "forge_dist_publish.py").read_text(encoding="utf-8"))
+    for noeud in ast.walk(arbre):
+        if isinstance(noeud, ast.Assign) and any(getattr(c, "id", None) == "WORKFLOWS_DIST" for c in noeud.targets):
+            return {Path(v).name for v in ast.literal_eval(noeud.value)}
+    raise AssertionError("WORKFLOWS_DIST introuvable dans tools/forge_dist_publish.py : exemption ILLISIBLE")
+
+
+def test_l_exemption_dist_est_lue_et_non_vide():
+    dist = _workflows_dist()
+    assert "suite-pure.yml" in dist, dist   # anti-vacuite : la liste reelle est lue, pas un ensemble vide
+
+
 def test_aucun_workflow_ne_se_declenche_sur_push_main():
     fautifs = []
+    dist = _workflows_dist()
     for wf in _workflows():
+        if wf.name in dist:
+            continue   # embarque vers le public, ou main est vivante (exemption declaree ci-dessus)
         try:
             doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
         except yaml.YAMLError as e:

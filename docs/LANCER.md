@@ -23,7 +23,7 @@ et `tools/nokido.py` charge ce fichier automatiquement au démarrage via
 
 ## 2. Démarrage au double-clic
 
-Quatre raccourcis `.cmd` à la racine :
+Quatre raccourcis `.cmd` dans `scripts/` :
 
 | Fichier | Ce qu'il fait |
 |---|---|
@@ -32,7 +32,7 @@ Quatre raccourcis `.cmd` à la racine :
 | `laforge-open.cmd` | Ouvre juste le navigateur |
 | `laforge-status.cmd` | Affiche l'état + pause |
 
-→ Double-clic sur `laforge-start.cmd` et c'est parti.
+→ Double-clic sur `scripts/laforge-start.cmd` et c'est parti.
 
 ## 3. Raccourcis Bureau (optionnel)
 

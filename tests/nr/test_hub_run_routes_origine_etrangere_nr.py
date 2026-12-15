@@ -51,6 +51,9 @@ def effets(hub, monkeypatch):
 
     monkeypatch.setattr(bus, "publish", _publish)
     monkeypatch.setattr(hub, "_tool_call", _tool_call)
+    # EXG-C15 (12/12) : l'exemption loopback exige un processus de l'owner ; ces cas simulent l'owner. Le compte du
+    # bac est couvert par tests/nr/test_loopback_compte_du_bac_nr.py.
+    monkeypatch.setattr(hub, "_appelant_loopback_du_proprietaire", lambda request: True)
     return etat
 
 

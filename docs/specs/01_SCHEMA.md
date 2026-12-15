@@ -1,6 +1,6 @@
 # 01 — Schema : bases et contrats MCP mesures
 
-> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `ca2ec3fcf`, 2026-12-10 01:48. Ne pas editer : relancer l'extracteur.
+> Genere par `tools/forge_spec_extractor.py` (introspection, aucune valeur recopiee a la main) -- commit `87fb2681a`, 2026-12-15 11:48. Ne pas editer : relancer l'extracteur.
 
 
 <!-- nokido:dynamique -->
@@ -1527,12 +1527,12 @@ CREATE TABLE token_usage ( id TEXT PRIMARY KEY, ts TEXT DEFAULT (datetime('now')
 | `forge_trigger_audit` | target_files | 4 | repli code | ? |
 | `get_file_skeleton` | file_path | 4 | repli code | ? |
 | `get_function_dependencies` | function_name | 3 | repli code | ? |
-| `github` | -- | 19 | repli code | ? |
+| `github` | -- | 21 | repli code | ? |
 | `governed_edit` | path | 5 | 3 | True |
 | `graph_cve_propagate` | cve_id, entry_module | 4 | repli code | ? |
 | `graph_edge_score` | dst, src | 5 | repli code | ? |
 | `graph_ppr` | seed | 4 | repli code | ? |
-| `hub` | action | 18 | 3 | True |
+| `hub` | action | 20 | 3 | True |
 | `introspect` | query | 3 | repli code | ? |
 | `loop_orchestrate` | -- | 3 | repli code | ? |
 | `manage_forge_lifecycle` | action, organ_name | 4 | 3 | True |
@@ -1555,7 +1555,7 @@ CREATE TABLE token_usage ( id TEXT PRIMARY KEY, ts TEXT DEFAULT (datetime('now')
 | `search_local_file` | path, pattern | 4 | repli code | ? |
 | `secret` | action | 3 | repli code | ? |
 | `skill` | action | 5 | 3 | True |
-| `task` | action | 12 | 3 | True |
+| `task` | action | 14 | 3 | True |
 | `tool_scope` | action | 4 | repli code | ? |
 | `trigger_autonomous_evolution` | intention | 4 | 1 | True |
 | `web_search` | query | 3 | 3 | True |

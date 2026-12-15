@@ -41,7 +41,13 @@ RAG_DB = ROOT / "RAG" / "embeddings.db"
 
 def _http(url: str, timeout: float = 4.0) -> tuple[int, str]:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        import sys as _sys  # EXG-C17 : sonde Qdrant = cle lecture seule (seule source : forge_rag_store)
+        from pathlib import Path as _P
+
+        _sys.path.insert(0, str(_P(__file__).resolve().parents[1] / "app"))
+        from forge_rag_store import requete_qdrant
+
+        with urllib.request.urlopen(requete_qdrant(url), timeout=timeout) as r:
             return int(getattr(r, "status", 0) or 0), r.read(4000).decode("utf-8", "replace")
     except Exception as e:  # noqa: BLE001
         return 0, f"{type(e).__name__}: {str(e)[:120]}"
@@ -249,8 +255,55 @@ def probe_delegated_services() -> dict:
                 "verdict": "INCONNU", "detail": f"{type(e).__name__}: {str(e)[:150]}"}
 
 
+PORTS_API_DOCKER = (2375, 2376)
+
+
+def probe_docker_tcp(_regles=None, _netstat=None) -> dict:
+    """API Docker exposee en TCP : sentinelle independante du backend (VMM aujourd'hui, WSL avant).
+    Mesure 13/12 : un portproxy 127.0.0.1:2375 -> IP WSL:2375, reste du pivot dockerd-WSL (8ef7a38d), ecoutait encore
+    alors que Docker etait eteint (svchost/iphlpsvc). Expose = tout compte local pilote Docker = admin de la machine.
+    Liste BLANCHE : FERME seulement si les DEUX sources sont lues et vides ; une source illisible donne INCONNU."""
+    regles, ecoutes, illisibles = [], [], []
+    try:
+        if _regles is None:
+            import winreg
+            _regles = []
+            for sous in ("v4tov4", "v4tov6", "v6tov4", "v6tov6"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                        r"SYSTEM\CurrentControlSet\Services\PortProxy\%s\tcp" % sous) as k:
+                        for i in range(winreg.QueryInfoKey(k)[1]):
+                            nom, val, _ = winreg.EnumValue(k, i)
+                            _regles.append((sous, nom, str(val)))
+                except FileNotFoundError:  # muet-ok : cle PortProxy absente = aucune regle de ce type
+                    continue
+        regles = [r for r in _regles if any(r[1].endswith("/%d" % p) or str(r[2]).endswith("/%d" % p)
+                                            for p in PORTS_API_DOCKER)]
+    except Exception as e:  # noqa: BLE001
+        illisibles.append("portproxy %s" % type(e).__name__)
+    try:
+        if _netstat is None:
+            _netstat = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
+                                      errors="replace", timeout=20).stdout or ""
+            if not _netstat.strip():
+                raise RuntimeError("netstat muet")
+        ecoutes = [l.split()[1] for l in _netstat.splitlines()
+                   if "LISTEN" in l and len(l.split()) > 1
+                   and any(l.split()[1].endswith(":%d" % p) for p in PORTS_API_DOCKER)]
+    except Exception as e:  # noqa: BLE001
+        illisibles.append("netstat %s" % type(e).__name__)
+    if regles or ecoutes:
+        verdict = "EXPOSE"
+    elif illisibles:
+        verdict = "INCONNU"
+    else:
+        verdict = "FERME"
+    return {"verdict": verdict, "portproxy": regles, "ecoutes": ecoutes, "illisibles": illisibles}
+
+
 def main() -> int:
     report = {
+        "docker_tcp": probe_docker_tcp(),
         "qdrant": probe_qdrant(),
         "wasm": probe_wasm(),
         "fts": probe_fts(),

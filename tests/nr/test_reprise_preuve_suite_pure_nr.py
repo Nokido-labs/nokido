@@ -21,7 +21,8 @@ import forge_ci_proof as P  # noqa: E402
 
 SHA = "eed4c61dbc52a7fee1e499e1a08162bed316f0cc"
 MACHINE = {"os": "Windows 11", "arch": "AMD64", "modele_cpu": "AMD Ryzen 7 8700G", "processeur": "AMD64 Family 25"}
-ATTENDU = {"plan": "plan-1", "contrat": "contrat-1", "lock": "lock-1", "match": "CONFORME", "substrat": dict(MACHINE)}
+ATTENDU = {"plan": "plan-1", "contrat": "contrat-1", "lock": "lock-1", "match": "CONFORME", "substrat": dict(MACHINE),
+           "contexte": "ctx-1"}
 
 
 def _preuve(**sur):
@@ -29,7 +30,7 @@ def _preuve(**sur):
                 test_plan_hash="plan-1", ci_contract_hash="contrat-1", environment_fingerprint="env-job",
                 observed_head=SHA, failure_stage=None, proof_root="x", execution_id="ci-reference-abc",
                 dependency_lock_hash="lock-1", dependency_match="CONFORME", contrat_illisible=[], extra=None,
-                substrat=dict(MACHINE), proof_write_error=None)
+                substrat=dict(MACHINE), proof_write_error=None, contexte_reprise_hash="ctx-1")
     base.update(sur)
     return P.manifeste(**base)
 

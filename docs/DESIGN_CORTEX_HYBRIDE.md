@@ -1,6 +1,12 @@
 # 🧠 ARCHITECTURE : NOKIDO CORTEX HYBRIDE (V15)
 
 > 🧭 **IMPLÉMENTÉ (réparé 2026-08-21).** `app/forge_hybrid_cortex.py` est câblé : squelette AST réel (`_generate_skeleton`), triage déterministe local/cloud (`_triage`), kill-switch de streaming (`stream_prism`). Auparavant stubs (`# TODO Ollama`, squelette « mock » ligne-à-ligne), finis ce jour — test `tests/nr/test_hybrid_cortex_nr.py`.
+> ⚠️ **Correction 12/12/2026 (constat du pair ChatGPT, vérifié dans le code).** « Implémenté » ne vaut que pour les briques
+> unitaires. Le **prisme n'est pas branché** : aucun appelant de `stream_prism` ni de `get_cortex` en production (le
+> coupe-circuit ne voit donc aucun flux réel), et le **Fork 2 n'a jamais publié** (la réparation du 21/08 importait
+> `forge_event_stream.publish`, qui n'existe pas ; l'erreur était avalée). Intention GARDÉE par l'owner : l'état est
+> désormais avoué (`etat_fork2()` → `NON_CABLE`, chunks comptés) et le câblage complet (streaming du hub → `stream_prism`
+> → canal transient `nokido.transient.v1` → superviseur qui coupe) est inscrit à la feuille de route.
 *Document de Design | Date : 16 Juin 2026*
 
 ## 1. VISION : DISSOCIATION INTENTION / ACTION

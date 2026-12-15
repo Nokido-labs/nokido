@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 # (regex sur la commande, forme correcte). Ordonné du plus fréquent au moins.
 REGLES: list[tuple[str, str]] = [
@@ -1190,6 +1191,68 @@ def ci_en_cours(chemin: str = TEMOIN_CI, maintenant: float | None = None) -> dic
         return None
 
 
+def _source_unique_charge_ci():
+    """La regle « charge de CI » vit dans l'organe d'admission (app/forge_lane_admission) : une seule definition
+    pour le hub et pour le hook. Import impossible -> None, le repli local ci-dessous s'applique."""
+    try:
+        racine = str(Path(__file__).resolve().parent.parent)
+        if racine not in sys.path:
+            sys.path.insert(0, racine)
+        from app import forge_lane_admission as _la
+        return _la
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _python_charge_ci(code: str) -> bool:
+    """13/12 (owner « la CI devrait vivre de son cote ») : un code Python est une CHARGE s'il EXECUTE pytest,
+    ci_local ou forge_ci_reference -- import de pytest, ou appel dont le texte les nomme -- pas s'il les CITE dans
+    une chaine. Mesure : un calcul d'empreinte de consigne (sha256 d'un texte qui cite `tools/ci_local.py`) etait
+    mure ~1 h. Code illisible (SyntaxError) -> ancienne regle sur tout le texte (fermee par defaut).
+    Source unique : forge_lane_admission.code_charge_ci ; repli local si l'organe est inimportable."""
+    _la = _source_unique_charge_ci()
+    if _la is not None and hasattr(_la, "code_charge_ci"):
+        return bool(_la.code_charge_ci(code))
+    import ast
+    try:
+        arbre = ast.parse(code or "")
+    except (SyntaxError, ValueError):
+        return bool(_CHARGE_CI.search(code or ""))
+    for n in ast.walk(arbre):
+        if isinstance(n, ast.Import) and any(a.name.split(".")[0] == "pytest" for a in n.names):
+            return True
+        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "pytest":
+            return True
+        if isinstance(n, ast.Call):
+            try:
+                texte_appel = ast.unparse(n)
+            except Exception:  # noqa: BLE001
+                return True
+            if _CHARGE_CI.search(texte_appel):
+                return True
+    return False
+
+
+def _script_charge_ci(entree: dict) -> bool:
+    """run_job / trusted_script : la charge se juge sur le SCRIPT lance, plus en bloc. Un script de CI nomme, des
+    arguments qui en lancent une, un script illisible ou non-Python -> charge (fermee par defaut)."""
+    chemin = str(entree.get("path") or entree.get("script") or "")
+    _la = _source_unique_charge_ci()
+    if _la is not None and hasattr(_la, "script_charge_ci"):
+        return bool(_la.script_charge_ci(chemin, str(entree.get("script_args") or "")))
+    nom = chemin.replace("\\", "/").rsplit("/", 1)[-1]   # le NOM, jamais tout le chemin (pytest-of-<compte>)
+    if not chemin or _CHARGE_CI.search(nom) or _CHARGE_CI.search(str(entree.get("script_args") or "")):
+        return True
+    p = Path(chemin) if os.path.isabs(chemin) else Path(__file__).resolve().parent.parent / chemin
+    if p.suffix.lower() != ".py":
+        return True
+    try:
+        source = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    return _python_charge_ci(source)
+
+
 def verdict_ci_en_cours(tool_name, entree, etat=ci_en_cours):
     """(bloque, message). Fonction PURE (etat injectable)."""
     court = str(tool_name or "").rsplit("__", 1)[-1]
@@ -1197,7 +1260,12 @@ def verdict_ci_en_cours(tool_name, entree, etat=ci_en_cours):
     action = str(entree.get("action") or "")
     if court != "run" or action not in ("shell", "python", "run_job", "trusted_script", ""):
         return False, ""
-    charge = action in ("run_job", "trusted_script") or bool(_CHARGE_CI.search(_texte_brut(entree) or ""))
+    if action in ("run_job", "trusted_script"):
+        charge = _script_charge_ci(entree)
+    elif action == "python":
+        charge = _python_charge_ci(_texte_brut(entree) or "")
+    else:
+        charge = bool(_CHARGE_CI.search(_texte_brut(entree) or ""))
     if not charge:
         return False, ""
     t = etat()

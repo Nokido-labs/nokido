@@ -281,6 +281,7 @@
     "app/web_hub/static/laforge-ds/*",
     "app/web_hub/static/hub_services_live.js",
     "app/web_hub/static/service_demand.js",
-    "app/web_hub/static/ui_playground.js"
+    "app/web_hub/static/ui_playground.js",
+    "app/web_hub/static/clients_oauth.js"
   ]
 }

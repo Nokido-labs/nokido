@@ -18,7 +18,9 @@ DYNAMIQUE : web/search -> deport souverain (toujours, SearXNG ≠ Google). read/
 cible est du code Nokido OU gros (gain gouvernance+RAG), sinon natif (perf — pas de latence pour un
 read trivial). shell -> natif + denylist. write -> natif (jusqu'à l'edit MCP gouverné) + denylist.
 
-Résilient : tout import/erreur -> fallback ALLOW (jamais casser le flux d'un CLI). Hook entry: lit un
+Résilient, mais FAIL-CLOSED pour l'écriture et l'exécution (SPEC constitution EXG-C01, 12/12) : une panne
+du gate ou une entrée illisible refuse Write/Edit/shell et admet la lecture ; les replis internes de routage
+(recon, classify) restent permissifs car ils ne concernent pas ces outils. Hook entry: lit un
 JSON stdin {cli, agent, tool_name, tool_input} -> écrit la décision au format du CLI. Exit 0 toujours.
 """
 from __future__ import annotations
@@ -125,6 +127,33 @@ def _is_infra_handroll(tool_args: dict) -> bool:
     path = str(tool_args.get("file_path") or tool_args.get("path") or "").replace("\\", "/").lower()
     throwaway = bool(re.search(r"/(_|tmp_)[^/]*\.py$", path)) or "c:/tmp" in path or "/tmp/" in path
     return throwaway and bool(_INFRA_HANDROLL.search(_args_text(tool_args)))
+
+
+def _worktree_chantier_declare(tool_args: dict) -> bool:
+    """CHANTIER ACTIF (decision owner 12/12) : la cible est dans un worktree de chantier DECLARE.
+
+    Regle owner du 12/12 : tout chantier se fait dans un worktree, `alpha` ne sert qu'a reconcilier. Or le deny
+    natif (1.ter) reconnaissait `tools/forge_*.py` d'un worktree comme le depot vivant, et `governed_edit` n'ecrit
+    que dans le depot principal : aucun chemin d'ecriture n'existait plus pour un chantier (Lot 0a bloque).
+    DECLARE = trois faits lus sur disque, aucun ne venant de l'agent : `nokido_worktrees/<nom>/.git` est un
+    fichier `gitdir:` qui pointe sous `Nokido/.git/worktrees/`, et la branche de ce worktree est `chantier/*`.
+    Un worktree de tache deleguee (`tache/*`), un dossier copie sans `.git`, un HEAD detache : NON.
+    La regle vit dans `forge_worktree.racine_chantier_declare` (source unique, partagee avec run_job et
+    governed_edit) ; le filet du chantier reste le pre-commit et l'integration par le merge gate."""
+    if not isinstance(tool_args, dict):
+        return False
+    brut = str(tool_args.get("file_path") or tool_args.get("path") or "")
+    if "nokido_worktrees" not in brut.replace("\\", "/").lower():
+        return False  # court-circuit : le hook ne charge rien pour un chemin hors worktree
+    try:
+        import sys as _sys
+        _ici = str(Path(__file__).resolve().parent)
+        if _ici not in _sys.path:
+            _sys.path.insert(0, _ici)
+        from forge_worktree import racine_chantier_declare
+    except Exception:  # noqa: BLE001  # muet-ok : regle illisible = non declare, le deny s'applique (echec ferme)
+        return False
+    return racine_chantier_declare(brut) is not None
 
 
 def _is_nokido_path(tool_args: dict) -> bool:
@@ -406,7 +435,7 @@ def decide(cli: str, agent: str, tool_name: str, tool_args: dict, ring: int | No
 
     # 1.ter CASTRATION #4 (flag LAFORGE_THIN_CLIENT_ENFORCE, OFF par défaut) : deny natif
     # Write/Edit scopé au dépôt Nokido -> route gouvernée. À flipper APRÈS validation.
-    if kind == "write" and _is_nokido_path(tool_args) and _enforce_on():
+    if kind == "write" and _is_nokido_path(tool_args) and _enforce_on() and not _worktree_chantier_declare(tool_args):
         return {"action": "block", "target": "hub:governed_edit / nokido_ensure_service", "ring": ring,
                 "enforce": "hard",
                 "reason": ("403 — écriture native sur le dépôt Nokido refusée (profil CLIENT, enforce ON). "
@@ -700,17 +729,60 @@ def _observer_transient(data: dict) -> None:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_tool_gate.py', 647, exc_info=True)
 
 
+# SPEC constitution rev2, EXG-C01 / C2 (fail-closed). AVANT : entree illisible -> `return 0` sans decision, et une
+# exception de `decide()` sortait le hook en erreur NON bloquante -> Claude Code laissait passer l'appel, ecriture et
+# shell compris. Une panne du garde fabriquait une autorisation. DESORMAIS : panne -> refus pour les outils qui
+# ECRIVENT ou EXECUTENT ; la lecture reste admise (la session garde de quoi diagnostiquer le garde).
+OUTILS_FAIL_CLOSED = frozenset({"write", "edit", "multiedit", "notebookedit", "bash", "powershell",
+                                "write_file", "replace", "run_shell_command"})
+
+
+def mode_dev_atteste() -> tuple:
+    """EXG-C11 : (arme, reste_s, motif) lu sur l'attestation SIGNEE du mode dev -- seul override owner, verifiable sans
+    secret. Toute panne de lecture -> NON arme (fail-closed)."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import forge_dev_mode  # type: ignore
+        return forge_dev_mode.verifier_attestation()
+    except Exception as e:  # noqa: BLE001  # muet-ok : l'echec vaut NON arme, et le motif le dit
+        return False, 0, "verificateur indisponible (%s)" % type(e).__name__
+
+
+def _decision_sur_panne(tool_name: str, motif: str) -> dict:
+    """Decision quand le garde n'a pas pu decider. Liste BLANCHE de ce qui reste admis : rien qui ecrive ou execute,
+    sauf mode dev ATTESTE (EXG-C11 : l'owner ne doit pas rester bloque par une panne de son propre garde)."""
+    if str(tool_name or "").strip().lower() in OUTILS_FAIL_CLOSED or not str(tool_name or "").strip():
+        arme, reste, pourquoi = mode_dev_atteste()
+        if arme and str(tool_name or "").strip():
+            return {"action": "native", "target": None, "ring": None, "enforce": "none",
+                    "reason": "garde indisponible (%s) MAIS mode dev atteste (%d min) : admis pour l'owner"
+                              % (motif[:80], reste // 60)}
+        return {"action": "block", "target": None, "ring": None, "enforce": "hard",
+                "reason": "forge_tool_gate INDISPONIBLE (%s) : ecriture et execution REFUSEES tant que le garde "
+                          "ne decide pas (fail-closed, SPEC constitution EXG-C01) ; la lecture reste admise "
+                          "pour diagnostiquer." % motif[:120]}
+    return {"action": "native", "target": None, "ring": None, "enforce": "none",
+            "reason": "garde indisponible (%s) : lecture admise" % motif[:120]}
+
+
 def main() -> int:
     try:
         data = json.load(sys.stdin)
-    except Exception:
-        return 0  # fail-open
+        if not isinstance(data, dict):
+            raise ValueError("entree non objet")
+    except Exception as e:  # noqa: BLE001 — entree illisible : outil INCONNU, donc refuse (jamais un ALLOW)
+        print(json.dumps(_emit_claude(_decision_sur_panne("", "entree illisible: %s" % type(e).__name__)),
+                         ensure_ascii=False))
+        return 0
     cli = (data.get("cli") or "claude").lower()
     session = data.get("session_id") or data.get("transcript_path") or data.get("agent")
-    d = decide(cli, data.get("agent", "UNKNOWN"),
-               data.get("tool_name") or data.get("tool", ""),
-               data.get("tool_input") or data.get("args") or {},
-               data.get("ring"), session)
+    outil = data.get("tool_name") or data.get("tool", "")
+    try:
+        d = decide(cli, data.get("agent", "UNKNOWN"), outil,
+                   data.get("tool_input") or data.get("args") or {},
+                   data.get("ring"), session)
+    except Exception as e:  # noqa: BLE001 — panne du garde : fail-closed pour ecriture/execution
+        d = _decision_sur_panne(outil, "%s: %s" % (type(e).__name__, str(e)[:80]))
     # L'observation vient APRES `decide` et AVANT l'emission : elle voit tout ce
     # qu'il faut (surface, methode, charge, session) et ne peut rien changer.
     _observer_transient(data)

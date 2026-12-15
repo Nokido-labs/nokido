@@ -40,7 +40,15 @@ CREDS_FILE = SANDBOX_DIR / ".sandbox_creds"
 USERS = {  # names must be <= 20 chars (New-LocalUser limit)
     "LaForgeSbxOnline": {"online": True},
     "LaForgeSbxOffline": {"online": False},
+    # Compte du CODE NON FIABLE (`run python` hors ligne) : hors ligne ET sans aucun acces aux secrets.
+    # Mesure 12/12 (audit externe R5) : sous LaForgeSbxOffline, le code execute lisait les jetons d'agents du
+    # coffre machine (DPAPI LocalMachine + ACL de lecture). Offline garde ce droit pour ses lecteurs legitimes.
+    "LaForgeSbxExec": {"online": False, "secrets": False},
 }
+USER_EXEC = "LaForgeSbxExec"
+#: Fichiers de secrets refuses EXPLICITEMENT au compte du code non fiable (ACE DENY, plus fort qu'un heritage).
+SECRETS_REFUSES_EXEC = ("data/machine_vault.dat", "Nokido.env", "Nokido.env.bak", "Nokido - Copie.env",
+                        "sandbox/.dev_mode_token", "sandbox/.dev_mode_signing_key", "sandbox/.sandbox_creds")
 GROUP = "LaForgeSandboxUsers"
 USERS_GROUP_SID = "S-1-5-32-545"  # BUILTIN\Users (locale-independent)
 
@@ -101,9 +109,25 @@ def _icacls_subtrees_parallel(
             sys.stdout.flush()
 
 
-def _sous_arbres(racine: str) -> list[str]:
+#: Owner 12/12 : le groupe du bac ne lit QUE les envs conda que son code lance. Mesure du 12/12 : `run python`
+#: (compte du code non fiable) = envs\laforge_py314 ; aucun service Nokido ne tourne sous un compte du bac (tous
+#: LocalSystem ou owner). Les autres envs (services, NPU, bancs) lui sont refuses ; LaForgeTrusted garde tout.
+ENVS_DU_BAC = ("laforge_py314",)
+
+
+def _envs(racine: str) -> list[str]:
+    import os as _os
+
+    envs_dir = _os.path.join(racine, "envs")
+    if not _os.path.isdir(envs_dir):
+        return []
+    return [_os.path.join(envs_dir, e) for e in sorted(_os.listdir(envs_dir))
+            if _os.path.isdir(_os.path.join(envs_dir, e))]
+
+
+def _sous_arbres(racine: str, envs: tuple | None = None) -> list[str]:
     """Sous-arbres d'une racine d'interpreteur a couvrir explicitement par icacls /T :
-    sous-dossiers canoniques + tous les envs/<name> (conda)."""
+    sous-dossiers canoniques + les envs/<name> (conda) -- tous, ou seulement ceux nommes dans `envs`."""
     import os as _os
 
     paths: list[str] = []
@@ -111,13 +135,22 @@ def _sous_arbres(racine: str) -> list[str]:
         p = _os.path.join(racine, name)
         if _os.path.isdir(p):
             paths.append(p)
-    envs_dir = _os.path.join(racine, "envs")
-    if _os.path.isdir(envs_dir):
-        for entry in sorted(_os.listdir(envs_dir)):
-            full = _os.path.join(envs_dir, entry)
-            if _os.path.isdir(full):
-                paths.append(full)
+    paths += [e for e in _envs(racine) if envs is None or _os.path.basename(e) in envs]
     return paths
+
+
+def envs_hors_bac(racine: str | None = None) -> list[str]:
+    """Envs conda que le groupe du bac ne doit PAS lire (tout sauf ENVS_DU_BAC)."""
+    import os as _os
+
+    return [e for e in _envs(racine or MINIFORGE_ROOT) if _os.path.basename(e) not in ENVS_DU_BAC]
+
+
+# JAMAIS de DENY sur un env conda (incident 12/12, 74a70e5eb) : conda partage ses fichiers par HARDLINKS entre
+# pkgs/ et les envs, et une ACL Windows appartient au FICHIER, pas au chemin. Le DENY pose sur nokido_services,
+# laforge_py314t et ryzen-ai-final a frappe des DLL partagees avec laforge_py314 : le Python du bac ne demarrait
+# plus (sortie vide, jobs morts sans journal). Retirer un env de la vue du bac exige un env SANS lien partage
+# (installation --copy) ; en attendant, ENVS_DU_BAC ne fait que raccourcir les passes /T explicites.
 
 
 def _miniforge_subtrees() -> list[str]:
@@ -148,7 +181,7 @@ def ancetres_a_traverser(chemin: str) -> list[str]:
     return [str(a) for a in p.parents if a.parent != a]
 
 
-def _acls_python(principal: str, label: str, en_plus: tuple = ()) -> None:
+def _acls_python(principal: str, label: str, en_plus: tuple = (), envs: tuple | None = None) -> None:
     """Traversee des parents, lecture+execution heritable sur chaque racine d'interpreteur, puis /T sur ses
     sous-arbres lourds. Avant le 2026-10-09, la traversee et la racine passaient a icacls le TEXTE
     `__import__("os").path.expanduser("~")` (reste d'un decodage automatique ecrit DANS une f-string) : icacls
@@ -156,9 +189,9 @@ def _acls_python(principal: str, label: str, en_plus: tuple = ()) -> None:
     subs: list[str] = []
     for racine in racines_python():
         for a in ancetres_a_traverser(racine):
-            ps(f'icacls "{a}" /grant "{principal}:(X)" /C', check=False)
-        ps(f'icacls "{racine}" /grant "{principal}:(OI)(CI)(RX)" /C', check=False)
-        subs += _sous_arbres(racine)
+            icacls(a, "/grant", f"{principal}:(X)", "/C")
+        icacls(racine, "/grant", f"{principal}:(OI)(CI)(RX)", "/C", timeout=DELAI_PROPAGATION)
+        subs += _sous_arbres(racine, envs)
     _icacls_subtrees_parallel(subs + list(en_plus), principal=principal, perm="(OI)(CI)(RX)", label=label)
 
 
@@ -179,22 +212,171 @@ def ps(script: str, env: dict | None = None, check: bool = True, timeout: int = 
     )
     if env:
         full_env.update(env)
+    # Mesure 12/12 : `subprocess.run(timeout=)` tuait PowerShell mais PAS son enfant icacls, qui gardait les tubes
+    # ouverts -- Python attendait alors la fin de l'icacls (plus de 40 min sur tout le depot) au lieu de rendre la main
+    # a l'expiration. A l'expiration, on tue donc l'ARBRE entier (taskkill /T) avant de relire les tubes.
+    p = subprocess.Popen(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=full_env,
+        errors="replace",
+    )
     try:
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True,
-            text=True,
-            env=full_env,
-            timeout=timeout,
-        errors="replace")
+        out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        tuer_arbre(p.pid)
+        try:
+            p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:  # muet-ok : arbre deja tue, le message d'expiration suit juste dessous
+            pass
         if check:
             raise
-        print(f"  (timeout {timeout}s - commande lente ignoree, ACL possiblement partielle)")
+        print(f"  (timeout {timeout}s - commande lente ARRETEE, ACL possiblement partielle)")
         return ""
-    if check and r.returncode != 0:
-        raise RuntimeError(f"PowerShell failed:\n{script}\n--\n{r.stderr.strip()}")
-    return (r.stdout or "").strip()
+    if check and p.returncode != 0:
+        raise RuntimeError(f"PowerShell failed:\n{script}\n--\n{(err or '').strip()}")
+    return (out or "").strip()
+
+
+def tuer_arbre(pid: int) -> None:
+    """Arrete un processus ET ses descendants : primitive existante `forge_cli_harness.kill_tree` (anti-dup)."""
+    sys.path.insert(0, str(ROOT / "app"))
+    try:
+        from forge_cli_harness import kill_tree  # noqa: PLC0415
+    except Exception:  # noqa: BLE001  # muet-ok : module illisible -> commande equivalente, meme effet
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=10)
+        return
+    kill_tree(pid)
+
+
+def icacls(cible, *args: str, timeout: int = 120) -> str:
+    """`icacls` lance DIRECTEMENT, sans PowerShell (owner 12/12 : le passage par PowerShell creait un petit-enfant que
+    l'expiration ne tuait pas -- 40 min bloquees sur tout le depot). Le delai tue ici icacls lui-meme. Toujours
+    tolerant : `/C` continue sur erreur, une expiration laisse une ACL partielle signalee."""
+    import time as _t
+
+    debut = _t.monotonic()
+    try:
+        r = subprocess.run(["icacls", str(cible), *args], capture_output=True, text=True, timeout=timeout,
+                           errors="replace")
+    except subprocess.TimeoutExpired:
+        print(f"  (timeout {timeout}s - icacls ARRETE, ACL possiblement partielle)")
+        return ""
+    sortie = (r.stdout or "").strip()
+    if "/T" in args or timeout > 120:
+        # Bilan d'icacls (« N fichiers traites ; echec de M ») = la PREUVE de propagation, pas le seul rc.
+        bilan = (sortie.splitlines() or [""])[-1].strip()
+        print(f"      {bilan or 'rc=%d' % r.returncode}  ({_t.monotonic() - debut:.0f} s)")
+    return sortie
+
+
+#: Passes de propagation : les identifiants sont enregistres AVANT elles (main), rien n'oblige plus a les couper.
+#: Owner 12/12 « propageons proprement » : chacune va au bout, plafond de securite 1 h.
+DELAI_PROPAGATION = 3600
+
+
+def ace_heritable_presente(cible, principal: str, droits: str) -> bool:
+    """True ssi la RACINE `cible` porte deja l'ACE EXPLICITE heritable `principal:(OI)(CI)(droits)` (une ACE heritee
+    `(I)` ne compte pas). Illisible (chemin absent, expiration) = False : on propage."""
+    import re as _re
+
+    try:
+        r = subprocess.run(["icacls", str(cible)], capture_output=True, text=True, timeout=60, errors="replace")
+    except subprocess.TimeoutExpired:
+        return False
+    if r.returncode != 0:
+        return False
+    principal = principal.lstrip("*")  # « *S-1-... » se donne a icacls ; il l'affiche sans l'etoile
+    motif = _re.compile(r"(?:^|[\\\s])" + _re.escape(principal) + r":\(OI\)\(CI\)\(" + _re.escape(droits) + r"\)(?:\s|$)",
+                        _re.IGNORECASE)
+    return any(motif.search(l.strip()) for l in (r.stdout or "").splitlines())
+
+
+def propager(cible, principal: str, droits: str, timeout: int = DELAI_PROPAGATION, forcer: bool = False) -> bool:
+    """`/grant (OI)(CI)(droits) /T` SEULEMENT si la racine ne porte pas deja l'ACE heritable (owner 12/12 : 3 passes
+    /T par provisionnement sur 2,6 M fichiers deja regles, plus d'1 h 30 ; et le /T ecrivait l'ACE en dur sur les
+    artefacts sortis de l'heritage par `proteger_artefacts_de_confiance`). Un descendant cree ensuite herite seul.
+    `--repropager` force la passe complete (descendants a heritage coupe a reparer). True = passe /T lancee."""
+    ace = f"{principal}:(OI)(CI)({droits})"
+    if not forcer and "--repropager" not in sys.argv and ace_heritable_presente(cible, principal, droits):
+        print(f"      {ace} deja heritable a la racine : passe /T evitee (--repropager pour forcer)")
+        return False
+    icacls(cible, "/grant", ace, "/T", "/C", timeout=timeout)
+    return True
+
+
+#: EXG-C16 : AppContainer du code non fiable (meme nom que tools/forge_lanceur_conteneur.NOM_CONTENEUR).
+NOM_CONTENEUR = "NokidoBacCodeNonFiable"
+
+
+def sid_conteneur_bac() -> str:
+    """SID du conteneur, DERIVE du nom (aucun profil requis pour le calculer)."""
+    import ctypes
+
+    ue = ctypes.WinDLL("userenv")
+    ue.DeriveAppContainerSidFromAppContainerName.restype = ctypes.c_long
+    psid = ctypes.c_void_p()
+    hr = ue.DeriveAppContainerSidFromAppContainerName(NOM_CONTENEUR, ctypes.byref(psid)) & 0xFFFFFFFF
+    if hr != 0:
+        raise RuntimeError(f"DeriveAppContainerSidFromAppContainerName hr={hr:#x}")
+    chaine = ctypes.c_wchar_p()
+    if not ctypes.WinDLL("advapi32").ConvertSidToStringSidW(psid, ctypes.byref(chaine)):
+        raise RuntimeError("ConvertSidToStringSidW a echoue")
+    return chaine.value
+
+
+def preparer_conteneur() -> int:
+    """EXG-C16 G3 : le conteneur lit l'interpreteur du bac (RX sur ENVS_DU_BAC) et ecrit dans sandbox/conteneur (M).
+    Autorisations seulement, jamais de DENY (incident 12/12 : DENY sur env conda = DLL partagees refusees)."""
+    import os as _os
+
+    sid = sid_conteneur_bac()
+    print(f"  conteneur {NOM_CONTENEUR} : SID {sid}")
+    dossier = SANDBOX_DIR / "conteneur"
+    dossier.mkdir(exist_ok=True)
+    propager(dossier, "*" + sid, "M", timeout=300)
+    for nom in ENVS_DU_BAC:
+        env = _os.path.join(MINIFORGE_ROOT, "envs", nom)
+        if _os.path.isdir(env):
+            # /T FORCE : les fichiers d'un env conda sont des LIENS DURS de pkgs/ (un seul descripteur de securite).
+            # Mesure 12/12 (job_37bf30c8e190) : ACE presente a la racine de l'env, ABSENTE de python.exe et des DLL
+            # -- la passe /T sur pkgs/ a recalcule l'heritage depuis pkgs/, qui ne la porte pas. /T ecrit l'ACE en
+            # EXPLICITE sur chaque fichier : un /grant ulterieur par un autre chemin ne la retire pas.
+            propager(env, "*" + sid, "RX", forcer=True)
+        else:
+            print(f"  env du bac absent : {env} (le conteneur ne pourra pas lancer python)")
+    # Owner 12/12 « lecture du depot » : l'oracle importe les forge_* -> le conteneur LIT le CODE (app/, tools/).
+    # Ni config/, ni data/, ni .env : le coffre reste refuse (DENY du compte Exec + aucune ACE du conteneur).
+    # JAMAIS la racine : mesure 13/12, un /grant SANS /T sur la racine repropage l'heritage a tout l'arbre (millions
+    # de fichiers, icacls tue a 120 s) ; inutile, la traversee suffit (import de forge_m2m_protocol mesure OK).
+    for sous in ("app", "tools"):
+        if (ROOT / sous).is_dir():
+            propager(ROOT / sous, "*" + sid, "RX")
+    # EXG-C16 G6 (owner 13/12 « CPython WASI existant ») : l'oracle lance wasmtime + python.wasm DANS le conteneur.
+    # Lecture de la bibliotheque WASI et du binaire SEULS ; jamais travail/ (entrees des outils forges).
+    for cpython in sorted((SANDBOX_DIR / "wasm").glob("cpython-*")):
+        if (cpython / "lib").is_dir():
+            propager(cpython / "lib", "*" + sid, "RX")
+        if (cpython / "python.wasm").is_file():
+            icacls(cpython / "python.wasm", "/grant", f"*{sid}:(RX)", "/C")
+    return 0
+
+
+# Meme chemin que forge_sandbox_exec.INTERRUPTEUR_CONTENEUR (lu par le hub a chaque appel).
+INTERRUPTEUR_CONTENEUR = ROOT / "config" / "bac_conteneur.on"
+
+
+def preparer_conteneur_si_actif() -> bool:
+    """Provisioning complet / --acls-only : rejoue preparer_conteneur SEULEMENT si l'interrupteur est pose.
+    Sans cela, un reprovisioning laisse un conteneur actif sans droits sur une machine neuve (fail-closed, mais
+    bac hors service). Interrupteur absent : rien, le conteneur n'est pas en service."""
+    if not INTERRUPTEUR_CONTENEUR.exists():
+        return False
+    print("=== conteneur (interrupteur pose) ===")
+    preparer_conteneur()
+    return True
 
 
 def is_admin() -> bool:
@@ -296,6 +478,40 @@ Remove-Item $tmp,$db -ErrorAction SilentlyContinue
     ps(script)
 
 
+# EXG-C15 (12/12) : sandbox/ est ouvert en Modify au groupe du bac (etat des services runAs-sandbox). Mesure
+# job_cceaeaf2500e : le bac pouvait donc REMPLACER sandbox/caddy.exe -- lance par NokidoCaddyTLS sous le compte du
+# superviseur (job_26216f92ce98) = elevation -- reecrire le Caddyfile, et lire/ecrire tls/key.pem et la cle de la CA
+# mTLS. Ces artefacts de CONFIANCE sortent de l'heritage : SYSTEM, Administrateurs et l'owner seulement.
+ARTEFACTS_DE_CONFIANCE = ("caddy.exe", "Caddyfile", "forge_dispatcher_verif.exe", "_git_push.ps1", "tls")
+
+
+def proteger_artefacts_de_confiance(owner: str | None = None) -> list:
+    """Retire les artefacts de confiance de sandbox/ de l'heritage du bac. Apres set_acls / set_trusted_acls (qui
+    reposent le Modify en /T). JAMAIS de DENY, et JAMAIS sur un fichier a liens durs : une ACL appartient a l'OBJET,
+    un lien dur la partagerait avec un autre chemin (incident 12/12, envs conda). Rend les noms traites."""
+    owner = owner or os.environ.get("USERNAME") or ""
+    faits = []
+    for nom in ARTEFACTS_DE_CONFIANCE:
+        p = SANDBOX_DIR / nom
+        if not p.exists():
+            continue
+        if p.is_file() and os.stat(p).st_nlink > 1:
+            print(f"    !! {nom} : lien dur (nlink={os.stat(p).st_nlink}) -- ACL NON posee, a traiter a la main")
+            continue
+        h = "(OI)(CI)" if p.is_dir() else ""
+        print(f"    ... artefact de confiance : {nom}")
+        sys.stdout.flush()
+        # /reset d'abord : retire les grants EXPLICITES poses par les passes /T ; puis l'heritage est coupe et seuls
+        # SYSTEM, Administrateurs et l'owner restent. Les enfants d'un dossier re-heritent de lui seul.
+        icacls(p, "/reset", *(("/T",) if p.is_dir() else ()), "/C", timeout=300)
+        grants = ["/grant:r", f"*S-1-5-18:{h}(F)", f"*S-1-5-32-544:{h}(F)"]
+        if owner:
+            grants.append(f"{owner}:{h}(F)")
+        icacls(p, "/inheritance:r", *grants, "/C", timeout=300)
+        faits.append(nom)
+    return faits
+
+
 def set_acls() -> None:
     """Sandbox group: read on .run_tmp, modify on workspace + sandbox state,
     read+exec on the Nokido tree and the python toolchain."""
@@ -307,11 +523,8 @@ def set_acls() -> None:
     # read on the script staging dir
     print(f"    ... icacls /T {RUN_TMP.name}")
     sys.stdout.flush()
-    ps(f'icacls "{RUN_TMP}" /grant "{GROUP}:(OI)(CI)(RX)" /T /C', check=False, timeout=300)
-    # full control inside the dedicated workspace only
-    print(f"    ... icacls /T {WORKSPACE.relative_to(ROOT)}")
-    sys.stdout.flush()
-    ps(f'icacls "{WORKSPACE}" /grant "{GROUP}:(OI)(CI)(M)" /T /C', check=False, timeout=300)
+    propager(RUN_TMP, GROUP, "RX", timeout=300)
+    # workspace/ est SOUS sandbox/ : la passe sur sandbox/ le couvre (il etait parcouru deux fois, 2181 s de trop).
     # runAs-sandbox services persist state under sandbox/ (heartbeats,
     # rss_watcher_state.json, ...). Without Modify here a runAs service
     # crashes on its first state write -> supervisor restart loop.
@@ -320,7 +533,7 @@ def set_acls() -> None:
     # last in main() and re-locks it with /inheritance:r.
     print(f"    ... icacls /T {SANDBOX_DIR.name}  (peut etre long, timeout 900s)")
     sys.stdout.flush()
-    ps(f'icacls "{SANDBOX_DIR}" /grant "{GROUP}:(OI)(CI)(M)" /T /C', check=False, timeout=900)
+    propager(SANDBOX_DIR, GROUP, "M")
     # COMMUNICATIONS.md (racine) : fichier de comms inter-agents qu'un service
     # runAs-sandbox (RSS watcher) doit pouvoir appendre. Grant cible sur ce
     # seul fichier — le reste de la racine reste en lecture seule.
@@ -329,11 +542,14 @@ def set_acls() -> None:
         comms.touch()
     print("    ... icacls COMMUNICATIONS.md")
     sys.stdout.flush()
-    ps(f'icacls "{comms}" /grant "{GROUP}:(M)" /C', check=False)
+    icacls(comms, "/grant", f"{GROUP}:(M)", "/C")
     # read on the Nokido code tree so scripts can run (no write)
     print("    ... icacls ROOT (no /T)")
     sys.stdout.flush()
-    ps(f'icacls "{ROOT}" /grant "{GROUP}:(OI)(CI)(RX)" /C', check=False)
+    if "--repropager" in sys.argv or not ace_heritable_presente(ROOT, GROUP, "RX"):
+        icacls(ROOT, "/grant", f"{GROUP}:(OI)(CI)(RX)", "/C", timeout=DELAI_PROPAGATION)  # heritable : Windows propage
+    else:
+        print(f"      {GROUP}:(OI)(CI)(RX) deja heritable a la racine : propagation evitee")
     # the python toolchain lives in the user profile; without RX on it
     # python.exe fails to load as the sandbox user (STATUS_DLL_NOT_FOUND).
     # traverse-only on the profile root, read+exec on miniforge.
@@ -341,7 +557,7 @@ def set_acls() -> None:
     # SANS /T — /T sur ~12 GB d'arbre conda dépasse le timeout 120s par défaut.
     # Les sous-arbres lourds (envs/* + pkgs + Lib) reçoivent /T séparément
     # avec timeout=600 — couvre les fichiers EXISTANTS qui ne re-héritent pas.
-    _acls_python(GROUP, "sandbox")
+    _acls_python(GROUP, "sandbox", envs=ENVS_DU_BAC)
 
 
 def ensure_trusted_group() -> None:
@@ -402,19 +618,102 @@ def set_trusted_acls() -> None:
     import os as _os
 
     print(f"  ACLs trusted: {ROOT.name}=modify, miniforge+llama=read")
-    ps(f'icacls "{ROOT}" /grant "{TRUSTED_USER}:(OI)(CI)(M)" /T /C', check=False, timeout=600)
+    propager(ROOT, TRUSTED_USER, "M")
     # racines d'interpreteur : OI/CI sans /T (cf. set_acls), /T scope aux sous-arbres.
     _acls_python(TRUSTED_USER, "trusted", (LLAMA_DIR,) if _os.path.isdir(LLAMA_DIR) else ())
+
+
+def refuser_secrets_au_compte_exec() -> None:
+    """ACE DENY (lecture) du compte du code non fiable sur chaque fichier de secrets PRESENT : un DENY l'emporte sur
+    toute autorisation heritee, y compris par groupe. Idempotent."""
+    for rel in SECRETS_REFUSES_EXEC:
+        cible = ROOT / rel
+        if not cible.exists():
+            continue
+        print(f"  deny: {USER_EXEC} -> {rel}")
+        icacls(cible, "/deny", f"{USER_EXEC}:(R)", "/C")
+
+
+def ajouter_compte_exec(lire_creds=None) -> int:
+    """Ajout CIBLE du compte du code non fiable (mesure 12/12 : le provisionnement complet reinitialise les 4 mots
+    de passe puis re-ACL tout `sandbox/workspace` -- long, et l'interrompre desynchronise `.sandbox_creds`).
+
+    Garde les identifiants existants ; les ACL du bac sont portees par le GROUPE (set_acls), que le compte rejoint."""
+    if lire_creds is None:
+        sys.path.insert(0, str(ROOT / "app"))
+        from forge_sandbox_exec import _load_creds as lire_creds  # noqa: PLC0415
+    try:
+        existants = dict(lire_creds())
+    except Exception as exc:  # noqa: BLE001
+        print(f"ERROR: identifiants existants illisibles ({type(exc).__name__}) -- provisionnement complet requis.")
+        return 1
+    manquants = [u for u in (*USERS, TRUSTED_USER) if u != USER_EXEC and u not in existants]
+    if manquants:
+        print(f"ERROR: identifiants absents pour {manquants} -- provisionnement complet requis.")
+        return 1
+    print(f"=== ajout cible du compte {USER_EXEC} ===")
+    mdp = secrets.token_urlsafe(24)
+    ensure_user(USER_EXEC, mdp)
+    ensure_group()
+    grant_batch_logon()
+    refuser_secrets_au_compte_exec()
+    set_firewall()
+    existants[USER_EXEC] = mdp
+    save_creds(existants)  # ecrit EN DERNIER, une seule fois : rien a desynchroniser avant
+    print("\nDONE. restart du hub pour que `run python` passe sous %s." % USER_EXEC)
+    return 0
+
+
+REGLE_OLLAMA = "LaForge-Ollama-sortie-coupee"
+
+
+def chemins_ollama() -> list:
+    """Binaires ollama.exe a couper : ceux des processus en cours (serveur et runners) + l'emplacement d'installation
+    par defaut. Rien de lisible -> liste vide : la regle n'est alors PAS posee, et c'est dit (jamais un faux vert)."""
+    vus = set()
+    try:
+        import psutil
+        for p in psutil.process_iter(["name", "exe"]):
+            if (p.info.get("name") or "").lower() == "ollama.exe" and p.info.get("exe"):
+                vus.add(p.info["exe"])
+    except Exception as e:  # noqa: BLE001
+        print(f"  ollama : processus illisibles ({type(e).__name__}) -- emplacement par defaut seul")
+    defaut = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+    if defaut.exists():
+        vus.add(str(defaut))
+    return sorted(vus)
+
+
+def sortie_ollama(couper: bool = True) -> int:
+    """EXG-C15 (12/12) : ollama est une VOIE DE SORTIE du bac. Mesure job_a6475d944b5e : depuis LaForgeSbxOffline,
+    POST :11434/api/pull vers un hote arbitraire -> ollama tente HTTPS vers cet hote sous SON compte (nom d'hote et
+    chemin portent des donnees). Le loopback n'est pas filtrable par compte : on coupe la sortie d'ollama.exe. Le
+    loopback reste servi (une regle de pare-feu ne s'applique pas au loopback). Un pull = `--ollama-sortie ouvrir`,
+    pull, puis `--ollama-sortie couper` (geste owner)."""
+    ps(f"Get-NetFirewallRule -DisplayName '{REGLE_OLLAMA}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
+       check=False)
+    if not couper:
+        print("  ollama : sortie OUVERTE (regle retiree) -- la refermer apres le pull : --ollama-sortie couper")
+        return 0
+    chemins = chemins_ollama()
+    if not chemins:
+        print("  ollama : binaire introuvable -- regle NON posee (sortie toujours ouverte)")
+        return 1
+    for i, chemin in enumerate(chemins):
+        ps(f"New-NetFirewallRule -DisplayName '{REGLE_OLLAMA}-{i}' -Direction Outbound -Action Block "
+           f'-Program "{chemin}" | Out-Null')
+    print(f"  ollama : sortie coupee pour {len(chemins)} binaire(s) : {', '.join(chemins)}")
+    return 0
 
 
 def set_firewall() -> None:
     """Offline user: block ALL outbound. Loopback stays reachable because the
     Windows Filtering Platform does not filter loopback traffic -- so the hub
     (:8766) and ollama (:11434) remain usable without an explicit allow rule.
-    Online user: no rule."""
-    off_sid = user_sid("LaForgeSbxOffline")
-    sddl = f"D:(A;;CC;;;{off_sid})"
-    print("  firewall: Offline outbound-block (loopback is WFP-exempt)")
+    Online user: no rule. Tous les comptes `online: False` (Offline, Exec) partagent la regle."""
+    sids = [user_sid(n) for n, cfg in USERS.items() if not cfg.get("online")]
+    sddl = "D:" + "".join(f"(A;;CC;;;{s})" for s in sids if s)
+    print("  firewall: comptes hors ligne outbound-block (loopback is WFP-exempt) : %d SID" % len(sids))
     # remove stale rules first (idempotent)
     ps(
         "Get-NetFirewallRule -DisplayName 'LaForge-Sandbox-Offline-*' "
@@ -441,12 +740,19 @@ def save_creds(passwords: dict) -> None:
         f"[IO.File]::WriteAllBytes('{CREDS_FILE}',$e)",
         env={"SB_BLOB": blob},
     )
-    # restrict to SYSTEM + Administrators only
-    ps(
-        f'icacls "{CREDS_FILE}" /inheritance:r '
-        f'/grant "SYSTEM:(F)" "Administrateurs:(F)" "Administrators:(F)" /C',
-        check=False,
-    )
+    verrouiller_creds()
+
+
+def verrouiller_creds() -> None:
+    """Restreint `.sandbox_creds` a SYSTEM + Administrateurs. A rappeler APRES toute passe `icacls /T` sur sandbox/,
+    qui y ajoute explicitement les droits du groupe du bac.
+
+    12/12 : `/inheritance:r` seul ne retire que l'HERITE ; les ACE EXPLICITES posees par `icacls /T` sur sandbox/
+    (groupe du bac en Modify) survivaient -- le fichier des mots de passe des 4 comptes (DPAPI portee machine, donc
+    dechiffrable par qui le lit) restait lisible par les comptes du bac. `/reset` efface d'abord tout l'explicite."""
+    icacls(CREDS_FILE, "/reset", "/C")
+    icacls(CREDS_FILE, "/inheritance:r", "/grant:r", "SYSTEM:(F)", "/C")
+    icacls(CREDS_FILE, "/grant:r", "*S-1-5-32-544:(F)", "/C")  # Administrateurs par SID : independant de la langue
 
 
 def status() -> None:
@@ -647,7 +953,65 @@ def main() -> int:
         help="(POSIX, root) repose UNIQUEMENT la coupure reseau du compte offline "
         "-- ni compte, ni groupe, ni ACL",
     )
+    ap.add_argument(
+        "--compte-exec",
+        action="store_true",
+        help="(Windows, admin) cree/repare SEULEMENT le compte du code non fiable (LaForgeSbxExec) : groupe, "
+        "batch logon, DENY secrets, pare-feu ; garde les mots de passe des autres comptes ; pas de re-ACL recursive",
+    )
+    ap.add_argument(
+        "--proteger-artefacts",
+        action="store_true",
+        help="(Windows, admin) retire SEULEMENT caddy.exe, Caddyfile, tls/ et les binaires de confiance de sandbox/ "
+        "de l'heritage du bac (EXG-C15) ; rien d'autre",
+    )
+    ap.add_argument(
+        "--conteneur",
+        action="store_true",
+        help="(Windows, admin) EXG-C16 G3 : autorise SEULEMENT le conteneur du code non fiable (lecture de l'env du "
+        "bac, ecriture de sandbox/conteneur) ; jamais de DENY",
+    )
+    ap.add_argument(
+        "--repropager",
+        action="store_true",
+        help="force les passes icacls /T meme quand la racine porte deja l'ACE heritable (descendants a heritage "
+        "coupe a reparer) ; par defaut elles sont evitees",
+    )
+    ap.add_argument(
+        "--ollama-sortie",
+        choices=("couper", "ouvrir"),
+        help="(Windows, admin) coupe ou rouvre la sortie reseau d'ollama.exe (EXG-C15 : voie de sortie du bac) ; "
+        "ouvrir le temps d'un pull seulement",
+    )
     args = ap.parse_args()
+
+    if args.conteneur and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        print("=== conteneur du code non fiable (EXG-C16 G3) ===")
+        return preparer_conteneur()
+
+    if args.ollama_sortie and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        return sortie_ollama(couper=args.ollama_sortie == "couper")
+
+    if args.proteger_artefacts and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        print("=== artefacts de confiance de sandbox/ ===")
+        print("  traites :", ", ".join(proteger_artefacts_de_confiance()) or "aucun")
+        print("DONE")
+        return 0
+
+    if args.compte_exec and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        return ajouter_compte_exec()
 
     if args.pare_feu and sys.platform == "win32":
         # New-NetFirewallRule persiste d'elle-meme : rien a reposer, surtout pas un provisioning.
@@ -673,6 +1037,10 @@ def main() -> int:
         print("=== re-application des ACL seulement ===")
         set_acls()
         set_trusted_acls()
+        refuser_secrets_au_compte_exec()
+        proteger_artefacts_de_confiance()
+        preparer_conteneur_si_actif()
+        verrouiller_creds()
         status()
         return 0
 
@@ -685,10 +1053,18 @@ def main() -> int:
     ensure_group()  # then the group + membership
     ensure_trusted_group()  # group dédié comptes tier trusted
     grant_batch_logon()
+    # Identifiants enregistres DES que les mots de passe changent (mesure 12/12 : enregistres a la fin, ils restaient
+    # faux pendant ~1 h de passes icacls -- tous les comptes du bac hors service, interruption = fichier faux).
+    save_creds(passwords)
+    refuser_secrets_au_compte_exec()
+    set_firewall()
+    sortie_ollama(couper=True)  # EXG-C15 : ollama, voie de sortie du bac par le loopback
     set_acls()
     set_trusted_acls()
-    set_firewall()
-    save_creds(passwords)
+    refuser_secrets_au_compte_exec()  # les passes /T ont pu ajouter des droits : le DENY est re-pose apres elles
+    proteger_artefacts_de_confiance()  # idem : le Modify /T sur sandbox/ vient d'etre repose
+    preparer_conteneur_si_actif()  # EXG-C16 : conteneur en service -> ses droits suivent le reprovisioning
+    verrouiller_creds()
     print("\nDONE. trusted_script operationnel apres restart du hub.")
     status()
     return 0

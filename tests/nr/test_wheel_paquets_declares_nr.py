@@ -123,7 +123,6 @@ EXCLUS_WHEEL = {
     "tools/_attic": "archive : export-ignore (**/_attic/), absent du dist",
     "app/legacy": "code v13 importe par personne (mesure 2026-09-30), deja exclu des parcours",
     "app/tests": "tests internes, pas du runtime",
-    "app/build_cython": "sorties Cython generees ; chemins portant le profil de l'owner, bloque au public",
     "tools/bench_fixtures": "donnees de test des bancs, pas du runtime",
 }
 RACINES_PYTHON = ("app", "tools")

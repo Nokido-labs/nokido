@@ -142,8 +142,10 @@ def test_le_promoteur_refuse_une_negation_AVANT_toute_mutation(monkeypatch):
     def faux_run(cmd, capture=True, check=False):
         if "ls-tree" in cmd:
             return sp.CompletedProcess(cmd, 0, "\n".join(fichiers), "")
-        chemin = cmd[-1].split(":", 1)[1]
-        return sp.CompletedProcess(cmd, 0, fichiers[chemin], "")
+        # la revision `sha:chemin` n'est plus le dernier argument : `--` la suit (chemin long, CI 13/12)
+        rev = next(a for a in cmd if isinstance(a, str) and ":" in a and not a.startswith(("-", "C:", "c:")))
+        assert cmd[-1] == "--", cmd
+        return sp.CompletedProcess(cmd, 0, fichiers[rev.split(":", 1)[1]], "")
     monkeypatch.setattr(p, "run", faux_run)
     with pytest.raises(SystemExit) as e:
         p._verifier_negations_pip("a" * 40, "nokido-agent", "0.20.8")

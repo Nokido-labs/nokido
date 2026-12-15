@@ -259,7 +259,10 @@ _MONITOR_OK = re.compile(
     # `--listen` ajoute le 2026-12-08 (owner) : PUSH par subscriptions/listen, option SANS argument des seules
     # delegations, meme script, lecture seule.
     r"|--delegations(?:\s+--de\s+[A-Za-z0-9_]+)?(?:\s+--listen)?|--hub-restart"
-    r"|--veille\s+wj_[0-9a-f]+(?:,wj_[0-9a-f]+)*)"
+    # `--ordre ordre-<hex>` ajoute le 2026-12-13 (owner : « tu devrais le monitorer a chaque fois ») : suivre une
+    # decision deposee au tray ; identifiant hexadecimal strict, jamais un chemin ; meme script, lecture seule du
+    # journal logs/ordres_bureau.jsonl.
+    r"|--veille\s+wj_[0-9a-f]+(?:,wj_[0-9a-f]+)*|--ordre\s+ordre-[0-9a-f]{6,32})"
     r"(?:\s+--(?:barriere|flux))?"
     r"(?:\s+--[a-z-]+\s+\d+)*\s*$"
 )
@@ -272,7 +275,7 @@ if (data.get("tool_name") or "").strip() == "Monitor":
             "  le CLI de surveillance git-tracke (lecture seule).\n"
             '  Forme : "<LAFORGE_PYTHON>" "<repo>/tools/forge_job_watch_cli.py" '
             "--job <job_id> | --task <task_id> | --pair [client] | --delegations [--de AGENT] [--listen] | --hub-restart "
-            "| --veille wj_a[,wj_b] "
+            "| --veille wj_a[,wj_b] | --ordre ordre-<hex> "
             "[--barriere | --flux] [--gel-s N] [--max-s N] [--intervalle N]\n"
             f"  Cmd : {command[:200]}",
             file=sys.stderr,

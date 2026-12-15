@@ -320,13 +320,16 @@ async def cmd_chain(args: str) -> str:
     return _extract_text(resp)
 
 
+SCAN_RETIREE = ("/scan retirée : la page /recon a été supprimée avec la séparation de la surface offensive "
+                "(2026-09-27) ; aucune page n'est ouverte.")
+
+
 async def cmd_scan(args: str) -> str:
-    """/scan — ouvre :7400/recon navigateur."""
-    try:
-        webbrowser.open(f"{WEBHUB}/recon")
-        return f"→ ouvert {WEBHUB}/recon"
-    except Exception as e:
-        return f"open fail: {e}"
+    """/scan — RETIRÉE : la page :7400/recon n'existe plus (séparation de la surface offensive, 2026-09-27).
+
+    Gardée au registre pour le DIRE : une commande inconnue partirait au chat, et ouvrir l'ancienne URL donnait
+    un lien mort (wiki 09-TUI-Reference)."""
+    return SCAN_RETIREE
 
 
 async def cmd_help_extra(args: str) -> str:
@@ -350,7 +353,7 @@ async def cmd_help_extra(args: str) -> str:
         "  /nlu <text>       classify intent",
         "  /estim            rapport coût token monitor",
         "  /chain a1 a2 ...  forge_handoff swarm chain",
-        "  /scan             ouvre :7400/recon navigateur",
+        "  /scan             retirée (page /recon supprimée le 2026-09-27)",
         "  /ssh <h> <p> <u>  ouvre session PTY",
         "  /ssh-send <cmd>   inject dans PTY",
         "  /ssh-close        ferme PTY",

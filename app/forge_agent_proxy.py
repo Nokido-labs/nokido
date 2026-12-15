@@ -1202,15 +1202,19 @@ class ClaudeOpenRouter(Provider):
         msgs.extend(build_cached_messages(thread_messages, message))
         # SovereignMembrane opt-in (LAFORGE_MEMBRANE_ENABLED=1)
         _membrane, _safe = None, None
+        _coffre_err = ()
         try:
             import os as _os
 
             if _os.environ.get("LAFORGE_MEMBRANE_ENABLED", "0") == "1":
-                from nokido_agent.app.forge_sovereign_membrane import SovereignMembrane
+                from nokido_agent.app.forge_sovereign_membrane import CoffreIndisponible, SovereignMembrane
 
+                _coffre_err = (CoffreIndisponible,)
                 _membrane = SovereignMembrane.for_mission("agent_proxy")
                 _safe = _membrane.wrap(message)
                 msgs[-1]["content"] = _safe.content
+        except _coffre_err:
+            raise
         except Exception:
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_agent_proxy.py', 885, exc_info=True)
         resp = await asyncio.wait_for(

@@ -286,10 +286,12 @@ async def poll_tui_notifications(app) -> None:
             "SELECT id, type, message FROM tui_notifications WHERE status='unread' ORDER BY id ASC LIMIT 5"
         ).fetchall()
         if rows:
-            ids = [str(r[0]) for r in rows]
+            # Audit Copilot 12/12 : les ids etaient CONCATENES dans le SQL. Marqueurs `?` lies en parametres.
+            ids = [r[0] for r in rows]
             conn.execute(
                 "UPDATE tui_notifications SET status='read', read_at=datetime('now') "
-                "WHERE id IN (" + ",".join(ids) + ")"
+                "WHERE id IN (" + ",".join("?" for _ in ids) + ")",
+                ids,
             )
             conn.commit()
         conn.close()
@@ -357,7 +359,7 @@ async def poll_tui_notifications(app) -> None:
             else:
                 # Fallback historique : par type de notif
                 color = TYPE_COLOR.get(ntype, "#79c0ff")
-                app._safe_write(f"[{color}]🤖 Hub:[/] {message}")
+                app._safe_write(f"[{color}]🤖 Hub:[/] {_esc(message or '')}")  # balisage Rich du message neutralise
 
     except Exception:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_events.py', 362, exc_info=True)

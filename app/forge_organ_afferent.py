@@ -175,7 +175,11 @@ def emettre(producteur: str, organe: str, mesures: dict,
 def _interroger(url: str, timeout: float = 4.0, accepte_401: bool = False,
                 codes_temoins: tuple = ()) -> tuple:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        try:  # EXG-C17 : afferent Qdrant = cle lecture seule (seule source : forge_rag_store)
+            from nokido_agent.app.forge_rag_store import requete_qdrant
+        except ImportError:
+            from forge_rag_store import requete_qdrant
+        with urllib.request.urlopen(requete_qdrant(url), timeout=timeout) as r:
             brut = r.read().decode("utf-8", "replace")
         try:
             return json.loads(brut), ""

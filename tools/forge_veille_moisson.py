@@ -167,8 +167,16 @@ def _dire(m: str) -> None:
 
 
 def _post(url: str, charge: dict, delai: int = 45):
-    req = _u.Request(url, data=json.dumps(charge).encode(),
-                     headers={"Content-Type": "application/json"})
+    entetes = {"Content-Type": "application/json"}
+    if ":6333/" in url:  # EXG-C17 : recherche Qdrant = cle LECTURE SEULE
+        import sys as _sys
+        from pathlib import Path as _P
+
+        _sys.path.insert(0, str(_P(__file__).resolve().parents[1] / "app"))
+        from forge_rag_store import entetes_qdrant
+
+        entetes.update(entetes_qdrant())
+    req = _u.Request(url, data=json.dumps(charge).encode(), headers=entetes)
     return json.loads(_u.urlopen(req, timeout=delai).read())
 
 

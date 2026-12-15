@@ -2084,7 +2084,8 @@ def _palier_jure(fournisseur: str, taille: str):
 # les 6 h (TTL du disjoncteur : un appel perdu, 60 s, a chaque expiration). Exclusion jusqu'a la date incluse ; le
 # fournisseur revient SEUL le lendemain. Une date = une parole owner, jamais une deduction.
 # Owner 07/12 (choix « Exclure aussi l'API ») : agy = gemini -> la famille API aussi (gemini_gemma hors jurys).
-_EXCLUSIONS_DATEES = {"gemini_cli": "2026-12-13", "gemini": "2026-12-13", "gemini_flash_lite": "2026-12-13"}
+_EXCLUSIONS_DATEES = {"gemini_cli": "2026-12-12",  # AGY : quota rendu 13/12 (owner)
+                       "gemini": "2026-12-13", "gemini_flash_lite": "2026-12-13"}
 
 
 def _aujourd_hui():

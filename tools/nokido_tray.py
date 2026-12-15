@@ -78,7 +78,20 @@ JOURNAL_GARDIEN_OLLAMA = ROOT / "logs" / "gardien_maj_ollama.jsonl"
 #: 3/11 E4 (plan OAuth MCP) : ordres qui demandent une DECISION de l'owner (fenetre Oui/Non), renvoyee au hub par
 #: `demander_ordre decision-oui|decision-non` -- jamais une action du panneau. Miroir de forge_ordres_bureau.DECISIONS.
 DECISIONS_TRAY = ("oauth-consentement", "oauth-revocation", "ci-lancement", "release-chaine-execution",
-                  "go-accord", "integrer-critique", "pair-ordre", "moltbook-publier")
+                  "go-accord", "integrer-critique", "pair-ordre", "moltbook-publier",
+                  "gordon-consulter", "oauth-client-admin", "negociation-pare-feu", "chantier-ouverture")
+# 13/12 : le miroir ecrit a la main avait derive (gordon-consulter, oauth-client-admin, negociation-pare-feu absents :
+# le Oui de l'owner n'etait jamais renvoye au hub, ordre `pris` sans decision -- logs/ordres_bureau.jsonl,
+# ordre-474d3cac03cb). La SOURCE fait foi ; le miroir reste le repli si elle est illisible.
+# NR tests/nr/test_tray_decisions_miroir_source_nr.py.
+try:
+    try:
+        from nokido_agent.app.forge_ordres_bureau import DECISIONS as _DECISIONS_SOURCE
+    except ImportError:
+        from app.forge_ordres_bureau import DECISIONS as _DECISIONS_SOURCE
+    DECISIONS_TRAY = tuple(DECISIONS_TRAY) + tuple(d for d in _DECISIONS_SOURCE if d not in DECISIONS_TRAY)
+except Exception:  # noqa: BLE001  # muet-ok : source illisible = miroir seul, couvert par le NR de parite
+    pass
 ACTIONS_PANNEAU = ("start", "stop", "restart", "restart-hub", "status",
                    # Tailscale (2026-09-29) : seule la session owner peut le piloter.
                    "tailscale-statut", "funnel-ouvrir", "funnel-fermer",
@@ -860,12 +873,16 @@ def _prendre_ordre():
         # Oui = droits eleves (ring 1, inscrits au registre pour CE client), Non = ring 3 standard.
         # la 2e fenetre (droits eleves) n'existe QUE pour le consentement, jamais pour une revocation
         eleves = bool(oui) and action == "oauth-consentement" and _droits_eleves_par_fenetre(ordre)
-        decision = ("decision-oui-ring1" if eleves else "decision-oui") if oui else "decision-non"
+        decision = _reponse_decision(oui, eleves, ordre)
         try:
             r2 = _mcp("hub", {"action": "demander_ordre", "ordre": decision, "cible": ordre.get("id")})
         except Exception as exc:  # noqa: BLE001 - dit : la decision n'a pas atteint le hub
             r2 = {"etat": "ERREUR", "raison": f"{type(exc).__name__}: {exc}"[:80]}
         etat2 = r2.get("etat") if isinstance(r2, dict) else str(r2)[:60]
+        if ordre.get("_expire"):
+            _notify(f"Décision {action} EXPIRÉE après {ordre['_expire']} s sans réponse : NON, rien n'est fait "
+                    f"({ordre.get('cible') or ordre.get('id')}) — hub : {etat2}")
+            return
         if action == "oauth-revocation":
             _notify(f"Révocation OAuth {'ACCORDÉE' if oui else 'refusée'} ({ordre.get('id')}) — hub : {etat2}")
             return
@@ -908,7 +925,11 @@ def _prendre_ordre():
     if ordre.get("a_valider"):
         # Owner 30/10 : l'ordre demande par le CLI pilote se VALIDE ici, dans une fenetre ; rien sans le Oui.
         if not _valider_par_fenetre(ordre):
-            _notify(f"Ordre {ordre.get('id')} ({action}) NON validé : rien n'est exécuté")
+            if ordre.get("_expire"):
+                _notify(f"Ordre {ordre.get('id')} ({action}) EXPIRÉ après {ordre['_expire']} s sans réponse : "
+                        f"rien n'est exécuté")
+            else:
+                _notify(f"Ordre {ordre.get('id')} ({action}) NON validé : rien n'est exécuté")
             return
         lancer_panneau(action, origine=f"ordre {ordre.get('id')} de {ordre.get('demandeur')}, validé par fenêtre")
         return
@@ -924,11 +945,58 @@ def _droits_eleves_par_fenetre(ordre: dict) -> bool:
         texte = ("Accorder les DROITS ÉLEVÉS (ring 1) à ce client ?\n%s\n\nOui : ring 1, inscrit au registre pour CE "
                  "client.\nNon : ring 3 (standard)." % (ordre.get("raison") or ""))
         rep = ctypes.windll.user32.MessageBoxW(None, texte, "Nokido — droits du client OAuth",
-                                               0x4 | 0x30 | 0x10000 | 0x40000)    # YESNO | ICONWARNING | fg | top
+                                               0x4 | 0x30 | 0x100 | 0x10000 | 0x40000)  # YESNO|WARN|DEFBUTTON2(Non)|fg|top
         return rep == 6
     except Exception as exc:  # noqa: BLE001 - fenetre impossible = ring 3, et le dire
         _notify(f"Fenêtre des droits impossible ({type(exc).__name__}) : client au ring 3")
         return False
+
+
+# 14/12 (choix owner « délai puis NON, et le dire ») : une instance de tray a pris deux ordres (21:25, 21:42) sans
+# fenetre visible ; MessageBoxW sans delai les a retenus jusqu'a la relance du tray. La fenetre expire desormais a
+# l'echeance de l'ordre (bornee) et l'expiration vaut NON, notifiee. NR tests/nr/test_tray_validation_delai_nr.py
+VALIDATION_DELAI_MIN_S = 30.0
+VALIDATION_DELAI_MAX_S = float(os.environ.get("NOKIDO_TRAY_VALIDATION_S", "600") or 600)
+MB_TIMEDOUT = 32000
+
+
+def _delai_validation_s(ordre: dict, maintenant: float | None = None) -> float:
+    """Delai de la fenetre : jusqu'a l'echeance de l'ordre, borne a [MIN, MAX] ; sans echeance lisible : MAX."""
+    t = time.time() if maintenant is None else maintenant
+    try:
+        reste = float(ordre.get("echeance")) - t
+    except (TypeError, ValueError):
+        return VALIDATION_DELAI_MAX_S
+    return max(VALIDATION_DELAI_MIN_S, min(VALIDATION_DELAI_MAX_S, reste))
+
+
+def _boite_oui_non(ordre: dict, texte: str, user32=None) -> bool:
+    """Oui/Non au premier plan, AVEC delai. Seul Oui rend True ; l'expiration rend False et le DIT."""
+    if user32 is None:
+        import ctypes
+        user32 = ctypes.windll.user32
+    # 14/12 : MB_DEFBUTTON2 (0x100) = Non par defaut. La fenetre passe au premier plan : avec Oui par defaut, une
+    # touche Entree tapee ailleurs valait Oui (ordre-6a4eaac25701 9,3 s, ordre-ecaa11af67c0 2,4 s, sans clic voulu).
+    styles = 0x4 | 0x20 | 0x100 | 0x10000 | 0x40000  # YESNO | ICONQUESTION | DEFBUTTON2 | SETFOREGROUND | TOPMOST ; IDYES = 6
+    delai = _delai_validation_s(ordre)
+    boite = getattr(user32, "MessageBoxTimeoutW", None)
+    if boite is None:
+        _notify("Fenêtre sans délai (MessageBoxTimeoutW absent) : ordre %s" % ordre.get("id"))
+        return user32.MessageBoxW(None, texte, "Nokido — ordre à valider", styles) == 6
+    rep = boite(None, texte, "Nokido — ordre à valider", styles, 0, int(delai * 1000))
+    if rep == MB_TIMEDOUT:
+        # delai en s, lu par _reponse_decision (le hub consigne EXPIRE, pas un refus de l'owner) et par l'appelant,
+        # SEUL a notifier : un toast ici puis « refuse » chez l'appelant se contredisaient (14/12).
+        ordre["_expire"] = max(1, int(delai))
+        return False
+    return rep == 6
+
+
+def _reponse_decision(oui: bool, eleves: bool, ordre: dict) -> str:
+    """Reponse renvoyee au hub pour une DECISION : une fenetre expiree n'est pas un Non de l'owner (14/12)."""
+    if oui:
+        return "decision-oui-ring1" if eleves else "decision-oui"
+    return "decision-expiree" if ordre.get("_expire") else "decision-non"
 
 
 def _valider_par_fenetre(ordre: dict) -> bool:
@@ -1018,9 +1086,7 @@ def _valider_par_fenetre(ordre: dict) -> bool:
             texte = ("Nokido demande : %s\nDemandé par %s%s\n\nValider cet ordre ?"
                      % (ordre.get("action"), ordre.get("demandeur") or "?",
                         (" : %s" % ordre.get("raison")) if ordre.get("raison") else ""))
-        # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST ; IDYES = 6
-        rep = ctypes.windll.user32.MessageBoxW(None, texte, "Nokido — ordre à valider", 0x4 | 0x20 | 0x10000 | 0x40000)
-        return rep == 6
+        return _boite_oui_non(ordre, texte)
     except Exception as exc:  # noqa: BLE001 - fenetre impossible = NON, et le dire
         _notify(f"Fenêtre de validation impossible ({type(exc).__name__}) : ordre {ordre.get('id')} NON exécuté")
         return False

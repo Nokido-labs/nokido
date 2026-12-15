@@ -23,6 +23,7 @@ import copy
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -197,11 +198,29 @@ def _path_blocked(path: str, patterns: list[str], degages=None) -> str | None:
     `degages` : chemins LIBERES nommement (IP_CLEARANCE, owner 2026-09-30 --
     profil public `ip_clearance`, chemin -> statut publiable justifie). Un chemin
     libere n'est jamais bloque ; ses voisins sous le meme motif le restent.
+
+    LISTE BLANCHE dans les motifs (owner 2026-12-13, sandbox/ du public) : une
+    entree `!chemin` libere ce chemin EXACT -- jamais un motif (`*` refuse, il
+    rouvrirait une liste noire) -- devant tout motif bloquant. Elle vit dans
+    `blocked_paths` pour que CHAQUE juge la voie (gate du push, miroir, dist,
+    release gate), y compris ceux qui n'ont jamais lu `degages`.
     """
-    if degages and path in degages:
+    # FORME CANONIQUE (college d'experts 13/12, prisme securite, Claude headless 046e51049) : `a\b`, `./a`,
+    # `x/../a` et `Sandbox/` (FS insensible a la casse) contournaient le juge. Bloquer devient insensible a la
+    # casse ; LIBERER reste exact (casse comprise) : le juge ne peut que durcir. Hors racine = bloque.
+    canon = posixpath.normpath(str(path).replace("\\", "/"))
+    if canon == ".." or canon.startswith("../") or canon.startswith("/"):
+        return "<hors racine>"
+    if degages and (path in degages or canon in degages):
         return None
+    if ("!" + canon) in patterns and "*" not in canon:
+        return None
+    cle = canon.casefold()
     for pat in patterns:
-        if fnmatch(path, pat) or _glob_to_re(pat).match(path):
+        if pat.startswith("!"):
+            continue
+        motif = pat.casefold()
+        if fnmatch(cle, motif) or _glob_to_re(motif).match(cle):
             return pat
     return None
 

@@ -135,6 +135,18 @@ class SovereignFileLock:
 QDRANT_TIMEOUT_S = float(os.environ.get("LAFORGE_QDRANT_TIMEOUT_S", "5.0"))
 
 
+def _cle_qdrant(ecriture: bool = False) -> str:
+    """EXG-C17 : cle Qdrant par la seule source (`forge_rag_store.cle_qdrant`) ; "" si absente."""
+    import sys as _sys
+
+    _app = str(Path(__file__).resolve().parents[1] / "app")
+    if _app not in _sys.path:
+        _sys.path.insert(0, _app)
+    from forge_rag_store import cle_qdrant
+
+    return cle_qdrant(ecriture)
+
+
 def get_qdrant_client(path: str | Path = QDRANT_STORAGE_PATH, prefer_daemon: bool | None = None) -> QdrantClient:
     """Retourne un client Qdrant. Blueprint SSoT = EMBEDDED EXCLUSIF par défaut ;
     le daemon :6333 est un opt-in explicite (LAFORGE_QDRANT_PREFER_DAEMON=1),
@@ -147,7 +159,9 @@ def get_qdrant_client(path: str | Path = QDRANT_STORAGE_PATH, prefer_daemon: boo
         prefer_daemon = os.environ.get("LAFORGE_QDRANT_PREFER_DAEMON", "0") == "1"
     if prefer_daemon:
         try:
-            client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=QDRANT_TIMEOUT_S)
+            # EXG-C17 : cle d'ECRITURE (le sidecar peut creer/remplir la collection ; lecture seule non prouvee suffire)
+            client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=QDRANT_TIMEOUT_S,
+                                  api_key=_cle_qdrant(ecriture=True) or None, https=False)
             client.get_collections()
             return client
         except Exception:

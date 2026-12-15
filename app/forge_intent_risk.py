@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -642,8 +643,93 @@ def _aplatir(valeur, sortie: list) -> None:
         sortie.append(str(valeur))
 
 
+# 14/12 (owner « des négociations pare-feu m'arrivent très souvent ») : 26 négociations les 13-14/12, dont 12 du
+# POST_COMMIT qui réindexe chaque morceau d'un fichier commité par l'outil `rag` (texte dans `result`) : un mot du
+# motif CITÉ dans une docstring = une négociation par morceau. Une DONNÉE stockée n'exécute rien ; l'exemption est
+# PAR OUTIL (exact), jamais par nom de champ seul, et ne porte que sur les clés de premier niveau listées ici.
+# Tout le reste reste scanné : code de `run`, action/requête de `rag`, `explanation`. Le contenu écrit par
+# governed_edit garde ses propres gardes (AST, secrets, git-gate). NR test_intent_risk_donnees_non_scannees_nr.
+_DONNEES_NON_SCANNEES: dict[str, frozenset] = {
+    "rag": frozenset({"result", "text", "texte", "content", "contenu", "chunk", "document"}),
+    "governed_edit": frozenset({"blocks", "content"}),
+}
+# Outils en LECTURE SEULE : leurs arguments sont des requêtes de recherche, aucun n'agit.
+_OUTILS_LECTURE_SEULE = frozenset({"forge_deep_explore", "introspect", "read_function_body", "get_file_skeleton"})
+
+
+def _arguments_scannes(nom: str, args):
+    """Arguments soumis aux motifs : aucun pour un outil en lecture seule, sans les champs de données exemptés."""
+    if nom in _OUTILS_LECTURE_SEULE:
+        return None
+    exemptes = _DONNEES_NON_SCANNEES.get(nom)
+    if exemptes and isinstance(args, dict):
+        return {k: v for k, v in args.items() if k not in exemptes}
+    return args
+
+
+# 14/12 (choix owner « scanner le contenu au lancement ») : un script ecrit dans C:/tmp puis lance par
+# `run action=run_job path=...` n'etait juge que sur son CHEMIN. Son contenu (borne) est soumis aux memes motifs que
+# le code de `run`. trusted_script n'est pas concerne (script suivi par git, relu). Un fichier illisible est DIT au
+# journal et ne fait pas tomber le garde. Limite connue : le fichier peut changer entre ce scan et l'execution.
+_RUN_JOB_LECTURE_MAX = 512 * 1024
+
+
+def _script_versionne_intact(p, racine=None) -> bool:
+    """True seulement si `p` est SOUS la racine du depot Nokido, SUIVI par git et IDENTIQUE a HEAD (ni modifie ni
+    indexe autrement). Owner 15/12 (« trop de demandes tray, ce genre de demande devrait passer direct ») : un tel
+    script a deja franchi les gates de commit, son contenu ne se renegocie pas a chaque run_job.
+
+    Liste BLANCHE : seule la racine Nokido compte (un script committe dans un depot jetable C:/tmp/x/.git reste
+    scanne) ; git en echec, en delai ou illisible = False, donc scan. `racine` : point d'injection des NR
+    (test_intent_risk_script_versionne_intact_nr)."""
+    from pathlib import Path
+
+    r = Path(racine) if racine is not None else Path(__file__).resolve().parents[1]
+    try:
+        r = r.resolve()
+        rel = Path(p).resolve().relative_to(r).as_posix()
+    except (OSError, ValueError):
+        return False
+    try:
+        suivi = subprocess.run(["git", "-C", str(r), "ls-files", "--error-unmatch", "--", rel],
+                               capture_output=True, text=True, errors="replace", timeout=5)
+        if suivi.returncode != 0:
+            return False
+        intact = subprocess.run(["git", "-C", str(r), "diff", "--quiet", "HEAD", "--", rel],
+                                capture_output=True, text=True, errors="replace", timeout=5)
+        return intact.returncode == 0
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("[intent_risk] etat git ILLISIBLE pour %s (%s) : le script est scanne", rel, type(e).__name__)
+        return False
+
+
+def _contenu_run_job(nom: str, args) -> str | None:
+    """Texte du script lance par run_job (512 Ko au plus), ou None (autre action, chemin vide ou illisible, ou script
+    versionne intact du depot : `_script_versionne_intact`)."""
+    from pathlib import Path
+
+    if nom != "run" or not isinstance(args, dict) or str(args.get("action") or "") != "run_job":
+        return None
+    chemin = str(args.get("path") or "").strip()
+    if not chemin:
+        return None
+    p = Path(chemin)
+    if not p.is_absolute():
+        p = Path(__file__).resolve().parents[1] / p
+    if _script_versionne_intact(p):
+        logger.info("[intent_risk] script run_job versionne et intact, contenu non renegocie : %s", chemin)
+        return None
+    try:
+        with open(p, "rb") as f:
+            return f.read(_RUN_JOB_LECTURE_MAX).decode("utf-8", "replace")
+    except OSError as e:
+        logger.warning("[intent_risk] script run_job ILLISIBLE (%s) : %s", type(e).__name__, chemin)
+        return None
+
+
 def _texte_lexical(requested_tools: list) -> str:
-    """Nom d'outil (aussi sous forme « a b » pour « a_b ») + description + arguments, une valeur par ligne."""
+    """Nom d'outil (aussi sous forme « a b » pour « a_b ») + description + arguments, une valeur par ligne.
+    Les données stockées et les requêtes en lecture seule sont exclues (`_arguments_scannes`)."""
     morceaux: list = []
     for t in requested_tools:
         if not isinstance(t, dict):
@@ -652,8 +738,11 @@ def _texte_lexical(requested_tools: list) -> str:
         fn = t.get("function") if isinstance(t.get("function"), dict) else {}
         nom = str(fn.get("name") or t.get("name") or "")
         morceaux += [nom, re.sub(r"[_\-.]+", " ", nom), str(fn.get("description") or t.get("description") or "")]
-        _aplatir(t.get("arguments", fn.get("arguments")), morceaux)
-        _aplatir(t.get("input"), morceaux)
+        _aplatir(_arguments_scannes(nom, t.get("arguments", fn.get("arguments"))), morceaux)
+        _aplatir(_arguments_scannes(nom, t.get("input")), morceaux)
+        contenu = _contenu_run_job(nom, t.get("arguments", fn.get("arguments")))
+        if contenu:
+            morceaux.append(contenu)
     return "\n".join(m for m in morceaux if m)
 
 

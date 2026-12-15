@@ -102,6 +102,7 @@ CRITICAL_RFCS = {
         "RFC 7523",  # assertion JWT
         "RFC 7009",  # revocation de jeton OAuth 2.0
         "RFC 7591",  # enregistrement dynamique de client OAuth 2.0
+        "RFC 7592",  # gestion du client enregistre (lecture, mise a jour, suppression), page Clients OAuth 13/12
         "RFC 7636",  # PKCE
         "RFC 7662",  # introspection de jeton
         "RFC 9068",  # profil JWT des jetons d'acces

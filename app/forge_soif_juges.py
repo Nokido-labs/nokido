@@ -159,19 +159,32 @@ class _ConteneurProcessus:
             self._win_job_handle = None
 
 
-def _attacher_job_win32_ctypes(pid: int, mem_bytes: int | None) -> int | None:
-    """Cree un Job Object Win32 (KILL_ON_JOB_CLOSE + PROCESS_MEMORY) en ctypes pur.
+def _attacher_job_win32_ctypes(
+    pid: int,
+    mem_bytes: int | None,
+    *,
+    job_mem_bytes: int | None = None,
+    kernel32_dll=None,
+) -> int | None:
+    """Cree un Job Object Win32 (KILL_ON_JOB_CLOSE + PROCESS_MEMORY et/ou JOB_MEMORY) en ctypes pur.
 
-    `mem_bytes=None` : KILL_ON_JOB_CLOSE seul (07/12, docling : la vie de l'enfant liee a celle du parent, sans
-    plafond par processus -- le garde RSS de l'arbre coupe ET dit son motif ; un MemoryError le court-circuiterait).
+    `mem_bytes=None` et `job_mem_bytes=None` : KILL_ON_JOB_CLOSE seul (07/12, docling : la vie de l'enfant
+    liee a celle du parent, sans plafond par processus -- le garde RSS de l'arbre coupe ET dit son motif).
+    `job_mem_bytes` (> 0) arme JOB_OBJECT_LIMIT_JOB_MEMORY (plafond total de l'arbre du job, EXG-13 Lot 1).
     """
     import ctypes
     from ctypes import wintypes as wt
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if mem_bytes is not None and int(mem_bytes) <= 0:
+        return None
+    if job_mem_bytes is not None and int(job_mem_bytes) <= 0:
+        return None
+
+    kernel32 = kernel32_dll if kernel32_dll is not None else ctypes.WinDLL("kernel32", use_last_error=True)
 
     JOB_OBJECT_EXTENDED_LIMIT_INFO = 9
     JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+    JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
     PROCESS_SET_QUOTA = 0x0100
     PROCESS_TERMINATE = 0x0001
@@ -209,16 +222,17 @@ def _attacher_job_win32_ctypes(pid: int, mem_bytes: int | None) -> int | None:
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
-    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
-    kernel32.CreateJobObjectW.restype = wt.HANDLE
-    kernel32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
-    kernel32.SetInformationJobObject.restype = wt.BOOL
-    kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-    kernel32.OpenProcess.restype = wt.HANDLE
-    kernel32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
-    kernel32.AssignProcessToJobObject.restype = wt.BOOL
-    kernel32.CloseHandle.argtypes = [wt.HANDLE]
-    kernel32.CloseHandle.restype = wt.BOOL
+    if kernel32_dll is None:
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wt.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+        kernel32.SetInformationJobObject.restype = wt.BOOL
+        kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        kernel32.OpenProcess.restype = wt.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wt.BOOL
+        kernel32.CloseHandle.argtypes = [wt.HANDLE]
+        kernel32.CloseHandle.restype = wt.BOOL
 
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
@@ -228,6 +242,9 @@ def _attacher_job_win32_ctypes(pid: int, mem_bytes: int | None) -> int | None:
     if mem_bytes is not None:
         info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY
         info.ProcessMemoryLimit = int(mem_bytes)
+    if job_mem_bytes is not None:
+        info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY
+        info.JobMemoryLimit = int(job_mem_bytes)
     ok = kernel32.SetInformationJobObject(
         job, JOB_OBJECT_EXTENDED_LIMIT_INFO, ctypes.byref(info), ctypes.sizeof(info)
     )
@@ -245,6 +262,76 @@ def _attacher_job_win32_ctypes(pid: int, mem_bytes: int | None) -> int | None:
     finally:
         kernel32.CloseHandle(hproc)
     return int(job)
+
+
+def _job_memoire_depassee_win32_ctypes(handle: int, *, kernel32_dll=None) -> bool:
+    """Interroge QueryInformationJobObject pour savoir si le plafond JOB_MEMORY a ete atteint."""
+    if not handle:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        kernel32 = kernel32_dll if kernel32_dll is not None else ctypes.WinDLL("kernel32", use_last_error=True)
+        JOB_OBJECT_EXTENDED_LIMIT_INFO = 9
+        JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wt.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wt.DWORD),
+                ("Affinity", ctypes.c_void_p),
+                ("PriorityClass", wt.DWORD),
+                ("SchedulingClass", wt.DWORD),
+            ]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        if kernel32_dll is None:
+            kernel32.QueryInformationJobObject.argtypes = [
+                wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.c_void_p
+            ]
+            kernel32.QueryInformationJobObject.restype = wt.BOOL
+
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        ok = kernel32.QueryInformationJobObject(
+            wt.HANDLE(handle),
+            JOB_OBJECT_EXTENDED_LIMIT_INFO,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+        if not ok:
+            return False
+        flags = int(info.BasicLimitInformation.LimitFlags or 0)
+        limite = int(info.JobMemoryLimit or 0)
+        pic = int(info.PeakJobMemoryUsed or 0)
+        return bool((flags & JOB_OBJECT_LIMIT_JOB_MEMORY) and limite > 0 and pic >= limite)
+    except Exception:
+        _log.debug("QueryInformationJobObject ctypes refuse", exc_info=True)
+        return False
 
 
 def _fermer_job_win32_ctypes(handle: int, *, terminer: bool = False) -> None:

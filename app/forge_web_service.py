@@ -66,6 +66,11 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = Path(__file__).resolve().parent
 
 # ── SSH blocklist — commandes interdites depuis la Web UI ─────────────────────
+#: Refus unique des chemins d'execution locale (R7, 12/12). Ils passaient une chaine a `shell=True` derriere la seule
+#: liste noire ci-dessous ; ils refusent desormais tout, sans jamais lancer d'interpreteur.
+REFUS_SHELL = ("execution shell desactivee : module gele, liste noire insuffisante (audit 12/12, R7) ; "
+               "la capacite renaitra par liste BLANCHE de commandes nommees, arguments en liste")
+
 _SSH_BLOCKLIST = re.compile(
     r"(rm\s+-rf|mkfs|dd\s+if=|shutdown|reboot|halt|poweroff"
     r"|passwd|visudo|chmod\s+777|>\s*/etc|curl\s.*\|\s*sh"
@@ -523,11 +528,11 @@ def workflow_run(name: str) -> list[dict]:
     results = []
     for step in wfs[name]:
         step = str(step).strip()
-        if _SSH_BLOCKLIST.search(step):
-            results.append({"step": step, "ok": False, "stdout": "", "stderr": "Commande refusée (sécurité)"})
-            continue
-        try:
-            r = subprocess.run(step, shell=True, capture_output=True, text=True, timeout=30, cwd=str(ROOT), errors="replace")
+        # FAIL-CLOSED (audit externe 12/12, R7) : aucune etape n'atteint un interpreteur de commandes.
+        results.append({"step": step, "ok": False, "stdout": "", "stderr": REFUS_SHELL})
+        continue
+        try:  # code mort conserve pour la lecture du gel, jamais atteint
+            r = subprocess.run(["__shell_desactive__"], capture_output=True, text=True, timeout=30, cwd=str(ROOT), errors="replace")
             results.append(
                 {
                     "step": step,
@@ -822,16 +827,15 @@ def run_local(command: str, timeout: int = 30) -> dict:
     Exécute une commande shell locale (sur la machine Nokido).
     Security : même blocklist que SSH.
     """
-    command = str(command).strip()
-    if not command:
-        return {"ok": False, "error": "Commande vide"}
-    if _SSH_BLOCKLIST.search(command):
-        return {"ok": False, "error": "Commande refusée (sécurité)"}
+    # FAIL-CLOSED (audit externe 12/12, R7) : une liste NOIRE sur du shell n'est pas une securite (en-tete du module).
+    # Plus aucune chaine n'atteint un interpreteur ; la capacite renaitra par liste BLANCHE de commandes nommees.
+    return {"ok": False, "error": REFUS_SHELL}
+    command = str(command).strip()  # code mort conserve pour la lecture du gel, jamais atteint
     timeout = max(5, min(int(timeout), 120))
     try:
         import subprocess
 
-        r = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=timeout, cwd=str(ROOT), errors="replace")
+        r = subprocess.run(["__shell_desactive__"], capture_output=True, text=True, timeout=timeout, cwd=str(ROOT), errors="replace")
         return {
             "ok": True,
             "stdout": r.stdout[:3000],

@@ -157,6 +157,9 @@ def _dp(monkeypatch):
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "dist_promotion_herit_nr", mod)
     spec.loader.exec_module(mod)
+    # 15/12 FERMETURE_167 lot 1 : la signature (PRV-001) est jugee par test_promotion_preuve_signee_nr ; ici on juge
+    # l'HERITAGE -- doublure declaree de la signature, comme celle de `_juge`.
+    mod._signature = lambda p, sha, octets: (True, "doublure")
     return mod
 
 
@@ -169,6 +172,8 @@ def _preuve_ci(racine: Path, sha: str):
 
 def test_promotion_herite_de_l_ancetre_certifie(monkeypatch, tmp_path, depot):
     dp = _dp(monkeypatch)
+    # 12/12 : juge reel = forge_ci_proof.certifie() (NR test_promotion_certifie_canonique_nr) ; ici on juge l'HERITAGE.
+    monkeypatch.setattr(dp, "_juge", lambda j: (j.get("certification_state") == "SUITE_COMPLETE", "doublure"))
     d, certifie = depot
     _bump(d)
     cible = _commit(d, "chore(release): 0.20.14")

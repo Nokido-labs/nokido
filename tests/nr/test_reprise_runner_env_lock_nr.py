@@ -16,7 +16,8 @@ import forge_ci_proof as P  # noqa: E402
 SHA = "a" * 40
 TREE = "t" * 40
 M = {"os": "Windows 11", "arch": "AMD64", "modele_cpu": "Ryzen", "processeur": "AMD64 F25"}
-ATT = {"plan": "p1", "contrat": "c1", "lock": "L1", "match": "CONFORME", "substrat": dict(M), "tree": TREE}
+ATT = {"plan": "p1", "contrat": "c1", "lock": "L1", "match": "CONFORME", "substrat": dict(M), "tree": TREE,
+       "contexte": "ctx-1"}
 
 
 def _preuve(**sur):
@@ -24,7 +25,7 @@ def _preuve(**sur):
                 test_plan_hash="p1", ci_contract_hash="c1", environment_fingerprint="env", observed_head=SHA,
                 observed_tree=TREE, failure_stage=None, proof_root="x", execution_id="ci-reference-x",
                 dependency_lock_hash="L1", dependency_match="CONFORME", contrat_illisible=[], extra=None,
-                substrat=dict(M), proof_write_error=None)
+                substrat=dict(M), proof_write_error=None, contexte_reprise_hash="ctx-1")
     base.update(sur)
     return P.manifeste(**base)
 

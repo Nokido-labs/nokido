@@ -259,8 +259,28 @@ def plan_reconciliation(fichiers_commit, fichiers_nommes) -> dict:
             "manquants": [f for f in n if f not in c]}
 
 
-def message_reconciliation(sha: str, agent: str, sujet: str) -> str:
-    return "integre(%s): %s (reconcilie %s, fichiers nommes seuls)" % (agent, sujet or "livraison", sha)
+def message_reconciliation(sha: str, agent: str, sujet: str, notes=()) -> str:
+    """15/12 REL-NOTES : sans `sujet`, le sujet du commit SOURCE (jamais « livraison » quand il est lisible) ; les
+    trailers `Changelog:` de la livraison sont reportes, sinon les notes de version perdent ce qui a ete livre."""
+    tete = "integre(%s): %s (reconcilie %s, fichiers nommes seuls)" % (agent, sujet or "livraison", sha)
+    notes = [n for n in notes if n and n.strip()]
+    return tete + ("\n\n" + "\n".join("Changelog: %s" % n.strip() for n in notes) if notes else "")
+
+
+def _resume_source(sha: str, root) -> tuple:
+    """(sujet, [notes Changelog]) de la livraison alpha..sha ; illisible -> ("", []) DIT, jamais invente."""
+    rc, sujet, err = _git(["log", "-1", "--format=%s", sha], root)
+    if rc != 0:
+        print("[merge-gate] sujet du commit source illisible (%s) : « livraison »" % _motif_git(err),
+              file=sys.stderr, flush=True)
+        sujet = ""
+    rc, out, err = _git(["log", "--format=%(trailers:key=Changelog,valueonly,separator=%x0A)", "alpha.." + sha], root)
+    if rc != 0:
+        print("[merge-gate] trailers Changelog illisibles (%s) : non reportes" % _motif_git(err), file=sys.stderr,
+              flush=True)
+        out = ""
+    notes = [n.strip() for n in (out or "").splitlines() if n.strip() and n.strip().lower() != "aucun"]
+    return (sujet or "").strip(), list(dict.fromkeys(notes))
 
 
 def _motif_git(err: str, out: str = "") -> str:
@@ -621,7 +641,8 @@ def _reconcilier_impl(sha,fichiers_nommes, apply=False, agent="?", sujet="", tes
         return r
     if allow_critical and critiques:
         r["derogation_critique"] = True
-    return _achever(r, plan, root, tests, message_reconciliation(sha, agent, sujet),
+    sujet_source, notes = _resume_source(sha, root)
+    return _achever(r, plan, root, tests, message_reconciliation(sha, agent, sujet or sujet_source, notes),
                     origine={"sha": sha, "agent": _agent_origine(agent), "job_id": job_id})
 
 

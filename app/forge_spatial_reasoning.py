@@ -29,7 +29,6 @@ import argparse
 import json
 import logging
 import math
-import pickle
 import sqlite3
 import sys
 from collections import defaultdict
@@ -38,7 +37,40 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "RAG" / "embeddings.db"
-MAP_CACHE = ROOT / "data" / "spatial_map.pkl"
+# JSON, plus pickle (audit externe 12/12, R8) : `pickle.load` d'un fichier modifiable = execution de code. L'ancien
+# `spatial_map.pkl` n'est JAMAIS relu ; le cache se reconstruit (c'est un cache).
+MAP_CACHE = ROOT / "data" / "spatial_map.json"
+_FORMAT_CACHE = "nokido-spatial-v1"
+
+
+def _vers_json(v):
+    """Codec TYPE : ndarray, tuple et dict (cles non chaines) survivent a l'aller-retour."""
+    if isinstance(v, dict):
+        return {"di": [[(k.tolist() if hasattr(k, "tolist") else k), _vers_json(x)] for k, x in v.items()]}
+    if isinstance(v, tuple):
+        return {"tu": [_vers_json(x) for x in v]}
+    if isinstance(v, list):
+        return [_vers_json(x) for x in v]
+    if hasattr(v, "tolist"):  # ndarray et scalaires numpy
+        return {"nd": v.tolist()} if getattr(v, "ndim", 0) else v.tolist()
+    return v
+
+
+def _depuis_json(v):
+    if isinstance(v, list):
+        return [_depuis_json(x) for x in v]
+    if isinstance(v, dict):
+        if "di" in v:
+            return {(tuple(k) if isinstance(k, list) else k): _depuis_json(x) for k, x in v["di"]}
+        if "tu" in v:
+            return tuple(_depuis_json(x) for x in v["tu"])
+        if "nd" in v:
+            try:
+                import numpy as _np
+                return _np.asarray(v["nd"])
+            except ImportError:
+                return v["nd"]
+    return v
 MAP_CACHE.parent.mkdir(parents=True, exist_ok=True)
 
 logger = logging.getLogger("spatial_reasoning")
@@ -204,25 +236,29 @@ class SpatialMap:
         self.save()
 
     def save(self, path: Path = MAP_CACHE):
-        with open(path, "wb") as f:
-            pickle.dump(
-                {
-                    "coords": self.coords,
-                    "place_cells": self.place_cells,
-                    "cell_centers": self.cell_centers,
-                },
-                f,
-            )
+        import json as _json
+        donnees = {"format": _FORMAT_CACHE, "coords": _vers_json(self.coords),
+                   "place_cells": _vers_json(self.place_cells), "cell_centers": _vers_json(self.cell_centers)}
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(_json.dumps(donnees), encoding="utf-8")
+        tmp.replace(path)
         logger.info(f"saved to {path}")
 
     def load(self, path: Path = MAP_CACHE) -> bool:
         if not path.exists():
             return False
-        with open(path, "rb") as f:
-            data = pickle.load(f)
-        self.coords = data.get("coords", {})
-        self.place_cells = data.get("place_cells", {})
-        self.cell_centers = data.get("cell_centers", {})
+        import json as _json
+        try:
+            data = _json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("cache spatial illisible (%s) : reconstruction necessaire", type(exc).__name__)
+            return False
+        if not isinstance(data, dict) or data.get("format") != _FORMAT_CACHE:
+            logger.warning("cache spatial au format inconnu : ignore")
+            return False
+        self.coords = _depuis_json(data.get("coords", {"di": []}))
+        self.place_cells = _depuis_json(data.get("place_cells", {"di": []}))
+        self.cell_centers = _depuis_json(data.get("cell_centers", {"di": []}))
         return True
 
     def locate(self, chunk_id: str) -> tuple[float, float, int] | None:

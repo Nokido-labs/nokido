@@ -74,6 +74,23 @@ def app(hub):
     return asyncio.run(hub._build_app())
 
 
+@pytest.fixture(autouse=True)
+def _cle_videur_de_test(tmp_path, monkeypatch):
+    """13/12 (CI e389) : le videur lisait SA vraie cle (sandbox/.videur_hmac.key), illisible par construction pour le
+    compte de la suite pure (LaForgeSbxOffline) -> 401 avant tout controle de portee. Ce test prouve la consommation
+    de la PORTEE, pas la cle : il fournit la sienne, fabriquee ici, sans valeur."""
+    cle = tmp_path / "videur_hmac.key"
+    cle.write_bytes(b"v" * 48)
+    for nom in ("forge_videur", "nokido_agent.app.forge_videur"):
+        try:  # importe ICI : le videur n'est charge qu'au premier appel, apres cette fixture
+            mod = importlib.import_module(nom)
+        except ImportError:
+            continue
+        if hasattr(mod, "_HMAC_KEY_FILE"):
+            monkeypatch.setattr(mod, "_HMAC_KEY_FILE", cle)
+            monkeypatch.setattr(mod, "_hmac_key_cache", None)
+
+
 @pytest.fixture()
 def compteurs(hub, monkeypatch):
     """Compte les EFFETS. Le cas ALLOW prouve que ces compteurs savent bouger :
@@ -93,6 +110,7 @@ def compteurs(hub, monkeypatch):
     # corps : l'import se refait a chaque appel, donc la substitution est vue.
     monkeypatch.setattr(bus, "publish", _publish)
     monkeypatch.setattr(hub, "_tool_call", _tool_call)
+    monkeypatch.setattr(hub, "_appelant_loopback_du_proprietaire", lambda _req: True)
     return etat
 
 
@@ -117,7 +135,7 @@ def test_scope_INSUFFISANT_refuse_ET_n_atteint_aucun_effet(app, compteurs):
     r = _appeler(app, _jeton({"rag": ["query"]}))
     assert r.status_code == 403, (
         "un porteur authentifie SANS `rag:ingest` a ete accepte (status %d) : "
-        "la route ne consomme pas la portee" % r.status_code)
+        "la route ne consomme pas la portee -- reponse %s" % (r.status_code, r.text[:300]))
     assert compteurs["publish"] == 0, (
         "REFUSE mais %d publication(s) sur le bus : le refus ne protege pas "
         "l'effet, il le commente" % compteurs["publish"])

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 __FORGE_COLOR__ = "membrane/autorisation-clients-oauth : etat de l'autorite OAuth du hub (codes, renouvellements)"
 
+import contextvars
 import hashlib
 import hmac
 import json
@@ -32,11 +33,23 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlencode
 
 from app import forge_oauth_route as _R
 from app import forge_signature_hub as _S
+
+
+def _outils_oauth_var():
+    for nom in ("app.forge_oauth_clients", "nokido_agent.app.forge_oauth_clients"):
+        mod = sys.modules.get(nom)
+        if mod is not None and isinstance(getattr(mod, "OUTILS_OAUTH_REQUETE", None), contextvars.ContextVar):
+            return mod.OUTILS_OAUTH_REQUETE
+    return contextvars.ContextVar("nokido_outils_oauth_requete", default=None)
+
+
+OUTILS_OAUTH_REQUETE = _outils_oauth_var()
+_OUTIL_NOM_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
 
 DUREE_DEMANDE_S = 600          # attente du consentement owner
 DUREE_CODE_S = 300             # RFC 6749 §4.1.2 : courte
@@ -134,7 +147,39 @@ CLIENTS_PREINSCRITS: Dict[str, Dict[str, Any]] = {
         "grant_types": ["authorization_code", "refresh_token"],
         "redirect_uris": ["http://127.0.0.1:33389/mcp-oauth-callback"],
     },
+    # 13/12 (decision owner, IDN-AGY-001) : client PUBLIC pre-inscrit pour l'AGY CLI interactif (sans segment compte
+    # pour l'instant). Gabarit nkc_<agent>_<canal>_<flux>_<identite>. NR tests/nr/test_gabarit_client_oauth_nr.py
+    "nkc_agy_cli_oauth_interactif": {
+        "client_name": "Antigravity CLI interactif",
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "redirect_uris": ["https://antigravity.google/oauth-callback"],
+    },
 }
+
+# dérogation datée 2026-12-13, alias plus tard
+DEROGATION_GABARIT_NKC = frozenset({
+    "nkc_mammouth_code",
+    "nkc_mammouth_headless_1",
+    "nkc_codex_headless_1",
+    "nkc_agy_headless_1",
+    "nkc_agy_headless_gcp",
+    "nkc_agy_gcp",
+    "nkc_agy_app",
+    "nkc_agy_ide",
+    "nkc_DeLuKKmiJwqLrEI6t-HmeQMC",
+})
+
+_GABARIT_NKC_RE = re.compile(r"^nkc_[a-z0-9]+_[a-z0-9]+_oauth_[a-z0-9]+(_[a-z0-9]+)?\Z")
+
+
+def client_id_conforme(client_id: str) -> bool:
+    """Verifie qu'un client_id OAuth pre-inscrit respecte le gabarit IDN-NOM-001/002."""
+    if not isinstance(client_id, str):
+        return False
+    if "@" in client_id or "S-1-" in client_id:
+        return False
+    return bool(_GABARIT_NKC_RE.match(client_id))
 
 CONFIG_SURFACES = Path(__file__).resolve().parent.parent / "config" / "oauth_surfaces.json"
 
@@ -210,6 +255,86 @@ def _surface_correspond(nom: str, attendue: Any) -> bool:
     if isinstance(attendue, (list, tuple, set)):
         return any(isinstance(x, str) and bool(x) and nom == x for x in attendue)
     return False
+
+
+def valider_perimetre(perimetre: Optional[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Valide un perimetre `{ring, outils, write_paths, expire_le}` d'un client OAuth (IDN-PAGE-004)."""
+    if not isinstance(perimetre, dict):
+        return None, "invalid_perimetre:objet attendu"
+    ring_brut = perimetre.get("ring", 3)
+    if isinstance(ring_brut, bool):
+        return None, "invalid_perimetre:ring invalide"
+    try:
+        ring = int(ring_brut)
+    except (TypeError, ValueError):
+        return None, "invalid_perimetre:ring invalide"
+    if ring < 1 or ring > 3:
+        return None, "invalid_perimetre:ring hors borne [1..3]"
+
+    outils_brut = perimetre.get("outils")
+    outils_norm: Optional[List[str]] = None
+    if outils_brut is not None:
+        if not isinstance(outils_brut, (list, tuple)):
+            return None, "invalid_perimetre:outils doit etre une liste"
+        vus = set()
+        outils_norm = []
+        for o in outils_brut:
+            if not isinstance(o, str) or not _OUTIL_NOM_RE.fullmatch(o.strip()):
+                return None, "invalid_perimetre:nom d'outil invalide"
+            on = o.strip()
+            if on not in vus:
+                vus.add(on)
+                outils_norm.append(on)
+        outils_norm.sort()
+
+    wp_brut = perimetre.get("write_paths", [])
+    if wp_brut is None:
+        wp_brut = []
+    if not isinstance(wp_brut, (list, tuple)):
+        return None, "invalid_perimetre:write_paths doit etre une liste"
+    wp_norm: List[str] = []
+    for p in wp_brut:
+        if not isinstance(p, str):
+            return None, "invalid_perimetre:write_paths doit contenir des chaines"
+        ps = p.strip().replace("\\", "/")
+        if not ps or ".." in ps.split("/") or any(ord(c) < 32 for c in ps):
+            return None, "invalid_perimetre:chemin d'ecriture interdit"
+        if ps not in wp_norm:
+            wp_norm.append(ps)
+    wp_norm.sort()
+
+    exp_brut = perimetre.get("expire_le")
+    expire_le: Optional[float] = None
+    if exp_brut not in (None, ""):
+        if isinstance(exp_brut, bool):
+            return None, "invalid_perimetre:expire_le invalide"
+        try:
+            expire_le = float(exp_brut)
+        except (TypeError, ValueError):
+            return None, "invalid_perimetre:expire_le invalide"
+        if expire_le <= 0:
+            return None, "invalid_perimetre:expire_le doit etre positif"
+
+    return {
+        "ring": ring,
+        "outils": outils_norm,
+        "write_paths": wp_norm,
+        "expire_le": expire_le,
+    }, None
+
+
+def perimetre_vers_scope(perimetre: Dict[str, Any]) -> str:
+    """Traduit un perimetre valide en chaine `scope` RFC 6749 (IDN-PAGE-004)."""
+    portees = [_R.PORTEE_HUB, "ring:%d" % int(perimetre["ring"])]
+    outils = perimetre.get("outils")
+    if outils is not None:
+        portees.append("mcp:tools_scoped")
+        portees.extend("tool:%s" % o for o in sorted(set(outils)))
+    wp = perimetre.get("write_paths") or []
+    if wp:
+        portees.append("mcp:write")
+        portees.extend("write:%s" % p.replace(" ", "%20") for p in sorted(set(wp)))
+    return " ".join(portees)
 
 
 def clients_preinscrits(config_surfaces=None) -> Dict[str, Dict[str, Any]]:
@@ -406,8 +531,17 @@ class AutoriteClientsHub:
         self._familles_nees: Dict[str, float] = {k: float(v) for k, v in self._lire("familles_nees.json", {}).items()}
         self._famille_max_s = _famille_max_s()
         self._jti_revoques: Dict[str, float] = self._lire("jti_revoques.json", {})
+        self._emissions: Dict[str, float] = {
+            str(k): float(v) for k, v in self._lire("emissions_clients.json", {}).items()
+        }
+        self._revocations_clients: Dict[str, Dict[str, Any]] = self._lire("revocations_clients.json", {})
+        for cid, rev in self._revocations_clients.items():
+            if cid in self._clients and isinstance(rev, dict):
+                self._clients[cid] = dict(self._clients[cid], **rev)
         self._demandes: Dict[str, Dict[str, Any]] = {}
         self._codes: Dict[str, Dict[str, Any]] = {}
+        # RFC 7592 : empreinte sha256 du registration_access_token par client DCR, jamais le RAT en clair (lot C).
+        self._rats: Dict[str, str] = dict(self._lire("rats_rfc7592.json", {}) or {})
 
     def _mtime_clients(self) -> Optional[int]:
         try:
@@ -493,19 +627,260 @@ class AutoriteClientsHub:
         self._ecrire("familles_revoquees.json", sorted(self._familles_revoquees))
         self._ecrire("familles_nees.json", self._familles_nees)
         self._ecrire("jti_revoques.json", self._jti_revoques)
+        self._ecrire("emissions_clients.json", self._emissions)
+        self._ecrire("revocations_clients.json", self._revocations_clients)
+
+    def _auditer(self, qui: str, quoi: str, client_id: str, avant: Any, apres: Any,
+                 accord_tray: str = "direct") -> None:
+        """Une ligne JSON par ecriture d'administration, sans aucune valeur secrete (IDN-PAGE-008)."""
+        entree = {
+            "ts": int(self._t()),
+            "qui": str(qui or "owner")[:80],
+            "quoi": str(quoi)[:60],
+            "client_id": str(client_id)[:120],
+            "avant": avant,
+            "apres": apres,
+            "accord_tray": str(accord_tray or "direct")[:120],
+        }
+        p = self._d / "oauth_clients_audit.log"
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entree, ensure_ascii=False, sort_keys=True) + "\n")
+
+    def _resumer_pour_audit(self, client_id: str) -> Optional[Dict[str, Any]]:
+        rec = self._clients.get(client_id)
+        if not isinstance(rec, dict):
+            return None
+        return {
+            "statut": rec.get("statut") or ("actif" if rec.get("client_id_issued_at") is not None else "INCONNU"),
+            "origine": self._origine_de(client_id, rec),
+            "scope": rec.get("scope"),
+            "expire_le": rec.get("expire_le"),
+            "ring": (rec.get("perimetre") or {}).get("ring") if isinstance(rec.get("perimetre"), dict) else None,
+        }
+
+    def _origine_de(self, client_id: str, rec: Dict[str, Any]) -> str:
+        if client_id in self._preinscrits or rec.get("preinscrit"):
+            return "code"
+        orig = rec.get("origine")
+        if orig in ("code", "dcr", "owner_page"):
+            return orig
+        return "dcr"
+
+    def _revoquer_jetons_client(self, client_id: str) -> Tuple[int, int]:
+        """Coupe toutes les familles, codes, renouvellements et demandes en attente d'un client."""
+        familles = {r["famille"] for r in self._renouv.values() if r.get("client_id") == client_id}
+        familles |= {r["famille"] for r in self._codes.values()
+                     if r.get("client_id") == client_id and r.get("famille")}
+        retires = [h for h, r in self._renouv.items() if r.get("client_id") == client_id]
+        for h in retires:
+            del self._renouv[h]
+        self._familles_revoquees |= familles
+        for h in [h for h, r in self._codes.items() if r.get("client_id") == client_id]:
+            del self._codes[h]
+        for i in [i for i, d in self._demandes.items() if d.get("client_id") == client_id]:
+            del self._demandes[i]
+        return len(familles), len(retires)
+
+    def _controler_etat_client(self, client_id: str) -> str:
+        """Controle paresseux d'etat et d'expiration (IDN-PAGE-007, sans tache planifiee).
+        Appeler sous self._verrou ou en lecture coherente."""
+        rec = self._clients.get(client_id)
+        if not isinstance(rec, dict):
+            return "INCONNU"
+        if rec.get("statut") == "revoque" or client_id in self._revocations_clients:
+            return "revoque"
+        exp = rec.get("expire_le")
+        if exp is not None:
+            try:
+                if self._t() >= float(exp):
+                    if rec.get("statut") != "expire":
+                        avant = self._resumer_pour_audit(client_id)
+                        rec["statut"] = "expire"
+                        rec["expire_a"] = int(self._t())
+                        self._revoquer_jetons_client(client_id)
+                        self._ecrire_clients()
+                        self._persister()
+                        self._auditer("systeme:expiration", "expirer_client", client_id,
+                                      avant, self._resumer_pour_audit(client_id), accord_tray="horloge")
+                    return "expire"
+            except (TypeError, ValueError):
+                return "INCONNU"
+        st = rec.get("statut")
+        if st in ("actif", "revoque", "expire"):
+            return st
+        if client_id in self._preinscrits or rec.get("client_id_issued_at") is not None:
+            return "actif"
+        return "INCONNU"
 
     # ── inscription (RFC 7591) ───────────────────────────────────────────────────────────────────────────────
     def inscrire(self, meta: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         client, err = _R.valider_inscription(meta)
         if err:
             return None, err
+        client.setdefault("origine", "dcr")
+        client.setdefault("statut", "actif")
         with self._verrou:
             self._clients[client["client_id"]] = client
             self._ecrire_clients()
-        return client, None
+            rat = self._emettre_rat(client["client_id"])
+        # RFC 7591 §3.2.1 / RFC 7592 §3 : le RAT n'est rendu qu'ici et a chaque rotation, jamais stocke en clair.
+        return dict(client, registration_access_token=rat,
+                    registration_client_uri=self._uri_inscription(client["client_id"])), None
 
-    def client(self, client_id: str) -> Optional[Dict[str, Any]]:
-        return self._clients.get(client_id)
+    def inscrire_owner_page(
+        self,
+        meta: Dict[str, Any],
+        perimetre: Optional[Dict[str, Any]] = None,
+        auteur: str = "owner",
+        accord_tray: str = "direct",
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Inscription locale d'origine `owner_page` : gabarit IDN-NOM-001/002 + RFC 7591 + perimetre (IDN-PAGE-003/004)."""
+        if not isinstance(meta, dict):
+            return None, "invalid_client_metadata"
+        cid = meta.get("client_id")
+        if not client_id_conforme(cid):
+            return None, "invalid_client_id"
+        if cid in self._preinscrits:
+            return None, "client_id_reserve"
+        valide, err = _R.valider_inscription(meta)
+        if err or valide is None:
+            return None, err
+        per_norm, err_p = valider_perimetre(perimetre if perimetre is not None else {})
+        if err_p or per_norm is None:
+            return None, err_p
+        res_cible = meta.get("resource")
+        if res_cible is not None and res_cible not in self._ressources:
+            return None, "invalid_target"
+        scope_per = perimetre_vers_scope(per_norm)
+        scope_dem = meta.get("scope")
+        if scope_dem is not None:
+            if not isinstance(scope_dem, str) or not scope_dem.strip():
+                return None, "invalid_scope"
+            if not set(scope_dem.split()) <= set(scope_per.split()):
+                return None, "invalid_scope"
+            scope_final = " ".join(sorted(set(scope_dem.split())))
+        else:
+            scope_final = scope_per
+        maintenant = int(self._t())
+        valide.update({
+            "client_id": cid,
+            "client_id_issued_at": maintenant,
+            "origine": "owner_page",
+            "statut": "actif",
+            "perimetre": per_norm,
+            "scope": scope_final,
+            "expire_le": per_norm.get("expire_le"),
+            "cree_par": str(auteur or "owner"),
+            "accord_tray": str(accord_tray or "direct"),
+        })
+        if res_cible is not None:
+            valide["resource"] = res_cible
+        with self._verrou:
+            if cid in self._clients:
+                return None, "client_id_deja_inscrit"
+            self._clients[cid] = valide
+            self._ecrire_clients()
+            self._auditer(auteur, "inscrire_owner_page", cid, None,
+                          self._resumer_pour_audit(cid), accord_tray=accord_tray)
+        return dict(valide), None
+
+    def modifier_perimetre(
+        self,
+        client_id: str,
+        perimetre: Dict[str, Any],
+        auteur: str = "owner",
+        accord_tray: str = "direct",
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Met a jour le perimetre {ring, outils, write_paths, expire_le} d'un client inscrit (RFC 7592 / IDN-PAGE-004)."""
+        if client_id in self._preinscrits:
+            return None, "client_preinscrit_immuable"
+        per_norm, err_p = valider_perimetre(perimetre)
+        if err_p or per_norm is None:
+            return None, err_p
+        with self._verrou:
+            if client_id not in self._clients:
+                return None, "client_inconnu"
+            etat = self._controler_etat_client(client_id)
+            if etat in ("revoque", "expire"):
+                return None, "client_%s" % etat
+            avant = self._resumer_pour_audit(client_id)
+            rec = dict(self._clients[client_id])
+            rec["perimetre"] = per_norm
+            rec["scope"] = perimetre_vers_scope(per_norm)
+            rec["expire_le"] = per_norm.get("expire_le")
+            rec["modifie_le"] = int(self._t())
+            rec["modifie_par"] = str(auteur or "owner")
+            rec["accord_tray"] = str(accord_tray or "direct")
+            self._clients[client_id] = rec
+            self._ecrire_clients()
+            self._controler_etat_client(client_id)
+            self._invalider_rat(client_id)  # IDN-RAT-005 : une modification owner invalide le RAT
+            self._auditer(auteur, "modifier_perimetre", client_id, avant,
+                          self._resumer_pour_audit(client_id), accord_tray=accord_tray)
+        return dict(self._clients[client_id]), None
+
+    def client(self, client_id: str, inclure_revoques: bool = False) -> Optional[Dict[str, Any]]:
+        rec = self._clients.get(client_id)
+        if rec is None:
+            return None
+        if not inclure_revoques and (rec.get("statut") == "revoque" or client_id in self._revocations_clients):
+            return None
+        return rec
+
+    def outils_autorises(self, client_id: str) -> Optional[frozenset]:
+        """Retourne l'ensemble des outils autorises pour ce client, ou None s'il n'a pas de restriction d'outils."""
+        rec = self._clients.get(client_id)
+        if not isinstance(rec, dict):
+            return None
+        per = rec.get("perimetre")
+        if isinstance(per, dict) and per.get("outils") is not None:
+            return frozenset(per["outils"])
+        return None
+
+    def scopes_supportes(self) -> List[str]:
+        """Union des portees supportees par les clients actifs (RFC 8414 / RFC 9728)."""
+        portees = {_R.PORTEE_HUB}
+        for cid, rec in self._clients.items():
+            if not isinstance(rec, dict) or rec.get("statut") == "revoque" or cid in self._revocations_clients:
+                continue
+            sc = str(rec.get("scope") or "").strip()
+            if sc:
+                portees.update(sc.split())
+        return sorted(portees)
+
+    def lister_clients(self) -> List[Dict[str, Any]]:
+        """Liste publique des clients (origine code|dcr|owner_page, etat actif|revoque|expire|INCONNU,
+        derniere emission de jeton ou INCONNU) -- JAMAIS aucun secret ni empreinte (IDN-PAGE-006)."""
+        sortie: List[Dict[str, Any]] = []
+        with self._verrou:
+            cids = sorted(self._clients.keys())
+            for cid in cids:
+                etat = self._controler_etat_client(cid)
+                rec = self._clients[cid]
+                if not isinstance(rec, dict):
+                    continue
+                origine = self._origine_de(cid, rec)
+                rev = self._revocations_clients.get(cid) if cid in self._revocations_clients else rec
+                derniere = self._emissions[cid] if cid in self._emissions else "INCONNU"
+                per = rec.get("perimetre") if isinstance(rec.get("perimetre"), dict) else None
+                sortie.append({
+                    "client_id": cid,
+                    "client_name": str(rec.get("client_name") or ""),
+                    "origine": origine,
+                    "etat": etat,
+                    "derniere_emission": derniere,
+                    "redirect_uris": list(rec.get("redirect_uris") or []),
+                    "grant_types": list(rec.get("grant_types") or []),
+                    "response_types": list(rec.get("response_types") or []),
+                    "token_endpoint_auth_method": str(rec.get("token_endpoint_auth_method") or "none"),
+                    "scope": str(rec.get("scope") or _R.PORTEE_HUB),
+                    "client_id_issued_at": rec.get("client_id_issued_at"),
+                    "perimetre": dict(per) if per is not None else None,
+                    "expire_le": rec.get("expire_le"),
+                    "revoque_le": (rev or {}).get("revoque_le"),
+                    "revoque_par": (rev or {}).get("revoque_par"),
+                })
+        return sortie
 
     # ── autorisation + consentement ──────────────────────────────────────────────────────────────────────────
     def _redirection(self, uri: str, params: Dict[str, Any]) -> str:
@@ -542,6 +917,13 @@ class AutoriteClientsHub:
 
     def demander_autorisation(self, params: Dict[str, Any]):
         """-> (id_demande, None, True, None) ou (None, code, peut_rediriger, url_d_erreur_ou_None)."""
+        cid = params.get("client_id") or ""
+        if cid in self._clients:
+            with self._verrou:
+                etat = self._controler_etat_client(cid)
+            if etat in ("revoque", "expire"):
+                self._journaliser_autorisation(params, "unauthorized_client")
+                return None, "unauthorized_client", False, None
         demande, err, peut = _R.valider_autorisation(params, self._clients, self._ressources)
         if not err:
             err_pkce = self._valider_pkce_requete(params)
@@ -661,6 +1043,16 @@ class AutoriteClientsHub:
             if f.get("resource", rec["resource"]) != rec["resource"]:
                 st, corps = self._err("invalid_target")
                 return st, corps, {}
+            etat_cli = self._controler_etat_client(rec["client_id"])
+            if etat_cli in ("revoque", "expire"):
+                st, corps = self._err("invalid_grant", "client %s" % etat_cli)
+                return st, corps, {}
+            if f.get("scope"):
+                demandees = set(str(f["scope"]).split())
+                if not demandees or not demandees <= set(rec["scope"].split()):
+                    st, corps = self._err("invalid_scope")
+                    return st, corps, {}
+                rec = dict(rec, scope=" ".join(sorted(demandees)))
             exige = bool((self._clients.get(rec["client_id"]) or {}).get("exiger_dpop"))
             jkt: Optional[str] = None
             if dpop_preuve is not None:
@@ -698,6 +1090,7 @@ class AutoriteClientsHub:
         if jkt and (self._clients.get(rec["client_id"]) or {}).get("token_endpoint_auth_method", "none") == "none":
             renouv_rec["dpop_jkt"] = jkt
         self._renouv[_h(suite)] = renouv_rec
+        self._emissions[rec["client_id"]] = maintenant
         self._persister()
         return {"access_token": acces, "token_type": "DPoP" if jkt else "Bearer", "expires_in": DUREE_ACCES_S,
                 "refresh_token": suite, "scope": rec["scope"]}
@@ -738,6 +1131,10 @@ class AutoriteClientsHub:
                     or f["client_id"] != rec["client_id"]:
                 st, corps = self._err("invalid_grant")
                 return st, corps, {}
+            etat_cli = self._controler_etat_client(rec["client_id"])
+            if etat_cli in ("revoque", "expire"):
+                st, corps = self._err("invalid_grant", "client %s" % etat_cli)
+                return st, corps, {}
             # 21/11 (RFC 9700 §4.14.2) : duree ABSOLUE de la famille depuis son consentement. Famille heritee sans
             # date : datee a sa premiere vue (jamais illimitee, jamais revoquee en masse ici).
             # S2 x S3 : verifiee AVANT la preuve DPoP du refresh lie -- une famille expiree tombe meme avec une
@@ -756,7 +1153,9 @@ class AutoriteClientsHub:
                 st, corps = self._err("invalid_grant", "consentement expire : re-autorisation requise")
                 return st, corps, {}
             demandees = set((f.get("scope") or rec["scope"]).split())
-            if not demandees <= set(rec["scope"].split()):
+            cli_courant = self._clients.get(rec["client_id"]) or {}
+            scope_cli = str(cli_courant.get("scope") or "").strip()
+            if not demandees <= set(rec["scope"].split()) or (scope_cli and not demandees <= set(scope_cli.split())):
                 st, corps = self._err("invalid_scope")
                 return st, corps, {}
             bound_jkt = rec.get("dpop_jkt")
@@ -802,34 +1201,209 @@ class AutoriteClientsHub:
                 self._persister()
         return 200, {}                                   # §2.2 : jeton inconnu ou invalide -> 200 aussi
 
-    def revoquer_client(self, client_id: str) -> Dict[str, Any]:
-        """3/11 (owner « fais revoquer_client ») : coupe un CLIENT entier -- toutes ses familles de jetons revoquees
-        (tout jeton d'acces existant refuse a l'appel suivant, renouvellements morts), inscription retiree, codes et
-        demandes en attente purges. Politique du serveur d'autorisation (RFC 7009 §2.2 ; retrait d'inscription admis
-        par RFC 7591/7592). Declenche par une DECISION owner au tray (forge_ordres_bureau), jamais par une route.
-        NR : tests/nr/test_oauth_revoquer_client_nr.py
+    def revoquer_client(
+        self,
+        client_id: str,
+        auteur: str = "owner",
+        motif: str = "",
+        accord_tray: str = "direct",
+    ) -> Dict[str, Any]:
+        """3/11 (owner « fais revoquer_client ») + IDN-PAGE-005 (13/12) : coupe un CLIENT entier -- toutes ses
+        familles de jetons revoquees, renouvellements et codes purges. L'inscription est CONSERVEE avec
+        `statut="revoque"`, date et auteur (jamais supprimee du registre ; `client(cid)` sans `inclure_revoques`
+        rend None pour compatibilite RFC/NR). NR : tests/nr/test_oauth_revoquer_client_nr.py,
+        tests/nr/test_page_clients_oauth_nr.py.
         """
         with self._verrou:
             if client_id not in self._clients:
                 return {"ok": False, "raison": "client inconnu : %s" % str(client_id)[:40]}
-            familles = {r["famille"] for r in self._renouv.values() if r.get("client_id") == client_id}
-            familles |= {r["famille"] for r in self._codes.values()
-                         if r.get("client_id") == client_id and r.get("famille")}
-            retires = [h for h, r in self._renouv.items() if r.get("client_id") == client_id]
-            for h in retires:
-                del self._renouv[h]
-            self._familles_revoquees |= familles
-            for h in [h for h, r in self._codes.items() if r.get("client_id") == client_id]:
-                del self._codes[h]
-            for i in [i for i, d in self._demandes.items() if d.get("client_id") == client_id]:
-                del self._demandes[i]
-            del self._clients[client_id]
-            # pre-inscrit : retire de la memoire ; au redemarrage la DECLARATION revient, mais ses familles restent
-            # revoquees (persistees) et toute nouvelle autorisation repasse par le consentement owner au tray.
+            avant = self._resumer_pour_audit(client_id)
+            nb_fam, nb_ren = self._revoquer_jetons_client(client_id)
+            rev_meta = {
+                "statut": "revoque",
+                "revoque_le": int(self._t()),
+                "revoque_par": str(auteur or "owner")[:80],
+                "motif_revocation": str(motif or "")[:200],
+                "accord_tray": str(accord_tray or "direct")[:120],
+            }
+            self._clients[client_id] = dict(self._clients[client_id], **rev_meta)
+            if client_id in self._preinscrits:
+                self._revocations_clients[client_id] = rev_meta
             self._ecrire_clients()
             self._persister()
-        return {"ok": True, "client_id": client_id, "familles_revoquees": len(familles),
-                "renouvellements_retires": len(retires), "inscription_retiree": True}
+            self._invalider_rat(client_id)  # IDN-RAT-005 : une revocation invalide le RAT
+            self._auditer(auteur, "revoquer_client", client_id, avant,
+                          self._resumer_pour_audit(client_id), accord_tray=accord_tray)
+        return {"ok": True, "client_id": client_id, "familles_revoquees": nb_fam,
+                "renouvellements_retires": nb_ren, "inscription_retiree": True, "conserve": True}
+
+    def revoquer_lot(
+        self,
+        client_ids: Iterable[str],
+        auteur: str = "owner",
+        motif: str = "",
+        accord_tray: str = "direct",
+    ) -> Dict[str, Any]:
+        """Revocation CONSERVEE par lot de N clients (IDN-PAGE-005 : N revoques, 0 supprime)."""
+        cibles = [str(c) for c in (client_ids or []) if isinstance(c, str) and c.strip()]
+        revoques: List[str] = []
+        deja: List[str] = []
+        inconnus: List[str] = []
+        fam_total = 0
+        ren_total = 0
+        with self._verrou:
+            avant_lot: Dict[str, Any] = {}
+            apres_lot: Dict[str, Any] = {}
+            maintenant = int(self._t())
+            for cid in dict.fromkeys(cibles):
+                if cid not in self._clients:
+                    inconnus.append(cid)
+                    continue
+                if self._clients[cid].get("statut") == "revoque" or cid in self._revocations_clients:
+                    deja.append(cid)
+                    continue
+                avant_lot[cid] = self._resumer_pour_audit(cid)
+                nb_fam, nb_ren = self._revoquer_jetons_client(cid)
+                fam_total += nb_fam
+                ren_total += nb_ren
+                rev_meta = {
+                    "statut": "revoque",
+                    "revoque_le": maintenant,
+                    "revoque_par": str(auteur or "owner")[:80],
+                    "motif_revocation": str(motif or "")[:200],
+                    "accord_tray": str(accord_tray or "direct")[:120],
+                }
+                self._clients[cid] = dict(self._clients[cid], **rev_meta)
+                if cid in self._preinscrits:
+                    self._revocations_clients[cid] = rev_meta
+                revoques.append(cid)
+                apres_lot[cid] = self._resumer_pour_audit(cid)
+            if revoques:
+                self._ecrire_clients()
+                self._persister()
+                self._auditer(auteur, "revoquer_lot", ",".join(revoques)[:120],
+                              {"nombre": len(revoques), "etats": avant_lot},
+                              {"nombre": len(revoques), "etats": apres_lot},
+                              accord_tray=accord_tray)
+        return {
+            "ok": True,
+            "revoques": revoques,
+            "deja_revoques": deja,
+            "inconnus": inconnus,
+            "total_revoques": len(revoques),
+            "familles_revoquees": fam_total,
+            "renouvellements_retires": ren_total,
+            "supprimes": 0,
+        }
+
+    # ── RFC 7592 : gestion d'une inscription DCR par son registration_access_token (IDN-RAT-001..005) ──────────
+    # Le RAT n'existe qu'en empreinte sha256 (`rats_rfc7592.json`), jamais en clair ni journalise ; il TOURNE a
+    # chaque usage reussi. Clients preinscrits (code) et inscrits par la page owner : hors RFC 7592 (401).
+    _RFC7592_INTERDITS = frozenset({"ring", "outils", "write_paths", "expire_le", "perimetre"})
+    _RFC7592_MODIFIABLES = frozenset({"client_name", "redirect_uris", "client_uri", "logo_uri", "contacts",
+                                      "tos_uri", "policy_uri", "software_id", "software_version"})
+
+    def _uri_inscription(self, client_id: str) -> str:
+        return "%s/oauth/register/%s" % (self._iss, client_id)
+
+    def _emettre_rat(self, client_id: str) -> str:
+        """Nouveau RAT de `client_id` ; le precedent cesse de valoir (IDN-RAT-003). Appeler sous self._verrou."""
+        rat = secrets.token_urlsafe(32)
+        self._rats[client_id] = hashlib.sha256(rat.encode("utf-8")).hexdigest()
+        self._ecrire("rats_rfc7592.json", self._rats)
+        return rat
+
+    def _invalider_rat(self, client_id: str) -> None:
+        """IDN-RAT-005 : revocation ou modification owner -> le RAT ne vaut plus. Appeler sous self._verrou."""
+        if self._rats.pop(client_id, None) is not None:
+            self._ecrire("rats_rfc7592.json", self._rats)
+
+    def _rat_valide(self, client_id: str, rat: str) -> bool:
+        attendu = self._rats.get(client_id)
+        if not attendu or not rat:
+            return False
+        return hmac.compare_digest(hashlib.sha256(str(rat).encode("utf-8")).hexdigest(), str(attendu))
+
+    def _vue_rfc7592(self, client_id: str, rat: str) -> Dict[str, Any]:
+        rec = self._clients.get(client_id) or {}
+        vue = {k: v for k, v in rec.items() if not str(k).startswith("_")}
+        vue.update(registration_access_token=rat, registration_client_uri=self._uri_inscription(client_id))
+        return vue
+
+    def appliquer_meta_rfc7592(self, client_id: str, changes: Dict[str, Any], auteur: str = "rfc7592",
+                               accord_tray: str = "rat") -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Applique des metadonnees RFC 7591 DEJA filtrees (IDN-RAT-001) a un client DCR actif ; utilise par le PUT
+        loopback et par le decideur tray du PUT hors loopback (IDN-RAT-002)."""
+        if any(k not in self._RFC7592_MODIFIABLES for k in changes):
+            return None, "invalid_client_metadata"
+        with self._verrou:
+            rec = self._clients.get(client_id)
+            if not isinstance(rec, dict) or client_id in self._preinscrits or self._origine_de(client_id, rec) != "dcr":
+                return None, "client_inconnu"
+            if self._controler_etat_client(client_id) in ("revoque", "expire", "INCONNU"):
+                return None, "client_inactif"
+            avant = self._resumer_pour_audit(client_id)
+            self._clients[client_id] = dict(rec, **changes, modifie_le=int(self._t()))
+            self._ecrire_clients()
+            self._auditer(auteur, "modifier_rfc7592", client_id, avant, self._resumer_pour_audit(client_id),
+                          accord_tray=accord_tray)
+            return dict(self._clients[client_id]), None
+
+    def gerer_inscription(self, methode: str, client_id: str, rat: str,
+                          meta: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, Any]]:
+        """RFC 7592 GET/PUT/DELETE sur <registration_client_uri> -> (statut HTTP, corps JSON).
+
+        RAT absent, faux, tourne, client non DCR, revoque ou expire -> 401 invalid_token (RFC 7592 §2, RFC 6750).
+        PUT : client_id identique, aucun champ de perimetre (IDN-RAT-001), seules les metadonnees RFC 7591
+        modifiables ; redirect_uris non toutes loopback RFC 8252 -> 202 {"a_valider": True, "changes": ...} : RIEN
+        n'est applique ici, l'appelant HTTP depose l'ordre au tray (IDN-RAT-002). DELETE -> 204, revocation CONSERVEE
+        (IDN-RAT-004). Tout usage reussi tourne le RAT (IDN-RAT-003)."""
+        m = str(methode or "").upper()
+        refus = (401, {"error": "invalid_token"})
+        meta = meta if isinstance(meta, dict) else {}
+        with self._verrou:
+            rec = self._clients.get(client_id)
+            if not isinstance(rec, dict) or client_id in self._preinscrits \
+                    or self._origine_de(client_id, rec) != "dcr" or not self._rat_valide(client_id, rat):
+                return refus
+            if self._controler_etat_client(client_id) in ("revoque", "expire", "INCONNU"):
+                self._invalider_rat(client_id)
+                return refus
+            if m == "GET":
+                return 200, self._vue_rfc7592(client_id, self._emettre_rat(client_id))
+            if m == "PUT":
+                if str(meta.get("client_id") or client_id) != client_id:
+                    return 400, {"error": "invalid_client_metadata", "error_description": "client_id different"}
+                interdits = sorted(k for k in meta if k in self._RFC7592_INTERDITS)
+                if interdits:
+                    return 400, {"error": "invalid_client_metadata",
+                                 "error_description": "hors RFC 7591 : %s" % ", ".join(interdits)}
+                changes = {k: v for k, v in meta.items()
+                           if k not in ("client_id", "registration_access_token", "registration_client_uri")
+                           and rec.get(k) != v}
+                hors = sorted(k for k in changes if k not in self._RFC7592_MODIFIABLES)
+                if hors:
+                    return 400, {"error": "invalid_client_metadata",
+                                 "error_description": "non modifiable : %s" % ", ".join(hors)}
+                uris = changes.get("redirect_uris")
+                if uris is not None and (not isinstance(uris, list) or not uris
+                                         or not all(_R._redirection_admise(u) for u in uris)):
+                    return 400, {"error": "invalid_redirect_uri"}
+                nouveau = self._emettre_rat(client_id)
+                if uris is not None and not all(_R._bouclage(u) is not None for u in uris):
+                    return 202, {"a_valider": True, "changes": changes, "registration_access_token": nouveau,
+                                 "registration_client_uri": self._uri_inscription(client_id)}
+            elif m != "DELETE":
+                return 405, {"error": "invalid_request"}
+        if m == "PUT":
+            if changes:
+                _, err = self.appliquer_meta_rfc7592(client_id, changes)
+                if err:
+                    return 400, {"error": "invalid_client_metadata", "error_description": err}
+            with self._verrou:
+                return 200, self._vue_rfc7592(client_id, nouveau)
+        r = self.revoquer_client(client_id, auteur="rfc7592", motif="DELETE RFC 7592", accord_tray="rat")
+        return (204, {}) if r.get("ok") else refus
 
     def _cles(self) -> Dict[str, Dict[str, Any]]:
         return {self._sig.kid: self._sig.jwk_publique()}
@@ -858,6 +1432,25 @@ class AutoriteClientsHub:
             return None, "jeton expire"
         if charge.get("jti") in self._jti_revoques:
             return None, "jeton revoque"
+        cid_jeton = str(charge.get("client_id") or "")
+        # 13/12 (revue Copilot CLI, constat fail-open) : un client ABSENT du registre ou d'etat INCONNU passait sans
+        # aucun controle (le test etait `if cid_jeton in self._clients`), puis obtenait tous les outils de son ring
+        # (outils_autorises -> None). INCONNU n'est pas actif : refus. Mesure avant fermeture : 246 clients au
+        # registre, 0 INCONNU (job_6ea4292d6a02). NR tests/nr/test_oauth_client_inconnu_refuse_nr.py.
+        with self._verrou:
+            etat_cli = self._controler_etat_client(cid_jeton) if cid_jeton in self._clients else "INCONNU"
+        if etat_cli == "revoque":
+            return None, "client revoque"
+        if etat_cli == "expire":
+            return None, "client expire"
+        if etat_cli != "actif":
+            return None, "client inconnu"
+        cli_rec = self._clients.get(cid_jeton) or {}
+        scope_cli = str(cli_rec.get("scope") or "").strip()
+        if scope_cli:
+            scope_tok = set(str(charge.get("scope") or "").split())
+            if not scope_tok or not scope_tok <= set(scope_cli.split()):
+                return None, "scope hors perimetre"
         if charge.get("fam") in self._familles_revoquees:
             return None, "octroi revoque"
         if _R.forge_dpop.est_lie(charge):

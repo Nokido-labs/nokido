@@ -33,6 +33,50 @@ def test_sans_testmon_le_cacheprovider_reste_coupe():
     assert C._options_cache_pytest([]) == ["-p", "no:cacheprovider"]
 
 
+_TESTMON = ["-p", "testmon.pytest_testmon", "--testmon"]
+
+
+def test_les_blocs_de_la_suite_pure_gardent_le_cacheprovider_sous_testmon(tmp_path):
+    """Repro 13/12 (job_f3718c73401c) : les 17 blocs --impacte sortaient rc=3 en 0,7 s, INTERNALERROR
+    KeyError: 'lf' -- le chemin PAR BLOCS ecrivait `-p no:cacheprovider` en dur, le helper n'etait suivi que
+    par le chemin d'un seul tenant. Comportement observe sur la commande reellement lancee."""
+    ci = _ci_local()
+    cmds = []
+
+    def faux_run(nom, cmd, **kw):
+        cmds.append(list(cmd))
+        return nom, True
+
+    (tmp_path / "art").mkdir()
+    ci._lancer_blocs_suite_pure(tmp_path, [["tests/nr/inexistant_nr.py"]], tmp_path / "art", tmp_path / "bt", [],
+                                {}, run=faux_run, args_extra=list(_TESTMON))
+    assert cmds, "aucun bloc lance"
+    assert "no:cacheprovider" not in cmds[0], cmds[0]
+    assert "--testmon" in cmds[0]
+
+
+def test_sans_testmon_les_blocs_coupent_toujours_le_cacheprovider(tmp_path):
+    ci = _ci_local()
+    cmds = []
+    (tmp_path / "art").mkdir()
+    ci._lancer_blocs_suite_pure(tmp_path, [["tests/nr/inexistant_nr.py"]], tmp_path / "art", tmp_path / "bt", [],
+                                {}, run=lambda nom, cmd, **kw: (cmds.append(list(cmd)), (nom, True))[1])
+    assert cmds and "no:cacheprovider" in cmds[0], cmds
+
+
+def test_la_collecte_des_attendus_garde_le_cacheprovider_sous_testmon(monkeypatch, tmp_path):
+    ci = _ci_local()
+    vus = []
+
+    def faux(cmd, **kw):
+        vus.append(list(cmd))
+        raise OSError("nr : pas de lancement")
+
+    monkeypatch.setattr(ci.subprocess, "run", faux)
+    assert ci._collecter_attendus(tmp_path, ["tests/nr/x_nr.py"], ["tests/nr/x_nr.py", *_TESTMON], {}) is None
+    assert vus and "no:cacheprovider" not in vus[0], vus
+
+
 def test_la_commande_de_la_suite_pure_passe_par_le_helper():
     src = (RACINE / "tools" / "ci_local.py").read_text(encoding="utf-8")
     debut = src.index("_cmd = [PY, \"-m\", \"pytest\", *_args_tests, *_impacte_args")

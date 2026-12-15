@@ -41,6 +41,22 @@ class SandboxResult:
         return "\n".join(lines)
 
 
+#: Variables systeme qu'un interpreteur enfant peut recevoir : LISTE BLANCHE (audit externe 12/12, R2 prouve :
+#: `os.environ.copy()` passait au code genere tout l'environnement du hub, jetons et cles compris).
+ENV_LISTE_BLANCHE = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+                     "LANG", "LC_ALL", "LC_CTYPE", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE")
+
+
+def env_minimal(base=None) -> dict:
+    """Environnement d'un enfant qui execute du code non fiable : seules les variables de la liste blanche passent,
+    plus les reglages Python sans effet de bord. Une variable absente d'ici (secret, jeton, chemin prive) ne passe pas."""
+    src = os.environ if base is None else base
+    haut = {k.upper(): k for k in src}
+    env = {haut[k]: src[haut[k]] for k in ENV_LISTE_BLANCHE if k in haut}
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1", "PYTHONIOENCODING": "utf-8"})
+    return env
+
+
 class SafeRunner:
     """
     Exécute du code Python ou des modules WASM dans un environnement isolé.
@@ -94,8 +110,7 @@ class SafeRunner:
     def _run_sync(self, filepath: str) -> Tuple[bool, str, str]:
         import subprocess
         cmd = [sys.executable, filepath]
-        env = os.environ.copy()
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env = env_minimal()
         try:
             result = subprocess.run(
                 cmd, capture_output=True, timeout=self.timeout,

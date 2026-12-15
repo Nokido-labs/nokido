@@ -1065,6 +1065,13 @@ def juge_code(item: dict, texte) -> bool:
     code = max(m, key=len) if m else t
     if not code.strip():
         return False
+    # Audit Copilot 12/12 + EXG-C15 : ce code est ecrit par un MODELE DISTANT. Le sous-processus herite du compte du
+    # banc, et couper `socket` en Python ne l'isole pas (_socket, ctypes, subprocess restent). Il ne s'execute que
+    # sous un compte du bac (run_job : LaForgeSbx*) ; ailleurs le verdict est INCONNU, jamais un faux 0.
+    import getpass
+    if not getpass.getuser().lower().startswith("laforgesbx"):
+        raise NonSupporte("juge_code : code d'un modele distant hors compte du bac (%s) -- lancer le banc par run_job"
+                          % getpass.getuser())
     env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "PATH", "TEMP", "TMP", "COMSPEC")}
     env["PYTHONIOENCODING"] = "utf-8"
     payload = json.dumps({"code": code, "fonction": item["fonction"], "tests": item["tests"]})

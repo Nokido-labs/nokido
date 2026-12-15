@@ -407,7 +407,8 @@ def test_shards_plafonnes_a_deux_et_repli_sur_un_selon_la_ram():
 
 def test_plafond_de_shards_releve_seulement_explicitement():
     import ci_local as ci
-    assert ci._nb_shards(libre_go=64.0, env={"NOKIDO_CI_SHARDS_MAX": "4"}) == 4  # pylint: disable=protected-access
+    # EXG-13 (test_ci_lot1_ressources_nr) : toute surcharge > 2 sans decision owner est ramenee a 2.
+    assert ci._nb_shards(libre_go=64.0, env={"NOKIDO_CI_SHARDS_MAX": "4"}) == 2  # pylint: disable=protected-access
     assert ci._nb_shards(libre_go=64.0, env={"NOKIDO_CI_SHARDS_MAX": "abc"}) == 2  # pylint: disable=protected-access
     assert ci._nb_shards(libre_go=64.0, env={"NOKIDO_CI_SHARDS_MAX": "0"}) == 1  # pylint: disable=protected-access
 

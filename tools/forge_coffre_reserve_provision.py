@@ -76,6 +76,64 @@ _EXIGE_ROTATION = frozenset({"FORGE_PERSONA_HMAC_KEY"})
 IMPORTEES = ("NOKIDO_AGENT_APP_PRIVATE_KEY",)
 
 
+CLE_RSA_MIN_BITS = 2048
+
+
+def verifier_pem_rsa(pem: str) -> tuple:
+    """(True, empreinte) si `pem` est une cle PRIVEE RSA >= 2048 bits non chiffree ; (False, motif) sinon. L'empreinte
+    est celle de la cle PUBLIQUE (sha256 du DER, 16 hex) : elle se compare a la page de l'App sans rien reveler."""
+    import hashlib
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    if "PRIVATE KEY-----" not in pem:
+        return False, "pas un PEM de cle privee"
+    try:
+        cle = serialization.load_pem_private_key(pem.encode("ascii"), password=None)
+    except Exception as exc:  # noqa: BLE001 - le motif est dit, jamais la valeur
+        return False, "PEM illisible (%s)" % type(exc).__name__
+    if not isinstance(cle, rsa.RSAPrivateKey):
+        return False, "cle non RSA (%s)" % type(cle).__name__
+    if cle.key_size < CLE_RSA_MIN_BITS:
+        return False, "cle RSA de %d bits < %d" % (cle.key_size, CLE_RSA_MIN_BITS)
+    der = cle.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return True, "RSA %d bits, empreinte publique sha256:%s" % (cle.key_size, hashlib.sha256(der).hexdigest()[:16])
+
+
+def importer_cle(nom: str, pem_path: str, appliquer: bool, remplacer: bool = False) -> int:
+    """Scelle au coffre reserve une cle IMPORTEE (generee hors de Nokido, ex. GitHub App), lue dans un fichier PEM.
+    12/12 (owner) : la cle du bot etait declaree IMPORTEES (lot 3) mais aucun outil ne savait l'ecrire -- le hub la
+    lisait ABSENTE. La valeur n'est jamais affichee ; le fichier source n'est ni copie ni supprime (geste owner)."""
+    if nom not in IMPORTEES:
+        print(f"REFUS : {nom} n'est pas une cle importee ({', '.join(IMPORTEES)})")
+        return 2
+    try:
+        pem = Path(pem_path).read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"REFUS : PEM illisible ({type(exc).__name__}) : {pem_path}")
+        return 2
+    ok, info = verifier_pem_rsa(pem)
+    if not ok:
+        print(f"REFUS : {info} -- rien ecrit")
+        return 2
+    noms, _etat = mv.reserve_list()
+    if nom in noms and not remplacer:
+        print(f"REFUS : {nom} deja PRESENT au coffre reserve -- --remplacer pour une rotation")
+        return 2
+    print(f"  {nom:<30} {info}")
+    if not appliquer:
+        print("PLAN seulement -- rien n'est ecrit. Relancer avec --appliquer.")
+        return 0
+    if not mv.reserve_set(nom, pem):
+        print(f"  {nom:<30} {ECHEC}")
+        return 1
+    present = nom in mv.reserve_list()[0]
+    print(f"  {nom:<30} {ECRITE if present else ECHEC}" + ("" if present else " (relecture : absent)"))
+    if present:
+        print("  le fichier PEM source n'est pas touche : le mettre hors ligne ou le detruire (geste owner)")
+    return 0 if present else 1
+
+
 def _nouvelle_cle_ed25519() -> str:
     """Cle privee Ed25519 brute (32 octets), base64url sans remplissage."""
     import base64
@@ -328,7 +386,15 @@ def main(argv=None) -> int:
                     help="machine NEUVE (owner 2026-10-09) : generer au coffre reserve chaque nom reserve "
                          "absent des deux coffres, creer son dossier a ACL fermee, la cle persona TPM et les "
                          "codes d'appariement absents")
+    ap.add_argument("--importer", metavar="NOM", default=None,
+                    help="sceller une cle IMPORTEE (liste IMPORTEES) lue dans --pem ; plan sauf --appliquer")
+    ap.add_argument("--pem", metavar="FICHIER", default=None, help="avec --importer : fichier PEM de la cle privee")
+    ap.add_argument("--remplacer", action="store_true",
+                    help="avec --importer : remplacer une valeur deja presente (rotation)")
     a = ap.parse_args(argv)
+    if a.importer and not a.pem:
+        print("REFUS : --importer exige --pem")
+        return 2
 
     manquants = fs.NOMS_RESERVES - set(COPIES) - set(DEDIEES) - set(NOUVELLES) - set(IMPORTEES)
     if manquants:
@@ -349,6 +415,11 @@ def main(argv=None) -> int:
         print(f"REFUS : {mv.RESERVE_PATH.parent} absent -- il se cree par l'owner, avec son ACL")
         return 2
     _noms, etat = mv.reserve_list()
+    if a.importer:
+        if etat != mv.RESERVE_TROUVE and etat != mv.RESERVE_COFFRE_ABSENT:
+            print(f"REFUS : coffre reserve {etat} -- rien ne sera ecrit par-dessus")
+            return 2
+        return importer_cle(a.importer, a.pem, a.appliquer, a.remplacer)
     if a.machine_neuve and not a.appliquer and not mv.RESERVE_PATH.parent.is_dir():
         etat = mv.RESERVE_COFFRE_ABSENT  # plan sur machine vierge : le dossier sera cree par --appliquer
     if etat not in (mv.RESERVE_TROUVE, mv.RESERVE_COFFRE_ABSENT):

@@ -178,16 +178,19 @@ def obtenir_signataire(nom_cle: Optional[str] = None, tpm: Optional[bool] = None
     return _signataire_logiciel(etiquette, lire, ecrire)
 
 
-def emettre_jws(charge: dict, signataire: SignataireHub) -> str:
-    """JWS compact (RFC 7515 §7.1), en-tete {alg: ES256, typ: at+jwt, kid}."""
-    entete = {"alg": ALG, "typ": TYP, "kid": signataire.kid}
+def emettre_jws(charge: dict, signataire: SignataireHub, typ: str = TYP) -> str:
+    """JWS compact (RFC 7515 §7.1), en-tete {alg: ES256, typ, kid}. `typ` : `at+jwt` (jeton d'acces, defaut) ou le
+    type explicite d'un autre usage de la meme cle (RFC 8725 §3.11), p. ex. `nokido-ci-proof+jwt` (PRV-001)."""
+    entete = {"alg": ALG, "typ": typ, "kid": signataire.kid}
     entree = _b64u(json.dumps(entete, separators=(",", ":")).encode()) + "." + \
         _b64u(json.dumps(charge, separators=(",", ":"), sort_keys=True).encode())
     return entree + "." + _b64u(signataire.signer(entree.encode("ascii")))
 
 
-def verifier_jws(jeton: str, jwks: dict) -> tuple:
-    """(charge, None) ou (None, motif). `jwks` : {kid: jwk publique}. alg EXACTEMENT ES256 (RFC 8725 §2.1)."""
+def verifier_jws(jeton: str, jwks: dict, typ_attendu: str = TYP) -> tuple:
+    """(charge, None) ou (None, motif). `jwks` : {kid: jwk publique}. alg EXACTEMENT ES256 (RFC 8725 §2.1) ; `typ`
+    EXACTEMENT `typ_attendu` (RFC 8725 §3.11, 13/12) : une preuve CI ne passe jamais pour un jeton d'acces, ni
+    l'inverse. NR : tests/nr/test_signature_hub_typ_explicite_nr.py"""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -202,6 +205,8 @@ def verifier_jws(jeton: str, jwks: dict) -> tuple:
         return None, "en-tete illisible"
     if not isinstance(entete, dict) or entete.get("alg") != ALG:
         return None, "alg refuse (%r) : ES256 exige" % (entete.get("alg") if isinstance(entete, dict) else None)
+    if entete.get("typ") != typ_attendu:
+        return None, "typ refuse (%r) : %s exige" % (entete.get("typ"), typ_attendu)
     jwk = jwks.get(entete.get("kid"))
     if not jwk:
         return None, "kid inconnu"

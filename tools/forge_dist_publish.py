@@ -571,8 +571,11 @@ def _embarquer_workflows_dist(rev: str, dist: Path) -> None:
     commit. Un workflow absent de `rev` fait echouer la promotion (check=True) :
     un editeur sans workflow de publication ne publierait rien, en silence."""
     for rel in WORKFLOWS_DIST:
+        # `--` : l'argument est une REVISION. Sans lui, git fait d'abord un stat() de `<sha>:<rel>` comme fichier du
+        # worktree ; au-dela de 260 caracteres -> « failed to stat ... Filename too long », rc 128 (repro CI 13/12,
+        # bloc 8, NR tests/nr/test_dist_workflows_chemin_long_nr.py).
         r = run(["git", "-c", "safe.directory=*", "-C", str(ROOT), "show",
-                 f"{rev}:{rel}"], capture=True)
+                 f"{rev}:{rel}", "--"], capture=True)
         cible = dist / rel
         cible.parent.mkdir(parents=True, exist_ok=True)
         cible.write_text(r.stdout, encoding="utf-8", newline="")
@@ -873,6 +876,62 @@ def heritage_de_preuve(depot, certifie: str, cible: str) -> tuple:
         if hors:
             return False, "%s : ligne hors version modifiee (%r)" % (f, hors[0][:80]), fichiers
     return True, "", fichiers
+
+
+def verdict_preuve_promotion(dossier, source_sha: str, herite_de=None, certifications=None) -> dict:
+    """PROOF-PROMO-001 (matrice §8, owner 15/12) : la PUBLICATION exige une preuve CI CERTIFIEE du sha promu.
+
+    Mesure 15/12 (job_d3353e51f889) : `_lire_certification` LIT la preuve sans la juger, et rendait `ABSENTE` sans
+    refuser. Le juge est celui de la promotion, `dist_promotion.certifications` -> `forge_ci_proof.certifie()` :
+    AUCUN critere recopie ici. Avec heritage, c'est la preuve de l'ancetre qui est jugee (`_lire_certification` a deja
+    refuse un heritage hors diff restreint). Ne leve pas : `exiger_preuve_promotion` refuse ou le DIT.
+    `certifications` : point d'injection des NR (test_publication_sans_preuve_valide_refusee_nr).
+    """
+    sha_preuve = herite_de or source_sha
+    base = {"ok": False, "sha_preuve": sha_preuve, "preuve": None,
+            "juge": "dist_promotion.certifications -> forge_ci_proof.certifie()"}
+    if not dossier:
+        return dict(base, motif="aucune preuve fournie (--certification) : une publication sans preuve est refusee")
+    d = Path(dossier)
+    if not d.is_absolute():
+        d = ROOT / d
+    art = d if (d / "ci_proof.json").is_file() else d / "artefacts"
+    if not (art / "ci_proof.json").is_file():
+        return dict(base, motif="ci_proof.json absent de %s : un dossier sans preuve CI n'est pas une preuve"
+                                % "/".join(art.parts[-2:]))
+    if certifications is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dist_promotion_juge", ROOT / "tools" / "dist_promotion.py")
+        dp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dp)
+        certifications = dp.certifications
+    certs = {Path(c).resolve() for c in certifications(sha_preuve, art.resolve().parent.parent)}
+    nom = "/".join(art.parts[-2:])
+    if art.resolve() not in certs:
+        return dict(base, motif="la preuve %s n'est pas certifiee pour %s (motif du juge dit ci-dessus)"
+                                % (nom, sha_preuve[:12]))
+    # FERMETURE_167 lot 1 (15/12) : le manifeste porte de quoi RE-JUGER la preuve au push (chemin + empreintes des
+    # octets signes), jamais un booleen seul (forge_release_chaine._refus_preuve_du_lot).
+    import hashlib
+    empreintes = {}
+    for f in ("ci_proof.json", "ci_proof.jws"):
+        try:
+            empreintes[f] = hashlib.sha256((art / f).read_bytes()).hexdigest()
+        except OSError:
+            empreintes[f] = None
+    return dict(base, ok=True, motif="", preuve=nom, chemin=str(art.resolve()), empreintes=empreintes,
+                juge="dist_promotion.certifications -> signature PRV-001 + forge_ci_proof.certifie()")
+
+
+def exiger_preuve_promotion(verdict: dict, push: bool) -> None:
+    """Publication reelle (`--push`) : refus AVANT toute mutation. A blanc : le refus a venir est DIT."""
+    if verdict.get("ok"):
+        print("[preuve] certifiee par %s : %s (sha %s)"
+              % (verdict.get("juge"), verdict.get("preuve"), str(verdict.get("sha_preuve"))[:12]))
+        return
+    if push:
+        raise SystemExit("[preuve] PUBLICATION REFUSEE (PROOF-PROMO-001) : %s" % verdict.get("motif"))
+    print("[preuve] la publication serait REFUSEE (PROOF-PROMO-001) : %s" % verdict.get("motif"))
 
 
 def _lire_certification(dossier, source_sha: str, herite_de=None, depot=None) -> dict:
@@ -2109,7 +2168,7 @@ def _verifier_negations_pip(source_sha: str, paquet: str, servie: str | None) ->
     for chemin in (r.stdout or "").split():
         if not re.search(r"(^|/)README[^/]*\.md$", chemin):
             continue
-        s = run(["git", "-c", "safe.directory=*", "-C", str(ROOT), "show", "%s:%s" % (source_sha, chemin)],
+        s = run(["git", "-c", "safe.directory=*", "-C", str(ROOT), "show", "%s:%s" % (source_sha, chemin), "--"],
                 capture=True, check=False)
         if s.returncode != 0:
             fautes.append("%s : illisible" % chemin)
@@ -2256,10 +2315,12 @@ def main() -> int:
     # un `--certification` errone n'echouait qu'APRES `commit_version`, donc
     # apres avoir efface l'arbre du clone dist et pose un commit : on decouvrait
     # l'erreur d'entree une fois le mal fait.
-    certification = _lire_certification(
-        args.certification, source_sha,
-        herite_de=_resoudre_sha(args.certification_heritee_de) if args.certification_heritee_de else None)
+    herite_de = _resoudre_sha(args.certification_heritee_de) if args.certification_heritee_de else None
+    certification = _lire_certification(args.certification, source_sha, herite_de=herite_de)
     print("[certification] %s" % certification.get("etat"))
+    # PROOF-PROMO-001 (owner 15/12) : le verdict part dans le manifeste, que `pousser_dist` (ordre tray) relit.
+    certification["verdict_preuve"] = verdict_preuve_promotion(args.certification, source_sha, herite_de=herite_de)
+    exiger_preuve_promotion(certification["verdict_preuve"], push=bool(args.push))
     paquet = _nom_du_paquet(source_sha) or "nokido-agent"
     pypi_servie = _version_pypi_servie(paquet, args.pip_hors_ligne)
     _verifier_negations_pip(source_sha, paquet, pypi_servie)

@@ -393,11 +393,15 @@ COMPOSE_FICHIERS = (
 # (image, origine, capacite) — origine : "tierce" (tiree d'un registre public)
 # ou "construite" (batie depuis ce depot ou un depot voisin).
 IMAGES_DOCKER_ATTENDUES: tuple[tuple[str, str, str], ...] = (
-    ("ollama/ollama:latest", "tierce", "inference locale en conteneur"),
-    ("searxng/searxng:latest", "tierce", "recherche web locale — aucun binaire equivalent"),
+    ("ollama/ollama:0.40.22@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06",
+     "tierce", "inference locale en conteneur"),
+    ("searxng/searxng:2026.12.12-24d2ed53d@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0",
+     "tierce", "recherche web locale — aucun binaire equivalent"),
     ("unclecode/crawl4ai:0.9.4", "tierce", "crawl web — conteneurise, jamais un binaire (jeton obligatoire >= 0.9)"),
-    ("denoland/deno:alpine", "tierce", "runtime TypeScript en conteneur"),
-    ("adminer:latest", "tierce", "inspection de base, profil dev"),
+    ("denoland/deno:alpine-2.9.9@sha256:745ae2e79e43783b1847e2ab2af42d1ce86ae16ac8c48957ced7c227483b4ff4",
+     "tierce", "runtime TypeScript en conteneur"),
+    ("adminer:6@sha256:ca19a3992ca910769482874ddea3420da330232d29b36586ee3a78e0766dbfa5",
+     "tierce", "inspection de base, profil dev"),
     ("nokido:latest", "construite", "image principale, batie depuis ce depot"),
     ("nokido:${BUILD_VARIANT:-hub}", "construite", "variante d'image selectionnee au build"),
     ("laforge-ml:latest", "construite", "variante ML (torch/faiss), batie localement"),

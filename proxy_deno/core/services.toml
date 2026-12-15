@@ -1834,7 +1834,8 @@ name = "NokidoTaskExecutorAntigravity"
 logboot = true  # journal sans pipe (2026-10-01, extension apres pilotes)
 # 08/12 owner « agy n'a pas de quota » : DESACTIVE jusqu'au 13/12 (f532eab63). Endormi a 05:51, re-reveille a 05:57
 # par une tache adressee a ANTIGRAVITY (job_8225cba1). Remettre false au 13/12 (retour seul, jamais re-auth).
-disabled = true
+# 13/12 owner « agy oauth a nouveau du quota » : REACTIVE (ee195621b leve aussi l'exclusion des jurys de veille).
+disabled = false
 wave = 5
 # CHEMINS ABSOLUS Nokido (2026-08-13) : ${ROOT} resolvait vers laforge-cowork,
 # une COPIE divergente du fichier sans le routage ANTIGRAVITY->vrai agy -> les

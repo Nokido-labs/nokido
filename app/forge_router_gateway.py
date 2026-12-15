@@ -56,9 +56,9 @@ if str(APP) not in sys.path:
 # (forge_secrets.get_secret). Le .env ne sert qu'a FAIRE ENTRER un nouveau secret au
 # coffre sans le taper : tools/forge_env_to_vault.py (plan par defaut, --appliquer).
 
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Header, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import uvicorn
 
 app = FastAPI(
@@ -128,12 +128,73 @@ def _authority_log(event: str, agent: str, detail: str = "") -> None:
 
 
 def _agent_id_from_header(x_agent_id: Optional[str]) -> str:
-    """Agent id from header.
-
-    Args:
-        x_agent_id: Description.
-    """
+    """Nom DECLARE par l'en-tete : affichage seulement (/status), jamais une autorite."""
     return (x_agent_id or "ANONYMOUS").upper().strip()
+
+
+# ── Identite PROUVEE (revue Copilot 12/12, SPEC constitution EXG-C12) ──────────
+# Les routes d'autorite reposaient sur `X-Agent-ID`, une ASSERTION : n'importe quel appelant
+# prenait MASTER_DEV, et /authority/transfer le cedait sans verifier le detenteur. L'identite
+# vient desormais de la SOURCE UNIQUE `forge_videur.resolve_identity` (jeton porteur verifie
+# contre le coffre, comme le hub) ; l'en-tete n'est plus qu'une annonce. Fail-closed : toute
+# panne de resolution = identite non prouvee = refus.
+
+TTL_MAX_S = 1800
+MAX_TOKENS_MAX = 8192
+
+
+def _jetons_agents() -> dict:
+    """Jetons des agents du registre, lus au coffre (meme source que nokido_hub._load_agent_tokens)."""
+    from forge_secrets import get_secret
+    from forge_videur import _load_store
+
+    jetons = {}
+    for nom in _load_store():
+        val = get_secret("FORGE_TOKEN_%s" % str(nom).upper())
+        if val:
+            jetons[str(nom).upper()] = val
+    return jetons
+
+
+def _identite(x_agent_id: Optional[str], authorization: Optional[str], hote: str = "") -> dict:
+    """Identite resolue par le videur ; `sujet_prouve` False sur toute panne (fail-closed)."""
+    porte = (authorization or "").strip()
+    jeton = porte[7:].strip() if porte.lower().startswith("bearer ") else ""
+    if not jeton:
+        return {"agent": "UNKNOWN", "sujet_prouve": False, "via": "sans_jeton"}
+    try:
+        from forge_videur import resolve_identity
+
+        ident = resolve_identity(
+            _agent_id_from_header(x_agent_id) if x_agent_id else "", token=jeton,
+            local=hote in ("127.0.0.1", "::1", "localhost"), agent_tokens=_jetons_agents(),
+            provenance="forge_router_gateway")
+        return ident if isinstance(ident, dict) else {"agent": "UNKNOWN", "sujet_prouve": False}
+    except Exception as exc:  # noqa: BLE001 -- fail-closed, motif journalise
+        _authority_log("IDENT_PANNE", "UNKNOWN", type(exc).__name__)
+        return {"agent": "UNKNOWN", "sujet_prouve": False, "via": "panne"}
+
+
+def _agent_prouve(x_agent_id, authorization, request: Request) -> str:
+    """Nom de l'agent PROUVE, ou 401. Seule entree des routes d'autorite."""
+    ident = _identite(x_agent_id, authorization, getattr(request.client, "host", "") or "")
+    if not ident.get("sujet_prouve") or ident.get("agent") in (None, "", "UNKNOWN"):
+        _authority_log("NON_PROUVE", _agent_id_from_header(x_agent_id), "via=%s" % ident.get("via"))
+        raise HTTPException(status_code=401, detail={
+            "error": "IDENTITE NON PROUVEE",
+            "reason": "jeton porteur (Authorization: Bearer) requis ; X-Agent-ID seul n'est qu'une annonce"})
+    return str(ident["agent"]).upper()
+
+
+def _mode_dev_atteste() -> bool:
+    """Override owner UNIQUE (EXG-C11) : attestation Ed25519 verifiee ; toute panne = non arme."""
+    try:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from forge_dev_mode import verifier_attestation
+
+        return bool(verifier_attestation()[0])
+    except Exception:  # noqa: BLE001
+        return False
 
 
 # ── Modeles Pydantic ──────────────────────────────────────────────────────────
@@ -142,11 +203,11 @@ def _agent_id_from_header(x_agent_id: Optional[str]) -> str:
 class GenerateRequest(BaseModel):
     prompt: str
     use_case: str = "general"
-    max_tokens: int = 500
+    max_tokens: int = Field(default=500, ge=1, le=MAX_TOKENS_MAX)
 
 
 class AcquireRequest(BaseModel):
-    ttl: int = 1800
+    ttl: int = Field(default=TTL_MAX_S, ge=60, le=TTL_MAX_S)
 
 
 class ReleaseRequest(BaseModel):
@@ -201,14 +262,15 @@ async def status(x_agent_id: Optional[str] = Header(default=None)) -> dict:
 @app.post("/generate")
 async def generate(
     req: GenerateRequest,
+    request: Request,
     x_agent_id: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
 ) -> dict:
     """
     Appel LLM via forge_llm_router (cascade Ring 8).
-    Requiert MASTER_DEV ou ORCHESTRATOR.
-    Header obligatoire : X-Agent-ID: TON_NOM
+    Requiert une identite PROUVEE (Authorization: Bearer) tenant MASTER_DEV ou ORCHESTRATOR.
     """
-    agent_id = _agent_id_from_header(x_agent_id)
+    agent_id = _agent_prouve(x_agent_id, authorization, request)
     level = _get_level(agent_id)
 
     if level == "READ_ONLY":
@@ -253,12 +315,12 @@ async def generate(
 @app.post("/authority/acquire")
 async def authority_acquire(
     req: AcquireRequest,
+    request: Request,
     x_agent_id: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
 ) -> object:
-    """Tente d'acquerir le token MASTER_DEV. Libre d'acces."""
-    agent_id = _agent_id_from_header(x_agent_id)
-    if agent_id == "ANONYMOUS":
-        raise HTTPException(status_code=400, detail={"error": "Header X-Agent-ID requis"})
+    """Tente d'acquerir le token MASTER_DEV. Identite PROUVEE requise ; ttl borne (60..1800 s)."""
+    agent_id = _agent_prouve(x_agent_id, authorization, request)
 
     state = _read_state()
     md = state["master_dev"]
@@ -297,10 +359,12 @@ async def authority_acquire(
 
 @app.post("/authority/release")
 async def authority_release(
+    request: Request,
     x_agent_id: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
 ) -> dict:
-    """Libere le token MASTER_DEV. Seul le holder peut le faire."""
-    agent_id = _agent_id_from_header(x_agent_id)
+    """Libere le token MASTER_DEV. Seul le holder PROUVE peut le faire."""
+    agent_id = _agent_prouve(x_agent_id, authorization, request)
     state = _read_state()
     md = state["master_dev"]
 
@@ -324,23 +388,41 @@ async def authority_release(
 @app.post("/authority/transfer")
 async def authority_transfer(
     req: TransferRequest,
+    request: Request,
     x_agent_id: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
 ) -> dict:
-    """Force le transfert MASTER_DEV. Preemption humaine — pas de check holder."""
-    agent_id = _agent_id_from_header(x_agent_id)
+    """Transfert MASTER_DEV. Admis pour le DETENTEUR prouve, ou en preemption owner sous mode dev ATTESTE
+    (EXG-C11, seul override). Le destinataire doit etre un agent du registre (porteur d'un jeton au coffre).
+    Avant le 12/12 : aucun controle du detenteur, identite = en-tete (revue Copilot)."""
+    agent_id = _agent_prouve(x_agent_id, authorization, request)
     state = _read_state()
     md = state["master_dev"]
     old = md.get("agent_id") or "none"
     now = time.time()
     new_id = req.new_agent_id.upper().strip()
+    preemption = _mode_dev_atteste()
+    if md.get("agent_id") != agent_id and not preemption:
+        _authority_log("TRANSFER_REFUS", agent_id, f"holder={old} cible={new_id}")
+        raise HTTPException(status_code=403, detail={
+            "error": "TRANSFERT REFUSE",
+            "reason": f"seul le detenteur ({old}) transfere ; preemption = mode dev atteste (owner)"})
+    try:
+        connus = set(_jetons_agents())
+    except Exception:  # noqa: BLE001 -- registre illisible = destinataire non prouvable = refus
+        connus = set()
+    if new_id not in connus:
+        _authority_log("TRANSFER_REFUS", agent_id, f"cible inconnue={new_id}")
+        raise HTTPException(status_code=422, detail={"error": "DESTINATAIRE INCONNU DU REGISTRE", "cible": new_id})
 
     md["agent_id"] = new_id
     md["acquired_at"] = now
     md["last_beat"] = now
-    md["ttl"] = 1800
+    md["ttl"] = TTL_MAX_S
     ts = time.strftime("%Y-%m-%dT%H:%M:%S")
     state.setdefault("history", []).append(
-        {"ts": ts, "event": "PREEMPTED", "agent": new_id, "detail": f"old={old} by={agent_id} reason={req.reason}"}
+        {"ts": ts, "event": "PREEMPTED" if preemption and old != agent_id else "TRANSFERRED", "agent": new_id,
+         "detail": f"old={old} by={agent_id} reason={req.reason}"}
     )
     state["history"] = state["history"][-20:]
     _write_state(state)

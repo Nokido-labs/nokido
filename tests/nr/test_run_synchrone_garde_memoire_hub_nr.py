@@ -15,6 +15,17 @@ from app.forge_mcp_registry import ToolRegistry
 pytestmark = pytest.mark.timeout(60)
 
 
+def _exige_bac_local():
+    """13/12 : depuis EXG-C15 le bac local execute vraiment (identifiants .sandbox_creds), illisibles par construction
+    pour le compte de la suite pure : un appel SERVI n'est pas verifiable ici (INCONNU), jamais un echec du code.
+    Les cas de REFUS restent joues partout (ils ne lancent rien)."""
+    from app.forge_sandbox_exec import CREDS_FILE
+    try:
+        CREDS_FILE.read_bytes()[:1]
+    except OSError:
+        pytest.skip("identifiants du bac illisibles pour ce compte : appel servi non verifiable ici")
+
+
 def _etat(tmp_path, monkeypatch, ts=None, intentions=("differer_taches_lourdes_in_process",)):
     p = tmp_path / "hub_mem_palier.json"
     p.write_text(json.dumps({"ts": time.time() if ts is None else ts, "palier": "PREFERENCE",
@@ -41,6 +52,7 @@ async def test_budget_sortie_lourd_refuse(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_appel_court_reste_servi(tmp_path, monkeypatch):
+    _exige_bac_local()
     _etat(tmp_path, monkeypatch)
     res = await ToolRegistry().handle_run({"action": "python", "code": "print('COURT_OK')"}, "CLAUDE", 1)
     assert "COURT_OK" in res
@@ -49,6 +61,7 @@ async def test_appel_court_reste_servi(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["stale", "absent"])
 async def test_stale_illisible_comportement_inchange(tmp_path, monkeypatch, mode):
+    _exige_bac_local()
     if mode == "stale":
         _etat(tmp_path, monkeypatch, ts=time.time() - 9999)
     else:

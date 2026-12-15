@@ -29,12 +29,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from qdrant_client import QdrantClient
 
-from nokido_agent.tools.forge_qdrant_sidecar import search_hybrid
+from nokido_agent.tools.forge_qdrant_sidecar import _cle_qdrant, search_hybrid
 
 
 def run(baseline_path: str, out_path: str, host: str, port: int) -> dict:
     base = json.load(open(baseline_path, encoding="utf-8"))
-    client = QdrantClient(host=host, port=port, timeout=60)
+    # EXG-C17 : parite = recherche seule -> cle LECTURE SEULE
+    client = QdrantClient(host=host, port=port, timeout=60, api_key=_cle_qdrant() or None, https=False)
 
     verdict = {"ts": time.time(), "baseline": baseline_path, "per_query": {}}
     o10s, o30s, lats = [], [], []

@@ -191,8 +191,11 @@ def test_chemin_gateway_transporte_le_contexte(routeur, monkeypatch):
     # porte ouverte, contrairement a ce que la seule cartographie des appels laissait
     # croire. On neutralise ce gate ICI parce qu'on teste le TRANSPORT du contexte,
     # pas le RBAC -- et surtout on ne le contourne pas en production.
+    from types import SimpleNamespace
+    monkeypatch.setattr(gw, "_agent_prouve", lambda *_a, **_k: "TEST")
     monkeypatch.setattr(gw, "_get_level", lambda agent_id: "MASTER_DEV")
-    asyncio.run(gw.generate(req, x_agent_id="TEST"))
+    faux_req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    asyncio.run(gw.generate(req, request=faux_req, x_agent_id="TEST", authorization=None))
     ctx = vu.get("context")
     assert ctx is not None, "forge_router_gateway n'a transmis AUCUN contexte"
     assert ctx.provenance == "forge_router_gateway.generate"

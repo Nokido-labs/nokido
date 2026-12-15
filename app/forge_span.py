@@ -115,8 +115,11 @@ def span(
                 _sys.path.insert(0, _t)
             from nokido_agent.tools.forge_otel_export import export_span as _otel
 
+            # 12/12 : la parente et les horodatages reels passent la frontiere (Jaeger = meme arbre qu'audit.db).
             _otel(name, trace_id, duration_ms=dur, agent=agent or "",
-                  target=target or "", status_ok=(status == 0))
+                  target=target or "", status_ok=(status == 0),
+                  span_id=sid, parent_id=parent or "",
+                  start_ns=int(t0 * 1e9), end_ns=int(time.time() * 1e9))
         except Exception:
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_span.py', 120, exc_info=True)
         try:

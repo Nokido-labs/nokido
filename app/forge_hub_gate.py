@@ -168,6 +168,14 @@ async def _check_portee(name: str, args: dict, agent: str, ring: int, token: str
     outils de sa portee (`outil:action`), lue dans le contextvar pose a l'authentification. Gouverne (fail-closed).
     Autre credential : non applicable. NR tests/nr/test_jeton_echange_sur_mcp_nr.py."""
     try:
+        from nokido_agent.app import forge_oauth_clients as _oc
+    except ImportError:
+        from app import forge_oauth_clients as _oc
+    outils_oauth = _oc.OUTILS_OAUTH_REQUETE.get()
+    if outils_oauth is not None and name not in outils_oauth:
+        return False, "insufficient_scope : outil %s hors perimetre client" % name
+
+    try:
         from nokido_agent.app import forge_token_exchange as _tx
     except ImportError:
         from app import forge_token_exchange as _tx

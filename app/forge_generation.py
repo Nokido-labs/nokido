@@ -474,6 +474,15 @@ def capturer(tests: dict | None = None, capacites: dict | None = None,
     else:
         statut, raison = "STABLE", "toutes les suites fournies sont vertes"
 
+    # Contrat owner 12/12 (constat pair, NR test_generation_stable_exige_arbre_propre_nr) : STABLE exige un arbre
+    # PROPRE. Le point de retour (`depot.sha`) ne reconstruit que HEAD ; des modifications SUIVIES non commitees
+    # = l'arbre teste n'est pas restaurable -> CANDIDATE, motif ecrit. Les non-suivis restent hors de `propre`
+    # (decision du 2026-09-07 ci-dessous) et restent comptes.
+    _propre = _git("status", "--porcelain", "--untracked-files=no") == ""
+    if statut == "STABLE" and not _propre:
+        statut, raison = "CANDIDATE", ("suites vertes mais arbre sale (modifications suivies non commitees) : "
+                                       "le sha ne represente pas l'arbre teste, generation non restaurable telle quelle")
+
     _lock_val = _lock()
     _empr = _empreinte_capacites()
     _gain = _gain_vs_precedente(_empr, capacites) if statut == "STABLE" else None
@@ -502,7 +511,7 @@ def capturer(tests: dict | None = None, capacites: dict | None = None,
             # depot en porte des dizaines en permanence (manifestes gitingest,
             # artefacts d'audit regeneres) -- les compter rendait `propre` FAUX
             # pour toujours. Meme defaut que ci_local, paye le 2026-09-07.
-            "propre": _git("status", "--porcelain", "--untracked-files=no") == "",
+            "propre": _propre,
             "non_suivis": len([x for x in (_git("status", "--porcelain") or "").splitlines()
                                if x.startswith("??")]),
         },

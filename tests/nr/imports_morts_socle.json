@@ -10,7 +10,6 @@
 "app/forge_handler_agents.py|forge_handlers|generate_response": 1,
 "app/forge_handler_nr.py|forge_rag_truth|RagTruth": 1,
 "app/forge_heartbeat.py|forge_db|db": 1,
-"app/forge_hybrid_cortex.py|forge_event_stream|publish": 1,
 "app/forge_mixin_ui.py|forge_orchestrator|AutocompleteEngine": 1,
 "app/forge_mixin_ui.py|forge_orchestrator|OrchestratorState": 1,
 "app/forge_provider_admin.py|forge_provider_watcher|check_health": 1,

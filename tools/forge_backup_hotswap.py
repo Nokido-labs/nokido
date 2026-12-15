@@ -5,8 +5,19 @@ forge_backup_hotswap.py — Nokido Hot-Swap Backup Module
 ==========================================================
 DATE: 2026-07-01
 
-CONTEXTE
---------
+[PÉRIMÉ 2026-12-14] Le CONTEXTE ci-dessous ne décrit plus la machine :
+- F: (Grodata, WD Red WD40EFRX) n'est plus hot-swap (réglé au BIOS par l'owner) ;
+  il est le disque n°2, pas le n°4 ; DISK_NUMBER=4 est donc faux.
+- Ce disque est en FIN DE VIE (décrochages répétés du bus, disk 153 / storahci 129,
+  absent du SMART le 14/12 au soir) ; décision owner : récupérer puis débrancher.
+- Le module n'a pas tourné depuis le 01/07 (job_4a2fa06ce076).
+Effet sur `backup` : la vérification d'identité (numéro diskpart) refuse d'écrire,
+ce qui est le comportement voulu tant qu'aucun disque de remplacement n'est choisi.
+Les sous-commandes archive-* ne dépendent pas de F: et restent utilisables.
+Remplacement : à décider avec le nouveau disque (CONFIGURATION à réécrire alors).
+
+CONTEXTE (historique)
+---------------------
 Disque cible : "Grodata" (F:), tiroir SATA interne hot-swap, NTFS, GPT,
 ~3726 Go, Disque 4 (diskpart). Confirmé sain (SMART), aucune erreur VSS/volsnap
 liée à ce disque au moment de l'écriture de ce module.

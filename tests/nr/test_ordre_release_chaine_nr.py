@@ -53,7 +53,9 @@ def test_cibles_admises():
     assert rc.analyser_cible("release-brouillon@v1.2.3") == ("release-brouillon", "v1.2.3")
     assert rc.analyser_cible("release-pieces@v10.0.12") == ("release-pieces", "v10.0.12")
     assert rc.analyser_cible("wiki-pousser") == ("wiki-pousser", "")
-    assert set(rc.EXECUTEURS) == {"dist-pousser", "release-brouillon", "release-pieces", "wiki-pousser"}
+    # 12/12 (owner) : release-notes@vX ajoute -- synthese en tete du corps, par nokido-agent[bot].
+    assert set(rc.EXECUTEURS) == {"dist-pousser", "release-brouillon", "release-pieces", "release-notes",
+                                  "wiki-pousser"}
 
 
 def _decideur_espion(appels):
@@ -135,10 +137,24 @@ def test_pousser_dist_refuse_un_tag_absent_ou_mal_pose():
     assert not any("push" in a[0] for a in ailleurs.appels)
 
 
-def test_pousser_dist_pousse_sans_force_et_sans_jeton_en_argument():
+def test_pousser_dist_pousse_sans_force_et_sans_jeton_en_argument(tmp_path, monkeypatch):
+    import hashlib
+    import json
     git = _FauxGit({"rev-parse -q --verify refs/tags/v0.21.0": (0, "aaa"), "rev-parse v0.21.0^{commit}": (0, "aaa"),
                     "rev-parse HEAD": (0, "aaa"), "push": (0, "ok")})
-    r = rc.pousser_dist("v0.21.0", lancer=git, jeton="JETON-FACTICE")
+    # 15/12 PROOF-PROMO-001 + FERMETURE_167 lot 1 : le lot porte une preuve RE-JUGEABLE (chemin + empreintes) et le
+    # juge de promotion est re-execute au push (doublure ici ; refus : test_publication_sans_preuve_valide_refusee_nr)
+    art = tmp_path / "preuves" / "ci-reference-x" / "artefacts"
+    art.mkdir(parents=True)
+    (art / "ci_proof.json").write_text("{}", encoding="utf-8")
+    (art / "ci_proof.jws").write_text("jeton", encoding="utf-8")
+    emp = {f: hashlib.sha256((art / f).read_bytes()).hexdigest() for f in ("ci_proof.json", "ci_proof.jws")}
+    monkeypatch.setattr(rc, "_certifications_promotion", lambda sha, racine: [art])
+    (tmp_path / "v0.21.0").mkdir()
+    (tmp_path / "v0.21.0" / "dist-manifest.json").write_text(json.dumps(
+        {"dist": {"commit": "aaa"}, "certification": {"verdict_preuve": {
+            "ok": True, "sha_preuve": "a" * 40, "chemin": str(art.resolve()), "empreintes": emp}}}), encoding="utf-8")
+    r = rc.pousser_dist("v0.21.0", lancer=git, jeton="JETON-FACTICE", lot=tmp_path)
     assert r.get("ok") is True
     pousses = [a for a in git.appels if "push" in a[0]]
     assert len(pousses) == 1

@@ -94,7 +94,11 @@ def write_config(mtls: bool = False) -> str:
         bloc_tls = f'\ttls "{CERT}" "{KEY}"\n'
     cfg = (
         "{\n"
-        # admin API sur loopback (défaut localhost:2019) — requis pour caddy stop/reload.
+        # EXG-C15 (12/12) : API d'admin COUPEE. Mesure job_ede1e75ec4b4 : localhost:2019 repondait 200 au compte du
+        # bac (le loopback echappe au pare-feu) -- n'importe quel code en bac pouvait POST /load une config
+        # (file_server sur data/ = coffre lu par le compte de confiance de Caddy). Aucune origine/Host ne protege :
+        # un client local les forge. Arret = fin du processus (cmd_stop), plus `caddy stop`.
+        "\tadmin off\n"
         "\tauto_https off\n"
         "}\n"
         f"https://127.0.0.1:{LISTEN}, https://localhost:{LISTEN} {{\n"
@@ -139,11 +143,27 @@ def cmd_start(mtls: bool = False) -> int:
 
 
 def cmd_stop() -> int:
-    caddy = _caddy_bin()
-    if not caddy:
-        _log("caddy absent.")
+    """`admin off` (EXG-C15) : `caddy stop` passe par l'API d'admin, coupee. On termine le(s) processus caddy dont la
+    ligne de commande porte NOTRE Caddyfile -- jamais un autre caddy de la machine."""
+    try:
+        import psutil
+    except ImportError:
+        _log("psutil absent : arret impossible sans l'API d'admin (coupee).")
         return 1
-    return subprocess.run([caddy, "stop"], creationflags=_NO_WINDOW).returncode
+    cible = str(CADDYFILE).lower()
+    arretes = 0
+    for p in psutil.process_iter(["name", "cmdline"]):
+        try:
+            nom = (p.info.get("name") or "").lower()
+            ligne = " ".join(p.info.get("cmdline") or []).lower()
+            if nom.startswith("caddy") and cible in ligne:
+                p.terminate()
+                p.wait(timeout=15)
+                arretes += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired) as e:
+            _log(f"arret pid {p.pid} : {type(e).__name__}")
+    _log(f"caddy arrete(s) : {arretes}")
+    return 0 if arretes else 1
 
 
 _TASK = "LaForge-TLS-Caddy"

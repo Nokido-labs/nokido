@@ -74,7 +74,10 @@ def test_une_sortie_d_outil_le_masque(texte):
 def test_la_membrane_l_aliase_et_le_restitue(texte, tmp_path):
     m = SovereignMembrane(mission_id="nr_mdp", db_path=str(tmp_path / "m.db"), hmac_secret=b"n" * 32)
     sortie = m.wrap_objet(texte)
-    assert VALEUR not in sortie and m.unwrap_objet(sortie, "x") == texte
+    assert VALEUR not in sortie and "SRV_SECRET_" in sortie
+    # MEM-RESTORE-001 (test_membrane_p0_nr) : un secret aliase SRV_SECRET_* n'est jamais restitue en clair.
+    restitue = m.unwrap_objet(sortie, "x")
+    assert VALEUR not in restitue and "SRV_SECRET_" in restitue
     assert VALEUR not in m.wrap(texte).content
 
 

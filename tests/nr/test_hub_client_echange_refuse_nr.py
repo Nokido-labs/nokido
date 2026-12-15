@@ -74,7 +74,9 @@ def test_refus_echange_dit_le_code_http_et_la_cause(monkeypatch, client_lanceur,
 
 def test_refus_echange_ne_reecrit_jamais_un_jeton(monkeypatch, client_lanceur, caplog):
     """La description rendue par le hub peut citer le jeton : le journal ne doit jamais le reprendre."""
-    faux = "eyJhbGciOiJIUzI1NiJ9.eyJqb2JfaWQiOiJ4eXoifQ.c2lnbmF0dXJlLWZhY3RpY2U"
+    # chaines adjacentes : meme jeton factice a l'execution, aucun JWT en clair pour les scanners de secrets
+    # (rapport codeclanker 13/12 ; NR tests/nr/test_leurres_sans_motif_de_secret_nr.py)
+    faux = "eyJhbGciOiJIUzI1NiJ9" ".eyJqb2JfaWQiOiJ4eXoifQ.c2lnbmF0dXJlLWZhY3RpY2U"
 
     def urlopen(req, timeout=None):
         raise _refus(json.dumps({"error": "invalid_grant",

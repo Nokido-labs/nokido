@@ -45,9 +45,15 @@ def _embed(q: str) -> list[float]:
 def _qdrant(qv: list[float], k: int) -> list[tuple[str, float]]:
     body = json.dumps({"vector": {"name": "dense", "vector": qv}, "limit": k,
                        "with_payload": True}).encode()
+    import sys as _sys  # EXG-C17 : recherche = cle LECTURE SEULE, par la seule source
+    from pathlib import Path as _P
+
+    _sys.path.insert(0, str(_P(__file__).resolve().parents[1] / "app"))
+    from forge_rag_store import entetes_qdrant as _entetes_qdrant
+
     req = urllib.request.Request(
         f"http://127.0.0.1:6333/collections/{COLLECTION}/points/search",
-        data=body, headers={"Content-Type": "application/json"}, method="POST")
+        data=body, headers={"Content-Type": "application/json", **_entetes_qdrant()}, method="POST")
     with urllib.request.urlopen(req, timeout=15) as r:
         hits = json.loads(r.read())["result"]
     return [(h["payload"].get("chunk_id"), h["score"]) for h in hits]

@@ -23,6 +23,7 @@ import html
 import logging
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from starlette.requests import Request
@@ -154,12 +155,16 @@ def routes(fournir_autorite: Callable, emetteur: str, delegue_jeton: Callable,
     async def decouverte_ressource(request: Request) -> Response:
         if not _R.clients_oauth_armes():
             return _bearer_seul()
-        return JSONResponse(_R.metadonnees_ressource(base, "/mcp"))
+        aut = fournir_autorite()
+        extra = aut.scopes_supportes() if hasattr(aut, "scopes_supportes") else None
+        return JSONResponse(_R.metadonnees_ressource(base, "/mcp", scopes_extra=extra))
 
     async def decouverte_autorite(request: Request) -> Response:
         if not _R.clients_oauth_armes():
             return _bearer_seul()
-        return JSONResponse(_R.metadonnees_autorite(base, POINTS))
+        aut = fournir_autorite()
+        extra = aut.scopes_supportes() if hasattr(aut, "scopes_supportes") else None
+        return JSONResponse(_R.metadonnees_autorite(base, POINTS, scopes_extra=extra))
 
     async def jwks(request: Request) -> Response:
         if not _R.clients_oauth_armes():
@@ -181,6 +186,39 @@ def routes(fournir_autorite: Callable, emetteur: str, delegue_jeton: Callable,
                          (meta or {}).get("redirect_uris") if isinstance(meta, dict) else None)
             return JSONResponse({"error": err}, status_code=400, headers=_SANS_CACHE)
         return JSONResponse(client, status_code=201, headers=_SANS_CACHE)
+
+    async def gestion_inscription(request: Request) -> Response:
+        """RFC 7592 GET|PUT|DELETE <registration_client_uri>, Bearer = registration_access_token (lot C, IDN-RAT)."""
+        if not _R.clients_oauth_armes():
+            return _bearer_seul()
+        cid = str(request.path_params.get("client_id") or "")
+        entete = request.headers.get("authorization") or ""
+        rat = entete[7:].strip() if entete[:7].lower() == "bearer " else ""
+        meta: Dict[str, Any] = {}
+        if request.method == "PUT":
+            try:
+                meta = await request.json()
+            except Exception:  # noqa: BLE001
+                return JSONResponse({"error": "invalid_client_metadata"}, status_code=400, headers=_SANS_CACHE)
+            if not isinstance(meta, dict):
+                return JSONResponse({"error": "invalid_client_metadata"}, status_code=400, headers=_SANS_CACHE)
+        statut, corps = fournir_autorite().gerer_inscription(request.method, cid, rat, meta)
+        if statut == 401:
+            return JSONResponse(corps, status_code=401, headers=dict(
+                _SANS_CACHE, **{"WWW-Authenticate": 'Bearer error="invalid_token"'}))
+        if statut == 204:
+            return Response(status_code=204, headers=_SANS_CACHE)
+        if statut == 202 and corps.get("a_valider"):
+            # IDN-RAT-002 : redirect_uris hors loopback -> decision owner au tray, rien d'applique avant le Oui.
+            from app import forge_ordres_bureau as _ob
+            ordre = _ob.deposer_oauth_client_admin(
+                "RFC7592", "modifier_rfc7592", cid, {"client_id": cid, "changes": corps.get("changes") or {}},
+                motif="Client OAuth %s demande de nouvelles redirect_uris (RFC 7592)" % cid)
+            _ADMIN_ORDRES_ETAT[ordre["id"]] = {"etat": "en_attente_tray", "op": "modifier_rfc7592", "client_id": cid}
+            corps = {"statut": "en_attente_tray", "ordre_id": ordre["id"],
+                     "registration_access_token": corps.get("registration_access_token"),
+                     "registration_client_uri": corps.get("registration_client_uri")}
+        return JSONResponse(corps, status_code=statut, headers=_SANS_CACHE)
 
     async def autorisation(request: Request) -> Response:
         if not _R.clients_oauth_armes():
@@ -272,8 +310,364 @@ def routes(fournir_autorite: Callable, emetteur: str, delegue_jeton: Callable,
         Route("/.well-known/oauth-authorization-server/mcp", decouverte_autorite, methods=["GET"]),
         Route("/.well-known/jwks.json", jwks, methods=["GET"]),
         Route("/oauth/register", inscription, methods=["POST"]),
+        Route("/oauth/register/{client_id}", gestion_inscription, methods=["GET", "PUT", "DELETE"]),
         Route("/oauth/authorize", autorisation, methods=["GET"]),
         Route("/oauth/authorize/etat", etat, methods=["GET"]),
         Route("/oauth/token", jeton, methods=["POST"]),
         Route("/oauth/revoke", revocation, methods=["POST"]),
+    ]
+
+
+def outils_autorises_client(client_id: str, charge: Optional[Dict[str, Any]] = None) -> Optional[frozenset]:
+    """Outils MCP autorises pour un jeton OAuth client (IDN-PAGE-004).
+    Retourne None si le client n'a aucune restriction d'outils declaree."""
+    aut_outils = None
+    if _AUTORITE[0] is not None and client_id:
+        aut = _AUTORITE[0]()
+        if hasattr(aut, "outils_autorises"):
+            aut_outils = aut.outils_autorises(client_id)
+    tok_outils = None
+    scope_str = str((charge or {}).get("scope") or "")
+    portees = scope_str.split()
+    if "mcp:tools_scoped" in portees or any(p.startswith("tool:") for p in portees):
+        tok_outils = frozenset(p[5:] for p in portees if p.startswith("tool:") and len(p) > 5)
+    if aut_outils is not None and tok_outils is not None:
+        return aut_outils & tok_outils
+    return aut_outils if aut_outils is not None else tok_outils
+
+
+_ADMIN_ORDRES_ETAT: Dict[str, Dict[str, Any]] = {}
+
+
+def routes_admin_clients(
+    fournir_autorite: Callable,
+    verifier_proprietaire: Callable[[Request], bool],
+    ordres_bureau=None,
+    ring_admin=None,
+    emetteur: str = "http://127.0.0.1:8766",
+) -> List[Route]:
+    """Routes JSON locales `/admin/clients*` (lot A, IDN-PAGE-001..008).
+
+    - Chaque route (GET et POST) exige `_appelant_loopback_du_proprietaire` ET une origine locale (sinon 403).
+    - Chaque ecriture (POST inscrire, modifier, revoquer) depose une decision `oauth-client-admin` au tray et
+      n'ecrit AUCUN fichier sans le Oui de l'owner.
+    """
+    from app import forge_oauth_clients as _OC
+
+    if ordres_bureau is None:
+        from app import forge_ordres_bureau as ordres_bureau  # type: ignore[no-redef]
+    if ring_admin is None:
+        from app import forge_ring_admin as ring_admin  # type: ignore[no-redef]
+
+    base = emetteur.rstrip("/")
+    origines_admises = frozenset({
+        base,
+        "http://127.0.0.1:8766",
+        "http://localhost:8766",
+        "http://[::1]:8766",
+    })
+    # Lot C A2 : plus de « testclient » (artefact de test en production) ; les NR passent un hote loopback reel.
+    hotes_loopback = frozenset({"127.0.0.1", "::1", "localhost"})
+
+    def _verifier_owner_local(request: Request) -> bool:
+        host = (request.client.host if request.client else "") or ""
+        if host.lower() not in hotes_loopback:
+            return False
+        origine = (request.headers.get("origin") or "").strip().rstrip("/")
+        if origine:
+            if origine not in origines_admises:
+                return False
+        else:
+            referer = (request.headers.get("referer") or "").strip()
+            if referer and not any(referer == o or referer.startswith(o + "/") for o in origines_admises):
+                return False
+        try:
+            return bool(verifier_proprietaire(request))
+        except Exception:  # noqa: BLE001 - fail-closed
+            return False
+
+    def _refus_403(raison: str = "reserve a l'owner local") -> JSONResponse:
+        return JSONResponse({"ok": False, "error": "forbidden", "detail": raison}, status_code=403, headers=_SANS_CACHE)
+
+    def _decideur_admin(cible: str, oui: bool, parametres: Optional[Dict[str, Any]] = None,
+                        ordre_id: str = "") -> Dict[str, Any]:
+        err_hmac = ordres_bureau.consommer_empreinte(ordre_id, parametres)
+        if not oui:
+            res = {"ok": False, "applique": False, "decision": "refuse par l'owner"}
+            if ordre_id:
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="refuse")
+            return res
+        if err_hmac:
+            res = {"ok": False, "applique": False, "error": err_hmac}
+            if ordre_id:
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="refuse")
+            return res
+        if not isinstance(parametres, dict):  # lot C : refus explicite (un assert disparait sous -O)
+            res = {"ok": False, "applique": False, "error": "parametres_invalides"}
+            if ordre_id:
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="echec")
+            return res
+        op = parametres.get("op")
+        autorite = fournir_autorite()
+        accord_ref = ordre_id or "tray"
+
+        if op == "inscrire":
+            meta = dict(parametres.get("meta") or {})
+            per = dict(parametres.get("perimetre") or {})
+            client, err = autorite.inscrire_owner_page(meta, per, auteur="owner", accord_tray=accord_ref)
+            if err or client is None:
+                res = {"ok": False, "applique": False, "error": err or "echec_inscription"}
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="echec")
+                return res
+            cid = client["client_id"]
+            r_reg = ring_admin.inscrire_client_oauth(
+                "OAUTH_" + cid,
+                per.get("ring", 3),
+                "inscription page clients OAuth %s (%s)" % (accord_ref, client.get("client_name") or cid),
+                write_paths=per.get("write_paths"),
+            )
+            if not r_reg.get("ok"):
+                res = {"ok": False, "applique": False, "error": r_reg.get("error") or "echec_registre"}
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="echec")
+                return res
+            res = {"ok": True, "applique": True, "op": "inscrire", "client_id": cid, "client": client}
+            _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="applique")
+            return res
+
+        if op == "modifier":
+            cid = str(parametres.get("client_id") or "")
+            per = dict(parametres.get("perimetre") or {})
+            client, err = autorite.modifier_perimetre(cid, per, auteur="owner", accord_tray=accord_ref)
+            if err or client is None:
+                res = {"ok": False, "applique": False, "error": err or "echec_modification"}
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="echec")
+                return res
+            r_reg = ring_admin.inscrire_client_oauth(
+                "OAUTH_" + cid,
+                per.get("ring", 3),
+                "modification page clients OAuth %s" % accord_ref,
+                write_paths=per.get("write_paths"),
+            )
+            if not r_reg.get("ok"):
+                res = {"ok": False, "applique": False, "error": r_reg.get("error") or "echec_registre"}
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="echec")
+                return res
+            res = {"ok": True, "applique": True, "op": "modifier", "client_id": cid, "client": client}
+            _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="applique")
+            return res
+
+        if op == "revoquer":
+            cids = list(parametres.get("client_ids") or [])
+            motif = str(parametres.get("motif") or "")
+            if len(cids) == 1:
+                r_rev = autorite.revoquer_client(cids[0], auteur="owner", motif=motif, accord_tray=accord_ref)
+                if not r_rev.get("ok"):
+                    res = {"ok": False, "applique": False, "error": r_rev.get("raison") or "echec_revocation"}
+                    _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="echec")
+                    return res
+                ring_admin.retirer_client_oauth("OAUTH_" + cids[0], "revocation page clients OAuth %s" % accord_ref)
+                res = {"ok": True, "applique": True, "op": "revoquer", "resultat": r_rev}
+                _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="applique")
+                return res
+            r_lot = autorite.revoquer_lot(cids, auteur="owner", motif=motif, accord_tray=accord_ref)
+            for cid in r_lot.get("revoques") or []:
+                ring_admin.retirer_client_oauth("OAUTH_" + cid, "revocation lot page clients OAuth %s" % accord_ref)
+            res = {"ok": True, "applique": True, "op": "revoquer", "resultat": r_lot}
+            _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="applique")
+            return res
+
+        if op == "modifier_rfc7592":  # IDN-RAT-002 : redirect_uris hors loopback, appliquees au Oui seulement
+            cid = str(parametres.get("client_id") or "")
+            client, err = autorite.appliquer_meta_rfc7592(cid, dict(parametres.get("changes") or {}),
+                                                          auteur="owner", accord_tray=accord_ref)
+            res = ({"ok": True, "applique": True, "op": op, "client_id": cid} if client is not None
+                   else {"ok": False, "applique": False, "error": err or "echec_modification"})
+            _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="applique" if client is not None else "echec")
+            return res
+
+        res = {"ok": False, "applique": False, "error": "operation inconnue : %r" % (op,)}
+        _ADMIN_ORDRES_ETAT[ordre_id] = dict(res, etat="echec")
+        return res
+
+    ordres_bureau.enregistrer_decideur("oauth-client-admin", _decideur_admin)
+
+    async def admin_clients_page(request: Request) -> Response:
+        """Sert la page locale « Clients OAuth » (lot B) sous la MEME garde owner loopback que ses appels : la page
+        n'est jamais servie a un appelant qui ne pourrait pas l'utiliser. CSP stricte : la page n'a ni script ni
+        style en ligne ; aucune trame (anti-clickjacking sur des gestes owner)."""
+        if not _verifier_owner_local(request):
+            return _refus_403()
+        page = Path(__file__).resolve().parent / "web_hub" / "static" / "clients_oauth.html"
+        try:
+            html = page.read_text(encoding="utf-8")
+        except OSError:
+            return JSONResponse({"ok": False, "error": "page_absente"}, status_code=404, headers=_SANS_CACHE)
+        return HTMLResponse(html, headers=dict(_SANS_CACHE, **{
+            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}))
+
+    async def admin_clients_liste(request: Request) -> Response:
+        if not _verifier_owner_local(request):
+            return _refus_403()
+        clients = fournir_autorite().lister_clients()
+        return JSONResponse({"ok": True, "clients": clients}, status_code=200, headers=_SANS_CACHE)
+
+    async def admin_clients_inscrire(request: Request) -> Response:
+        if not _verifier_owner_local(request):
+            return _refus_403()
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid_client_metadata"}, status_code=400, headers=_SANS_CACHE)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_client_metadata"}, status_code=400, headers=_SANS_CACHE)
+        meta = dict(body.get("meta") if isinstance(body.get("meta"), dict) else body)
+        per_brut = body.get("perimetre") if isinstance(body.get("perimetre"), dict) else {
+            k: body[k] for k in ("ring", "outils", "write_paths", "expire_le") if k in body
+        }
+        cid = meta.get("client_id")
+        if not _OC.client_id_conforme(cid):
+            return JSONResponse({"ok": False, "error": "invalid_client_id"}, status_code=400, headers=_SANS_CACHE)
+        aut = fournir_autorite()
+        if cid in getattr(aut, "_preinscrits", {}):
+            return JSONResponse({"ok": False, "error": "client_id_reserve"}, status_code=400, headers=_SANS_CACHE)
+        if aut.client(cid, inclure_revoques=True) is not None:
+            return JSONResponse({"ok": False, "error": "client_id_deja_inscrit"}, status_code=400, headers=_SANS_CACHE)
+        _, err = _R.valider_inscription(meta)
+        if err:
+            return JSONResponse({"ok": False, "error": err}, status_code=400, headers=_SANS_CACHE)
+        per_norm, err_p = _OC.valider_perimetre(per_brut)
+        if err_p or per_norm is None:
+            return JSONResponse({"ok": False, "error": err_p}, status_code=400, headers=_SANS_CACHE)
+        scope_per = _OC.perimetre_vers_scope(per_norm)
+        if meta.get("scope") is not None:
+            if not isinstance(meta["scope"], str) or not meta["scope"].strip() \
+                    or not set(meta["scope"].split()) <= set(scope_per.split()):
+                return JSONResponse({"ok": False, "error": "invalid_scope"}, status_code=400, headers=_SANS_CACHE)
+        if meta.get("resource") is not None and meta["resource"] not in getattr(aut, "_ressources", {}):
+            return JSONResponse({"ok": False, "error": "invalid_target"}, status_code=400, headers=_SANS_CACHE)
+        ordre = ordres_bureau.deposer_oauth_client_admin(
+            "HUB_ADMIN_PAGE",
+            "inscrire",
+            cid,
+            {"meta": meta, "perimetre": per_norm},
+            motif="Inscrire client OAuth %s (ring %s)" % (cid, per_norm["ring"]),
+        )
+        _ADMIN_ORDRES_ETAT[ordre["id"]] = {"etat": "en_attente_tray", "op": "inscrire", "client_id": cid}
+        return JSONResponse(
+            {"ok": True, "statut": "en_attente_tray", "a_valider": True, "ordre_id": ordre["id"], "client_id": cid},
+            status_code=202,
+            headers=_SANS_CACHE,
+        )
+
+    async def admin_clients_modifier(request: Request) -> Response:
+        if not _verifier_owner_local(request):
+            return _refus_403()
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400, headers=_SANS_CACHE)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400, headers=_SANS_CACHE)
+        cid = str(body.get("client_id") or "")
+        if not cid:
+            return JSONResponse({"ok": False, "error": "client_id_requis"}, status_code=400, headers=_SANS_CACHE)
+        aut = fournir_autorite()
+        if cid in getattr(aut, "_preinscrits", {}):
+            return JSONResponse({"ok": False, "error": "client_preinscrit_immuable"}, status_code=400, headers=_SANS_CACHE)
+        existant = aut.client(cid, inclure_revoques=True)
+        if existant is None:
+            return JSONResponse({"ok": False, "error": "client_inconnu"}, status_code=404, headers=_SANS_CACHE)
+        if existant.get("statut") in ("revoque", "expire"):
+            return JSONResponse({"ok": False, "error": "client_%s" % existant.get("statut")},
+                                status_code=400, headers=_SANS_CACHE)
+        per_brut = body.get("perimetre") if isinstance(body.get("perimetre"), dict) else {
+            k: body[k] for k in ("ring", "outils", "write_paths", "expire_le") if k in body
+        }
+        per_norm, err_p = _OC.valider_perimetre(per_brut)
+        if err_p or per_norm is None:
+            return JSONResponse({"ok": False, "error": err_p}, status_code=400, headers=_SANS_CACHE)
+        ordre = ordres_bureau.deposer_oauth_client_admin(
+            "HUB_ADMIN_PAGE",
+            "modifier",
+            cid,
+            {"client_id": cid, "perimetre": per_norm},
+            motif="Modifier perimetre client OAuth %s (ring %s)" % (cid, per_norm["ring"]),
+        )
+        _ADMIN_ORDRES_ETAT[ordre["id"]] = {"etat": "en_attente_tray", "op": "modifier", "client_id": cid}
+        return JSONResponse(
+            {"ok": True, "statut": "en_attente_tray", "a_valider": True, "ordre_id": ordre["id"], "client_id": cid},
+            status_code=202,
+            headers=_SANS_CACHE,
+        )
+
+    async def admin_clients_revoquer(request: Request) -> Response:
+        if not _verifier_owner_local(request):
+            return _refus_403()
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400, headers=_SANS_CACHE)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400, headers=_SANS_CACHE)
+        bruts = body.get("client_ids")
+        if bruts is None and body.get("client_id"):
+            bruts = [body["client_id"]]
+        if not isinstance(bruts, list) or not bruts or not all(isinstance(c, str) and c.strip() for c in bruts):
+            return JSONResponse({"ok": False, "error": "client_ids_requis"}, status_code=400, headers=_SANS_CACHE)
+        cids = list(dict.fromkeys(c.strip() for c in bruts))
+        aut = fournir_autorite()
+        if not any(aut.client(c, inclure_revoques=True) is not None for c in cids):
+            return JSONResponse({"ok": False, "error": "aucun_client_connu"}, status_code=404, headers=_SANS_CACHE)
+        motif = str(body.get("motif") or "")[:200]
+        ordre = ordres_bureau.deposer_oauth_client_admin(
+            "HUB_ADMIN_PAGE",
+            "revoquer",
+            ",".join(cids)[:120],
+            {"client_ids": cids, "motif": motif},
+            motif="Revoquer %d client(s) OAuth (%s)" % (len(cids), ", ".join(cids)[:120]),
+        )
+        _ADMIN_ORDRES_ETAT[ordre["id"]] = {"etat": "en_attente_tray", "op": "revoquer", "client_ids": cids}
+        return JSONResponse(
+            {"ok": True, "statut": "en_attente_tray", "a_valider": True, "ordre_id": ordre["id"], "client_ids": cids},
+            status_code=202,
+            headers=_SANS_CACHE,
+        )
+
+    async def admin_clients_action(request: Request) -> Response:
+        """Lot C, contrat unique avec la page (lot B) : `POST /admin/clients {"action": inscrire|modifier|revoquer,
+        ...}` reparti vers les gestionnaires existants (aucune logique dupliquee) ; action inconnue -> 400.
+        Starlette garde le JSON lu en cache (`request.json()`) : retirer `action` ici le retire pour le gestionnaire."""
+        if not _verifier_owner_local(request):
+            return _refus_403()
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400, headers=_SANS_CACHE)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "invalid_request"}, status_code=400, headers=_SANS_CACHE)
+        gestionnaire = {"inscrire": admin_clients_inscrire, "modifier": admin_clients_modifier,
+                        "revoquer": admin_clients_revoquer}.get(str(body.pop("action", "") or ""))
+        if gestionnaire is None:
+            return JSONResponse({"ok": False, "error": "invalid_request", "error_description": "action inconnue"},
+                                status_code=400, headers=_SANS_CACHE)
+        return await gestionnaire(request)
+
+    async def admin_clients_ordre(request: Request) -> Response:
+        if not _verifier_owner_local(request):
+            return _refus_403()
+        oid = request.path_params.get("ordre_id", "")
+        etat = _ADMIN_ORDRES_ETAT.get(oid)
+        if etat is None:
+            return JSONResponse({"ok": False, "error": "ordre_inconnu"}, status_code=404, headers=_SANS_CACHE)
+        return JSONResponse({"ok": True, "ordre_id": oid, **etat}, status_code=200, headers=_SANS_CACHE)
+
+    return [
+        Route("/admin/clients/page", admin_clients_page, methods=["GET"]),
+        Route("/admin/clients", admin_clients_liste, methods=["GET"]),
+        Route("/admin/clients", admin_clients_action, methods=["POST"]),
+        Route("/admin/clients/inscrire", admin_clients_inscrire, methods=["POST"]),
+        Route("/admin/clients/modifier", admin_clients_modifier, methods=["POST"]),
+        Route("/admin/clients/revoquer", admin_clients_revoquer, methods=["POST"]),
+        Route("/admin/clients/ordre/{ordre_id}", admin_clients_ordre, methods=["GET"]),
     ]

@@ -36,3 +36,10 @@ livrables:
 - Protocoles d'essais cliniques
 - Rapports de sécurité des médicaments
 generated: llm
+domaine_sensible: sante
+gel:
+  depuis: '2026-12-12'
+  motif: persona clinique generee par LLM, sans garde-fou ni relecture par un professionnel de sante ; aucun
+    diagnostic, traitement, prescription ni livrable clinique (audit externe 12/12, confronte au code)
+  levee: geste owner, apres relecture medicale signee, bloc garde_fou (avertissement, urgence 15/112, orientation
+    vers un professionnel) et cadrage reglementaire (AI Act, RGPD, hebergement HDS)

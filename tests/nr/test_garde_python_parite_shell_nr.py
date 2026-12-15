@@ -87,8 +87,15 @@ def test_la_parite_se_decide_cote_hub(monkeypatch):
     assert obj._parite_sous_processus({"network": True}, "CLAUDE", 0) is True
     assert obj._parite_sous_processus({"sandbox": "gvisor"}, "CLAUDE", 0) is False
     assert obj._parite_sous_processus({}, "INCONNU", 5) is False
-    monkeypatch.delenv("SANDBOX_EXEC")
-    assert obj._parite_sous_processus({}, "CLAUDE", 0) is False  # pool du hub : compte plus large
+    import nokido_agent.app.forge_mcp_security as sec
+
+    monkeypatch.delenv("SANDBOX_EXEC", raising=False)
+    assert obj._parite_sous_processus({}, "CLAUDE", 0) is True  # EXG-C15 : bac par defaut sans variable
+    monkeypatch.setenv("SANDBOX_EXEC", "0")
+    monkeypatch.setattr(sec, "_mode_dev_atteste", lambda: False)
+    assert obj._parite_sous_processus({}, "CLAUDE", 0) is True  # sans attestation, le bac reste
+    monkeypatch.setattr(sec, "_mode_dev_atteste", lambda: True)
+    assert obj._parite_sous_processus({}, "CLAUDE", 0) is False  # pool du hub (dev atteste) : compte plus large
 
 
 def test_la_branche_python_passe_la_decision_au_header():

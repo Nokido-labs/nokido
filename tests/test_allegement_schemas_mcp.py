@@ -28,7 +28,9 @@ DATA = Path(__file__).parent / "schemas_mcp_structure.json"
 # 22/11 : gain n°2 v2, une clause d'usage ecrite a la main par outil (51 outils, descriptions 9 636 -> 10 590 car.,
 # +9.9 %, NR tests/nr/test_mcp_descriptions_disent_quand_nr.py) ; mesure 8 691. La part deja presente avant
 # (propriete ask.model, absente de schemas_mcp_structure.json) n'a pas ete isolee.
-PLAFOND_TOKENS = 8691
+# 13/12 : +4 pour l'action hub `signer_preuve_ci` et `preuve`/`run_id` (6ef33fec1, PRV-001), mesure 8 695
+# (job_205de53d0e61) ; trou trouve en contre-verifiant une revue AGY qui concluait GO.
+PLAFOND_TOKENS = 8695
 EXPLICATION_MAX_CAR = 70
 
 

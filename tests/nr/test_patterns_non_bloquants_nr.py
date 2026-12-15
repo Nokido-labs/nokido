@@ -79,6 +79,11 @@ def consolidateur(monkeypatch):
 
     monkeypatch.setattr(fe, "consolider", _faux)
     monkeypatch.setattr(al, "_ram_gate", lambda *a, **k: True)
+    # `_local_llm_available` ouvre de VRAIS sockets (8080, 11434). Non isole, il
+    # mesurait la machine : CI 898fa4736 (2026-12-12), Ollama endormi par le
+    # gestionnaire de ressources -> 'no_local_llm' AVANT le garde de sante, 9 rouges.
+    # Le sujet de ces NR est le garde de sante, pas la presence d'un port.
+    monkeypatch.setattr(al, "_local_llm_available", lambda: True)
     return appels
 
 

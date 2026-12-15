@@ -162,6 +162,12 @@ def get_changed_files(commit: str = "HEAD") -> list[Path]:
         text=True, errors="replace", encoding="utf-8",
         cwd=str(ROOT),
     )
+    if r.returncode != 0:
+        # 14/12 : un git en echec (sha inconnu, depot d'un autre compte) rendait « 0 fichier » en silence.
+        # ILLISIBLE n'est pas « rien » : le dire. NR tests/nr/test_post_commit_git_illisible_nr.py
+        log.error("git diff-tree ILLISIBLE pour %s (rc=%s) : %s", commit, r.returncode,
+                  (r.stderr or "").strip()[:300])
+        return []
     files = []
     for line in r.stdout.splitlines():
         p = ROOT / line.strip()

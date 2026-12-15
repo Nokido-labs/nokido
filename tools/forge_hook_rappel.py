@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -61,6 +62,18 @@ def _sections(texte: str) -> list[str]:
     return ["\n".join(s) for s in sections]
 
 
+# Compteur d'occurrences « N/<mot> » (« recon repetee (4/read) ») ; JAMAIS une valeur « N/<nombre> » (« score 82/100 »
+# qui passe a 70/100 est une nouvelle, NR test_memoire_hook_sans_repetition_nr::test_seule_la_section_changee_revient).
+_COMPTEUR = re.compile(r"\d+(?=/[^\W\d])")
+
+
+def _empreinte_section(sec: str) -> str:
+    """Empreinte d'une section, COMPTEURS neutralises (13/12) : « recon repetee (4/read) » puis « (5/read) » faisait
+    passer le MEME conseil pour un nouveau, re-injecte a chaque appel. Une valeur qui change (82/100 -> 70/100) reste
+    une nouvelle. NR test_hook_rappel_sans_repetition_nr."""
+    return hashlib.sha1(_COMPTEUR.sub("#", sec).encode("utf-8", "replace")).hexdigest()[:16]
+
+
 def filtrer(texte, session, maintenant=None, etat_dir=None, rappel_s=None):
     """Retire de `texte` les sections deja montrees a l'identique a cette session dans la fenetre de rappel.
     -> texte restant, ou None s'il ne reste rien."""
@@ -79,7 +92,7 @@ def filtrer(texte, session, maintenant=None, etat_dir=None, rappel_s=None):
         vu = {}
     garde = []
     for sec in _sections(texte):
-        empreinte = hashlib.sha1(sec.encode("utf-8", "replace")).hexdigest()[:16]
+        empreinte = _empreinte_section(sec)
         if maintenant - float(vu.get(empreinte, -1e18)) < rappel_s:
             continue
         vu[empreinte] = maintenant

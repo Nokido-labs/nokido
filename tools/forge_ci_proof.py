@@ -115,6 +115,22 @@ def hash_contrat(chemins, racine=None):
     return hash_canonique(parts), illisibles
 
 
+def contexte_reprise(contexte):
+    """Empreinte de REPRISE du contexte d'environnement (`ci_local.empreinte_contexte`), HORS compte -- ou None.
+
+    `environment_fingerprint` hache aussi le compte, different par construction entre le runner et l'owner : il ne
+    peut donc pas juger une reprise, et `reprenable()` l'ignorait (SPEC_CI_ACCELEREE_2026-12-12 l.104). Cette
+    projection garde ce qui fait diverger un verdict -- interpreteur, env, empreintes des postes du profil -- et
+    retire le compte et les textes libres (motifs, NON_COUVERT), qui ne jugent rien. Un contexte qui n'est pas un
+    dict est ILLISIBLE : None, jamais un hash de substitution (la reprise le lit NON_MESURE et refuse)."""
+    if not isinstance(contexte, dict):
+        return None
+    postes = {nom: (d.get("empreinte") if isinstance(d, dict) else d)
+              for nom, d in (contexte.get("postes") or {}).items()}
+    return hash_canonique({"postes": postes, "interpreteur": contexte.get("interpreteur"),
+                           "env": contexte.get("env"), "env_empreinte": contexte.get("env_empreinte")})
+
+
 # Modules dont la PRESENCE change ce qu'une suite peut exercer. On sonde le
 # module, jamais la capacite : mesure du 2026-08-30, `crawl4ai` cherche par
 # find_spec dans trois environnements rendait ABSENT alors qu'il est
@@ -175,7 +191,7 @@ def manifeste(target_sha, process_state, certification_state, test_plan_hash,
               failure_stage=None, proof_root=None, execution_id=None,
               dependency_lock_hash=None, dependency_match=None,
               contrat_illisible=(), extra=None, substrat=None,
-              proof_write_error=None, observed_tree=None) -> dict:
+              proof_write_error=None, observed_tree=None, contexte_reprise_hash=None) -> dict:
     """Le manifeste, sans jugement : il DECLARE, `certifie()` decide.
 
     Il s'ecrit sur TOUS les chemins de sortie, y compris rouges : une preuve qui
@@ -215,6 +231,9 @@ def manifeste(target_sha, process_state, certification_state, test_plan_hash,
         # Garde la forme LISIBLE a cote du hash : un hash seul ne se diagnostique
         # pas, et « les empreintes different » n'apprend rien sans le detail.
         "substrate": substrat,
+        # Le contexte HORS compte (`contexte_reprise`) : la seule part de l'empreinte d'env qu'une reprise peut
+        # comparer entre deux comptes. Absent = la preuve n'est pas reprenable (NON_MESURE), jamais « pareil ».
+        "contexte_reprise_hash": contexte_reprise_hash or None,
         # Secondaire, JAMAIS substitut du motif initial : si l'ecriture de la
         # preuve echoue, la cause principale reste l'echec de CI.
         "proof_write_error": proof_write_error,
@@ -236,7 +255,7 @@ def manifeste(target_sha, process_state, certification_state, test_plan_hash,
     m["incoherences"] = inc
     # LE DENOMINATEUR du manifeste lui-meme. Une preuve muette sur ses angles
     # morts se lit comme exhaustive -- meme regle que `empreinte_contexte`.
-    m["non_couvert"] = [c for c in ("dependency_lock_hash",) if not m.get(c)]
+    m["non_couvert"] = [c for c in ("dependency_lock_hash", "contexte_reprise_hash") if not m.get(c)]
     if extra:
         m["extra"] = extra
     return m
@@ -336,7 +355,10 @@ def _cas_junit(fichiers_junit):
     for f in fichiers_junit:
         try:
             racine = ET.parse(str(f)).getroot()
-        except (OSError, ET.ParseError):
+        except (OSError, ET.ParseError) as e:
+            # Non fail-open : ses tests manquent a `tests_executes`, `compute_diff` rend INCOMPLETE. Mais DIT.
+            import logging
+            logging.getLogger("forge_ci_proof").warning("JUnit illisible %s (%s) : cas ignores", f, type(e).__name__)
             continue
         yield from racine.iter("testcase")
 
@@ -377,8 +399,11 @@ def etat_arbre(racine=None):
     """Fichiers suivis modifies (git status --porcelain -uno) ; '' si propre, 'ILLISIBLE' sinon."""
     import subprocess
     try:
-        r = subprocess.run(["git", "status", "--porcelain", "-uno"], cwd=racine,
-                           capture_output=True, text=True, timeout=30)
+        # 13/12 : sous LaForgeSbx* git refuse le depot (dubious ownership) -> ILLISIBLE a chaque CI. Exception
+        # limitee a la racine EXACTE, jamais `*`. NR : tests/nr/test_etat_arbre_sous_compte_job_nr.py
+        exception = "safe.directory=%s" % Path(racine or ".").resolve().as_posix()
+        r = subprocess.run(["git", "-c", exception, "status", "--porcelain", "-uno"], cwd=racine,
+                           capture_output=True, text=True, errors="replace", timeout=30)
         return r.stdout.strip() or "" if r.returncode == 0 else "ILLISIBLE"
     except (OSError, subprocess.SubprocessError):
         return "ILLISIBLE"
@@ -453,6 +478,96 @@ AXES_NON_REMESURES = ("compte", "fichiers residents du profil")
 _SUBSTRAT_MEME_MACHINE = ("os", "arch", "modele_cpu", "processeur")
 
 
+# --- PRV-001 (13/12) : preuve SIGNEE par le plan de controle -------------------------------------------------------
+# Spec : docs/ci/SPEC_PROVENANCE_BOUT_EN_BOUT_2026-12-13.md §3 bis. Le signataire (le hub, identite HUB de
+# forge_signature_hub, jamais le compte de la CI) REVERIFIE avant de signer et lie la charge aux OCTETS du fichier.
+# NR : tests/nr/test_ci_proof_signee_nr.py
+TYP_PREUVE = "nokido-ci-proof+jwt"  # RFC 8725 §3.11 : jamais confondue avec un jeton d'acces at+jwt
+
+
+def _signature_hub():
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+    return sh
+
+
+def charge_signee(m, octets, arbre, maintenant=None) -> dict:
+    import time
+    return {"sha": m.get("target_sha"), "observed_head": m.get("observed_head"),
+            "observed_tree": m.get("observed_tree"), "verdict": m.get("certification_state"),
+            "test_plan_hash": m.get("test_plan_hash"), "ci_contract_hash": m.get("ci_contract_hash"),
+            "environment_fingerprint": m.get("environment_fingerprint"),
+            "dependency_lock_hash": m.get("dependency_lock_hash"), "arbre": arbre,
+            "execution_id": m.get("execution_id"), "proof_sha256": hashlib.sha256(octets).hexdigest(),
+            "iat": int(time.time() if maintenant is None else maintenant)}
+
+
+def signer(chemin, signataire, arbre, maintenant=None, octets=None):
+    """(jeton, None) ou (None, motif). Aucune signature sans : arbre INCHANGE entre T0 et T_fin, `certifie(m)` vrai.
+    `octets` : ceux que l'appelant a DEJA verifies (signer_run) ; sans eux, une seule lecture ici. Jamais deux lectures
+    (TOCTOU 13/12, job_47ed27c40b0b : la CI reecrivait le fichier entre la verification et la signature)."""
+    try:
+        octets = Path(chemin).read_bytes() if octets is None else octets
+        m = json.loads(octets)
+    except (OSError, ValueError) as e:
+        return None, "preuve illisible (%s) : rien n'est signe" % type(e).__name__
+    if not isinstance(m, dict):
+        return None, "preuve inattendue (%s) : rien n'est signe" % type(m).__name__
+    if arbre != "INCHANGE":
+        return None, ("arbre %s entre T0 et T_fin : le sujet juge n'est pas prouve identique, rien n'est signe"
+                      % arbre)
+    ok, motif = certifie(m)
+    if not ok:
+        return None, "preuve non certifiee, rien n'est signe : %s" % motif
+    return _signature_hub().emettre_jws(charge_signee(m, octets, arbre, maintenant), signataire,
+                                        typ=TYP_PREUVE), None
+
+
+def verifier_signature(chemin, jeton, jwks):
+    """(charge, None) ou (None, motif) : signature ES256 d'une cle de `jwks`, typ TYP_PREUVE, sha256 des octets."""
+    charge, motif = _signature_hub().verifier_jws(jeton, jwks, typ_attendu=TYP_PREUVE)
+    if motif:
+        return None, motif
+    try:
+        octets = Path(chemin).read_bytes()
+    except OSError as e:
+        return None, "preuve illisible (%s)" % type(e).__name__
+    if hashlib.sha256(octets).hexdigest() != charge.get("proof_sha256"):
+        return None, "proof_sha256 different : ci_proof.json modifie depuis la signature"
+    return charge, None
+
+
+JWKS_VERSIONNE = Path(__file__).resolve().parents[1] / "config" / "ci" / "hub_jwks.json"
+
+
+def jwks_versionne(chemin=JWKS_VERSIONNE) -> dict:
+    """PRV-001-PUB : {kid: jwk} de la cle publique HUB versionnee. Une cle dont le `kid` n'est pas l'empreinte
+    RFC 7638 est ECARTEE (substitution de cle sous un kid connu) ; illisible -> {} (aucune preuve acceptee)."""
+    import logging
+    try:
+        cles = json.loads(Path(chemin).read_text(encoding="utf-8")).get("keys") or []
+    except (OSError, ValueError, AttributeError) as e:
+        logging.getLogger("forge_ci_proof").warning("JWKS versionne illisible %s (%s)", chemin, type(e).__name__)
+        return {}
+    empreinte = _signature_hub().empreinte_jwk
+    out = {}
+    for jwk in cles:
+        if not isinstance(jwk, dict) or "d" in jwk:
+            continue
+        publique = {k: jwk[k] for k in ("kty", "crv", "x", "y") if k in jwk}
+        try:
+            if jwk.get("kid") and jwk["kid"] == empreinte(publique):
+                out[jwk["kid"]] = publique
+            else:
+                logging.getLogger("forge_ci_proof").warning("JWKS : kid %r != empreinte de sa cle, ecartee",
+                                                            jwk.get("kid"))
+        except (KeyError, TypeError, ValueError):
+            continue  # muet-ok : cle malformee ecartee, l'absence de cle refuse toute preuve
+    return out
+
+
 def reprenable(m, sha, attendu):
     """(bool, motif). `attendu` = ce que le REPRENEUR mesure chez lui : plan, contrat, lock (hash), match (sa propre
     reconciliation au lock), substrat. Liste BLANCHE : un champ absent ou different refuse."""
@@ -474,6 +589,15 @@ def reprenable(m, sha, attendu):
     for k in _SUBSTRAT_MEME_MACHINE:
         if not sub_m.get(k) or sub_m.get(k) != sub_a.get(k):
             return False, "substrat %s different (%r != %r) : pas la meme machine" % (k, sub_m.get(k), sub_a.get(k))
+    # Contexte d'env HORS compte (SPEC_CI_ACCELEREE l.104) : interpreteur, env et postes du profil. Absent d'un cote
+    # = NON_MESURE, refus ; jamais « pas de champ, donc pareil » (les preuves d'avant le 14/12 ne le portent pas).
+    # En DERNIER : un refus plus fondamental (sujet, plan, lock, machine) garde son propre motif.
+    if not m.get("contexte_reprise_hash") or not attendu.get("contexte"):
+        return False, "contexte d'environnement NON_MESURE (preuve %s, repreneur %s) : reprise interdite" % (
+            str(m.get("contexte_reprise_hash"))[:12], str(attendu.get("contexte"))[:12])
+    if m["contexte_reprise_hash"] != attendu["contexte"]:
+        return False, ("contexte d'environnement different (preuve %s, repreneur %s) : interpreteur, env ou postes "
+                       "du profil" % (m["contexte_reprise_hash"][:12], str(attendu["contexte"])[:12]))
     return True, ""
 
 

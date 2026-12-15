@@ -22,10 +22,13 @@ __FORGE_COLOR__ = "immunitaire/guard : coupe-circuit comportemental anti-fuite d
 
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
-_DIR = Path("C:/tmp/nokido_recon_buckets")
+# 13/12 : relocalisable (hermetisme des tests ; sans elle, les passages precedents d'un test faisaient monter son
+# compteur et changeaient le texte du conseil -- test_hook_rappel_sans_repetition_nr::test_forge_tool_gate_point_d_entree_reel).
+_DIR = Path(os.environ.get("LAFORGE_RECON_BUCKETS_DIR") or "C:/tmp/nokido_recon_buckets")
 
 # Seuils : les N premières recon Nokido passent (flux/trivial préservé — directive
 # historique « ne pas tuer l'intelligence »), au-delà on bascule nudge puis deny.

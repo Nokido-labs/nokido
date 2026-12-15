@@ -45,6 +45,16 @@ class FiltrationResult:
 
 
 def filter_table(conn: sqlite3.Connection, rule: FiltrationRule, dry_run: bool = True) -> FiltrationResult:
+    # Audit Copilot 12/12 (SQL n°2) : table, colonne et predicat sont INTERPOLES dans un DELETE. Une regle doit etre
+    # une constante interne ; on le verifie au lieu de le supposer : identifiants simples, predicat sans fin
+    # d'instruction ni commentaire (ce qui ferait d'un « AND NOT (...) » un second ordre SQL).
+    import re as _re
+
+    for _ident in (rule.table, rule.age_column):
+        if not _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", _ident or ""):
+            raise ValueError(f"[renal] identifiant SQL refuse : {_ident!r}")
+    if rule.protect_where and _re.search(r";|--|/\*", rule.protect_where):
+        raise ValueError(f"[renal] predicat de protection refuse : {rule.protect_where[:80]!r}")
     cutoff = (datetime.now() - timedelta(days=rule.max_age_days)).isoformat()
     protect = f"AND NOT ({rule.protect_where})" if rule.protect_where else ""
     sql = f"DELETE FROM {rule.table} WHERE {rule.age_column} < ? {protect}"

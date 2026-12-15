@@ -594,6 +594,45 @@ class MarkdownChunker:
 # =============================================================================
 
 
+# EXG-C17 (owner 13/12) : Qdrant authentifie. Les cles vivent au coffre DPAPI, jamais en clair ni dans un fichier
+# versionne. Chaque consommateur demande la PLUS FAIBLE qui lui suffit : lecture seule pour chercher et sonder,
+# ecriture pour remplir et synchroniser. Seule source des cles pour TOUS les clients (QdrantClient et HTTP direct).
+CLE_QDRANT_ECRITURE = "QDRANT_API_KEY"
+CLE_QDRANT_LECTURE = "QDRANT_READ_ONLY_API_KEY"
+
+
+def cle_qdrant(ecriture: bool = False) -> str:
+    """Cle Qdrant du coffre, ou "" si elle n'existe pas encore (deploiement : le client l'envoie SI elle existe).
+    Coffre ILLISIBLE pour ce compte : journalise (UNKNOWN != NO), rend "" -- le serveur, lui, refusera (401)."""
+    nom = CLE_QDRANT_ECRITURE if ecriture else CLE_QDRANT_LECTURE
+    try:
+        try:
+            from nokido_agent.app.forge_secrets import get_secret
+        except ImportError:
+            from forge_secrets import get_secret
+        return get_secret(nom) or ""
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[Qdrant] cle %s ILLISIBLE pour ce compte (%s) | consequence: requete sans cle, refusee si "
+                       "le serveur l'exige", nom, type(e).__name__)
+        return ""
+
+
+def entetes_qdrant(ecriture: bool = False) -> dict:
+    """En-tete HTTP `api-key` pour les clients REST directs ; {} tant qu'aucune cle n'existe."""
+    cle = cle_qdrant(ecriture)
+    return {"api-key": cle} if cle else {}
+
+
+def requete_qdrant(url: str):
+    """Pour les SONDES (urlopen generique) : une Request portant la cle LECTURE SEULE si l'URL vise Qdrant (:6333),
+    sinon l'URL telle quelle. Une sonde sans cle lirait un 401 comme une mort (UNKNOWN pris pour NO)."""
+    if ":6333/" not in url:
+        return url
+    import urllib.request as _u
+
+    return _u.Request(url, headers=entetes_qdrant())
+
+
 @dataclass
 class QdrantConfig:
     """Configuration Qdrant."""
@@ -673,6 +712,8 @@ class QdrantStore:
                     port=cfg.port,
                     grpc_port=cfg.grpc_port,
                     timeout=5,
+                    api_key=cfg.api_key or cle_qdrant(ecriture=True) or None,  # EXG-C17 : le store ecrit
+                    https=False,  # loopback : sans https=False, une api_key bascule le client en HTTPS
                 )
 
             # Test connexion

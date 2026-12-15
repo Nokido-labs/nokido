@@ -605,9 +605,16 @@ class SafeRunner:
         """Exécution synchrone dans executor."""
         cmd = [sys.executable, filepath]
 
-        # Préfixe ulimit sur Linux pour limiter la mémoire (256 MB)
-        env = os.environ.copy()
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Environnement en LISTE BLANCHE (audit externe 12/12, R2) : source unique forge_sandbox.env_minimal.
+        # Import impossible = refus d'executer, jamais un repli sur os.environ (fail-closed).
+        try:
+            from forge_sandbox import env_minimal
+        except ImportError:
+            try:
+                from nokido_agent.app.forge_sandbox import env_minimal
+            except ImportError:
+                return False, "", "env_minimal indisponible : execution refusee (fail-closed)"
+        env = env_minimal()
 
         try:
             result = subprocess.run(

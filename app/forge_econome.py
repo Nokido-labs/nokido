@@ -39,7 +39,10 @@ SURFACES_REELLES = (
 def etat_agy() -> str:
     """'EPUISE' | 'DISPONIBLE' | 'INCONNU' d'AGY d'apres _fetch_agy_models_quota (absence de preuve = INCONNU)."""
     try:
-        from nokido_agent.app.forge_quota_tracker import _fetch_agy_models_quota
+        try:
+            from forge_quota_tracker import _fetch_agy_models_quota  # meme dossier app/
+        except ImportError:  # pragma: no cover - namespace legacy (nokido_agent) hors ce worktree
+            from nokido_agent.app.forge_quota_tracker import _fetch_agy_models_quota
         m = _fetch_agy_models_quota()
     except Exception:
         return "INCONNU"

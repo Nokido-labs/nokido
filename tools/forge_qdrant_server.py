@@ -55,22 +55,74 @@ def _lier_au_lanceur(pid: int):
         return None
 
 
+def _rag_store():
+    app = str(Path(__file__).resolve().parents[1] / "app")
+    if app not in sys.path:
+        sys.path.insert(0, app)
+    import forge_rag_store
+
+    return forge_rag_store
+
+
+def env_cles() -> dict:
+    """EXG-C17 : cles du coffre -> variables du serveur. Cle absente : variable absente (base ouverte, dite au log)."""
+    rs = _rag_store()
+    env = {}
+    ecriture, lecture = rs.cle_qdrant(ecriture=True), rs.cle_qdrant(ecriture=False)
+    if ecriture:
+        env["QDRANT__SERVICE__API_KEY"] = ecriture
+    if lecture:
+        env["QDRANT__SERVICE__READ_ONLY_API_KEY"] = lecture
+    return env
+
+
+def generer_cles(remplacer: bool = False) -> int:
+    """EXG-C17 (b), geste owner : genere les DEUX cles (aleatoires, 32 octets) au coffre. N'affiche JAMAIS une valeur.
+    Refuse d'ecraser une cle existante sans --remplacer (rotation : puis relancer NokidoQdrantServer)."""
+    import secrets as _sec
+
+    rs = _rag_store()
+    try:
+        from forge_secrets import set_secret
+    except ImportError:
+        from nokido_agent.app.forge_secrets import set_secret
+    for nom in (rs.CLE_QDRANT_ECRITURE, rs.CLE_QDRANT_LECTURE):
+        existe = bool(rs.cle_qdrant(ecriture=nom == rs.CLE_QDRANT_ECRITURE))
+        if existe and not remplacer:
+            print(f"[qdrant] {nom} existe deja : conservee (--remplacer pour une rotation)")
+            continue
+        ok = set_secret(nom, _sec.token_urlsafe(32))
+        print(f"[qdrant] {nom} : {'posee au coffre' if ok else 'ECHEC de l ecriture au coffre'}")
+        if not ok:
+            return 1
+    print("[qdrant] valeurs jamais affichees ; effet au prochain demarrage de NokidoQdrantServer")
+    return 0
+
+
 def main() -> int:
+    if "--generer-cles" in sys.argv:
+        return generer_cles(remplacer="--remplacer" in sys.argv)
     if not EXE.exists():
         sys.stderr.write(f"[qdrant] binaire absent: {EXE} (set LAFORGE_QDRANT_BIN)\n")
         return 2
     # Mesure 3 de l'organisme (VM Windows neuve) : C:\tmp n'existe pas, open() tuait le lanceur.
     LOG.parent.mkdir(parents=True, exist_ok=True)
     args = [str(EXE)]
-    env = None
-    if CONFIG.exists():
+    env = dict(os.environ)
+    sans_config = not CONFIG.exists()
+    if not sans_config:
         args += ["--config-path", str(CONFIG)]
     else:
-        env = dict(os.environ, **env_sans_config())
+        env.update(env_sans_config())
+    cles = env_cles()  # EXG-C17 : priment sur config.yaml (variables = source la plus prioritaire de Qdrant)
+    env.update(cles)
     with open(LOG, "a", buffering=1, encoding="utf-8") as log:
-        if env is not None:
+        if sans_config:
             log.write("[qdrant] sans config.yaml : loopback, telemetrie coupee, stockage %s\n"
                       % env["QDRANT__STORAGE__STORAGE_PATH"])
+        log.write("[qdrant] cles EXG-C17 : ecriture %s, lecture seule %s\n"  # presence seulement, jamais la valeur
+                  % ("posee" if "QDRANT__SERVICE__API_KEY" in cles else "ABSENTE (base ouverte)",
+                     "posee" if "QDRANT__SERVICE__READ_ONLY_API_KEY" in cles else "absente"))
         proc = subprocess.Popen(args, stdout=log, stderr=log, cwd=str(BIN_DIR), env=env)
         job = _lier_au_lanceur(proc.pid)  # noqa: F841 - le handle doit vivre autant que le lanceur
         proc.wait()

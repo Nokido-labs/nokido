@@ -84,7 +84,10 @@ def _supervisor_uptime(status: Optional[dict] = None) -> Optional[float]:
             prefix = line.split("]", 1)[0].lstrip("[")
             started = datetime.datetime.strptime(prefix[:19], _BOOT_TS_FORMAT)
             boots.append(started.timestamp())
-        except (ValueError, IndexError, OSError):
+        except (ValueError, IndexError, OSError) as exc:
+            # ligne de boot a l'horodatage illisible : ignoree, mais dite (garde recidive 15/12)
+            __import__("logging").getLogger(__name__).debug("ligne de boot illisible (%s) : %.120s",
+                                                            type(exc).__name__, line)
             continue
     return max(0.0, time.time() - boots[-1]) if boots else None
 
@@ -203,7 +206,8 @@ def run_cycle() -> dict[str, Any]:
             continue
         restarts = int(st.get("restarts") or 0)
         uptime = float(st.get("uptime_s") or 0.0)
-        now[name] = {"restarts": restarts, "uptime_s": uptime}
+        statut = str(st.get("status") or "")
+        now[name] = {"restarts": restarts, "uptime_s": uptime, "status": statut}
 
         p = prev.get(name)
         if not isinstance(p, dict):
@@ -214,6 +218,13 @@ def run_cycle() -> dict[str, Any]:
 
         if restarts < p_restarts:
             resets.append(name)
+            continue
+        # 15/12 : le superviseur reveille les dormeurs CYCLIQUES a l'echeance de leur cycle et les rendort a la sortie
+        # (supervisor.ts, REVEIL A ECHEANCE) sans rien ecrire au registre des sommeils (regulation RAM seule) :
+        # 14/12, EpistemicSoif 42 et CommWatch 41 « flaps », tous des sommeils/reveils voulus. Une transition qui
+        # passe par `sleeping` est un sommeil ou un reveil, jamais un redemarrage. NR
+        # tests/nr/test_flap_reveil_echeance_superviseur_nr.py
+        if "sleeping" in (statut, str(p.get("status") or "")):
             continue
 
         delta = restarts - p_restarts

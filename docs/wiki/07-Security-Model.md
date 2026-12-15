@@ -3,8 +3,8 @@ type: guide
 title: 07 — Security model
 status: deprecated
 resource: repo://docs/wiki/07-Security-Model.md
-generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
-empreinte: 143b0a3ed507afb3
+generated: {by: forge_wiki_modules@175bece5068208c033079fc118c79bb5d427fe15, at: 2026-09-22T13:02:47+00:00}
+empreinte: 1730c6ca2f4cc1e6
 ---
 
 # 07 — Security model
@@ -145,7 +145,8 @@ PreToolUse hook for Bash/PowerShell. Two layers :
   (`git remote -v`, `cat .env`, `printenv`, `gci env:`, URLs with `userinfo`,
   echo of `*TOKEN` / `*SECRET` / `*KEY`).
 - **Layer 2 (routing)** — every command segment must be a passthrough
-  (curl `:8766`, `nssm restart Nokido*`, `git`, `gh`, `schtasks Nokido-*`).
+  (curl `:8766`, `git`, `gh`, `schtasks Nokido-*`, and the NSSM dead-man's switch restricted to three
+  exact services: `NokidoMCP`, `LaForge-Master`, `Nokido` — `tools/bash_guard.py`).
   Otherwise blocked.
 
 Dev mode (`sandbox/.bash_guard_armed`, TTL 30 min) bypasses layer 2 only —

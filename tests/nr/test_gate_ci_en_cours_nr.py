@@ -35,6 +35,41 @@ def test_le_leger_passe_meme_pendant_une_ci():
     assert g.verdict_ci_en_cours("mcp__laforge-sovereign-hub__read", {"action": "run_job"}, etat=etat) == (False, "")
 
 
+def test_citer_ci_local_dans_une_chaine_n_est_pas_une_charge(tmp_path):
+    """13/12 (owner « la CI devrait vivre de son cote ») : un calcul d'empreinte d'une consigne qui CITE
+    tools/ci_local.py etait mure toute la CI. Seule l'EXECUTION est une charge."""
+    etat = lambda: EN_COURS  # noqa: E731
+    cite = {"action": "python", "code": "import hashlib\nt = '''lis tools/ci_local.py et pytest'''\n"
+                                         "print(hashlib.sha256(t.encode()).hexdigest()[:12])"}
+    assert g.verdict_ci_en_cours(RUN, cite, etat=etat) == (False, "")
+    leger = tmp_path / "leger.py"
+    leger.write_text("import hashlib\nNOTE = 'voir tools/ci_local.py'\nprint(hashlib.sha256(b'x').hexdigest())\n",
+                     encoding="utf-8")
+    assert g.verdict_ci_en_cours(RUN, {"action": "run_job", "path": str(leger)}, etat=etat) == (False, "")
+
+
+def test_executer_reste_une_charge_meme_deguise(tmp_path):
+    etat = lambda: EN_COURS  # noqa: E731
+    for code in ("import pytest\npytest.main(['tests/nr'])",
+                 "from pytest import main\nmain([])",
+                 "import subprocess\nsubprocess.run(['python', '-m', 'pytest', '-q'])",
+                 "import runpy\nrunpy.run_path('tools/ci_local.py')",
+                 "ceci n'est pas du python ci_local.py"):          # illisible -> ancienne regle (fermee)
+        bloque, msg = g.verdict_ci_en_cours(RUN, {"action": "python", "code": code}, etat=etat)
+        assert bloque and "CI en cours" in msg, code
+    lourd = tmp_path / "lourd.py"
+    lourd.write_text("import subprocess\nsubprocess.run(['python', '-m', 'pytest'])\n", encoding="utf-8")
+    nonpy = tmp_path / "x.ps1"
+    nonpy.write_text("echo 1", encoding="utf-8")
+    for entree in ({"action": "run_job", "path": str(lourd)},
+                   {"action": "run_job", "script": "tools/forge_ci_reference.py", "script_args": "--sha abc"},
+                   {"action": "run_job", "path": str(tmp_path / "leger.py"), "script_args": "-m pytest"},
+                   {"action": "run_job", "path": str(nonpy)},
+                   {"action": "run_job"}):
+        bloque, msg = g.verdict_ci_en_cours(RUN, entree, etat=etat)
+        assert bloque and "CI en cours" in msg, entree
+
+
 def test_sans_ci_rien_n_est_mure():
     assert g.verdict_ci_en_cours(RUN, {"action": "run_job", "script": "x.py"}, etat=lambda: None) == (False, "")
 

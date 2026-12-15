@@ -769,9 +769,13 @@ def test_le_snapshot_dist_EMBARQUE_release_yml_du_sha_promu(monkeypatch, tmp_pat
     assert not (dist / ".github" / "workflows" / "ci-selfhosted.yml").exists()
     assert (dist / "app" / "forge_x.py").is_file() and not (dist / "perime.txt").exists()
     shows = [c for c in appels if "show" in c]
-    assert {c[-1] for c in shows} == {"abc1234:" + w for w in m.WORKFLOWS_DIST}, (
+    # la REVISION est l'argument `sha:chemin` ; `--` la suit (chemin long, CI 13/12) : le dernier argument n'est
+    # plus la revision -- le test lisait c[-1] et rougissait sur un correctif voulu.
+    revs = {next((a for a in c if a.startswith("abc1234:")), None) for c in shows}
+    assert revs == {"abc1234:" + w for w in m.WORKFLOWS_DIST}, (
         f"chaque workflow embarque doit venir du SHA promu, et eux seuls : {shows}")
-    assert "abc1234:.github/workflows/release.yml" in {c[-1] for c in shows}
+    assert "abc1234:.github/workflows/release.yml" in revs
+    assert all(c[-1] == "--" for c in shows), f"`--` apres la revision (Filename too long) : {shows}"
     assert not any("ci-selfhosted" in w for w in m.WORKFLOWS_DIST), "la CI self-hosted ne part jamais"
     assert vu_par_la_politique == [True], (
         "la politique publique doit juger le workflow embarque, donc passer APRES")

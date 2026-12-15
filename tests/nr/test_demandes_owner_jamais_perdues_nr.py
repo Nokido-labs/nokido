@@ -12,16 +12,26 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from nokido_agent.app import forge_swarm_blackboard as B  # noqa: E402
 from nokido_agent.tools import forge_intent_verifier as V  # noqa: E402
 
+_VRAIE_PORTE_LLM = V._appeler_llm_local  # capturee AVANT la fixture autouse qui la remplace
 SUP = ROOT / "proxy_deno" / "core" / "supervisor.ts"
 # Phrase ABSURDE, a dessein : tests/ est indexe par le verificateur ; une vraie demande ecrite ici passerait pour
 # tracee dans le code (auto-contamination deja payee le 12/08, cf. _SKIP du verificateur).
 ARBRE = "il faut que le zorglub repeigne les quokkas en mauve chaque mardi"
+
+
+@pytest.fixture(autouse=True)
+def _llm_local_deterministe(monkeypatch):
+    """CI ref 13/12 : aucun test de ce fichier ne depend du VRAI LLM local (ollama, reseau, charge des shards).
+    La porte LLM se teste a part en passant `appeler=` ; ici elle classe toujours DEMANDE."""
+    monkeypatch.setattr(V, "_appeler_llm_local", lambda _prompt: '{"classe": "DEMANDE", "raison": "nr isole"}')
 
 
 def _d(texte=ARBRE, verdict="ABSENT", **kw):
@@ -151,6 +161,32 @@ def test_le_point_d_entree_registre_traverse(monkeypatch, tmp_path):
     assert ("demandes_owner", V.cle_demande(ARBRE)) in ecrits
     assert ("demandes_owner", "resume_registre") in ecrits, "le resume du registre est le signal lu par les surfaces"
     assert (tmp_path / "registre.json").exists()
+
+
+def test_ollama_coupe_la_vraie_porte_dit_non_classe_sans_inscrire_ni_lever(monkeypatch):
+    """CI ref 13/12 (31521c596, 2 shards) : 3 NR de ce fichier rouges, verts seuls : ils appelaient le VRAI LLM local
+    (enquete AGY 83f370f44, verifiee) -> fixture autouse. Revue Copilot v3 : la version precedente de CE test etait
+    TAUTOLOGIQUE (la fixture court-circuite `_appeler_llm_local`, ollama jamais atteint). Ici la VRAIE porte est
+    restauree et ollama coupe au transport : contrat = NON_CLASSE nomme, rien d'inscrit, aucune exception."""
+    import importlib
+
+    monkeypatch.setattr(V, "_appeler_llm_local", _VRAIE_PORTE_LLM)
+    appels = []
+
+    def ollama_coupe(*_a, **_k):
+        appels.append(1)
+        raise ConnectionError("ollama indisponible (simule)")
+
+    for nom in ("app.forge_ollama", "nokido_agent.app.forge_ollama"):
+        try:
+            monkeypatch.setattr(importlib.import_module(nom), "ollama_call", ollama_coupe)
+        except ImportError:
+            pass
+    ecrits = []
+    compte = V.inscrire_demandes([_d(vu_le="2026-10-17T10:00:00", revu_le="2026-10-17T11:00:00")],
+                                 ecrire=lambda zone, fact, **kw: ecrits.append((zone, kw.get("key"))) or {"ok": True})
+    assert appels, "ollama jamais atteint : le test ne couperait rien (tautologie)"
+    assert ecrits == [] and compte["non_classe"] == 1, (compte, ecrits)
 
 
 def test_la_phase_nrem1_declenche_le_registre():

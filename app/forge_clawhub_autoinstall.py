@@ -228,6 +228,17 @@ def suggest_skills(intention: str, top_k: int = 3, exclude_installed: bool = Tru
 # ── Installation ─────────────────────────────────────────────────────────────
 
 
+def _nom_de_piece_sur(nom, defaut: str) -> str:
+    """Nom de fichier local SUR pour une piece venue du registre distant : dernier segment seulement, caracteres
+    [A-Za-z0-9_.-], jamais de nom cache ni vide, extension .md forcee (une piece de skill est du texte, jamais du
+    code executable)."""
+    base = re.split(r"[\\/]", str(nom or ""))[-1]
+    sur = re.sub(r"[^a-zA-Z0-9_.-]", "_", base).lstrip(".") or defaut
+    if not sur.lower().endswith(".md"):
+        sur += ".md"
+    return sur
+
+
 def _sanity_check_skill(content: dict) -> tuple[bool, str]:
     """SkillGuardian leger : detecte patterns dangereux dans le contenu brut."""
     dangerous_patterns = [
@@ -251,6 +262,11 @@ def install_skill(slug: str, index_rag: bool = True, audit: bool = True) -> dict
         {ok: bool, slug, files_count, chunks_indexed, message}
     """
     result = {"ok": False, "slug": slug, "files_count": 0, "chunks_indexed": 0, "message": ""}
+
+    # 0. Le slug devient un nom de DOSSIER local : forme stricte, sinon `../` sortait de SKILLS_DIR (12/12, R4).
+    if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", slug) or ".." in slug:
+        result["message"] = "REJET slug : forme invalide %r" % (slug,)
+        return result
 
     # 1. Fetch skill content depuis l'API
     try:
@@ -298,9 +314,16 @@ def install_skill(slug: str, index_rag: bool = True, audit: bool = True) -> dict
     elif isinstance(content, list):
         for i, entry in enumerate(content):
             if isinstance(entry, dict):
-                fname = entry.get("filename", f"part_{i}.md")
+                # Nom DISTANT = donnee hostile (audit externe 12/12, R4 prouve : `../` et `.py` passaient tels quels).
+                # Meme assainissement que la branche dict ci-dessous, extension .md forcee, confinement verifie.
+                fname = _nom_de_piece_sur(entry.get("filename"), f"part_{i}.md")
+                cible = (skill_dir / fname).resolve()
+                if cible.parent != skill_dir.resolve():
+                    __import__("logging").getLogger(__name__).warning(
+                        "piece refusee (hors du dossier du skill) : %r", entry.get("filename"))
+                    continue
                 text = entry.get("content", "") or entry.get("text", "")
-                (skill_dir / fname).write_text(text, encoding="utf-8")
+                cible.write_text(str(text), encoding="utf-8")
                 files_written += 1
     elif isinstance(content, dict):
         for fname, text in content.items():

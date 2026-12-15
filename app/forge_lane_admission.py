@@ -108,17 +108,71 @@ def ci_en_cours(exclure_ancetres: bool = True):
             nom = str(p.info.get("name") or "")
             if nom.lower().startswith("runner.worker"):
                 return "pid %s Runner.Worker (job CI GitHub)" % p.info["pid"]
-            cmd = " ".join(p.info.get("cmdline") or [])
+            argv = [str(a) for a in (p.info.get("cmdline") or [])]
         except Exception:  # noqa: BLE001  # muet-ok : processus disparu ou d'un autre compte pendant l'iteration
             continue
+        # 13/12 (owner « trouve qui a lance la CI pid 21660 ») : la marque etait cherchee en SOUS-CHAINE de toute
+        # ligne de commande ; agy.exe, dont la consigne citait tools/ci_local.py, bloquait tous les jobs de test
+        # comme « CI en cours ». N'est une CI qu'un interpreteur Python dont un ARGUMENT est le script lui-meme.
+        if not nom.lower().startswith(("python", "py.exe", "pythonw")):
+            continue
+        noms_args = {a.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1] for a in argv[1:]}
         for marque in _MARQUES_CI:
-            if marque in cmd:
+            if marque in noms_args:
                 return "pid %s %s%s" % (p.info["pid"], marque, _filiation_ci(p))
     return None
 
 
 _NOMS_LANCEURS = ("runner.worker", "runner.listener", "pwsh", "powershell", "cmd.exe", "windowsterminal",
                   "explorer", "services.exe", "svchost", "nssm", "claude", "code.exe", "bash", "conhost")
+
+
+_CHARGE_CI_RE = re.compile(r"\bpytest\b|ci_local\.py|forge_ci_reference|forge_mutation", re.IGNORECASE)
+
+
+def code_charge_ci(code: str) -> bool:
+    """13/12 (owner « la CI doit vivre de son cote ») : un code Python est une CHARGE DE CI s'il EXECUTE pytest,
+    ci_local ou forge_ci_reference (import de pytest, appel dont le texte les nomme), pas s'il les CITE dans une
+    chaine. SOURCE UNIQUE : l'admission des jobs (forge_job_runner) et le hook de l'agent (hook_capability_gate)
+    l'appellent. Code illisible -> recherche sur tout le texte (fermee par defaut)."""
+    import ast
+    try:
+        arbre = ast.parse(code or "")
+    except (SyntaxError, ValueError):
+        return bool(_CHARGE_CI_RE.search(code or ""))
+    for n in ast.walk(arbre):
+        if isinstance(n, ast.Import) and any(a.name.split(".")[0] == "pytest" for a in n.names):
+            return True
+        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "pytest":
+            return True
+        if isinstance(n, ast.Call):
+            try:
+                if _CHARGE_CI_RE.search(ast.unparse(n)):
+                    return True
+            except Exception:  # noqa: BLE001
+                return True
+    return False
+
+
+def script_charge_ci(chemin: str, args: str = "") -> bool:
+    """Un job est une charge de CI si son NOM, ses ARGUMENTS ou son CODE en lancent une. Script absent,
+    illisible ou non Python -> charge (fermee par defaut : on ne sait pas ce qu'il lance)."""
+    chemin = str(chemin or "")
+    # Le NOM du script, pas tout le chemin : le dossier temporaire de pytest (« pytest-of-<compte> ») faisait de
+    # TOUT script qui y vit une charge de CI (mesure : NR job_90ed76e2aaaf).
+    nom = chemin.replace("\\", "/").rsplit("/", 1)[-1]
+    if not chemin or _CHARGE_CI_RE.search(nom) or _CHARGE_CI_RE.search(str(args or "")):
+        return True
+    p = Path(chemin)
+    if not p.is_absolute():
+        p = Path(__file__).resolve().parent.parent / chemin
+    if p.suffix.lower() != ".py":
+        return True
+    try:
+        source = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    return code_charge_ci(source)
 
 
 def _filiation_ci(p) -> str:

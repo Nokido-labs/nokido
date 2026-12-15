@@ -163,7 +163,9 @@ def test_hors_arbre_refuse_si_realpath_sort(pair, monkeypatch, tmp_path):
 
 def test_hors_arbre_refuse_si_secret(pair, monkeypatch, tmp_path):
     cible, _ = _setup_hors_arbre(pair, monkeypatch, tmp_path)
-    cible.write_text("API_KEY = 'sk-proj-1234567890abcdef1234567890abcdef'\n", encoding="utf-8")
+    # chaines adjacentes : le fichier ecrit porte la cle factice entiere, le source de ce test non (rapport
+    # codeclanker 13/12 ; NR tests/nr/test_leurres_sans_motif_de_secret_nr.py)
+    cible.write_text("API_KEY = 'sk-" "proj-1234567890abcdef1234567890abcdef'\n", encoding="utf-8")
     r = pair.lire_vivant("id-chatgpt", "app/forge_banc_prive_hors.py")
     assert r["ok"] is False
     assert "secret" in r["erreur"].lower()

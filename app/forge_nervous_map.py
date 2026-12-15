@@ -54,7 +54,7 @@ CORTEX = {
 # ── SYSTÈME NERVEUX : le transport du signal, plug de SORTIE/réveil des composants ──
 NERVOUS = {
     "nervous_system.ts": "SystemBus / BloodCell (bus événementiel inter-organes, Deno)",
-    "forge_event_stream": "pub/sub Python (EventStream SQLite WAL)",
+    "forge_event_stream": "pub/sub Python en memoire (EventStream asyncio, PriorityQueue, historique 256 ; non durable -- le stockage WAL est forge_swarm_blackboard)",
     "forge_message_frame": "files par agent (CQRS, hydrate au boot)",
     "forge_endocrine": "signal HORMONAL typé (demi-vie, récepteurs) — adrénaline/cortisol/dopamine",
     "forge_critical_events": "axone de classe critique (survit au restart)",

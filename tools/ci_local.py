@@ -36,10 +36,12 @@ import argparse
 import ast
 import contextlib
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -84,6 +86,10 @@ EXCLUDE = "Nokido.py,legacy,_attic,sandbox,inspirations,_mcp_repos,tmp_*.py"
 # L'ecart est sans effet tant que ci.yml reste manuel, mais la phrase, elle, envoyait
 # chercher la liste au mauvais endroit. Un commentaire perime coute une enquete.
 PURE_TESTS = [
+    # 13/12 Lot 1 CI ressources (EXG-12, EXG-13) : bail unique renouvelable, shards bornes, Job Object rss_cap_mb. Pur : horloge/RAM/Job Object simules, aucun reseau ni sous-processus reel.
+    "tests/nr/test_ci_lot1_ressources_nr.py",
+    # 13/12 lot membrane P0 : 4 fuites fail-closed (MEM-CRYPTO-001, MEM-EGRESS-001/002, MEM-RESTORE-001). Pur : tmp_path + faux DPAPI.
+    "tests/nr/test_membrane_p0_nr.py",
     # 11/12 lot ui-acceptance mesurable : /reports borne, tokenize incomplet, gate budget vs injoignable.
     "tests/nr/test_ui_acceptance_mesurable_nr.py",
     # 08/12 embolie :7400 (lag 24 s) : ui_generate_route n'appelle la cascade LLM que hors boucle.
@@ -664,6 +670,15 @@ PURE_TESTS = [
     "tests/nr/test_reprise_preuve_suite_pure_nr.py",
     "tests/nr/test_reprise_preuve_par_arbre_nr.py",
     "tests/nr/test_reprise_runner_env_racine_nr.py",   # 11/12 lot 2 bis : racine de l'env du lock declaree au runner
+    "tests/nr/test_suite_non_rejouee_nr.py",           # 12/12 R13 : push non certifie -> SUITE_NON_REJOUEE, rouge
+    "tests/nr/test_release_notes_bot_nr.py",           # 12/12 : notes de release par nokido-agent[bot], en processus
+    "tests/nr/test_coffre_importer_cle_bot_nr.py",     # 12/12 : --importer scelle la cle du bot au coffre reserve
+    "tests/nr/test_ci_public_main_nr.py",              # 12/12 CI-PUBLIC-MAIN-001 : suite pure bloquante sur main public
+    "tests/nr/test_hybrid_cortex_imports_reels_nr.py", # 12/12 pair : import fantome du Fork 2, etat NON_CABLE avoue
+    "tests/nr/test_wip_rescue_comportement_nr.py",     # 12/12 pair : rescue portable worktree, jamais d'ecrasement
+    "tests/nr/test_generation_stable_exige_arbre_propre_nr.py",  # 12/12 owner : STABLE exige un arbre propre
+    "tests/nr/test_promotion_certifie_canonique_nr.py",  # 12/12 P0 : la promotion juge par certifie() (dependency_match)
+    "tests/nr/test_otel_parente_spans_nr.py",            # 12/12 : export OTLP porte span_id/parent Nokido ; forge_span
     "tests/nr/test_reprise_runner_env_lock_nr.py",   # 11/12 voie a : le runner reprend sous le lock de la suite
     "tests/nr/test_gordon_conseiller_lecture_nr.py",
     "tests/nr/test_gordon_operateur_lecture_nr.py",
@@ -814,6 +829,8 @@ PURE_TESTS = [
     "tests/nr/test_gate_impossibilite_mesuree_nr.py",
     "tests/nr/test_bump_superrepo_ordre_nr.py",
     "tests/nr/test_ci_proof_manifeste_nr.py",
+    # Reprise de preuve : contexte d'env HORS compte exige des deux cotes, absent = NON_MESURE (SPEC CI l.104, 14/12).
+    "tests/nr/test_reprise_contexte_hors_compte_nr.py",
     "tests/nr/test_ci_proof_cable_nr.py",
     "tests/nr/test_ci_proof_reachability_nr.py",
     "tests/nr/test_ci_lock_reconciliation_nr.py",
@@ -3506,6 +3523,8 @@ PURE_TESTS = [
     "tests/nr/test_doctor_endormi_superviseur_nr.py",
     # 08/12 : /forge/doc-organes rend la doc de chaque organe (docstrings + statut superviseur), plus un tally.
     "tests/nr/test_doc_organes_vivante_nr.py",
+    # 12/12 : /scan de la TUI dit « retirée » au lieu d'ouvrir la page morte :7400/recon.
+    "tests/nr/test_tui_scan_retiree_nr.py",
     "tests/nr/test_postal_session_et_pairs_nr.py",
     "tests/nr/test_ui_campagne_contrats_alignes_nr.py",
     "tests/nr/test_prepush_audit_registre_nr.py",
@@ -3519,6 +3538,8 @@ PURE_TESTS = [
     "tests/nr/test_takehome_registre_ancre_et_modele_inconnu_nr.py",
     "tests/nr/test_import_sdk_hors_boucle_nr.py",
     "tests/nr/test_job_watch_battement_nr.py",
+    "tests/nr/test_job_watch_ligne_a_ligne_nr.py",
+    "tests/nr/test_conseil_multi_roles_nr.py",
     "tests/nr/test_pytest_jamais_le_vrai_coffre_identite_nr.py",
     "tests/nr/test_migrer_coffre_machine_vers_wcm_nr.py",
     "tests/nr/test_coffre_utilisateur_windows_nr.py",
@@ -3771,6 +3792,28 @@ PURE_TESTS = [
     "tests/nr/test_guetteur_tache_lit_le_progres_nr.py",
     # 17/10 soir -- exception d'ESSAI aux sous-agents Claude : armee par l'owner, bornee, econome, mesuree.
     "tests/nr/test_tool_gate_essai_sous_agents_nr.py",
+    "tests/nr/test_tool_gate_chantier_actif_nr.py",
+    "tests/nr/test_ci_reference_lot0a_nr.py",
+    "tests/nr/test_chantier_actif_hub_nr.py",
+    "tests/nr/test_etage0_nr.py",
+    "tests/nr/test_registre_cliquets_nr.py",
+    # 12/12 -- SPEC constitution rev3 : L0 (mesure des hooks sous l'owner, EXG-C03) et L1 (gate fail-closed, EXG-C01).
+    "tests/nr/test_hooks_mesure_owner_nr.py",
+    "tests/nr/test_tool_gate_fail_closed_nr.py",
+    "tests/nr/test_dev_mode_attestation_nr.py",
+    "tests/nr/test_aucun_chemin_de_profil_suivi_nr.py",
+    "tests/nr/test_personas_sante_gelees_nr.py",
+    "tests/nr/test_gateway_identite_prouvee_nr.py",
+    "tests/nr/test_compose_images_epinglees_nr.py",
+    "tests/nr/test_chemins_profil_contenu_nr.py",
+    "tests/nr/test_spatial_cache_sans_pickle_nr.py",
+    "tests/nr/test_sandbox_env_et_clawhub_nr.py",
+    "tests/nr/test_web_service_sans_shell_nr.py",
+    "tests/nr/test_run_python_sans_override_env_nr.py",
+    "tests/nr/test_compte_exec_sans_coffre_nr.py",
+    "tests/nr/test_garde_fou_sante_contrat_nr.py",
+    "tests/nr/test_audit_copilot_sql_exec_nr.py",
+    "tests/nr/test_secrets_ci_environnement_nr.py",
     # 17/10 soir -- tache [local] : Ollama en loopback, enabled_providers ferme, 0 jeton cloud (quotas forts preserves).
     "tests/nr/test_opencode_tache_locale_nr.py",
     # 17/10 nuit -- quota gratuit epuise : une relance sur repli_modele, dite (owner : quota openrouter puis bascule).
@@ -4114,6 +4157,41 @@ PURE_TESTS = [
     "tests/nr/test_ci_reference_exige_audit_manifestes_nr.py",
     # 11/12 : garde-pure et CHANGELOG du push joues AVANT la certification. Pur : executeur et garde simules.
     "tests/nr/test_ci_reference_garde_pure_preflight_nr.py",
+    # 13/12 : garde-pure RED sur dacc65460 (CI de reference refusee, job_781c2cb93371). Classement officiel
+    # forge_suite_pure_triage._marqueurs (job_9bd4557ae264) : aucun marqueur d'impurete ; heritage_handles ne joue
+    # que sous Windows (skipif). Les 13 autres sont declares au registre config/suite_pure_poste_requis.txt.
+    "tests/nr/test_agy_usage_quota_nr.py",
+    "tests/nr/test_audit_copilot_sql_2_4_nr.py",
+    "tests/nr/test_echange_audience_inscrite_nr.py",
+    "tests/nr/test_gabarit_client_oauth_nr.py",
+    "tests/nr/test_heartbeat_pid_sans_shell_nr.py",
+    "tests/nr/test_heritage_handles_limite_nr.py",
+    "tests/nr/test_juge_code_compte_bac_nr.py",
+    "tests/nr/test_page_clients_oauth_html_nr.py",
+    "tests/nr/test_profil_exec_conteneur_nr.py",
+    "tests/nr/test_r5_illisible_pas_absent_nr.py",
+    "tests/nr/test_negociation_par_elicitation_nr.py",
+    "tests/nr/test_tray_decisions_miroir_source_nr.py",
+    # 14-15/12 : pare-feu (donnees non scannees, contenu run_job), tray (delai, expire != refus, Non par defaut),
+    # post-commit git illisible, flaps du reveil a echeance, timeout du gate ui-acceptance
+    "tests/nr/test_intent_risk_donnees_non_scannees_nr.py",
+    "tests/nr/test_intent_risk_run_job_contenu_nr.py",
+    "tests/nr/test_tray_validation_delai_nr.py",
+    "tests/nr/test_ordre_expire_n_est_pas_refus_nr.py",
+    "tests/nr/test_post_commit_git_illisible_nr.py",
+    "tests/nr/test_flap_reveil_echeance_superviseur_nr.py",
+    "tests/nr/test_ci_ui_acceptance_timeout_nr.py",
+    "tests/nr/test_chantier_ouverture_tray_nr.py",
+    "tests/nr/test_publication_sans_preuve_valide_refusee_nr.py",
+    "tests/nr/test_promotion_preuve_signee_nr.py",
+    "tests/nr/test_signer_preuve_hors_racine_refusee_nr.py",
+    "tests/nr/test_integration_garde_sujet_et_changelog_nr.py",  # 15/12 PROOF-PROMO-001 : pas de publication sans preuve certifiee
+    "tests/nr/test_intent_risk_script_versionne_intact_nr.py",  # 15/12 owner : script run_job versionne intact non renegocie  # 15/12 : chantier owner ouvert par decision au tray
+    "tests/nr/test_oauth_client_inconnu_refuse_nr.py",
+    "tests/nr/test_statusline_travaux_nr.py",
+    "tests/nr/test_job_watch_ordre_nr.py",
+    "tests/nr/test_admission_ci_script_execute_nr.py",
+    "tests/nr/test_inventaire_enfant_agent_identifie_nr.py",
     # Integres le 22/10 soir sans declaration (cliquet test_suite_pure_ratchet rouge) : tous purs (tmp, ASGI en
     # memoire, transcript synthetique), zero service externe.
     "tests/nr/test_governed_edit_worktree_par_provenance_nr.py",
@@ -5031,6 +5109,30 @@ PURE_TESTS = [
     "tests/nr/test_takehome_negatifs_archives_nr.py",
     "tests/nr/test_takehome_panel_motif_nr.py",
     "tests/nr/test_takehome_reference_officielle_nr.py",
+    # 13/12 : PRV-001 (preuve CI signee), pre-vol, search_recent hors boucle (garde-pure RED, job_63f82885a573)
+    "tests/nr/test_ci_proof_jwks_versionne_nr.py",
+    "tests/nr/test_ci_proof_signee_nr.py",
+    "tests/nr/test_ci_reference_pre_vol_nr.py",
+    "tests/nr/test_ci_reference_signer_run_nr.py",
+    "tests/nr/test_etat_arbre_sous_compte_job_nr.py",
+    "tests/nr/test_hub_signer_preuve_ci_nr.py",
+    "tests/nr/test_search_recent_fts_hors_boucle_nr.py",
+    "tests/nr/test_signature_hub_typ_explicite_nr.py",
+    "tests/nr/test_bac_outil_forge_motif_lisible_nr.py",
+    "tests/nr/test_lean_verify_erreurs_lisibles_nr.py",
+    "tests/nr/test_negociation_intention_affichee_nr.py",
+    # repro CI 13/12 (a42e49a32) : correctifs A, B, C, E et livraisons AGY maturite/cartes
+    "tests/nr/test_dist_workflows_chemin_long_nr.py",
+    "tests/nr/test_sandbox_creds_worktree_nr.py",
+    "tests/nr/test_lean_verify_parallelisme_borne_nr.py",
+    "tests/nr/test_import_handlers_sans_faiss_nr.py",
+    "tests/nr/test_ci_shard_openmp_borne_nr.py",
+    "tests/nr/test_cartes_federees_nr.py",
+    "tests/nr/test_carte_maturite_nr.py",
+    "tests/nr/test_leurres_sans_motif_de_secret_nr.py",
+    "tests/nr/test_dist_public_sandbox_liste_blanche_nr.py",
+    "tests/nr/test_correspondance_mltrl_niveaux_sources_nr.py",
+    "tests/nr/test_niveau_ntp_nr.py",
 ]
 
 # ── tests d'APPUI generes ────────────────────────────────────────────────────
@@ -5961,19 +6063,219 @@ def _injecter_jeton_sujet_ci(env: dict | None = None, ttl: float = 3600.0) -> No
         )
 
 
-def _bail_precontrole(motif: str = "Pre-controle turbo (profil reference)"):
-    """Bail de priorite au hub sous l'identite CI_REFERENCE (ring 2), TTL court (cf. TTL_BAIL_PRECONTROLE_S).
+_BAIL_VERROU = threading.Lock()
+_BAIL_ACTIF: dict | None = None
+_DERNIERE_PROGRESSION_TS: float | None = None
+_STALL_TIMEOUT_DEFAUT_S = 600.0
+
+
+def signaler_progression(horloge=None) -> float:
+    """Enregistre un battement de progression (horodatage monotone) pour la garde STALLED du bail."""
+    global _DERNIERE_PROGRESSION_TS
+    ts = float((horloge or time.monotonic)())
+    _DERNIERE_PROGRESSION_TS = ts
+    return ts
+
+
+def coordinator_alive(pid: int | None = None, ctime: float | None = None) -> bool:
+    """True si le coordinateur CI (PID courant par defaut) est vivant."""
+    cible = os.getpid() if pid is None else int(pid)
+    return _pid_ci_vivant(cible, ctime)
+
+
+def progression_stalled(stall_timeout_s: float = _STALL_TIMEOUT_DEFAUT_S,
+                        horloge=None,
+                        derniere_progression: float | None = None) -> bool:
+    """True si aucune progression n'a ete signalee depuis au moins `stall_timeout_s` secondes."""
+    now = float((horloge or time.monotonic)())
+    ref = _DERNIERE_PROGRESSION_TS if derniere_progression is None else float(derniere_progression)
+    if ref is None:
+        return False
+    return (now - ref) >= float(stall_timeout_s)
+
+
+def renouveler_bail(bail_id: str | None = None,
+                    agent: str = "CI_REFERENCE",
+                    *,
+                    coordinator_alive_fn=None,
+                    progression_stalled_fn=None,
+                    demander_bail_fn=None) -> dict:
+    """Prolonge le bail actif UNIQUEMENT si le coordinateur est vivant ET la progression n'est pas STALLED."""
+    ident = bail_id or ((_BAIL_ACTIF or {}).get("id"))
+    if not ident:
+        return {"ok": False, "renouvele": False, "raison": "AUCUN_BAIL_ACTIF"}
+    vivant = bool((coordinator_alive_fn or coordinator_alive)())
+    if not vivant:
+        return {"ok": False, "renouvele": False, "raison": "COORDINATEUR_MORT"}
+    fige = bool((progression_stalled_fn or progression_stalled)())
+    if fige:
+        return {"ok": False, "renouvele": False, "raison": "STALLED"}
+    if demander_bail_fn is None:
+        _injecter_jeton_sujet_ci(ttl=float(TTL_BAIL_PRECONTROLE_S) + 30.0)
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        try:
+            from nokido_agent.app.forge_resource_manager import demander_bail as _db  # noqa: PLC0415
+        except ImportError:
+            from app.forge_resource_manager import demander_bail as _db  # noqa: PLC0415
+        fn = _db
+    else:
+        fn = demander_bail_fn
+    try:
+        rep = fn("renouveler", agent=agent, id=ident)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "renouvele": False, "raison": "REGULATION_INDISPONIBLE(%s)" % type(exc).__name__}
+    ok = bool((rep or {}).get("ok"))
+    raison = "" if ok else str((rep or {}).get("error") or (rep or {}).get("detail") or "ECHEC_RENOUVELLEMENT")
+    return {"ok": ok, "renouvele": ok, "reponse": rep, "raison": raison}
+
+
+class _GestionnaireBailPriorite:
+    """Contexte unique et renouvelable autour de `bail_priorite` (EXG-12).
+
+    - Singleton module (`_BAIL_ACTIF`) : ne re-instancie jamais `bail_priorite` tant qu'un bail vit.
+    - Renouvelle periodiquement tant que `coordinator_alive()` est vrai ET `progression_stalled()` est faux.
+    - En sortie normale / exception (`finally`), coupe le thread et libere le bail immediatement (< 5 s).
+    """
+
+    def __init__(self, motif: str, *, ttl_s: float | None = None,
+                 periode_renouvellement_s: float | None = None,
+                 stall_timeout_s: float = _STALL_TIMEOUT_DEFAUT_S,
+                 agent: str = "CI_REFERENCE", horloge=None, bail_fn=None,
+                 demander_bail_fn=None, coordinator_alive_fn=None,
+                 progression_stalled_fn=None):
+        self._motif = motif
+        self._ttl_s = ttl_s
+        self._periode_s = periode_renouvellement_s
+        self._stall_timeout_s = float(stall_timeout_s)
+        self._agent = agent
+        self._horloge = horloge
+        self._bail_fn = bail_fn
+        self._demander_bail_fn = demander_bail_fn
+        self._coord_alive_fn = coordinator_alive_fn
+        self._stalled_fn = progression_stalled_fn
+        self._est_proprietaire = False
+        self._ctx = None
+        self._stop: threading.Event | None = None
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self):
+        global _BAIL_ACTIF
+        with _BAIL_VERROU:
+            if _BAIL_ACTIF is not None:
+                self._est_proprietaire = False
+                return _BAIL_ACTIF["res"]
+            ttl = float(TTL_BAIL_PRECONTROLE_S if self._ttl_s is None else self._ttl_s)
+            periode = float(self._periode_s if self._periode_s is not None else max(0.05, ttl / 3.0))
+            if self._bail_fn is None:
+                _injecter_jeton_sujet_ci(ttl=ttl + 30.0)
+                if str(ROOT) not in sys.path:
+                    sys.path.insert(0, str(ROOT))
+                try:
+                    from nokido_agent.app.forge_resource_manager import bail_priorite  # noqa: PLC0415
+                    fn = bail_priorite
+                except Exception as e:  # noqa: BLE001
+                    fn = None
+                    ctx = contextlib.nullcontext({"ok": False, "error": "REGULATION_INDISPONIBLE(%s)" % type(e).__name__})
+            else:
+                fn = self._bail_fn
+            if fn is not None:
+                try:
+                    ctx = fn(self._motif, classe="court", ttl_s=ttl, agent=self._agent)
+                except Exception as e:  # noqa: BLE001
+                    ctx = contextlib.nullcontext({"ok": False, "error": "REGULATION_INDISPONIBLE(%s)" % type(e).__name__})
+            res = ctx.__enter__()
+            bail_id = ((res or {}).get("bail") or {}).get("id")
+            signaler_progression(horloge=self._horloge)
+            self._est_proprietaire = True
+            self._ctx = ctx
+            self._stop = threading.Event()
+            _BAIL_ACTIF = {
+                "id": bail_id,
+                "res": res,
+                "agent": self._agent,
+                "ttl_s": ttl,
+                "gestionnaire": self,
+                "renouvellements": 0,
+            }
+            if bail_id:
+                stop_evt = self._stop
+                stalled_fn = self._stalled_fn or (
+                    lambda: progression_stalled(stall_timeout_s=self._stall_timeout_s, horloge=self._horloge)
+                )
+
+                def _boucle_renouvellement() -> None:
+                    while not stop_evt.wait(periode):
+                        r = renouveler_bail(
+                            bail_id,
+                            agent=self._agent,
+                            coordinator_alive_fn=self._coord_alive_fn,
+                            progression_stalled_fn=stalled_fn,
+                            demander_bail_fn=self._demander_bail_fn,
+                        )
+                        if r.get("renouvele"):
+                            with _BAIL_VERROU:
+                                if _BAIL_ACTIF is not None and _BAIL_ACTIF.get("id") == bail_id:
+                                    _BAIL_ACTIF["renouvellements"] += 1
+                        else:
+                            raison = str(r.get("raison") or "")
+                            if raison in ("COORDINATEUR_MORT", "STALLED", "AUCUN_BAIL_ACTIF",
+                                          "bail_inconnu_ou_clos", "HTTP_404"):
+                                print("  [pre-controle] arret renouvellement bail %s (%s) -- expiration naturelle <= %.1f s"
+                                      % (bail_id, raison, ttl), flush=True)
+                                break
+
+                t = threading.Thread(target=_boucle_renouvellement, daemon=True, name="renouvellement-bail-ci")
+                self._thread = t
+                t.start()
+            return res
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        global _BAIL_ACTIF
+        if not self._est_proprietaire:
+            return False
+        try:
+            if self._stop is not None:
+                self._stop.set()
+            if self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=2.0)
+        finally:
+            try:
+                if self._ctx is not None:
+                    return self._ctx.__exit__(exc_type, exc_val, exc_tb)
+            finally:
+                with _BAIL_VERROU:
+                    if _BAIL_ACTIF is not None and _BAIL_ACTIF.get("gestionnaire") is self:
+                        _BAIL_ACTIF = None
+        return False
+
+
+def _bail_precontrole(motif: str = "Pre-controle turbo (profil reference)",
+                      *,
+                      ttl_s: float | None = None,
+                      periode_renouvellement_s: float | None = None,
+                      stall_timeout_s: float = _STALL_TIMEOUT_DEFAUT_S,
+                      horloge=None,
+                      bail_fn=None,
+                      demander_bail_fn=None,
+                      coordinator_alive_fn=None,
+                      progression_stalled_fn=None):
+    """Bail de priorite UNIQUE et renouvelable au hub sous l'identite CI_REFERENCE (ring 2).
 
     Ne leve jamais : une regulation injoignable se DIT et le pre-controle continue.
     """
-    _injecter_jeton_sujet_ci(ttl=float(TTL_BAIL_PRECONTROLE_S) + 30.0)
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    try:
-        from nokido_agent.app.forge_resource_manager import bail_priorite
-        return bail_priorite(motif, classe="court", ttl_s=TTL_BAIL_PRECONTROLE_S, agent="CI_REFERENCE")
-    except Exception as e:
-        return contextlib.nullcontext({"ok": False, "error": "REGULATION_INDISPONIBLE(%s)" % type(e).__name__})
+    return _GestionnaireBailPriorite(
+        motif,
+        ttl_s=ttl_s,
+        periode_renouvellement_s=periode_renouvellement_s,
+        stall_timeout_s=stall_timeout_s,
+        agent="CI_REFERENCE",
+        horloge=horloge,
+        bail_fn=bail_fn,
+        demander_bail_fn=demander_bail_fn,
+        coordinator_alive_fn=coordinator_alive_fn,
+        progression_stalled_fn=progression_stalled_fn,
+    )
 
 
 def _dire_bail(res) -> str:
@@ -6000,6 +6302,11 @@ def _rendre_bail() -> None:
     """Rend le bail des maintenant (idempotent : la pile est vide ensuite)."""
     if _PILE_BAIL is not None:
         _PILE_BAIL.close()
+    actif = _BAIL_ACTIF
+    if actif is not None:
+        g = actif.get("gestionnaire")
+        if g is not None:
+            g.__exit__(None, None, None)
 
 
 def profil_precontrole(diff_fichiers: list[str] | None = None,
@@ -6313,6 +6620,42 @@ def _tuer_arbre_processus(proc_ou_pid) -> None:
             pass
 
 
+def _timeout_ui_gate_s(env: dict[str, str] | None = None) -> float:
+    """Delai maximal (en secondes) du gate ui-acceptance (defaut 900 s)."""
+    src = os.environ if env is None else env
+    raw = str(src.get("NOKIDO_UI_GATE_TIMEOUT_S", "")).strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            print("[ci_local] NOKIDO_UI_GATE_TIMEOUT_S=%r illisible : defaut 900 s" % raw, file=sys.stderr)
+    return 900.0
+
+
+def _executer_gate_ui(
+    cmd: list[str],
+    cwd: str | Path,
+    env: dict[str, str],
+    timeout_s: float | None = None,
+) -> int:
+    """Lance le gate ui-acceptance avec timeout et tue tout l'arbre en cas de depassement."""
+    limite = _timeout_ui_gate_s(env) if timeout_s is None else float(timeout_s)
+    proc = subprocess.Popen(cmd, cwd=str(cwd), env=env)
+    try:
+        return proc.wait(timeout=limite)
+    except subprocess.TimeoutExpired:
+        _tuer_arbre_processus(proc)
+        try:
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001 — muet-ok : processus deja tue
+            pass
+        n_str = int(limite) if limite == int(limite) else limite
+        print(f"  [ui] TIMEOUT après {n_str} s — arbre terminé")
+        return 2
+
+
 def _veilleur_bloc_junit(xml, seuil_s=None, env=None, veilleur_amont=None) -> tuple:
     """Construit un couple `veilleur=(seuil, fn)` qui coupe un bloc fige APRES un JUnit complet."""
     seuil = _seuil_fige_apres_junit(seuil_s, env=env)
@@ -6360,7 +6703,8 @@ def _collecter_attendus(racine, bloc, args, env, timeout=600) -> "set | None":
     """Attendus d'un bloc = collecte REELLE du lanceur (`pytest --collect-only -q`), normalisee
     classname::name. None si la collecte echoue (l'absence de mesure n'est pas un vert)."""
     from forge_ci_proof import normalize_id  # noqa: PLC0415
-    cmd = [PY, "-m", "pytest", *args, "--collect-only", "-q", "-p", "no:cacheprovider"]
+    # Repro 13/12 : sous testmon, couper le cacheprovider = INTERNALERROR KeyError 'lf' (helper commun).
+    cmd = [PY, "-m", "pytest", *args, "--collect-only", "-q", *_options_cache_pytest(args)]
     try:
         r = subprocess.run(cmd, cwd=str(racine), capture_output=True, text=True, timeout=timeout,
                            env={**os.environ, **(env or {})}, errors="replace")
@@ -6375,7 +6719,9 @@ def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
                               nom="pytest (suite pure)", timeout=30, run=None,
                               args_extra=None, veilleur=None, fusion=None,
                               seuil_fige_junit_s=None, paralleles: int = 1,
-                              collecter=None) -> dict:
+                              collecter=None, rss_cap_mb: int | None = None,
+                              job_attacher=None, job_fermer=None,
+                              verifier_oom_job=None) -> dict:
     """Execute les blocs de la suite pure : chacun son pytest, son JUnit.
 
     `paralleles` > 1 (09/12, decision owner « shards isoles ») : jusqu'a N blocs EN MEME TEMPS, chacun dans son
@@ -6389,14 +6735,28 @@ def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
     Le JUnit ancien chemin (`fusion`) est reconstitue par fusion pour ne casser aucun
     lecteur existant.
     """
+    import inspect  # noqa: PLC0415
+
     run = _run if run is None else run
     racine = Path(racine)
     artefacts = Path(artefacts)
     blocs = [list(b) for b in (blocs or [])]
     blocs_v, bilans, chemins = {}, {}, []
     memoire_pics: dict = {}
+    job_etats: dict = {}
+    oom_shards: list[str] = []
     paralleles = max(1, int(paralleles or 1))
     import threading  # noqa: PLC0415
+
+    try:
+        _sig_run = inspect.signature(run).parameters
+        _run_accepte_job = (
+            "rss_cap_mb" in _sig_run
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _sig_run.values())
+        )
+    except (TypeError, ValueError):
+        _run_accepte_job = False
+    cap_mb_effectif = _rss_cap_mb_shard(rss_cap_mb, env_base)
 
     tues: list = []
 
@@ -6420,8 +6780,10 @@ def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
         if collecter is not None:
             attendus_bloc = collecter(racine, bloc, [*args, *(args_extra or [])],
                                       {**(env_base or {}), **env_liste, **env_hermetique})
+        # Repro 13/12 (job_f3718c73401c) : `-p no:cacheprovider` en dur ici tuait les 17 blocs --impacte (testmon lit
+        # options["lf"], declare par le cacheprovider) ; le chemin par blocs suit desormais le meme helper.
         cmd = [PY, "-m", "pytest", *args, *(args_extra or []), "-q", "--tb=short",
-               "-p", "no:cacheprovider", "--basetemp=%s" % btmp_bloc,
+               *_options_cache_pytest(args_extra), "--basetemp=%s" % btmp_bloc,
                "--junitxml=%s" % xml, *plug, "--capture=no"]
         # Garde de l'ancien gate : sans le plugin, `--timeout` est une option INCONNUE et pytest
         # sort en erreur d'usage sans rapport (NR test_sans_plugin_timeout_l_option_n_est_pas_passee).
@@ -6442,8 +6804,15 @@ def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
             threading.Thread(target=_echantillonner_pic_shard, args=(str(xml), pic, arret), daemon=True,
                              name="pic-%s" % etiquette).start()
         try:
-            _n, _ok = run(nom_run, cmd, blocking=True,
-                          env=env_bloc, cwd=str(racine), veilleur=veilleur_bloc)
+            kw_run = {"blocking": True, "env": env_bloc, "cwd": str(racine), "veilleur": veilleur_bloc}
+            if _run_accepte_job:
+                kw_run.update(
+                    rss_cap_mb=cap_mb_effectif,
+                    job_attacher=job_attacher,
+                    job_fermer=job_fermer,
+                    verifier_oom_job=verifier_oom_job,
+                )
+            _n, _ok = run(nom_run, cmd, **kw_run)
         finally:
             arret.set()
         if pic["prive_go"] is not None:
@@ -6454,9 +6823,14 @@ def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
         if der is None:
             # Un `run` qui ne range pas par nom (doublure de NR) : le global n'est sur qu'en sequentiel.
             der = (run.__dict__.get("dernier") or {}) if paralleles == 1 else {}
+        if der.get("job_etat") is not None:
+            job_etats[etiquette] = der.get("job_etat")
+        oom_depasse = bool(der.get("oom_cap_exceeded"))
+        if oom_depasse:
+            oom_shards.append(etiquette)
         bilan = _lire_junit(xml)
         verdict = verdict_bloc(der.get("rc"), der.get("sortie"), bilan,
-                               bool(der.get("delai_depasse")))
+                               bool(der.get("delai_depasse")), oom_cap_depasse=oom_depasse)
         if _CAUSE_FIGE_APRES_JUNIT in str(der.get("suite_figee") or ""):
             print("  [junit] %s : %s -> verdict %s"
                   % (etiquette, _CAUSE_FIGE_APRES_JUNIT, verdict), flush=True)
@@ -6466,7 +6840,7 @@ def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
             print("  ⚠ %s : aucun rapport JUnit lisible (rc=%s) -> verdict %s, %d fichier(s) sans preuve"
                   % (etiquette, der.get("rc"), verdict, len(bloc)), flush=True)
         fige = bool(der.get("delai_depasse")) or _CAUSE_SILENCE in str(der.get("suite_figee") or "")
-        if not suffixe and verdict != "PASS" and not fige and _bloc_tue(der.get("rc"), bilan):
+        if not suffixe and not oom_depasse and verdict != "PASS" and not fige and _bloc_tue(der.get("rc"), bilan):
             tues.append((i, bloc, etiquette))
         return etiquette, bilan, verdict, xml, attendus_bloc
 
@@ -6502,6 +6876,8 @@ def _lancer_blocs_suite_pure(racine, blocs, artefacts, btmp, plug, env_base,
         _fusionner_junits(chemins, fusion)
     rendu = {"blocs": blocs_v, "bilans": bilans, "chemins": chemins, "memoire_pics_go": memoire_pics,
              "reprises": reprises,
+             "job_etats": job_etats,
+             "oom_shards": oom_shards,
              "verdict": all(v == "PASS" for v in blocs_v.values())}
     if collecter is not None:
         rendu["attendus"], rendu["executes"] = attendus, executes
@@ -6745,12 +7121,12 @@ def _controleur_xdist(turbo, env=None) -> bool:
     return bool(turbo) and _turbo_xdist(env)
 
 
-def _shards_suite_pure(turbo, env=None, libre_go=None) -> int:
+def _shards_suite_pure(turbo, env=None, libre_go=None, lire_ram_bytes=None) -> int:
     """Nombre de processus pytest isoles pour les blocs : 1 hors turbo ou sous controleur xdist, sinon _nb_shards
-    (2 au plus, 1 si la RAM libre ne couvre pas deux budgets + marge ou est illisible)."""
+    (2 au plus, 1 si RAM illisible [NON_MESURE], 0 si RAM mesuree < 4,1 Go)."""
     if not turbo or _controleur_xdist(turbo, env):
         return 1
-    return _nb_shards(libre_go=libre_go, env=env)
+    return _nb_shards(libre_go=libre_go, env=env, lire_ram_bytes=lire_ram_bytes)
 
 
 def _issue_suite_fusionnee(turbo, verdict, xml, dernier, env=None) -> tuple:
@@ -6793,45 +7169,141 @@ _SHARD_MARGE_GO = 1.5
 _SHARDS_MAX_DEFAUT = 2
 
 
-def _nb_shards(libre_go=None, maximum=None, env=None) -> int:
-    """Nombre de shards de la suite pure : le plus grand n <= maximum tel que n budgets + marge tiennent dans la RAM
-    libre AU LANCEMENT ; sinon 1. RAM illisible -> 1 (on ne sature pas une machine qu'on ne sait pas lire). DIT.
-    `NOKIDO_CI_SHARDS_MAX` releve le plafond, explicitement."""
+def _plafond_shards(maximum=None, env=None) -> tuple[int, bool, int | None]:
+    """Resout le plafond de shards borne a _SHARDS_MAX_DEFAUT (2). Refuse toute surcharge > 2 et le DIT."""
     env = os.environ if env is None else env
-    if maximum is None:
+    raw = env.get("NOKIDO_CI_SHARDS_MAX") if maximum is None else maximum
+    if raw is None or str(raw).strip() == "":
+        return _SHARDS_MAX_DEFAUT, False, None
+    try:
+        demande = int(raw)
+    except (TypeError, ValueError):
+        return _SHARDS_MAX_DEFAUT, False, None
+    if demande > _SHARDS_MAX_DEFAUT:
+        print("  [shards] REFUS NOKIDO_CI_SHARDS_MAX=%s > %d (aucune decision owner prouvee) -> ramene a %d"
+              % (demande, _SHARDS_MAX_DEFAUT, _SHARDS_MAX_DEFAUT), flush=True)
+        return _SHARDS_MAX_DEFAUT, True, demande
+    return max(1, demande), False, demande
+
+
+def determine_shards(ram_bytes: int | float | None,
+                     maximum: int | None = None,
+                     env=None) -> dict:
+    """Calcule le nombre de shards (0, 1 ou 2) selon la RAM libre en octets (EXG-13).
+
+    - Plafond borne a 2 par defaut ; NOKIDO_CI_SHARDS_MAX > 2 est refuse et ramene a 2 (DIT).
+    - RAM illisible (`None`, `<= 0`, non finie) -> 1 shard declare `NON_MESURE` (jamais plus).
+    - RAM mesuree : `n = min(plafond, floor((RAM_libre_Go - 1,5) / 2,6))` ; `< 4,1 Go` -> 0 shard.
+    """
+    plafond, surcharge_refusee, demande = _plafond_shards(maximum=maximum, env=env)
+    valide = False
+    ram_val = None
+    if ram_bytes is not None and not isinstance(ram_bytes, bool):
         try:
-            maximum = int(env.get("NOKIDO_CI_SHARDS_MAX") or _SHARDS_MAX_DEFAUT)
-        except ValueError:
-            maximum = _SHARDS_MAX_DEFAUT
-    maximum = max(1, maximum)
-    if libre_go is None:
-        try:
-            import psutil  # noqa: PLC0415
-            libre_go = psutil.virtual_memory().available / 2 ** 30
-        except Exception as e:  # noqa: BLE001
-            print("  [shards] RAM libre ILLISIBLE (%s) -> 1 shard" % type(e).__name__, flush=True)
-            return 1
-    n = 1
-    for k in range(maximum, 1, -1):
-        if libre_go >= k * _SHARD_BUDGET_GO + _SHARD_MARGE_GO:
+            ram_val = float(ram_bytes)
+            valide = math.isfinite(ram_val) and ram_val > 0.0
+        except (TypeError, ValueError):
+            valide = False
+    if not valide or ram_val is None:
+        print("  [shards] RAM libre ILLISIBLE -> 1 shard [NON_MESURE]", flush=True)
+        return {
+            "shards": 1,
+            "etat": "NON_MESURE",
+            "ram_go": None,
+            "plafond": plafond,
+            "surcharge_refusee": surcharge_refusee,
+            "demande_max": demande,
+        }
+    libre_go = ram_val / (2 ** 30)
+    n = 0
+    for k in range(plafond, 0, -1):
+        if libre_go + 1e-9 >= k * _SHARD_BUDGET_GO + _SHARD_MARGE_GO:
             n = k
             break
-    print("  [shards] RAM libre %.1f Go -> %d shard(s) (budget %.1f Go/shard + marge %.1f Go, plafond %d)"
-          % (libre_go, n, _SHARD_BUDGET_GO, _SHARD_MARGE_GO, maximum), flush=True)
-    return n
+    etat = "OK" if n >= 1 else "INTERRUPTED_LOW_RAM"
+    suffixe = " [RAM_INSUFFISANTE]" if n == 0 else ""
+    print("  [shards] RAM libre %.2f Go -> %d shard(s) (budget %.1f Go/shard + marge %.1f Go, plafond %d)%s"
+          % (libre_go, n, _SHARD_BUDGET_GO, _SHARD_MARGE_GO, plafond, suffixe), flush=True)
+    return {
+        "shards": n,
+        "etat": etat,
+        "ram_go": libre_go,
+        "plafond": plafond,
+        "surcharge_refusee": surcharge_refusee,
+        "demande_max": demande,
+    }
 
 
-def _reserver_ram_suite(shards: int, reserver=None) -> tuple:
-    """CI-RAM-RESERVE-001 / SHARD-002 : demande `shards x pic + marge` AVANT de lancer, en UN appel ; sinon 1 shard ;
-    meme 1 refuse -> 0 (NON_MESURE, on ne lance pas pour se faire tuer). Rend (shards_accordes, reservation).
+def _nb_shards(libre_go=None, maximum=None, env=None, lire_ram_bytes=None) -> int:
+    """Nombre de shards de la suite pure : 0, 1 ou 2 selon la RAM libre ; illisible -> 1 [NON_MESURE]."""
+    env = os.environ if env is None else env
+    if libre_go is None:
+        try:
+            if lire_ram_bytes is not None:
+                ram_bytes = lire_ram_bytes()
+            else:
+                import psutil  # noqa: PLC0415
+                ram_bytes = psutil.virtual_memory().available
+        except Exception as e:  # noqa: BLE001
+            _plafond_shards(maximum=maximum, env=env)
+            print("  [shards] RAM libre ILLISIBLE (%s) -> 1 shard [NON_MESURE]" % type(e).__name__, flush=True)
+            return 1
+        return int(determine_shards(ram_bytes, maximum=maximum, env=env)["shards"])
+    try:
+        go_val = float(libre_go)
+    except (TypeError, ValueError):
+        return int(determine_shards(None, maximum=maximum, env=env)["shards"])
+    if not math.isfinite(go_val) or go_val < 0.0:
+        return int(determine_shards(None, maximum=maximum, env=env)["shards"])
+    if go_val == 0.0:
+        plafond, _, _ = _plafond_shards(maximum=maximum, env=env)
+        print("  [shards] RAM libre 0.00 Go -> 0 shard(s) (budget %.1f Go/shard + marge %.1f Go, plafond %d) "
+              "[RAM_INSUFFISANTE]" % (_SHARD_BUDGET_GO, _SHARD_MARGE_GO, plafond), flush=True)
+        return 0
+    return int(determine_shards(go_val * (2 ** 30), maximum=maximum, env=env)["shards"])
 
-    Le pic est le budget mesure le 09/12 (`_SHARD_BUDGET_GO`), pas une mesure du run courant."""
-    shards = max(1, shards)
-    besoin = shards * _SHARD_BUDGET_GO + _SHARD_MARGE_GO
+
+def _reserver_ram_suite(shards: int, reserver=None, *,
+                        attente_max_s: float = 0.0, intervalle_s: float = 1.0,
+                        horloge=None, dormir=None) -> tuple:
+    """CI-RAM-RESERVE-001 / SHARD-002 / EXG-13 : demande `shards x pic + marge` AVANT de lancer ;
+    RAM illisible (`libre_go is None`) -> 1 shard declare `NON_MESURE` ; RAM mesuree < 4,1 Go -> attente
+    bornee puis refus 0 shard (`INTERRUPTED_LOW_RAM`)."""
     mini = _SHARD_BUDGET_GO + _SHARD_MARGE_GO
-    res = (reserver or _demander_reservation_hub)(besoin, mini)
+    shards_cible = max(1, int(shards))
+    besoin = shards_cible * _SHARD_BUDGET_GO + _SHARD_MARGE_GO
+    reserver_fn = reserver or _demander_reservation_hub
+    horloge_fn = horloge or time.monotonic
+    dormir_fn = dormir or time.sleep
+
+    res = dict(reserver_fn(besoin, mini) or {})
     libre = res.get("libre_go")
-    n = 0 if not res.get("ok") else (shards if libre is not None and libre >= besoin else 1)
+    if libre is None and res.get("etat") in ("NON_MESURE", "REGULATION_INDISPONIBLE"):
+        res_nm = dict(res, etat="NON_MESURE")
+        print("  [ram] RAM libre ILLISIBLE -> 1 shard [NON_MESURE]", flush=True)
+        return 1, res_nm
+
+    if (not res.get("ok") or (libre is not None and float(libre) < mini)) and float(attente_max_s) > 0.0:
+        debut = float(horloge_fn())
+        while (float(horloge_fn()) - debut) < float(attente_max_s):
+            dormir_fn(min(float(intervalle_s), max(0.0, float(attente_max_s) - (float(horloge_fn()) - debut))))
+            res = dict(reserver_fn(besoin, mini) or {})
+            libre = res.get("libre_go")
+            if libre is None and res.get("etat") in ("NON_MESURE", "REGULATION_INDISPONIBLE"):
+                res_nm = dict(res, etat="NON_MESURE")
+                print("  [ram] RAM libre ILLISIBLE -> 1 shard [NON_MESURE]", flush=True)
+                return 1, res_nm
+            if res.get("ok") and (libre is None or float(libre) >= mini):
+                break
+
+    if not res.get("ok") or (libre is not None and float(libre) < mini):
+        res_refus = dict(res, ok=False, etat="INTERRUPTED_LOW_RAM")
+        print("  [ram] reservation %.1f Go (mini %.1f) : 0 shard accorde, libre %s Go [INTERRUPTED_LOW_RAM]"
+              % (besoin, mini, libre), flush=True)
+        return 0, res_refus
+
+    n = shards_cible if (libre is not None and float(libre) >= besoin) else 1
+    n = min(_SHARDS_MAX_DEFAUT, n)
     print("  [ram] reservation %.1f Go (mini %.1f) : %d shard(s) accorde(s), libre %s Go %s"
           % (besoin, mini, n, libre, ", ".join(res.get("actions") or [])), flush=True)
     return n, res
@@ -7121,10 +7593,125 @@ def resume_ruff(sortie: str) -> str | None:
         n, ", ".join("%sx%d" % (c, k) for c, k in codes.most_common()), ", ".join(fichiers[:12]) or "?")
 
 
+def _importer_soif_juges():
+    """Charge `app/forge_soif_juges.py` depuis ROOT en priorite (worktree-safe), avec repli paquet."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from app import forge_soif_juges as _sj  # noqa: PLC0415
+        return _sj
+    except ImportError:
+        from nokido_agent.app import forge_soif_juges as _sj  # noqa: PLC0415
+        return _sj
+
+
+def _rss_cap_mb_shard(rss_cap_mb=None, env=None) -> int:
+    """Plafond memoire (Mo) par shard : argument explicite, NOKIDO_CI_SHARD_RSS_CAP_MB, ou ~2662 Mo (2,6 Go)."""
+    if rss_cap_mb is not None:
+        return int(rss_cap_mb)
+    e = os.environ if env is None else env
+    raw = e.get("NOKIDO_CI_SHARD_RSS_CAP_MB")
+    if raw is not None and str(raw).strip():
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            print("  ⚠ [shard-job] NOKIDO_CI_SHARD_RSS_CAP_MB=%r invalide -> defaut %.0f Mo"
+                  % (raw, _SHARD_BUDGET_GO * 1024), flush=True)
+    return int(round(_SHARD_BUDGET_GO * 1024))
+
+
+def armer_job_shard(pid: int, rss_cap_mb: int | None, env=None, attacher=None) -> dict:
+    """Attache un shard (pid) a un Job Object Win32 avec JOB_OBJECT_LIMIT_JOB_MEMORY (EXG-13).
+
+    `LAFORGE_CI_JOB_OBJECT=0` -> etat explicitement NON_PLAFONNE (dit, jamais un faux arme).
+    Echec d'armement -> dit, jamais silencieux.
+    """
+    e = os.environ if env is None else env
+    if str(e.get("LAFORGE_CI_JOB_OBJECT", "1")).strip() == "0":
+        print("  [shard-job] pid=%s non plafonne (LAFORGE_CI_JOB_OBJECT=0)" % pid, flush=True)
+        return {
+            "arme": False,
+            "plafonne": False,
+            "etat_plafond": "NON_PLAFONNE",
+            "rss_cap_mb": None,
+            "handle": None,
+            "motif": "desarme (LAFORGE_CI_JOB_OBJECT=0)",
+        }
+    if rss_cap_mb is None or int(rss_cap_mb) <= 0:
+        print("  [shard-job] pid=%s non plafonne (rss_cap_mb absent ou <= 0)" % pid, flush=True)
+        return {
+            "arme": False,
+            "plafonne": False,
+            "etat_plafond": "NON_PLAFONNE",
+            "rss_cap_mb": None,
+            "handle": None,
+            "motif": "rss_cap_mb absent",
+        }
+    cap_mb = int(rss_cap_mb)
+    if attacher is None and os.name != "nt":
+        print("  [shard-job] pid=%s non plafonne (OS non Windows : %s)" % (pid, os.name), flush=True)
+        return {
+            "arme": False,
+            "plafonne": False,
+            "etat_plafond": "NON_PLAFONNE",
+            "rss_cap_mb": cap_mb,
+            "handle": None,
+            "motif": "OS non Windows (%s)" % os.name,
+        }
+    try:
+        fn = attacher or _importer_soif_juges()._attacher_job_win32_ctypes
+        handle = fn(int(pid), None, job_mem_bytes=cap_mb * 1024 * 1024)
+    except Exception as ex:  # noqa: BLE001 -- dit, jamais un faux arme
+        motif = "echec armement Job Object (%s)" % type(ex).__name__
+        print("  ⚠ [shard-job] pid=%s NON PLAFONNE -- %s" % (pid, motif), flush=True)
+        return {
+            "arme": False,
+            "plafonne": False,
+            "etat_plafond": "NON_PLAFONNE",
+            "rss_cap_mb": cap_mb,
+            "handle": None,
+            "motif": motif,
+        }
+    if not handle:
+        motif = "echec armement Job Object (CreateJobObject/Assign refuse)"
+        print("  ⚠ [shard-job] pid=%s NON PLAFONNE -- %s" % (pid, motif), flush=True)
+        return {
+            "arme": False,
+            "plafonne": False,
+            "etat_plafond": "NON_PLAFONNE",
+            "rss_cap_mb": cap_mb,
+            "handle": None,
+            "motif": motif,
+        }
+    print("  [shard-job] pid=%s PLAFONNE %d Mo (JOB_OBJECT_LIMIT_JOB_MEMORY)" % (pid, cap_mb), flush=True)
+    return {
+        "arme": True,
+        "plafonne": True,
+        "etat_plafond": "PLAFONNE",
+        "rss_cap_mb": cap_mb,
+        "handle": handle,
+        "motif": "",
+    }
+
+
+def _env_natif_borne(e: dict) -> dict:
+    """Borne le parallelisme NATIF (OpenMP) des sous-processus de la CI. Repro CI 13/12 (job_fc32200be006) : blocs
+    6 et 14 de la suite pure en SHARD_OOM_CAP_EXCEEDED (plafond 2 662 Mo). Mesure job_938c3a6337a3 : `import faiss`
+    = 2 424 Mo par defaut (OpenMP reserve pour 16 threads des l'import), 18 Mo avec OMP_NUM_THREADS=1, index compris.
+    Une valeur posee (non vide) reste prioritaire. NR : tests/nr/test_ci_shard_openmp_borne_nr.py."""
+    if not str(e.get("OMP_NUM_THREADS") or "").strip():
+        e["OMP_NUM_THREADS"] = "1"
+    return e
+
+
 def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
          rc_non_mesure: tuple = (), motifs_non_mesure: tuple = (),
          timeout_s: float | None = None, veilleur: tuple | None = None,
-         veille_periode_s: float = 30.0, cwd: str | None = None) -> tuple[str, bool]:
+         veille_periode_s: float = 30.0, cwd: str | None = None,
+         rss_cap_mb: int | None = None, job_attacher=None,
+         job_fermer=None, verifier_oom_job=None) -> tuple[str, bool]:
     """`rc_non_mesure` : codes par lesquels CE gate dit « je n'ai pas pu lire ».
 
     `motifs_non_mesure` : marqueurs de SORTIE disant la meme chose, pour les outils
@@ -7195,6 +7782,7 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
             print("  ⚠ GIT_CONFIG_GLOBAL non pose (%s) : les gates qui appellent git "
                   "peuvent echouer sous ce compte, sans defaut de code."
                   % type(_eg).__name__, flush=True)
+    _env_natif_borne(e)
     if env:
         e.update(env)
     # TEE, et non plus un stdout herite. MESURE 2026-08-26 : le gate « pytest (suite
@@ -7232,6 +7820,7 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
     # au JOURNAL. Consequence : cette borne est une vraie dette comblee, mais elle ne
     # corrige PAS le depassement du budget GitHub. Le budget est mange par la suite
     # pure (18,7 min), et c'est la qu'il faut agir -- pas ici.
+    signaler_progression()
     _t0 = time.time()
     queue: list[str] = []
     _borne_atteinte = {"v": False}
@@ -7244,10 +7833,15 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
     _fige: dict = {"diag": None, "immobile": 0.0}
     _derniere = {"t": time.time()}
     _stop_veille = None
+    _job_shard = None
+    _oom_cap = False
+    rc = None
     try:
         proc = subprocess.Popen(cmd, cwd=str(ROOT if cwd is None else cwd), env=e, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, errors="replace",
                                 bufsize=1)
+        if rss_cap_mb is not None:
+            _job_shard = armer_job_shard(proc.pid, rss_cap_mb, env=e, attacher=job_attacher)
         if timeout_s:
             import threading  # noqa: PLC0415
 
@@ -7290,13 +7884,19 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
                         _tuer_arbre_processus(proc)
                         return
             threading.Thread(target=_veiller, daemon=True, name="veilleur-suite").start()
+        _dernier_sign_prog = _derniere["t"]
         for ligne in proc.stdout or ():
-            _derniere["t"] = time.time()
+            _maint = time.time()
+            _derniere["t"] = _maint
+            if _maint - _dernier_sign_prog >= 1.0:
+                signaler_progression()
+                _dernier_sign_prog = _maint
             print(ligne.rstrip("\n"), flush=True)
             queue.append(ligne.rstrip("\n"))
             if len(queue) > 80:
                 del queue[0]
         rc = proc.wait()
+        signaler_progression()
     except (FileNotFoundError, OSError) as ex:
         # WinError 206 (ligne de commande > 32 767 car.) est levee en FileNotFoundError : ce n'est PAS un
         # outil introuvable. MESURE 2026-09-26 : la suite pure n'a pas tourne et le gate accusait l'outil.
@@ -7311,10 +7911,51 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
             _minuteur.cancel()
         if _stop_veille is not None:
             _stop_veille.set()
+        if _job_shard and _job_shard.get("plafonne") and _job_shard.get("handle") is not None:
+            _h_job = _job_shard["handle"]
+            try:
+                if verifier_oom_job is not None:
+                    _oom_cap = bool(verifier_oom_job(_job_shard, rc, queue))
+                else:
+                    _dep = False
+                    if os.name == "nt" and job_attacher is None:
+                        _dep = _importer_soif_juges()._job_memoire_depassee_win32_ctypes(_h_job)
+                    _oom_cap = bool(_dep or rc in (-1073741801, 3221225495))
+            except Exception as _e_oom:  # noqa: BLE001
+                # Detection ILLISIBLE : la decision reste « pas de plafond memoire » (inchange), mais elle est DITE --
+                # une detection en panne n'est pas une absence de depassement (UNKNOWN != NO).
+                _oom_cap = False
+                print("[shard %s] detection du plafond memoire ILLISIBLE (%s) : non classe OOM"
+                      % (name, type(_e_oom).__name__), file=sys.stderr, flush=True)
+            try:
+                if job_fermer is not None:
+                    job_fermer(_h_job, terminer=True)
+                elif os.name == "nt" and job_attacher is None:
+                    _importer_soif_juges()._fermer_job_win32_ctypes(_h_job, terminer=True)
+            except Exception as _e_job:  # noqa: BLE001
+                # Fermeture du job objet en echec : des processus du shard peuvent survivre. DIT, jamais avale.
+                print("[shard %s] fermeture du job objet en echec (%s) : processus du shard possiblement vivants"
+                      % (name, type(_e_job).__name__), file=sys.stderr, flush=True)
     _dt = time.time() - _t0
     _CHRONO.append((name, _dt))
+    if _oom_cap:
+        _depot = {
+            "rc": rc,
+            "sortie": "\n".join(queue),
+            "motif_non_mesure": None,
+            "delai_depasse": False,
+            "oom_cap_exceeded": True,
+            "statut_oom": "SHARD_OOM_CAP_EXCEEDED",
+            "job_etat": _job_shard,
+        }
+        _run.__dict__["dernier"] = _depot
+        _run.__dict__.setdefault("par_nom", {})[name] = _depot
+        print("  ❌ SHARD_OOM_CAP_EXCEEDED : plafond memoire %s Mo depasse (%s, rc=%s, %.1f s) -- "
+              "shard et descendance termines" % (_job_shard.get("rss_cap_mb"), name, rc, _dt), flush=True)
+        return name, not blocking
     if _fige["diag"]:
-        _depot = {"rc": rc, "sortie": "\n".join(queue), "motif_non_mesure": None, "suite_figee": _fige["diag"]}
+        _depot = {"rc": rc, "sortie": "\n".join(queue), "motif_non_mesure": None,
+                  "suite_figee": _fige["diag"], "job_etat": _job_shard, "oom_cap_exceeded": False}
         _run.__dict__["dernier"] = _depot
         # 09/12 (shards paralleles) : `dernier` est GLOBAL ; deux blocs simultanes s'ecraseraient. Le meme depot
         # est range par nom, relu sans course par l'appelant qui connait son nom.
@@ -7340,7 +7981,8 @@ def _run(name: str, cmd: list[str], blocking: bool, env: dict | None = None,
     # On les depose plutot que d'elargir la signature : `_run` a des dizaines
     # d'appelants, et aucun d'eux n'a besoin de changer.
     _depot = {"rc": rc, "sortie": "\n".join(queue), "motif_non_mesure": _motif_nm,
-              "delai_depasse": bool(_borne_atteinte["v"])}
+              "delai_depasse": bool(_borne_atteinte["v"]),
+              "job_etat": _job_shard, "oom_cap_exceeded": False}
     _run.__dict__["dernier"] = _depot
     _run.__dict__.setdefault("par_nom", {})[name] = _depot
     if rc is None or rc in _RC_OUTIL_ABSENT or rc in rc_non_mesure or _motif_nm:
@@ -7520,6 +8162,7 @@ def _telemetrie(etiquette: str) -> dict:
     N'est JAMAIS une cause : toute defaillance est capturee et nommee, la sonde
     ne rougit aucun run et n'introduit aucune attente bloquante.
     """
+    signaler_progression()
     import time as _t
     snap = {"etiquette": etiquette, "ts": _t.strftime("%H:%M:%S"),
             "mono": round(_t.monotonic(), 3)}
@@ -7590,13 +8233,13 @@ def _telemetrie(etiquette: str) -> dict:
     return snap
 
 
-def verdict_bloc(rc, sortie, bilan, delai_depasse=False):
+def verdict_bloc(rc, sortie, bilan, delai_depasse=False, oom_cap_depasse=False):
     """PASS | FAIL | ERROR | TIMEOUT | UNKNOWN pour UN bloc pytest.
 
     CINQ etats, et chacun a coute quelque chose :
 
       PASS     des tests ont tourne, le rapport est propre
-      FAIL     des tests ont echoue -- une MESURE
+      FAIL     des tests ont echoue -- une MESURE (ou SHARD_OOM_CAP_EXCEEDED)
       ERROR    des cas ont leve hors assertion (collecte, fixture) -- une mesure
                aussi, mais qui ne dit rien du comportement vise
       TIMEOUT  le bloc a ete TUE : on sait POURQUOI la preuve manque
@@ -7610,6 +8253,8 @@ def verdict_bloc(rc, sortie, bilan, delai_depasse=False):
 
     La fonction est PURE : elle ne lit ni disque ni horloge. C'est ce qui la rend
     eprouvable, la ou la chaine d'entrees-sorties qui l'entoure ne l'est pas."""
+    if oom_cap_depasse:
+        return "FAIL"
     texte = sortie or ""
     if bilan is not None:
         if bilan.get("problemes"):
@@ -8284,6 +8929,136 @@ def preparer_reference(sha: str = None, git=None, wt=None, execution_id=None) ->
             "statut_worktree": res.get("status")}
 
 
+# ── ETAGE 0 (SPEC CI rev5 §5.1, Lot 0b, owner 12/12 « lançons tous ces durcissements ») ─────────────────────────
+# Une CI complete de 60 min ne doit plus tomber sur ce qu'un controle de 5 min aurait vu. Joue DANS le worktree de
+# reference (contenu du SHA fige, identite du job = LaForgeSbxOffline), AVANT l'etage 1. Statuts IDENTIQUES a la CI
+# complete : bloquant ici <=> bloquant la-bas, sinon l'etage 0 inventerait des rouges (ou des verts) qu'elle ignore.
+REGISTRE_CLIQUETS = "tests/nr/cliquets_prioritaires.json"
+ETAGE0_BUDGET_S = 300
+VERIFICATEURS_ETAGE0 = (
+    # (libelle, argv relatif a la racine, bloquant) -- MIROIR de ce qui fait rougir la CI complete, gates ET NR :
+    # census = gate blocking=True ; llms_txt et docs_index = imposes par tests/nr/test_orientation_depot_nr.py
+    # (test_a1, test_a4). 12/12 : docs_index classe ici « non bloquant » parce qu'absent des gates -- la CI 732b25de9
+    # est tombee dessus (test_a4). spec_extractor : gate blocking=False et aucun NR -> non bloquant.
+    ("anatomie (0 module non classe)", ["tools/forge_module_census.py", "--check"], True),
+    ("specs produit fraiches (docs/specs)", ["tools/forge_spec_extractor.py", "--verifier"], False),
+    ("llms.txt a jour (NR test_a1)", ["tools/forge_llms_txt.py", "--check"], True),
+    ("index des docs a jour (NR test_a4)", ["tools/forge_docs_index.py", "--check"], True),
+)
+
+
+import re as _re_e0  # ci_local n'importe pas `re` au niveau module (NameError a l'import, mesure job_a5ada68ed15c)
+
+_ISSUE_RA = _re_e0.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+?::\S+)")
+
+
+def _nodeids_joues(sortie: str) -> tuple:
+    """(passes, non_passes) lus dans le resume `-rA` de pytest, nodeids EXACTS (classes et parametres compris ;
+    le JUnit, lui, perd la frontiere fichier/classe). Aucun resume -> (None, None) : illisible, jamais 0 rouge."""
+    passes, autres, vu = set(), set(), False
+    for l in (sortie or "").splitlines():
+        m = _ISSUE_RA.match(l.strip())
+        if m:
+            vu = True
+            nid = m.group(2).replace("\\", "/")
+            (passes if m.group(1) == "PASSED" else autres).add(nid)
+    return (passes, autres) if vu else (None, None)
+
+
+def etage0(worktree, sha: str, env: dict, proof_dir, base: str = "", executer=subprocess.run,
+           budget_s: float = ETAGE0_BUDGET_S, horloge=None) -> dict:
+    """Etage 0 dans le worktree de reference. Rend {verdict PASS|FAIL|INCOMPLETE, etapes, duree_s, ...} et l'ecrit
+    dans <proof_dir>/etage0.json. FAIL = un controle BLOQUANT de la CI complete echoue (inutile de la lancer).
+    INCOMPLETE = budget depasse ou mesure impossible : jamais PASS, la suite complete tranche (§5.1 point 4)."""
+    import json as _json
+    import time as _time
+    horloge = horloge or _time.monotonic
+    wt = Path(worktree)
+    debut = horloge()
+    etapes, verdict = [], "PASS"
+
+    def _reste():
+        return budget_s - (horloge() - debut)
+
+    def _jouer(libelle, argv, bloquant, delai):
+        nonlocal verdict
+        if delai <= 0:
+            etapes.append({"etape": libelle, "etat": "NON_MESURE", "motif": "budget epuise"})
+            verdict = "INCOMPLETE" if verdict == "PASS" else verdict
+            return None
+        try:
+            r = executer([sys.executable, *argv], cwd=str(wt), env=env, capture_output=True, text=True,
+                         errors="replace", timeout=delai)
+        except subprocess.TimeoutExpired:
+            etapes.append({"etape": libelle, "etat": "NON_MESURE", "motif": "delai %d s depasse" % delai})
+            verdict = "INCOMPLETE" if verdict == "PASS" else verdict
+            return None
+        etat = "PASS" if r.returncode == 0 else ("FAIL" if bloquant else "INFO_ROUGE")
+        queue = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-3:]
+        etapes.append({"etape": libelle, "etat": etat, "rc": r.returncode, "bloquant": bloquant, "fin": queue})
+        print("[etage0] %s : %s (rc=%s)" % (libelle, etat, r.returncode), flush=True)
+        if etat == "FAIL":
+            verdict = "FAIL"
+        return r
+
+    # 0.1 a) verificateurs des generateurs, statuts miroirs de la CI complete
+    for libelle, argv, bloquant in VERIFICATEURS_ETAGE0:
+        if (wt / argv[0]).is_file():
+            _jouer(libelle, argv, bloquant, min(120, _reste()))
+
+    # 0.1 b) registre des cliquets : prevu = collecte = joue (EXG-23)
+    try:
+        prevus = sorted(_json.loads((wt / REGISTRE_CLIQUETS).read_text(encoding="utf-8"))["nodeids"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        prevus = None
+        etapes.append({"etape": "registre des cliquets", "etat": "FAIL",
+                       "motif": "registre %s illisible (%s)" % (REGISTRE_CLIQUETS, type(e).__name__)})
+        verdict = "FAIL"
+    if prevus:
+        r = _jouer("cliquets (%d nodeids)" % len(prevus),
+                   ["-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", *prevus], True, _reste())
+        if r is not None:
+            passes, autres = _nodeids_joues((r.stdout or "") + "\n" + (r.stderr or ""))
+            if passes is None:
+                etapes.append({"etape": "registre : prevu = joue", "etat": "FAIL",
+                               "motif": "resume pytest -rA illisible"})
+                verdict = "FAIL"
+            else:
+                absents = sorted(set(prevus) - passes - autres)
+                etapes.append({"etape": "registre : prevu = joue", "etat": "FAIL" if (absents or autres) else "PASS",
+                               "prevus": len(prevus), "passes": len(passes), "non_passes": sorted(autres)[:20],
+                               "non_joues": absents[:20]})
+                if absents or autres:
+                    verdict = "FAIL"
+
+    # 0.2) tests du diff : NR modifies entre la base poussee et le SHA
+    if base:
+        g = executer(["git", "diff", "--name-only", "%s..%s" % (base, sha), "--", "tests/nr"], cwd=str(wt),
+                     capture_output=True, text=True, errors="replace", timeout=60)
+        modifies = sorted(l.strip() for l in (g.stdout or "").splitlines()
+                          if l.strip().endswith(".py") and (wt / l.strip()).is_file())
+        if g.returncode != 0:
+            etapes.append({"etape": "tests du diff", "etat": "NON_MESURE", "motif": "git diff rc=%s" % g.returncode})
+            verdict = "INCOMPLETE" if verdict == "PASS" else verdict
+        elif modifies:
+            _jouer("tests du diff (%d fichiers)" % len(modifies),
+                   ["-m", "pytest", "-q", "-p", "no:cacheprovider", *modifies], True, _reste())
+    else:
+        etapes.append({"etape": "tests du diff", "etat": "NON_MESURE", "motif": "base de diff inconnue"})
+        verdict = "INCOMPLETE" if verdict == "PASS" else verdict
+
+    res = {"verdict": verdict, "sha": sha, "base": base or None, "duree_s": round(horloge() - debut, 1),
+           "budget_s": budget_s, "etapes": etapes}
+    try:
+        Path(proof_dir).mkdir(parents=True, exist_ok=True)
+        (Path(proof_dir) / "etage0.json").write_text(_json.dumps(res, ensure_ascii=False, indent=1),
+                                                     encoding="utf-8")
+    except OSError as e:
+        print("[etage0] preuve NON ecrite (%s)" % type(e).__name__, flush=True)
+    print("[etage0] VERDICT %s en %.0f s (budget %d s)" % (verdict, res["duree_s"], budget_s), flush=True)
+    return res
+
+
 LOCK_ENV_DEFAUT = "requirements.nokido_py314.lock"   # `--env-lock` nu : le lock runtime (owner 10/12)
 _LOCK_JUGE: Path | None = None   # lock de l'env juge ET construit (pose par main) ; None = requirements-ci.lock
 
@@ -8319,10 +9094,16 @@ def _attendu_reprise(ref: str = "HEAD") -> tuple:
     sha = out.split()[0] if rc == 0 and out else ""
     if not sha:
         return "", None, "sha %s illisible (rc=%s %s)" % (ref, rc, (err or "")[:80])
-    from forge_ci_proof import empreinte_substrat, hash_contrat, hash_plan
+    from forge_ci_proof import contexte_reprise, empreinte_substrat, hash_contrat, hash_plan
     attendu = {"plan": hash_plan(PURE_TESTS, BLOCS_ISOLES),
                "contrat": hash_contrat([ROOT / c for c in _CONTRAT_CI], racine=ROOT)[0],
                "substrat": empreinte_substrat(), "lock": None, "match": "ILLISIBLE"}
+    # Contexte d'env HORS compte, mesure par le meme orchestrateur que la preuve (SPEC_CI_ACCELEREE l.104).
+    # Illisible -> None : reprenable() le lit NON_MESURE et refuse, jamais « pareil ».
+    try:
+        attendu["contexte"] = contexte_reprise(empreinte_contexte())
+    except Exception:  # noqa: BLE001
+        attendu["contexte"] = None
     # Verdict PAR ARBRE (owner 2026-11-10) : la CI locale certifie souvent un AUTRE sha au contenu identique
     # (mesure : job_pytest_pur_42547794727.log l.152). Arbre illisible -> None : reprise par le sha seul.
     _rc_t, _out_t, _err_t = _git_reference(["rev-parse", ref + "^{tree}"])
@@ -8419,6 +9200,23 @@ def _rc_preflight(verdict: str) -> int:
     return 2 if verdict == "REJEU_NON_CERTIFIABLE" else 3
 
 
+RC_SUITE_NON_REJOUEE = 3
+
+
+def _issue_reprise(rc_reprise, reprise_ou_arret: bool = False):
+    """Decision APRES la reprise de preuve (CI-PUSH-SUITE-001, matrice R13, owner 12/12) : 0 si la preuve est reprise ;
+    3 (SUITE_NON_REJOUEE) si aucune preuve et `--reprise-ou-arret` -- la suite n'est PAS lancee et le job doit etre
+    ROUGE, jamais vert ni saute ; None sinon : la suite est rejouee comme avant."""
+    if rc_reprise == 0:
+        return 0
+    if reprise_ou_arret:
+        print("\033[1;31mSUITE_NON_REJOUEE : aucune preuve reprenable pour ce sha -- la suite pure n'est PAS lancee "
+              "sur ce poste. Certifier par la CI de reference locale, ou dispatch rejouer_suite_pure=true.\033[0m",
+              flush=True)
+        return RC_SUITE_NON_REJOUEE
+    return None
+
+
 def _reprendre_preuve_suite_pure(ref: str = "HEAD"):
     """0 si la suite pure de CE sha est deja certifiee par un AUTRE observateur (option A, owner 14/10) : elle n'est
     pas rejouee, et on le DIT avec les axes non re-mesures. None sinon : la suite pure est rejouee normalement.
@@ -8457,7 +9255,9 @@ def _reprendre_preuve_suite_pure(ref: str = "HEAD"):
 _JOB_ARBRE = None  # handle du Job Object : DOIT vivre autant que ce processus (sa fermeture tue l'arbre)
 
 
-def armer_arbre_mortel(env=None, noms_runner: tuple = ("runner.worker",)) -> dict:
+def armer_arbre_mortel(env=None, noms_runner: tuple = ("runner.worker",), *,
+                       rss_cap_mb: int | None = None, pid: int | None = None,
+                       attacher=None) -> dict:
     """Lie la vie de TOUT l'arbre de ci_local a la sienne : Job Object KILL_ON_JOB_CLOSE + veilleur du runner.
 
     08/12 (owner « fais le job object pour ui-acceptance ») : l'annulation GitHub du job ui-acceptance (run
@@ -8466,22 +9266,49 @@ def armer_arbre_mortel(env=None, noms_runner: tuple = ("runner.worker",)) -> dic
     1. Job Object sur CE processus (ses enfants en heritent) : quand ci_local meurt, l'arbre meurt.
     2. Veilleur : si un ancetre Runner.Worker existe au depart et DISPARAIT, ci_local se termine (os._exit) -- la
        fermeture du handle emporte l'arbre. Sans Runner.Worker parmi les ancetres (lancement local) : pas de veilleur.
-    `LAFORGE_CI_JOB_OBJECT=0` desarme les deux (lu a chaque appel). Rend {job, veilleur, motif} ; un echec est DIT."""
+    3. `rss_cap_mb` (EXG-13 Lot 1) : si fourni (> 0), arme JOB_OBJECT_LIMIT_JOB_MEMORY.
+    `LAFORGE_CI_JOB_OBJECT=0` desarme les deux et laisse l'etat explicitement non plafonne (DIT).
+    Rend {job, veilleur, plafonne, rss_cap_mb, etat_plafond, motif} ; un echec est DIT."""
     global _JOB_ARBRE
     e = env if env is not None else os.environ
     if str(e.get("LAFORGE_CI_JOB_OBJECT", "1")).strip() == "0":
-        return {"job": False, "veilleur": None, "motif": "desarme (LAFORGE_CI_JOB_OBJECT=0)"}
-    res = {"job": False, "veilleur": None, "motif": ""}
-    if os.name == "nt":
+        print("  [arbre] job object DESARME / non plafonne (LAFORGE_CI_JOB_OBJECT=0)", flush=True)
+        return {
+            "job": False,
+            "veilleur": None,
+            "plafonne": False,
+            "rss_cap_mb": None,
+            "etat_plafond": "NON_PLAFONNE",
+            "motif": "desarme (LAFORGE_CI_JOB_OBJECT=0)",
+        }
+    cap_mb = int(rss_cap_mb) if rss_cap_mb is not None and int(rss_cap_mb) > 0 else None
+    job_mem_bytes = cap_mb * 1024 * 1024 if cap_mb is not None else None
+    res = {
+        "job": False,
+        "veilleur": None,
+        "plafonne": False,
+        "rss_cap_mb": cap_mb,
+        "etat_plafond": "NON_PLAFONNE",
+        "motif": "",
+    }
+    cible_pid = os.getpid() if pid is None else int(pid)
+    if os.name == "nt" or attacher is not None:
         try:
-            from nokido_agent.app.forge_soif_juges import _attacher_job_win32_ctypes  # noqa: PLC0415
-
-            _JOB_ARBRE = _attacher_job_win32_ctypes(os.getpid(), None)
+            fn = attacher or _importer_soif_juges()._attacher_job_win32_ctypes
+            if job_mem_bytes is not None:
+                _JOB_ARBRE = fn(cible_pid, None, job_mem_bytes=job_mem_bytes)
+            else:
+                _JOB_ARBRE = fn(cible_pid, None)
             res["job"] = bool(_JOB_ARBRE)
-            if not _JOB_ARBRE:
+            if _JOB_ARBRE and cap_mb is not None:
+                res["plafonne"] = True
+                res["etat_plafond"] = "PLAFONNE"
+            elif not _JOB_ARBRE:
                 res["motif"] = "Job Object NON arme (CreateJobObject/Assign refuse)"
         except Exception as ex:  # noqa: BLE001 -- dit, jamais un faux arme
             res["motif"] = "Job Object NON arme (%s)" % type(ex).__name__
+    else:
+        res["motif"] = "non plafonne (OS %s)" % os.name
     try:
         import psutil  # noqa: PLC0415
 
@@ -8509,8 +9336,10 @@ def armer_arbre_mortel(env=None, noms_runner: tuple = ("runner.worker",)) -> dic
                     os._exit(143)
 
         threading.Thread(target=_veiller_runner, daemon=True, name="veilleur-runner").start()
-    print("  [arbre] job object %s ; veilleur runner %s%s" % (
-        "ARME" if res["job"] else "absent", res["veilleur"] or "aucun (lancement local)",
+    _etat_plaf = ("PLAFONNE %d Mo" % cap_mb) if res["plafonne"] else "non plafonne"
+    print("  [arbre] job object %s (%s) ; veilleur runner %s%s" % (
+        "ARME" if res["job"] else "absent", _etat_plaf,
+        res["veilleur"] or "aucun (lancement local)",
         (" -- " + res["motif"]) if res["motif"] else ""), flush=True)
     return res
 
@@ -8722,6 +9551,10 @@ def _main_impl() -> int:
     ap.add_argument("--reprendre-preuve", action="store_true", dest="reprendre_preuve",
                     help="avec --only pytest : reprendre la preuve de la suite pure capturee pour CE sha par un autre "
                          "observateur (racines NOKIDO_PREUVES_PARTAGEES) au lieu de la rejouer ; sinon rejoue")
+    ap.add_argument("--reprise-ou-arret", action="store_true", dest="reprise_ou_arret",
+                    help="avec --only pytest --reprendre-preuve : sans preuve reprenable pour CE sha, NE REJOUE PAS "
+                         "la suite et rend 3 (SUITE_NON_REJOUEE) au lieu de la lancer. Pose par le job pytest-pur sur "
+                         "un push (CI-PUSH-SUITE-001, owner 12/12) ; jamais un 0 : un run sans suite n'est pas vert")
     ap.add_argument("--impacte", action="store_true",
                     help="ne rejouer que les tests que le diff peut avoir casses. "
                          "OPT-IN, et NON CERTIFIANT : publie SUITE_PARTIELLE, ne "
@@ -8787,11 +9620,15 @@ def _main_impl() -> int:
     _gates_seuls = bool(getattr(a, "no_tests", False)) and not _ONLY and not getattr(a, "fast", False)
     if getattr(a, "reprendre_preuve", False) and (_gates_seuls or (_ONLY and set(_ONLY) == {"pytest"})):
         # Meme objet que le preflight : le sha demande (--reference), HEAD par defaut.
-        if _reprendre_preuve_suite_pure(getattr(a, "reference", None) or "HEAD") == 0:
-            if _gates_seuls:
-                print("\033[1;32m[reprise] gates CERTIFIES par cette preuve (CAPTURED = tous gates verts) : NON "
-                      "rejoues.\033[0m")
-            return 0
+        _rc_reprise = _reprendre_preuve_suite_pure(getattr(a, "reference", None) or "HEAD")
+        if _rc_reprise == 0 and _gates_seuls:
+            print("\033[1;32m[reprise] gates CERTIFIES par cette preuve (CAPTURED = tous gates verts) : NON "
+                  "rejoues.\033[0m")
+        # CI-PUSH-SUITE-001 : le drapeau ne vaut que pour la suite pure seule (les gates d'un push tournent toujours).
+        _issue = _issue_reprise(_rc_reprise, reprise_ou_arret=bool(getattr(a, "reprise_ou_arret", False))
+                                and not _gates_seuls)
+        if _issue is not None:
+            return _issue
 
     # T0 : bascule vers le worktree de reference AVANT tout gate, pour qu'aucun
     # element du verdict ne lise l'arbre partage (sinon la course est deplacee,
@@ -8848,6 +9685,16 @@ def _main_impl() -> int:
               "n'entre plus dans le verdict\033[0m"
               % (_ref["worktree"], _ref["sha"][:9], _exec_id))
         print("\033[90m  [reference] artefacts hors de l'arbre juge : %s\033[0m" % _proof_dir)
+        # ETAGE 0 (Lot 0b) : base du diff = ce qui part au push (merge-base avec origin/alpha).
+        _mb = subprocess.run(["git", "merge-base", "origin/alpha", str(_ref["sha"])], cwd=_ref["worktree"],
+                             capture_output=True, text=True, errors="replace", timeout=60)
+        _e0 = etage0(_ref["worktree"], str(_ref["sha"]), _env, _proof_dir,
+                     base=(getattr(_mb, "stdout", "") or "").strip() if _mb.returncode == 0 else "")
+        if _e0["verdict"] == "FAIL":
+            _fautes = [e["etape"] for e in _e0["etapes"] if e.get("etat") == "FAIL"]
+            print("[preuve] ETAGE0 FAIL : %s -- suite complete NON lancee (detail %s)"
+                  % (", ".join(_fautes), _proof_dir / "etage0.json"), flush=True)
+            return 3
         return subprocess.run([sys.executable, str(_cible),
                                *_argv_sans_reference(sys.argv[1:])],
                               cwd=_ref["worktree"], env=_env).returncode
@@ -9633,12 +10480,15 @@ def _main_impl() -> int:
                               "(NOKIDO_CI_TAILLE_BLOC)"
                               % (len(_paralleles), len(_blocs_purs), _taille_bloc()),
                               flush=True)
-                        _shards, _resa = _reserver_ram_suite(_shards_suite_pure(_turbo))
+                        _shards, _resa = _reserver_ram_suite(_shards_suite_pure(_turbo), attente_max_s=15.0)
                         if not _shards:
                             # Meme 1 shard ne tient pas : on ne lance pas. Ni vert ni rouge, et BLOQUANT.
-                            print("  ⚠ NON_MESURE : RAM insuffisante meme pour 1 shard, suite NON lancee", flush=True)
+                            _etat_ram = (_resa or {}).get("etat") or "INTERRUPTED_LOW_RAM"
+                            print("  ⚠ %s : RAM insuffisante meme pour 1 shard (libre=%s Go < %.1f Go), suite NON lancee"
+                                  % (_etat_ram, (_resa or {}).get("libre_go"), _SHARD_BUDGET_GO + _SHARD_MARGE_GO),
+                                  flush=True)
                             _INCONCLUS.append(("pytest (suite pure)", True, None))
-                            results.append(("pytest (suite pure) [NON_MESURE — RAM]", False))
+                            results.append(("pytest (suite pure) [%s — RAM]" % _etat_ram, False))
                             _verdict, _nom = True, ""
                         else:
                             if _shards > 1:
@@ -9979,7 +10829,7 @@ def _main_impl() -> int:
                     print("  \033[90m[ui] magasin de navigateurs introuvable — %s\033[0m"
                           % _magasin_src)
             _t_ui0 = time.time()
-            rc = subprocess.run(cmd, cwd=str(ROOT), env=e).returncode
+            rc = _executer_gate_ui(cmd, ROOT, e)
             _emettre_temoin_ui(rc, _t_ui0, _ONLY, _ui_demande)
             if rc == 0:
                 print("  → OK (CONFORME — contrats UI valides) (rc=0)")
@@ -10239,9 +11089,12 @@ def _summary(results: list[tuple[str, bool]], partiel: bool = False, args=None) 
         print(f"\n\033[1;31m{len(failed)} gate(s) bloquant(s) en échec — NE PAS pousser.\033[0m")
         # A3 : la preuve NEGATIVE existe aussi. Ecrite AVANT le return, elle ne
         # masque pas l'echec originel — elle le NOMME dans un artefact portable.
+        # EXG-22 (SPEC CI rev5, 12/12) : sur 11 GATE_FAILURE des 08-12/12, la preuve ne disait que le
+        # COMPTE -- le nom ne vivait que dans le journal, donc gate fautif ILLISIBLE a posteriori.
         _ecrire_ci_proof("NO_CAPTURE",
-                         failure_stage="GATE_FAILURE: %d gate(s) bloquant(s)"
-                                       % len(failed))
+                         failure_stage=("GATE_FAILURE: %d gate(s) bloquant(s) : %s"
+                                        % (len(failed), ", ".join(failed)))[:300],
+                         gates_fautifs=_gates_fautifs(failed, "FAIL"))
         return 1
     if bloquants_inconclus:
         print(f"\n\033[1;31m{len(bloquants_inconclus)} gate(s) CRITIQUE(S) non mesure(s) : "
@@ -10250,7 +11103,8 @@ def _summary(results: list[tuple[str, bool]], partiel: bool = False, args=None) 
               f"suppleant dans _SUPPLEANTS.\033[0m")
         _ecrire_ci_proof("NO_CAPTURE",
                          failure_stage="GATE_NON_MESURE: %s"
-                                       % ", ".join(bloquants_inconclus)[:100])
+                                       % ", ".join(bloquants_inconclus)[:100],
+                         gates_fautifs=_gates_fautifs(bloquants_inconclus, "NON_MESURE"))
         return 1
     if anergie_bloquante:
         print(f"\n\033[1;31m{len(anergie_bloquante)} gate(s) CRITIQUE(S) ANERGIQUE(S) — "
@@ -10260,7 +11114,8 @@ def _summary(results: list[tuple[str, bool]], partiel: bool = False, args=None) 
               f"({VITALITE.name}) s'il est mort pour de bon.\033[0m")
         _ecrire_ci_proof("NO_CAPTURE",
                          failure_stage="GATE_ANERGIQUE: %s"
-                                       % ", ".join(anergie_bloquante)[:100])
+                                       % ", ".join(anergie_bloquante)[:100],
+                         gates_fautifs=_gates_fautifs(anergie_bloquante, "ANERGIQUE"))
         return 1
     # VERDICT VERT -> point de retour restaurable. Un etat qui passe la CI merite
     # de redevenir atteignable sans qu'on ait a re-deduire « quel commit marchait ».
@@ -10500,8 +11355,17 @@ def verdicts_pour_generation(results, inconclus) -> dict:
             for nom, ok in results}
 
 
+def _gates_fautifs(noms, etat: str) -> list:
+    """EXG-22 : chaque gate bloquant NOMME dans la preuve, avec son etat brut (jamais converti).
+
+    `results` ne porte que (libelle, ok) : le motif detaille et l'artefact de chaque gate ne sont PAS
+    transportes jusqu'ici -- ils sont declares INCONNU plutot que devines (motif = journal du run)."""
+    return [{"nom": str(n), "etat": etat, "motif": "INCONNU (journal du run)", "artefact": None}
+            for n in (noms or [])]
+
+
 def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
-                     target_sha=None, execution_id=None) -> None:
+                     target_sha=None, execution_id=None, gates_fautifs=None) -> None:
     """A3 — le verdict devient un ARTEFACT PORTABLE, sur TOUS les chemins de sortie.
 
     Mesure 2026-09-19 : cette fonction n'etait appelee qu'APRES une capture
@@ -10621,6 +11485,10 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
     if _PREUVE_TESTS.get("attendus") is not None:
         from forge_ci_proof import etat_arbre as _etat_arbre, extra_test_absent as _extra_ta
         _extra_tests = _extra_ta(_PREUVE_TESTS, _etat_arbre(str(ROOT)))
+    # Un seul releve du contexte : le hash complet (compte compris) et sa projection de reprise HORS compte
+    # (SPEC_CI_ACCELEREE l.104) decrivent le MEME instant.
+    from forge_ci_proof import contexte_reprise as _contexte_reprise
+    _ctx_env = empreinte_contexte()
     m = manifeste(
         target_sha=target_sha,
         observed_head=ctx.get("head"),
@@ -10633,7 +11501,8 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         # A2 : l'empreinte d'environnement REJOINT la preuve. Elle existait et
         # n'etait qu'imprimee — un contexte affiche puis perdu ne permet pas de
         # comparer deux verdicts du meme sha.
-        environment_fingerprint=hash_canonique(empreinte_contexte()),
+        environment_fingerprint=hash_canonique(_ctx_env),
+        contexte_reprise_hash=_contexte_reprise(_ctx_env),
         proof_root=ctx.get("proof_root"), execution_id=execution_id,
         dependency_lock_hash=_lock_hash, dependency_match=_match,
         contrat_illisible=illisibles,
@@ -10644,6 +11513,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
               | ({"dependances": _dependances} if _dependances else {})
               | ({"env_lock": {k: _ENV_LOCK.get(k) for k in ("cle", "etat", "empreinte", "lock_hash", "duree")}}
                  if _ENV_LOCK else {})
+              | ({"gates_fautifs": list(gates_fautifs)} if gates_fautifs else {})
               | _extra_tests or None)
     cible = Path(dossier) / "ci_proof.json"
     ok, motif = ecrire(cible, m)

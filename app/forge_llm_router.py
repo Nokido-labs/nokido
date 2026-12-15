@@ -2509,10 +2509,58 @@ CONSEIL_CONTEXTE_MAX = 6000   # caracteres de contexte envoyes
 CONSEIL_AVIS_MAX = 1500       # caracteres d'avis rendus
 
 
-def conseiller(tache: str, etape: str, contexte: str = "", max_tokens: int = 400) -> dict:
+CONSEIL_ROLES_MAX = 6   # EX-ADV : borne du fanout multi-roles (un appel par role)
+
+
+def _conseil_multi_roles(tache: str, etape: str, contexte: str, max_tokens: int, roles) -> dict:
+    """EX-ADV-01..06 : un avis PAR PRISME DU CORPS (forge_audit_personas), chacun sur un slot distinct.
+
+    Chaque role passe par `LLMRouter.call(use_case="conseil", system=build_persona(role), exclure=<entendus>)` :
+    la diversite du fanout ET les gardes de sortie du routeur (pre_flight, redact_text, SecretGuard). Le local
+    est exclu d'entree (un conseil vient d'un grand modele). Role inconnu : refuse SANS appel. Echec : dit par
+    role (avis='', fournisseur=None, erreur), jamais un faux consensus."""
+    try:
+        from nokido_agent.app.forge_audit_personas import LENSES, build_persona
+    except ImportError:
+        from forge_audit_personas import LENSES, build_persona
+    demandes = list(dict.fromkeys(str(r) for r in ([roles] if isinstance(roles, str) else roles or [])))
+    retenus, ignores = demandes[:CONSEIL_ROLES_MAX], demandes[CONSEIL_ROLES_MAX:]
+    ctx = str(contexte or "")
+    prompt = (f"Tache: {tache}\nEtape: {etape}\nContexte:\n{ctx[:CONSEIL_CONTEXTE_MAX]}\n\n"
+              "Donne ton avis depuis ton prisme : court, concret, actionnable (pas de code complet).")
+    entendus, avis = {"ollama_local"}, []
+    for role in retenus:
+        if role not in LENSES:
+            avis.append({"role": role, "avis": "", "fournisseur": None, "tronque": False,
+                         "erreur": "role inconnu du corps (attendus : %s)" % ", ".join(LENSES),
+                         "diversite_epuisee": False})
+            continue
+        try:
+            r = get_router().call(prompt, use_case="conseil", max_tokens=max_tokens,
+                                  system=build_persona(role), exclure=tuple(sorted(entendus))) or {}
+        except Exception as e:  # noqa: BLE001 -- un role en echec est DIT, il ne tue pas le panel
+            r = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:120])}
+        if r.get("provider"):
+            entendus.add(str(r["provider"]))   # entendu ou en echec : jamais re-servi a un autre role
+        texte = str(r.get("text") or "") if r.get("ok") else ""
+        ok = bool(texte.strip())
+        avis.append({"role": role, "avis": texte[:CONSEIL_AVIS_MAX], "fournisseur": r.get("provider") if ok else None,
+                     "tronque": len(texte) > CONSEIL_AVIS_MAX,
+                     "erreur": None if ok else (r.get("error") or "reponse vide"),
+                     "diversite_epuisee": bool(r.get("diversite_epuisee"))})
+    vus = [a["fournisseur"] for a in avis if a["fournisseur"]]
+    return {"roles": avis, "fournisseurs_distincts": len(set(vus)) == len(vus),
+            "contexte_tronque": len(ctx) > CONSEIL_CONTEXTE_MAX, "roles_ignores": ignores}
+
+
+def conseiller(tache: str, etape: str, contexte: str = "", max_tokens: int = 400, roles=None) -> dict:
     """Avis d'un conseiller plus fort (patron advisor, souverain) : cascade `conseil` (Ollama Cloud free ->
     autres free -> Claude en dernier via repli_oauth). Rend {avis, fournisseur, escalade:[(slot, motif)],
-    tronque, contexte_tronque}. Sorties BORNEES et DITES ; en echec avis='' et fournisseur=None."""
+    tronque, contexte_tronque}. Sorties BORNEES et DITES ; en echec avis='' et fournisseur=None.
+    `roles` (EX-ADV, owner 13/12) : liste de prismes du corps -> un avis par role sur des slots distincts
+    (`_conseil_multi_roles`) ; absent, le comportement historique est inchange (EX-ADV-05)."""
+    if roles:
+        return _conseil_multi_roles(tache, etape, contexte, max_tokens, roles)
     ctx = str(contexte or "")
     ctx_tronque = len(ctx) > CONSEIL_CONTEXTE_MAX
     prompt = (f"Tu es un conseiller. Tache: {tache}\nEtape: {etape}\nContexte:\n{ctx[:CONSEIL_CONTEXTE_MAX]}\n\n"

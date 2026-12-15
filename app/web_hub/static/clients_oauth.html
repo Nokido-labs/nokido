@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="fr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clients OAuth — Nokido</title>
+<link rel="stylesheet" href="/static/laforge-tokens.css">
+</head><body>
+<main class="page-clients-oauth">
+  <header class="page-head">
+    <h1>Clients OAuth</h1>
+    <p class="page-sub">Gestion locale des clients OAuth : inscription, périmètre, révocation (lot B — interface).</p>
+  </header>
+
+  <!-- Bandeau affiché après chaque POST, en attente de l'accord du propriétaire au tray -->
+  <div id="bandeau-accord" class="bandeau bandeau-attente" role="alert" aria-live="polite" hidden>
+    <span class="bandeau-icone">!</span>
+    <span class="bandeau-texte">En attente de ton accord au tray. La liste sera relue après ta décision.</span>
+  </div>
+
+  <!-- Filtres : origine et état -->
+  <section class="card filtres">
+    <div class="filtre-groupe">
+      <label class="filtre-label">Origine</label>
+      <select id="filtre-origine" class="filtre-select">
+        <option value="">Toutes</option>
+        <option value="code">code</option>
+        <option value="dcr">dcr</option>
+        <option value="owner_page">owner_page</option>
+      </select>
+    </div>
+    <div class="filtre-groupe">
+      <label class="filtre-label">État</label>
+      <select id="filtre-etat" class="filtre-select">
+        <option value="">Tous</option>
+        <option value="actif">actif</option>
+        <option value="revoque">revoque</option>
+        <option value="expire">expire</option>
+        <option value="INCONNU">INCONNU</option>
+      </select>
+    </div>
+    <button id="btn-rafraichir" class="btn btn-primaire">Rafraîchir la liste</button>
+  </section>
+
+  <!-- Tableau des clients -->
+  <section class="card tableau-wrap">
+    <div class="tableau-actions">
+      <span id="compte-selection" class="compte-selection">0 sélectionné</span>
+      <button id="btn-revoquer-selection" class="btn btn-danger" disabled>Révoquer la sélection</button>
+    </div>
+    <table id="tableau-clients">
+      <thead>
+        <tr>
+          <th scope="col"><input type="checkbox" id="select-all" aria-label="Tout sélectionner"></th>
+          <th scope="col">Client ID</th>
+          <th scope="col">Nom</th>
+          <th scope="col">Origine</th>
+          <th scope="col">État</th>
+          <th scope="col">Dernière émission</th>
+          <th scope="col">Redirections</th>
+          <th scope="col">Périmètre</th>
+          <th scope="col">Action</th>
+        </tr>
+      </thead>
+      <tbody id="corps-tableau"></tbody>
+    </table>
+    <p id="message-vide" class="message-vide" hidden>Aucun client.</p>
+  </section>
+
+  <!-- Formulaire d'inscription (client + périmètre) -->
+  <section class="card formulaire" id="formulaire-inscription">
+    <h2>Inscrire un client</h2>
+    <form id="form-inscription" novalidate>
+      <div class="champs">
+        <div class="champ">
+          <label for="cid-client-id">Client ID</label>
+          <input type="text" id="cid-client-id" name="client_id" required placeholder="nkc_agent_canal_oauth_identite" aria-describedby="aide-gabarit">
+          <p class="aide" id="aide-gabarit">Gabarit côté client : nkc_&lt;agent&gt;_&lt;canal&gt;_oauth_&lt;identite&gt;[_&lt;compte&gt;] (le serveur décide)</p>
+        </div>
+        <div class="champ">
+          <label for="cid-client-name">Nom du client</label>
+          <input type="text" id="cid-client-name" name="client_name" required placeholder="Nom affichable">
+        </div>
+        <div class="champ">
+          <label for="cid-redirect-uris">Redirections (une par ligne)</label>
+          <textarea id="cid-redirect-uris" name="redirect_uris" rows="3" required placeholder="https://exemple.local/cb"></textarea>
+        </div>
+      </div>
+      <h3>Périmètre</h3>
+      <div class="champs">
+        <div class="champ">
+          <label for="cid-ring">Ring</label>
+          <select id="cid-ring" name="ring">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+          </select>
+        </div>
+        <div class="champ">
+          <label for="cid-outils">Outils MCP autorisés (une par ligne)</label>
+          <textarea id="cid-outils" name="outils" rows="2" placeholder="mcp.fichier.lire"></textarea>
+        </div>
+        <div class="champ">
+          <label for="cid-chemins">Chemins d'écriture (une par ligne)</label>
+          <textarea id="cid-chemins" name="chemins" rows="2" placeholder="/sandbox/"></textarea>
+        </div>
+        <div class="champ">
+          <label for="cid-expiration">Expiration</label>
+          <input type="datetime-local" id="cid-expiration" name="expire_le">
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primaire">Inscrire</button>
+    </form>
+  </section>
+
+  <!-- Formulaire d'édition du périmètre (client existant) -->
+  <section class="card formulaire" id="formulaire-perimetre" hidden>
+    <h2>Éditer le périmètre</h2>
+    <form id="form-perimetre" novalidate>
+      <input type="hidden" id="perim-client-id" name="client_id">
+      <div class="champs">
+        <div class="champ">
+          <label for="perim-ring">Ring</label>
+          <select id="perim-ring" name="ring">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+          </select>
+        </div>
+        <div class="champ">
+          <label for="perim-outils">Outils MCP autorisés (une par ligne)</label>
+          <textarea id="perim-outils" name="outils" rows="2"></textarea>
+        </div>
+        <div class="champ">
+          <label for="perim-chemins">Chemins d'écriture (une par ligne)</label>
+          <textarea id="perim-chemins" name="chemins" rows="2"></textarea>
+        </div>
+        <div class="champ">
+          <label for="perim-expiration">Expiration</label>
+          <input type="datetime-local" id="perim-expiration" name="expire_le">
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondaire" id="btn-annuler-perimetre">Annuler</button>
+        <button type="submit" class="btn btn-primaire">Enregistrer le périmètre</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Dialog de confirmation de révocation (affiche le nombre et les client_id) -->
+  <dialog id="dialog-revocation">
+    <form method="dialog">
+      <h3>Confirmer la révocation</h3>
+      <p id="revocation-resume"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-secondaire" id="btn-annuler-revocation">Annuler</button>
+        <button type="submit" class="btn btn-danger">Révoquer maintenant</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Zone de messages (erreurs / retours) -->
+  <div id="zone-message" class="zone-message" role="status" aria-live="polite"></div>
+</main>
+<script src="/static/clients_oauth.js"></script>
+</body></html>

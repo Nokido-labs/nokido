@@ -26,13 +26,14 @@ __FORGE_COLOR__ = "qualite/ci-de-reference : certifie un sha en un etage"
 import argparse
 import contextlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOSSIER_DEFAUT = r"C:/tmp/corrections"
-CLES = ("[preuve]", "Tous les gates", "FAIL (", "SUITE_", " failed", "CONFORME", "CAPTURED", "[turbo]",
+CLES = ("[preuve]", "[etage0]", "Tous les gates","FAIL (", "SUITE_", " failed", "CONFORME", "CAPTURED", "[turbo]",
         "[repris")
 
 
@@ -103,18 +104,91 @@ def preflight(sha: str, env: dict, dossier: Path, executer=subprocess.run) -> tu
     return lire_verdict_preflight(sortie.splitlines(), r.returncode)
 
 
+_EXTRAIT_DE_SOURCE = re.compile(r"^\s*\d+\s*\|")
+
+
+def ligne_cle(ligne: str) -> bool:
+    """Ligne de VERDICT a relayer : `[preuve]` ou un mot de CLES -- jamais un extrait de source cite par un outil
+    (`353 |     failed = [...]`, mesure CI 732b25de9 du 12/12 : des dizaines de lignes de code relayees comme verdicts)."""
+    if _EXTRAIT_DE_SOURCE.match(ligne):
+        return False
+    return "[preuve]" in ligne or (any(k in ligne for k in CLES) and "ci_proof.json" not in ligne)
+
+
+def executer_flux(cmd: list, cwd, env: dict, delai: float, fichier: Path, battement_s: float = 60.0,
+                  ecrire=print, horloge=None):
+    """Lance `cmd` et relaie sa sortie AU FIL DE L'EAU (EXG-14, Lot 0a).
+
+    Chaque ligne va aussitot dans `fichier` (flush) ; les lignes de verdict (CLES, `[preuve]`) sont affichees
+    tout de suite ; sans ligne cle pendant `battement_s`, un battement `[progression]` dit que le processus vit,
+    combien de lignes il a produites et sa derniere ligne. Depassement de `delai` : le processus est tue (son
+    Job Object emporte ses enfants) et `subprocess.TimeoutExpired` est levee, comme `subprocess.run`.
+    Rend un objet a `returncode` / `stdout` / `stderr`, meme forme que `subprocess.run`."""
+    import queue
+    import threading
+    import time
+    import types
+    horloge = horloge or time.monotonic
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, encoding="utf-8", errors="replace", bufsize=1)
+    q: "queue.Queue" = queue.Queue()
+
+    def _lire():
+        for ligne in p.stdout:
+            q.put(ligne.rstrip("\r\n"))
+        q.put(None)
+
+    threading.Thread(target=_lire, daemon=True).start()
+    lignes: list = []
+    debut = horloge()
+    dernier_signe = debut
+    with open(fichier, "w", encoding="utf-8") as fh:
+        while True:
+            try:
+                ligne = q.get(timeout=min(5.0, battement_s))
+            except queue.Empty:
+                ligne = False
+            maintenant = horloge()
+            if ligne is None:
+                break
+            if ligne is not False:
+                lignes.append(ligne)
+                fh.write(ligne + "\n")
+                fh.flush()
+                if ligne_cle(ligne):
+                    ecrire("[ci] " + ligne[:260], flush=True)
+                    dernier_signe = maintenant
+            if maintenant - dernier_signe >= battement_s:
+                ecrire("[progression] ci_local pid=%s vivant, %d ligne(s), %d s ; derniere : %s"
+                       % (p.pid, len(lignes), int(maintenant - debut), (lignes[-1] if lignes else "-")[:160]),
+                       flush=True)
+                dernier_signe = maintenant
+            if maintenant - debut > delai:
+                p.kill()
+                ecrire("[progression] DELAI %d s depasse : ci_local tue (pid=%s)" % (delai, p.pid), flush=True)
+                raise subprocess.TimeoutExpired(cmd, delai, output="\n".join(lignes))
+    rc = p.wait()
+    return types.SimpleNamespace(returncode=rc, stdout="\n".join(lignes), stderr="")
+
+
 def jouer(etage: str, args: list, delai: int, sha: str, dossier: Path, executer=subprocess.run,
           env_extra: dict = None, sortie: list = None) -> int:
     # La CI de reference juge HEAD (baseline) : ses echecs nourrissent le self-patcher en REL, ecrits HORS du worktree
     # de preuve, dans le bac a sable du depot principal (owner 26/10 ; un candidat juge ne pose jamais ce role).
     env = dict(env_extra if env_extra is not None else os.environ,
                LAFORGE_PREUVE_ROLE="baseline", LAFORGE_REL_OUTBOX=str(ROOT / "sandbox"))
-    r = executer([sys.executable, "tools/ci_local.py", *args], cwd=ROOT,
-                 capture_output=True, text=True, errors="replace", timeout=delai, env=env)
+    dossier.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "tools/ci_local.py", *args]
+    if executer is subprocess.run:
+        # EXG-14 (SPEC CI rev5) : `capture_output` gardait TOUTE la sortie jusqu'a la fin -- 60 min de journal
+        # muet sur la CI 898fa4736 (12/12). La sortie est desormais relayee au fil de l'eau.
+        r = executer_flux(cmd, ROOT, dict(env, PYTHONUNBUFFERED="1"), delai,
+                          dossier / ("ci_%s_%s.flux.txt" % (etage, sha)))
+    else:
+        r = executer(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=delai, env=env)
     lignes = ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines()
     if sortie is not None:
         sortie.extend(lignes)
-    dossier.mkdir(parents=True, exist_ok=True)
     (dossier / ("ci_%s_%s.txt" % (etage, sha))).write_text("\n".join(lignes), encoding="utf-8")
     cles = [l for l in lignes if "[preuve]" in l or (any(k in l for k in CLES) and "ci_proof.json" not in l)]
     print("===== %s rc=%s (%d lignes)" % (etage, r.returncode, len(lignes)), flush=True)
@@ -153,6 +227,293 @@ def retirer_temoin(chemin: Path = TEMOIN_CI) -> None:
         chemin.unlink(missing_ok=True)
     except OSError as exc:
         print("[temoin] NON retire (%s) : le gate le jugera perime par le pid" % type(exc).__name__, flush=True)
+
+
+# Lot 0a (SPEC CI rev5, EXG-17/EXG-18) -- sur 33 CI de reference des 08-12/12 : 16 sans AUCUNE preuve (cause
+# ILLISIBLE), 2 doublons sur le meme sha. Le temoin n'etait qu'un `write_text` : rien ne refusait un 2e lancement.
+JOURNAL_RUNS = ROOT / "sandbox" / "ci_reference_runs.jsonl"
+
+
+def _horodatage() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _ram_libre_mb():
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available // (1024 * 1024))
+    except Exception:  # noqa: BLE001  # muet-ok : None = NON_MESURE dans la trace, jamais une valeur inventee
+        return None
+
+
+def _pid_vivant(pid, cree):
+    """True / False / None (ILLISIBLE). Un pid reutilise (heure de creation differente) ne compte pas."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        p = psutil.Process(int(pid))
+        if cree is not None and abs(p.create_time() - float(cree)) > 1.0:
+            return False
+        return True
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return True   # le processus EXISTE : on ne le declare pas mort faute de pouvoir le lire
+    except (TypeError, ValueError):
+        return None
+
+
+def instantane_arbre(racine: Path = ROOT, executer=subprocess.run) -> dict:
+    """T0/T_fin (SPEC rev5 Lot 0a point 2) : HEAD, empreinte de `git status --porcelain` et des lockfiles de la
+    racine. Un champ illisible vaut None (NON_MESURE), jamais une empreinte inventee."""
+    import hashlib
+
+    # 13/12 (job_4377457813d5) : la CI tourne sous LaForgeSbxOffline, le depot appartient a l'owner -> git refusait
+    # (« dubious ownership », rc 128) et head/statut valaient NON_MESURE sur TOUTES les CI de reference. L'exception
+    # vise CETTE racine seule (forme de forge_git_egress), jamais le joker `*`.
+    _exception = "safe.directory=%s" % Path(racine).as_posix()
+
+    def _git(*a):
+        try:
+            r = executer(["git", "-c", _exception, *a], cwd=str(racine), capture_output=True, text=True,
+                         errors="replace", timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    head = _git("rev-parse", "HEAD")
+    statut = _git("status", "--porcelain", "--untracked-files=no")
+    locks = {}
+    for f in sorted(Path(racine).glob("requirements*.lock")):
+        try:
+            locks[f.name] = hashlib.sha256(f.read_bytes()).hexdigest()[:16]
+        except OSError:
+            locks[f.name] = None
+    return {"head": head.strip() if head else None,
+            "statut": hashlib.sha256(statut.encode("utf-8")).hexdigest()[:16] if statut is not None else None,
+            "locks": locks}
+
+
+def comparer_instantanes(t0: dict, t_fin: dict) -> str:
+    """'INCHANGE', 'MUTATION: <champs>' ou 'NON_MESURE: <champs>' (un None n'est jamais lu comme inchange)."""
+    illisibles = [k for k in ("head", "statut") if t0.get(k) is None or t_fin.get(k) is None]
+    illisibles += ["lock %s" % n for n in set(t0.get("locks", {})) | set(t_fin.get("locks", {}))
+                   if t0.get("locks", {}).get(n) is None or t_fin.get("locks", {}).get(n) is None]
+    if illisibles:
+        return "NON_MESURE: " + ", ".join(sorted(illisibles))
+    changes = [k for k in ("head", "statut", "locks") if t0.get(k) != t_fin.get(k)]
+    return "MUTATION: " + ", ".join(changes) if changes else "INCHANGE"
+
+
+def tracer_run(evt: dict, journal: Path = JOURNAL_RUNS) -> bool:
+    """EXG-18 : une ligne JSON par evenement de run (STARTING, TERMINAL, ORPHELIN, TEMOIN_ORPHELIN), flushee."""
+    import json
+    try:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        with open(journal, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(evt, ensure_ascii=False, default=str) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        return True
+    except OSError as e:
+        print("[trace] NON ecrite (%s) : ce run ne laissera pas de trace lisible" % type(e).__name__, flush=True)
+        return False
+
+
+def runs_orphelins(journal: Path = JOURNAL_RUNS) -> list:
+    """Runs STARTING sans TERMINAL ni ORPHELIN : leur coordinateur est mort sans pouvoir ecrire sa fin.
+
+    A n'appeler que verrou TENU : un run vivant concurrent est alors impossible, un STARTING ouvert est orphelin."""
+    import json
+    try:
+        lignes = journal.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return [{"run_id": "JOURNAL_ILLISIBLE", "sha": None}]
+    debuts, clos, illisibles = {}, set(), 0
+    for l in lignes:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            illisibles += 1  # une ligne tronquee (ecriture coupee) : comptee et dite, jamais avalee
+            continue
+        if e.get("stage") == "STARTING":
+            debuts[e.get("run_id")] = e
+        elif e.get("stage") in ("TERMINAL", "ORPHELIN"):
+            clos.add(e.get("run_id"))
+    if illisibles:
+        print("[trace] %d ligne(s) ILLISIBLE(S) dans %s : un run a pu y laisser un STARTING invisible"
+              % (illisibles, journal), flush=True)
+    return [e for r, e in debuts.items() if r not in clos]
+
+
+def acquerir_verrou(sha: str, chemin: Path = TEMOIN_CI, journal: Path = JOURNAL_RUNS, log_path="", run_id="",
+                    vivant=None) -> tuple:
+    """EXG-17 : verrou EXCLUSIF atomique (O_CREAT|O_EXCL) sur le temoin. Rend (acquis, motif).
+
+    Pid du temoin vivant -> refus. Mort -> l'orphelin est ARCHIVE dans le journal des runs puis retire (jamais
+    ecrase en silence). Temoin ou vie du pid ILLISIBLE -> refus (UNKNOWN n'est pas NON). Les cles lues par le gate
+    de capacites (pid, cree, sha, debut) sont conservees."""
+    import json
+    import socket
+    import time
+    vivant = vivant or _pid_vivant
+    try:
+        import psutil
+        cree = psutil.Process(os.getpid()).create_time()
+    except Exception:  # noqa: BLE001  # muet-ok : sans heure de creation, le gate retombe sur l'age du temoin
+        cree = None
+    donnees = {"pid": os.getpid(), "cree": cree, "sha": sha, "debut": time.time(), "started_at": _horodatage(),
+               "log_path": str(log_path), "run_id": run_id, "host": socket.gethostname()}
+    try:
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return False, "dossier du temoin NON creable (%s)" % type(e).__name__
+    for _essai in range(2):
+        try:
+            fd = os.open(str(chemin), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                ancien = json.loads(chemin.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                return False, ("temoin %s ILLISIBLE (%s) : refus -- a diagnostiquer, jamais ecrase en silence"
+                               % (chemin, type(e).__name__))
+            v = vivant(ancien.get("pid"), ancien.get("cree"))
+            if v is None:
+                return False, "vie du pid %s du temoin ILLISIBLE : refus" % ancien.get("pid")
+            if v:
+                return False, ("CI de reference DEJA en cours : pid=%s sha=%s debut=%s journal=%s"
+                               % (ancien.get("pid"), ancien.get("sha"), ancien.get("started_at") or ancien.get("debut"),
+                                  ancien.get("log_path") or "?"))
+            tracer_run({"stage": "TEMOIN_ORPHELIN", "decouvert_le": _horodatage(), "par": run_id,
+                        "temoin": ancien}, journal)
+            print("[verrou] temoin ORPHELIN (pid %s mort, sha %s) archive puis retire"
+                  % (ancien.get("pid"), ancien.get("sha")), flush=True)
+            try:
+                chemin.unlink()
+            except OSError as e:
+                return False, "temoin orphelin NON retirable (%s) : refus" % type(e).__name__
+            continue
+        except OSError as e:
+            return False, "temoin NON posable (%s) : refus" % type(e).__name__
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(donnees))
+        return True, "verrou pose (pid %s)" % os.getpid()
+    return False, "verrou non acquis apres retrait de l'orphelin (course avec un autre lancement)"
+
+
+def avec_verrou_et_traces(sha: str, dossier: Path, derouler, chemin: Path = TEMOIN_CI,
+                          journal: Path = JOURNAL_RUNS, vivant=None,
+                          instantane=lambda _x: instantane_arbre()) -> int:
+    """EXG-17/18 : verrou exclusif, orphelins nommes, STARTING avant tout worktree, TERMINAL a toute sortie
+    observable. Limite physique : si CE processus est tue brutalement, sa fin ne s'ecrit pas -- le lancement
+    suivant trouve un STARTING ouvert et le classe ORPHELIN / ILLISIBLE, jamais vert."""
+    import time
+    run_id = "%s-%d-%d" % (sha[:12], int(time.time()), os.getpid())
+    base = {"run_id": run_id, "sha": sha, "pid": os.getpid()}
+    ok, motif = acquerir_verrou(sha, chemin, journal, log_path=dossier, run_id=run_id, vivant=vivant)
+    if not ok:
+        tracer_run(dict(base, stage="STARTING", started_at=_horodatage()), journal)
+        tracer_run(dict(base, stage="TERMINAL", ended_at=_horodatage(), terminal_state="REFUS_VERROU", rc=9,
+                        cause=motif), journal)
+        print("REFUS : %s -- CI de reference NON lancee" % motif, flush=True)
+        return 9
+    try:
+        for o in runs_orphelins(journal):
+            tracer_run({"stage": "ORPHELIN", "run_id": o.get("run_id"), "sha": o.get("sha"), "classe": "ILLISIBLE",
+                        "decouvert_par": run_id, "decouvert_le": _horodatage()}, journal)
+            print("[trace] run %s (sha %s) : STARTING sans TERMINAL -> ILLISIBLE (coordinateur mort sans fin ecrite)"
+                  % (o.get("run_id"), str(o.get("sha"))[:12]), flush=True)
+        t0 = instantane(None) if instantane else None
+        tracer_run(dict(base, stage="STARTING", started_at=_horodatage(), ram_libre_mb=_ram_libre_mb(),
+                        dossier=str(dossier), t0=t0), journal)
+        etat, rc = "INTERROMPU", None
+        try:
+            rc = derouler()
+            etat = "TERMINE"
+            return rc
+        except BaseException as e:
+            etat = "INTERROMPU:%s" % type(e).__name__
+            raise
+        finally:
+            # TERMINE + rc : le verdict reste dans ci_proof.json, jamais deduit d'ici (rc = signal).
+            t_fin = instantane(None) if instantane else None
+            arbre = comparer_instantanes(t0, t_fin) if (t0 is not None and t_fin is not None) else "NON_MESURE"
+            if arbre != "INCHANGE":
+                print("[preuve] arbre/lockfiles pendant le run : %s" % arbre, flush=True)
+            tracer_run(dict(base, stage="TERMINAL", ended_at=_horodatage(), terminal_state=etat, rc=rc,
+                            t_fin=t_fin, arbre=arbre), journal)
+    finally:
+        retirer_temoin(chemin)
+
+
+def signer_run(preuve, run_id: str, signataire, journal: Path = JOURNAL_RUNS, racine: Path = ROOT,
+               executer=subprocess.run, racine_preuves=None) -> dict:
+    """PRV-001 etape 4 (spec §3 bis) : appele par le PLAN DE CONTROLE (action hub `signer_preuve_ci`, identite HUB),
+    jamais par le compte de la CI. Ne croit pas la CI sur parole (INTOTO-SEP-001) : TERMINAL du run relu, arbre
+    T0/T_fin INCHANGE, sha du run = target_sha, arbre git RECALCULE ici = observed_tree ; puis `forge_ci_proof.signer`
+    (certifie + lien aux octets). Ecrit `<preuve>.jws` a cote. NR : tests/nr/test_ci_reference_signer_run_nr.py"""
+    import json
+    try:
+        import forge_ci_proof as cp
+    except ImportError:
+        from nokido_agent.tools import forge_ci_proof as cp
+    preuve = Path(preuve)
+
+    def refus(motif):
+        return {"ok": False, "motif": motif, "run_id": run_id}
+
+    # S3/F2 (FERMETURE_167 lot 1, 15/12) : l'autorite de signature HUB est bornee aux preuves du workflow CANONIQUE.
+    # Une preuve hors de `racine_preuves_workflow()` n'est jamais signee, meme si sha et arbre concordent ; racine
+    # illisible = refus (jamais de repli). NR tests/nr/test_signer_preuve_hors_racine_refusee_nr.py
+    try:
+        borne = Path(racine_preuves if racine_preuves is not None else racine_preuves_workflow()).resolve()
+    except (ValueError, OSError) as e:
+        return refus("racine des preuves du workflow ILLISIBLE (%s) : rien n'est signe" % e)
+    if not preuve.resolve().is_relative_to(borne):
+        return refus("preuve hors de la racine du workflow canonique (%s) : rien n'est signe" % borne.as_posix())
+
+    try:
+        evts = [json.loads(ligne) for ligne in Path(journal).read_text(encoding="utf-8", errors="replace").splitlines()
+                if ligne.strip()]
+    except (OSError, ValueError) as e:
+        return refus("journal des runs illisible (%s) : rien n'est signe" % type(e).__name__)
+    terminaux = [e for e in evts if isinstance(e, dict) and e.get("run_id") == run_id and e.get("stage") == "TERMINAL"]
+    if not terminaux:
+        return refus("run %s sans TERMINAL : fin non ecrite, rien n'est signe" % run_id)
+    t = terminaux[-1]
+    if t.get("arbre") != "INCHANGE":
+        return refus("arbre %s pendant le run : rien n'est signe" % t.get("arbre"))
+    try:
+        octets = preuve.read_bytes()   # UNE lecture : ces octets sont verifies ET signes (TOCTOU, job_47ed27c40b0b)
+        m = json.loads(octets)
+    except (OSError, ValueError) as e:
+        return refus("preuve illisible (%s) : rien n'est signe" % type(e).__name__)
+    if not isinstance(m, dict):   # revue Copilot web 13/12 (S6) : liste/chaine/nombre/null levaient AttributeError
+        return refus("preuve %s n'est pas un objet JSON : rien n'est signe" % type(m).__name__)
+    sha = str(m.get("target_sha") or "")
+    if not sha or str(t.get("sha") or "") != sha:
+        return refus("sha du run %s different de target_sha %s : rien n'est signe" % (str(t.get("sha"))[:12], sha[:12]))
+    exception = "safe.directory=%s" % Path(racine).resolve().as_posix()
+    try:
+        r = executer(["git", "-c", exception, "rev-parse", "%s^{tree}" % sha], cwd=str(racine), capture_output=True,
+                     text=True, errors="replace", timeout=60)
+        arbre_git = r.stdout.strip() if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        arbre_git = None
+    if not arbre_git or arbre_git != m.get("observed_tree"):
+        return refus("observed_tree %s != arbre git %s recalcule par le plan de controle : rien n'est signe"
+                     % (str(m.get("observed_tree"))[:12], str(arbre_git)[:12]))
+    jeton, motif = cp.signer(preuve, signataire, arbre=t["arbre"], octets=octets)
+    if not jeton:
+        return refus(motif)
+    jws = preuve.with_suffix(".jws")
+    jws.write_text(jeton + "\n", encoding="utf-8")
+    return {"ok": True, "jws": str(jws), "kid": signataire.kid, "sha": sha, "run_id": run_id}
 
 
 IDENTITE = "CI_REFERENCE"
@@ -211,11 +572,23 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_ac
     ap.add_argument("--deux-etages", action="store_true",
                     help="gates seules d'abord ; la suite complete seulement si elles sont vertes")
     ap.add_argument("--dossier", default=DOSSIER_DEFAUT, help="ou ecrire les journaux entiers")
+    ap.add_argument("--pre-vol", action="store_true",
+                    help="joue les gardes (audit, garde-pure, CHANGELOG, voie, preflight) SANS lancer la suite, sans "
+                         "bail ni verrou : memes refus et memes codes qu'au lancement, avant le GO (13/12, F1)")
     a = ap.parse_args(argv)
     sha = (a.sha or "").strip()
     if not sha:
         print("REFUS : --sha vide -- une reference certifie un sha NOMME, jamais l'arbre courant", flush=True)
         return 2
+    if executer is subprocess.run and not a.pre_vol:
+        # Lot 0a : verrou + traces autour de TOUT le deroule (pre-controles compris) ; un executeur simule n'en pose pas.
+        # Un pre-vol n'est pas un run : ni verrou ni trace (NR tests/nr/test_ci_reference_pre_vol_nr.py).
+        return avec_verrou_et_traces(sha, Path(a.dossier),
+                                     lambda: _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure))
+    return _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure)
+
+
+def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure) -> int:
     dossier = Path(a.dossier)
     # Un test qui simule l'executeur ne lit pas l'audit reel du depot (comme le temoin et le bail).
     if audit is None and executer is subprocess.run:
@@ -267,6 +640,10 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_ac
             print("REFUS : preflight %s -- CI de reference NON lancee, aucun etage joue. %s" % (verdict, motif),
                   flush=True)
             return 5
+    if getattr(a, "pre_vol", False):
+        print("PRE-VOL OK : toutes les gardes passent pour %s -- aucun etage lance ; la CI peut demarrer sur GO"
+              % sha[:12], flush=True)
+        return 0
     etapes = plan(sha, a.deux_etages)
     # --env-lock AVANT --reference : la forme `... --reference SHA --turbo` de l'etage complet est inchangee.
     etapes = [(e, (["--env-lock"] + ar) if e == "complete" else ar, d) for e, ar, d in etapes]
@@ -276,8 +653,6 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_ac
         etapes = [x for x in etapes if x[0] != "gates"]
     print("forme : %s" % (" puis ".join(e for e, _a, _d in etapes)), flush=True)
     rc = 0
-    if reelle:
-        poser_temoin(sha)
     if bail is None:
         # Seule une execution REELLE demande le bail : un test qui simule l'executeur n'endort jamais
         # un service du poste.
@@ -313,8 +688,7 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_ac
                 _vitalite_ci_reference(rc)
             return rc
     finally:
-        if reelle:
-            retirer_temoin()
+        pass  # le temoin-verrou est pose et retire par avec_verrou_et_traces (Lot 0a)
 
 
 def _vitalite_ci_reference(rc: int) -> None:

@@ -37,10 +37,9 @@ from enum import Enum
 # Fallback ENTROPY_THRESHOLDS si pas disponible depuis Nokido
 ENTROPY_THRESHOLDS = {"green": 0.2, "orange": 0.5, "red": 0.8}
 
-try:
-    import faiss
-except ImportError:
-    faiss = None
+# Pas d'`import faiss` ici : le module n'etait jamais utilise (l'etat FAISS se lit sur rag_engine.faiss_index)
+# et coutait ~2,4 Go a tout import d'un handler (forge_handler_ci) -> OOM des shards de la suite pure, repro
+# CI 13/12. NR : tests/nr/test_import_handlers_sans_faiss_nr.py.
 
 from app.core.settings import get_app_attr as _g  # centralisé
 

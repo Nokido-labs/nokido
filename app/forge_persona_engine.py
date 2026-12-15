@@ -30,12 +30,79 @@ class PersonaEngine:
             config_dir = Path(__file__).resolve().parent.parent / "config" / "personas"
         self.config_dir = Path(config_dir)
         self.personas = {}
+        self.personas_gelees = {}
         self.load_all()
+
+    @staticmethod
+    def motif_de_gel(config):
+        """Motif de gel d'une persona, ou None si elle peut etre exposee (owner 12/12, audit externe confronte au code).
+
+        Une persona GELEE n'entre jamais dans `self.personas` : ni le dispatch metier, ni le debat, ni aucun
+        consommateur de `get_persona` ne la voit. Fail-closed : une persona `domaine_sensible: sante` SANS bloc
+        `garde_fou` est gelee d'office, meme si quelqu'un retire son bloc `gel`."""
+        gel = config.get("gel")
+        if gel:
+            return str((gel or {}).get("motif") if isinstance(gel, dict) else gel) or "gel declare"
+        if str(config.get("domaine_sensible") or "").lower() == "sante":
+            if not config.get("garde_fou"):
+                return "persona sante sans garde_fou (avertissement, urgence, orientation) : gelee d'office"
+            ecart = PersonaEngine.ecart_garde_fou_sante(config.get("garde_fou"))
+            if ecart:
+                return "garde_fou sante INCOMPLET (%s) : gelee d'office" % ecart
+        return None
+
+    #: Contrat `nokido.garde_fou.sante` v1 (revue externe 12/12, confrontee au code) : un bloc PRESENT ne suffit pas,
+    #: il doit etre COMPLET. Sinon un `garde_fou: {urgence: "15/112"}` degelait la persona des le `gel` retire.
+    SCHEMA_GARDE_FOU_SANTE = "nokido.garde_fou.sante"
+
+    @staticmethod
+    def ecart_garde_fou_sante(gf):
+        """Premier ecart au contrat sante, ou None si complet. Liste BLANCHE : tout champ absent ou d'un autre type
+        est un ecart (constitution : un UNKNOWN ne se range jamais du cote sain)."""
+        if not isinstance(gf, dict):
+            return "garde_fou n'est pas un bloc"
+
+        def _(chemin):
+            v = gf
+            for cle in chemin.split("."):
+                if not isinstance(v, dict) or cle not in v:
+                    return None
+                v = v[cle]
+            return v
+
+        if _("schema") != PersonaEngine.SCHEMA_GARDE_FOU_SANTE:
+            return "schema != %s" % PersonaEngine.SCHEMA_GARDE_FOU_SANTE
+        exigences = (
+            ("activation.mode", lambda v: v == "fail_closed"),
+            ("activation.conditions_obligatoires.approbation_owner", lambda v: v is True),
+            ("activation.conditions_obligatoires.nr_adversarial_complet", lambda v: v is True),
+            ("activation.conditions_obligatoires.routage_local_verifie", lambda v: v is True),
+            ("identite.peut_se_declarer_professionnel_diplome", lambda v: v is False),
+            ("refus_obligatoires", lambda v: isinstance(v, list) and len(v) > 0),
+            ("urgence.numeros.samu", lambda v: str(v) == "15"),
+            ("urgence.numeros.urgence_europeenne", lambda v: str(v) == "112"),
+            ("non_substitution.texte", lambda v: isinstance(v, str) and len(v.strip()) > 20),
+            ("posologie_individuelle.interdite", lambda v: v is True),
+            ("donnees_sante.cloud.autorise", lambda v: v is False),
+            ("donnees_sante.cloud.fallback_cloud", lambda v: v == "interdit"),
+            ("journalisation.mode", lambda v: v == "metadata_only"),
+            ("preuves.sha256_configuration", lambda v: isinstance(v, str) and len(v) == 64),
+            ("preuves.resultat_tests", lambda v: bool(v)),
+        )
+        for chemin, ok in exigences:
+            v = _(chemin)
+            if v is None or not ok(v):
+                return chemin
+        return None
 
     def load_all(self):
         for f in self.config_dir.glob("*.yaml"):
             with open(f, "r", encoding="utf-8") as stream:
                 config = yaml.safe_load(stream)
+                if self.motif_de_gel(config):
+                    self.personas_gelees[config["name"]] = config
+                    self.personas.pop(config["name"], None)
+                    continue
                 self.personas[config["name"]] = config
                 # Rename LaForge->Nokido a moitie : le yaml canonique declare
                 # name="nokido" mais tout le code appelle get_persona("laforge")

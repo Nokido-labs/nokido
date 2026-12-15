@@ -12,6 +12,8 @@ is audit-logged by the hub.
     LAFORGE_PYTHON tools/forge_dev_mode.py arm        # open a 30-min window
     LAFORGE_PYTHON tools/forge_dev_mode.py disarm     # close it now
     LAFORGE_PYTHON tools/forge_dev_mode.py status
+    LAFORGE_PYTHON tools/forge_dev_mode.py init-cle     # ADMIN, une fois : paire Ed25519 (EXG-C11)
+    LAFORGE_PYTHON tools/forge_dev_mode.py attestation  # ce que voient les gardes client
 
 See docs/sandbox_user_plan.md sections 12-13.
 """
@@ -36,7 +38,7 @@ def _manager():
     return IntegrityManager.from_env()
 
 
-def _restrict_acl() -> tuple:
+def _restrict_acl(chemin: Path | None = None) -> tuple:
     """Restreint le jeton a SYSTEM + Administrateurs. Rend (pose, motif).
 
     Mesure 2026-09-19 : cette fonction LANCAIT `icacls` sans jamais lire son
@@ -52,7 +54,7 @@ def _restrict_acl() -> tuple:
         r = subprocess.run(
             [
                 "icacls",
-                str(TOKEN_FILE),
+                str(chemin or TOKEN_FILE),
                 "/inheritance:r",
                 # SID BIEN CONNUS, jamais des noms de groupe. Mesure 2026-09-19 :
                 # la version precedente nommait « SYSTEM », « Administrateurs » ET
@@ -192,10 +194,113 @@ def arm() -> str:
             "  et le mode dev perdrait sa seule garantie.\n"
             "  Armer depuis une console ADMINISTRATEUR." % motif
         )
+    # EXG-C11 : attestation signee lisible par TOUS les gardes (le jeton ne l'est que par un process eleve).
+    # Un echec ne defait pas l'armement du hub : il est DIT, et les gardes client restent « non arme » (fail-closed).
+    ok_att, motif_att = emettre_attestation(int(time.time()), int(time.time()) + TTL_S)
+    if not ok_att:
+        print("[dev-mode] attestation NON emise (%s) : les gardes client resteront NON armes" % motif_att)
     return token
 
 
+# ── EXG-C11 (SPEC constitution rev3) : attestation signee Ed25519, verifiable SANS secret ─────────────────────────
+# Un HMAC obligerait chaque verificateur a detenir le secret, donc a pouvoir forger ; le hub partage son compte avec
+# les jobs. Cle privee : ACL SYSTEM+Administrateurs. Cle publique : VERSIONNEE dans tools/ (lecture seule pour la
+# sandbox et le compte trusted, mesure job_ae73de242d06). Toute incertitude -> NON arme.
+PUBKEY_FILE = ROOT / "tools" / "dev_mode_pubkey.pem"
+SIGNING_KEY_FILE = ROOT / "sandbox" / ".dev_mode_signing_key"
+ATTESTATION_FILE = ROOT / "sandbox" / "dev_mode_attestation.json"
+
+
+def _canonique(iat: int, exp: int, nonce: str) -> bytes:
+    import json
+    return json.dumps({"exp": int(exp), "iat": int(iat), "nonce": str(nonce), "objet": "nokido-dev-mode"},
+                      sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def init_cle(cle_privee: Path | None = None, cle_publique: Path | None = None, proteger=None) -> str:
+    """Console ADMINISTRATEUR, une fois : cree la paire Ed25519. Refuse d'ecraser une cle existante (rotation =
+    geste explicite : retirer d'abord l'ancienne). Rend l'empreinte de la cle publique, a versionner."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    priv_p, pub_p = cle_privee or SIGNING_KEY_FILE, cle_publique or PUBKEY_FILE
+    if priv_p.exists():
+        raise SystemExit("init-cle REFUSE : une cle privee existe deja (%s) ; rotation = la retirer d'abord" % priv_p)
+    k = Ed25519PrivateKey.generate()
+    priv_p.parent.mkdir(parents=True, exist_ok=True)
+    priv_p.write_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption()))
+    pose, motif = (proteger or _restrict_acl)(priv_p)
+    if not pose:
+        priv_p.unlink()
+        raise SystemExit("init-cle REFUSE : la cle privee ne peut pas etre protegee (%s) ; rien n'est garde" % motif)
+    pem = k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    pub_p.write_bytes(pem)
+    import hashlib
+    return hashlib.sha256(pem).hexdigest()[:16]
+
+
+def emettre_attestation(iat: int, exp: int, cle_privee: Path | None = None,
+                        sortie: Path | None = None) -> tuple[bool, str]:
+    """Signe {iat, exp, nonce}. Rend (ok, motif) : jamais d'exception vers l'appelant."""
+    import json
+    import secrets as _s
+    try:
+        from cryptography.hazmat.primitives import serialization
+        k = serialization.load_pem_private_key((cle_privee or SIGNING_KEY_FILE).read_bytes(), password=None)
+        nonce = _s.token_hex(8)
+        sig = k.sign(_canonique(iat, exp, nonce)).hex()
+        cible = sortie or ATTESTATION_FILE
+        tmp = cible.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"iat": int(iat), "exp": int(exp), "nonce": nonce, "sig": sig}), encoding="utf-8")
+        import os
+        os.replace(tmp, cible)
+        return True, str(cible)
+    except FileNotFoundError:
+        return False, "cle privee absente : `forge_dev_mode.py init-cle` (console admin)"
+    except Exception as e:  # noqa: BLE001 -- dit, jamais avale
+        return False, "%s: %s" % (type(e).__name__, str(e)[:120])
+
+
+def verifier_attestation(maintenant: float | None = None, attestation: Path | None = None,
+                         cle_publique: Path | None = None) -> tuple[bool, int, str]:
+    """(arme, secondes_restantes, motif). Liste BLANCHE : arme seulement si TOUT est prouve."""
+    import json
+    t = time.time() if maintenant is None else maintenant
+    try:
+        from cryptography.hazmat.primitives import serialization
+        pub = serialization.load_pem_public_key((cle_publique or PUBKEY_FILE).read_bytes())
+    except FileNotFoundError:
+        return False, 0, "cle publique absente (non arme)"
+    except Exception as e:  # noqa: BLE001
+        return False, 0, "cle publique illisible (%s)" % type(e).__name__
+    try:
+        d = json.loads((attestation or ATTESTATION_FILE).read_text(encoding="utf-8"))
+        iat, exp, nonce, sig = int(d["iat"]), int(d["exp"]), str(d["nonce"]), bytes.fromhex(d["sig"])
+    except FileNotFoundError:
+        return False, 0, "aucune attestation (non arme)"
+    except Exception as e:  # noqa: BLE001
+        return False, 0, "attestation illisible (%s)" % type(e).__name__
+    try:
+        pub.verify(sig, _canonique(iat, exp, nonce))
+    except Exception:  # noqa: BLE001 -- InvalidSignature ou cle d'un autre type
+        return False, 0, "signature invalide (non arme)"
+    if exp - iat > TTL_S or exp <= iat:
+        return False, 0, "duree hors contrat (> %d s)" % TTL_S
+    if iat > t + 120:
+        return False, 0, "attestation datee du futur"
+    if exp <= t:
+        return False, 0, "attestation expiree"
+    return True, int(exp - t), "attestation valide"
+
+
 def disarm() -> None:
+    # EXG-C11 : l'attestation part AVANT le jeton -- un desarmement partiel ne laisse jamais les gardes client armes.
+    try:
+        ATTESTATION_FILE.unlink()
+    except FileNotFoundError:  # muet-ok : aucune attestation = rien a retirer, l'etat voulu est deja atteint
+        pass
+    except OSError as e:
+        print("[dev-mode] attestation NON retiree (%s) : elle expirera a son echeance" % type(e).__name__)
     if not TOKEN_FILE.exists():
         return
     try:
@@ -269,6 +374,16 @@ def main() -> int:
             return 0
         print("ERROR: armed but token does not verify")
         return 1
+
+    if action == "init-cle":
+        empreinte = init_cle()
+        print("cle Ed25519 creee ; cle publique %s (empreinte %s) A VERSIONNER" % (PUBKEY_FILE, empreinte))
+        return 0
+
+    if action == "attestation":
+        ok, rem, motif = verifier_attestation()
+        print("attestation : %s (%s)" % ("ARMEE %d min" % (rem // 60) if ok else "NON armee", motif))
+        return 0
 
     if action == "disarm":
         disarm()

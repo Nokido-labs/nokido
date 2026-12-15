@@ -229,6 +229,25 @@ def test_par_pipeline_contournement_refuse_une_fois_et_officiel_passe(
     assert pointeur in msg_3
 
 
+@pytest.mark.parametrize("commande", [
+    'git -C "C:/Users/x/Script python IA/Nokido" add -- tools/ci_local.py',
+    "git -C /depot add -- tools/ci_local.py",
+    "git -c core.autocrlf=false diff -- tools/ci_local.py",
+    "git add -- tools/ci_local.py",
+])
+def test_git_avec_options_globales_sur_ci_local_n_est_pas_un_lancement_de_ci(commande):
+    """Faux positif paye le 12/12 : `git -C "<chemin>" add -- tools/ci_local.py` (forme imposee des commits Bash)
+    etait pris pour un lancement de CI complete -- `sauf_si` exigeait `git add` colles, sans option globale entre."""
+    ok, msg = PG.verifier_contournement_pipeline("Bash", {"command": commande}, agent="CLAUDE", session="s-git", vus={})
+    assert ok is True, msg
+
+
+def test_lancement_reel_de_ci_local_reste_refuse():
+    ok, msg = PG.verifier_contournement_pipeline(
+        "Bash", {"command": '"C:/miniforge3/python.exe" tools/ci_local.py'}, agent="CLAUDE", session="s-ci", vus={})
+    assert ok is False and "ci_reference" in msg
+
+
 def test_cherry_pick_direct_sha_et_exception_fusion_3_voies():
     vus: dict[str, float] = {}
     ok, msg = PG.verifier_contournement_pipeline(
@@ -257,6 +276,34 @@ def test_script_hors_depot_ecrivant_rag_chunks_refuse():
     )
     assert ok is False
     assert "create_job" in msg or "anchor_solution" in msg
+
+
+@pytest.mark.parametrize("chemin", [
+    "C:/tmp/qui_reveille_f_2026-12-14.py",
+    "C:/tmp/surveille_disque.py",
+    "C:/tmp/stopwatch_bench.py",
+])
+def test_mot_contenant_un_mot_cle_veille_n_est_pas_un_script_de_veille(chemin):
+    """14/12 : `C:/tmp/qui_reveille_f_*.py` (lecture de journaux Windows) refuse comme « veille a URL »
+    par le Write natif ET par le hub : la signature attrapait `veille` au milieu de `reveille`."""
+    vus: dict[str, float] = {}
+    ok, msg = PG.verifier_contournement_pipeline(
+        "run", {"action": "run_job", "path": chemin}, agent="CLAUDE", session="mc", vus=vus)
+    assert ok is True, msg
+
+
+@pytest.mark.parametrize("chemin", [
+    "C:/tmp/veille_rapide.py",
+    "C:/tmp/ma_veille_url.py",
+    "C:/tmp/ingest-doc.py",
+    "/tmp/crawl.py",
+])
+def test_script_nomme_veille_reste_refuse(chemin):
+    vus: dict[str, float] = {}
+    ok, msg = PG.verifier_contournement_pipeline(
+        "run", {"action": "run_job", "path": chemin}, agent="CLAUDE", session="mk", vus=vus)
+    assert ok is False
+    assert "veille_url_create_job" in msg
 
 
 def test_appel_sans_signature_passe_et_n_ecrit_pas_l_etat(tmp_path):

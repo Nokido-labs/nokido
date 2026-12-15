@@ -261,6 +261,7 @@ def test_le_mode_reference_transmet_tout_le_contexte_au_sous_processus(ci, monke
         return _Res()
 
     monkeypatch.setattr(ci.subprocess, "run", faux_run)
+    monkeypatch.setattr(ci, "etage0", lambda *a, **k: {"verdict": "PASS", "etapes": []})
     monkeypatch.setattr("sys.argv", ["ci_local.py", "--reference", sha])
 
     rc = ci.main()

@@ -166,7 +166,8 @@ def test_la_promotion_peut_EXIGER_davantage():
     # Contrat DURCI par B (2026-09-19) : le hash seul ne suffit plus, la
     # reconciliation avec l'installe doit l'accompagner. Ce test portait
     # l'ancien contrat et l'a signale en tombant — c'est son role.
-    m2 = _m(dependency_lock_hash="abc", dependency_match="CONFORME")
+    # 14/12 : `contexte_reprise_hash` rejoint le denominateur (reprise, SPEC CI l.104) ; fourni ici pour isoler le lock.
+    m2 = _m(dependency_lock_hash="abc", dependency_match="CONFORME", contexte_reprise_hash="ctx")
     assert m2["non_couvert"] == []
     assert fcp.certifie(m2, exiger=("dependency_lock_hash",))[0]
 

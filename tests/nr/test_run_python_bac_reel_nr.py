@@ -32,6 +32,16 @@ def _run(**args) -> str:
     return asyncio.run(ToolRegistry().handle_run({"action": "python", **args}, "CLAUDE", 1))
 
 
+def _bac_local_joignable() -> bool:
+    """13/12 : depuis EXG-C15, le bac local execute vraiment (identifiants .sandbox_creds). Le compte de la suite pure
+    ne les lit pas, par construction : bac reel non verifiable ici (INCONNU), jamais un echec du code."""
+    try:
+        _sx.CREDS_FILE.read_bytes()[:1]
+        return True
+    except OSError:
+        return False
+
+
 def test_wasm_tourne_vraiment_en_wasi():
     """Le controle du 5/11, rejoue : plateforme WASI, ni sous-processus ni disque de l'hote."""
     if not _sx.wasm_pret():
@@ -108,4 +118,6 @@ def test_bac_non_porte_par_python_refuse(bac):
 @pytest.mark.parametrize("args", [{}, {"sandbox": "local"}, {"sandbox": ""}])
 def test_bac_local_reste_inchange(args):
     """Le chemin courant ne bouge pas : c'est lui que tout le monde emprunte."""
+    if not _bac_local_joignable():
+        pytest.skip("identifiants du bac illisibles pour ce compte : bac local reel non verifiable ici")
     assert JETON in _run(code=CODE_JETON, **args)

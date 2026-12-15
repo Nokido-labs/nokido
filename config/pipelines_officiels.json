@@ -63,8 +63,8 @@
         {
           "id": "script_maison_veille_url",
           "cible": "all",
-          "regex": "(?:^|[/\\\\\"'\\s])(?:c:[/\\\\]tmp|[/\\\\]tmp)[/\\\\][^\\s\"']*(?:veille|ingest|crawl|watch)[^\\s\"']*\\.py\\b",
-          "description": "script maison hors depot pour ingerer/crawler une veille a URL au lieu de create_job(urls=)"
+          "regex": "(?:^|[/\\\\\"'\\s])(?:c:[/\\\\]tmp|[/\\\\]tmp)[/\\\\][^\\s\"']*(?<![a-z])(?:veille|ingest|crawl|watch)[^\\s\"']*\\.py\\b",
+          "description": "script maison hors depot pour ingerer/crawler une veille a URL au lieu de create_job(urls=) ; mot-cle non colle a une lettre (14/12 : « reveille » refuse a tort)"
         },
         {
           "id": "fetch_url_vers_rag_chunks",
@@ -211,8 +211,8 @@
           "id": "ci_complete_hors_forge_ci_reference",
           "cible": "commande",
           "regex": "(?:python(?:\\.exe)?[\"']?\\s+(?:-\\S+\\s+)*|script\\s*=\\s*[\"']?|run_job[^\\n]{0,40}?|^\\s*)[^\\n]{0,80}tools[/\\\\]ci_local\\.py\\b",
-          "sauf_si": "\\bgit\\s+(?:add|diff|log|status|show|checkout|grep)\\b",
-          "description": "lancement de la CI complete tools/ci_local.py hors tools/forge_ci_reference.py (derive mesuree le 23/11)"
+          "sauf_si": "\\bgit(?:\\s+-[Cc]\\s+(?:\"[^\"]*\"|'[^']*'|\\S+))*\\s+(?:add|diff|log|status|show|checkout|grep|commit|rev-parse)\\b",
+          "description": "lancement de la CI complete tools/ci_local.py hors tools/forge_ci_reference.py (derive mesuree le 23/11) ; sauf_si admet git -C <chemin> / -c <cle=val> avant la sous-commande (faux positif du 12/12)"
         }
       ],
       "message_refus": "Contournement de `forge_ci_reference` detecte (derive mesuree le 23/11) : une CI complete hors `tools/forge_ci_reference.py --sha <sha>` court-circuite le bail de priorite, le temoin et l'audit des manifestes. Passer par `tools/forge_ci_reference.py --sha <sha>` (ou cibler avec `--only` / `--impacte` / `--fast`)."

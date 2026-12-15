@@ -34,7 +34,8 @@ WIKI = Path("C:/tmp/nokido-wiki-build")
 API = "https://api.github.com"
 TELEVERSEMENT = "https://uploads.github.com"
 
-_RE_CIBLE = re.compile(r"(dist-pousser|release-brouillon|release-pieces)@(v\d+\.\d+\.\d+)|(wiki-pousser)")
+_RE_CIBLE = re.compile(r"(dist-pousser|release-brouillon|release-pieces|release-notes)@(v\d+\.\d+\.\d+)|(wiki-pousser)")
+NOTES_MAX = 20000
 REFUS_OWNER = "ecriture de release refusee par l'owner"
 
 
@@ -69,8 +70,63 @@ def _env_jeton(jeton: str) -> dict:
             "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": "", "GIT_TERMINAL_PROMPT": "0"}
 
 
-def pousser_dist(version: str, lancer=None, jeton: str | None = None, clone: Path = DIST) -> dict:
-    """Pousse main + le tag du clone du dist DEJA construit. Refus dit si le tag manque ou n'est pas sur la tete."""
+def _certifications_promotion(sha: str, racine: Path) -> list:
+    """Le juge UNIQUE de la promotion (`dist_promotion.certifications` : signature PRV-001 puis `certifie()`), charge
+    par chemin de fichier comme dans forge_dist_publish. Point d'injection des NR."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dist_promotion_push", Path(__file__).with_name("dist_promotion.py"))
+    dp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dp)
+    return dp.certifications(sha, racine)
+
+
+def _refus_preuve_du_lot(version: str, tete: str, lot: Path = LOT) -> str:
+    """'' si le manifeste du lot certifie CE dist ; sinon le motif du refus (PROOF-PROMO-001, owner 15/12).
+
+    Le verdict est celui que `forge_dist_publish` a rendu a la construction (`certification.verdict_preuve`, juge
+    `forge_ci_proof.certifie()`) : il n'est pas recalcule ici, il est RELIE au dist pousse par le commit. Liste
+    blanche : manifeste illisible, autre dist ou verdict absent = refus. NR test_publication_sans_preuve_valide_refusee_nr.
+    """
+    f = Path(lot) / version / "dist-manifest.json"
+    try:
+        m = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return "manifeste du lot %s ILLISIBLE (%s) : aucune preuve reliee a ce dist" % (version, type(e).__name__)
+    commit = str((m.get("dist") or {}).get("commit") or "")
+    if not commit or not (commit == tete or (len(commit) >= 7 and tete.startswith(commit))):
+        return ("le manifeste porte le dist %s, la tete du clone est %s : preuve d'un autre dist"
+                % (commit[:12] or "ABSENT", tete[:12]))
+    verdict = (m.get("certification") or {}).get("verdict_preuve") or {}
+    if verdict.get("ok") is not True:
+        return "preuve non certifiee : %s" % (verdict.get("motif")
+                                              or "verdict absent du manifeste (construit avant PROOF-PROMO-001)")
+    # FERMETURE_167 lot 1 (15/12) : le booleen transporte ne suffit pas, la preuve est RE-JUGEE ici par le meme juge
+    # (signature + certifie) et ses octets doivent etre ceux que la construction a juges (empreintes du manifeste).
+    import hashlib
+    chemin, sha_preuve = verdict.get("chemin"), str(verdict.get("sha_preuve") or "")
+    empreintes = verdict.get("empreintes") or {}
+    if not chemin or not sha_preuve or not all(empreintes.get(f) for f in ("ci_proof.json", "ci_proof.jws")):
+        return "manifeste sans chemin, sha ou empreintes de la preuve signee : rien a re-verifier (lot a reconstruire)"
+    art = Path(chemin)
+    for f in ("ci_proof.json", "ci_proof.jws"):
+        try:
+            if hashlib.sha256((art / f).read_bytes()).hexdigest() != empreintes[f]:
+                return "%s modifie depuis la construction du lot : preuve jugee != preuve presente" % f
+        except OSError as e:
+            return "%s ILLISIBLE (%s) : preuve non re-verifiable" % (f, type(e).__name__)
+    try:
+        certs = {Path(c).resolve() for c in _certifications_promotion(sha_preuve, art.resolve().parent.parent)}
+    except Exception as e:  # noqa: BLE001 -- juge illisible = refus dit, jamais un passage
+        return "juge de promotion ILLISIBLE (%s) : refus" % type(e).__name__
+    if art.resolve() not in certs:
+        return "preuve %s RE-JUGEE au push : non signee ou non certifiee pour %s" % (verdict.get("preuve"),
+                                                                                    sha_preuve[:12])
+    return ""
+
+
+def pousser_dist(version: str, lancer=None, jeton: str | None = None, clone: Path = DIST, lot: Path = LOT) -> dict:
+    """Pousse main + le tag du clone du dist DEJA construit. Refus dit si le tag manque ou n'est pas sur la tete,
+    ou si le manifeste du lot ne certifie pas ce dist (PROOF-PROMO-001)."""
     lancer = lancer or _lancer_git
     jeton = _jeton() if jeton is None else jeton
     if not jeton:
@@ -84,6 +140,9 @@ def pousser_dist(version: str, lancer=None, jeton: str | None = None, clone: Pat
     if not sha_tag or sha_tag != tete:
         return {"ok": False, "error": "le tag %s n'est pas sur la tete du clone (%s != %s) : rien pousse"
                                       % (version, sha_tag[:12], tete[:12])}
+    refus = _refus_preuve_du_lot(version, tete, lot)
+    if refus:
+        return {"ok": False, "error": "PROOF-PROMO-001 : %s : rien pousse" % refus}
     rc, sortie = lancer(c + ["push", "https://github.com/%s.git" % DEPOT_PUBLIC, "HEAD:main",
                              "refs/tags/%s" % version], env=_env_jeton(jeton))
     return {"ok": rc == 0, "rc": rc, "sha": tete, "sortie": sortie[-400:],
@@ -170,8 +229,45 @@ def ajouter_pieces(version: str, jeton: str | None = None, api=None, lot: Path =
     return dict(_televerser(release, pieces, jeton, api), release=release.get("id"))
 
 
+# Le jeton nokido-agent[bot] ne se fabrique que dans le hub (cle de l'App) : voir _publier_notes_via_hub.
+
+
+def _publier_notes_via_hub(depot: str, version: str, notes: str) -> dict:
+    """Le decideur tourne DANS le hub (forge_ordres_bureau.decider) : l'ecriture bot est appelee en processus, comme
+    le handler `github action=bot_*` -- un appel HTTP du hub vers lui-meme depuis un decideur synchrone risquerait
+    de bloquer. `bot_release_notes_via_hub` reste la voie des appelants HORS hub."""
+    try:
+        from nokido_agent.app.forge_github_app import prefixer_notes_release
+    except Exception:  # noqa: BLE001 - hors paquet
+        from forge_github_app import prefixer_notes_release  # type: ignore[no-redef]
+    return prefixer_notes_release(depot, version, notes, role="publieur")
+
+
+def prefixer_notes(version: str, publier=None, lot: Path = LOT) -> dict:
+    """Met la synthese de version EN TETE du corps de la release du tag, corps existant conserve dessous.
+    Texte lu a un chemin FIXE (`<lot>/notes/<version>.md`, prepare et scanne avant la demande), jamais un texte
+    libre. L'ECRITURE est faite par nokido-agent[bot] (jeton d'installation, `forge_github_app`), jamais par le
+    jeton owner ; un echec rend son `motif` (12/12 : ordre-b4bb369ee3bd rendu « illisible » sans cause)."""
+    chemin = lot / "notes" / ("%s.md" % version)
+    try:
+        notes = chemin.read_text(encoding="utf-8").strip()
+    except OSError:
+        return {"ok": False, "error": "notes absentes : %s" % chemin}
+    if not notes or len(notes) > NOTES_MAX:
+        return {"ok": False, "error": "notes vides ou > %d caracteres : rien ecrit" % NOTES_MAX}
+    try:
+        res = (publier or _publier_notes_via_hub)(DEPOT_PUBLIC, version, notes)
+    except Exception as exc:  # noqa: BLE001 - l'echec est DIT, jamais remplace par le jeton owner
+        return {"ok": False, "error": "notes non ecrites par le bot", "motif": "%s: %s" % (
+            type(exc).__name__, str(exc)[:200])}
+    res = dict(res if isinstance(res, dict) else {"resultat": res})
+    res.setdefault("ok", True)
+    res["note"] = "REQUESTED != ACHIEVED : relire le corps de la release"
+    return res
+
+
 EXECUTEURS = {"dist-pousser": pousser_dist, "release-brouillon": creer_brouillon, "release-pieces": ajouter_pieces,
-              "wiki-pousser": pousser_wiki}
+              "wiki-pousser": pousser_wiki, "release-notes": prefixer_notes}
 
 
 def decideur_release(cible: str, oui: bool, executeurs: dict | None = None) -> dict | str:

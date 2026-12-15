@@ -66,6 +66,18 @@ def lire_axiomes(sortie: str) -> dict:
 ELAN_HOME_NOKIDO = ROOT / "runtime" / "elan"
 
 
+def _env_borne(env: dict | None) -> dict:
+    """Environnement de `lake build` avec un parallelisme Lean BORNE. Repro CI 13/12 (bloc 16, mesure
+    job_6c58dbbee0bb) : sous le plafond memoire d'un shard, lake lancait 5 `lean.exe` d'~445 Mo en parallele et le
+    mappage d'un `.olean` echouait (« failed to read file ...Loop.olean ») -> REFUSE sur une preuve juste ; sous
+    1 500 Mo, LEAN_NUM_THREADS=1 rend PROUVE. Une valeur posee par l'appelant reste prioritaire ; sinon
+    `LAFORGE_LEAN_THREADS`, sinon 1. NR : tests/nr/test_lean_verify_parallelisme_borne_nr.py."""
+    base = dict(os.environ if env is None else env)
+    if not str(base.get("LEAN_NUM_THREADS") or "").strip():
+        base["LEAN_NUM_THREADS"] = (os.environ.get("LAFORGE_LEAN_THREADS") or "").strip() or "1"
+    return base
+
+
 def _env_pour(lake: str) -> dict | None:
     """Une chaine de NOKIDO (`<depot>/runtime/elan/bin/lake`, posee par forge_lean_provision) se lance avec SON
     ELAN_HOME, deduit du chemin -- celle du depot courant comme celle du depot principal vue d'un worktree ;
@@ -142,7 +154,7 @@ def verifier(projet: Path = ROOT / "formel", lancer=None, lake=None) -> dict:
 
         def lancer(cmd, cwd):
             p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=1800, env=_env_pour(cmd[0]))
+                               errors="replace", timeout=1800, env=_env_borne(_env_pour(cmd[0])))
             return p.returncode, (p.stdout or "") + (p.stderr or "")
     with tempfile.TemporaryDirectory(prefix="lean_verify_", ignore_cleanup_errors=True) as tmp:
         copie = Path(tmp) / "projet"
@@ -152,7 +164,10 @@ def verifier(projet: Path = ROOT / "formel", lancer=None, lake=None) -> dict:
             shutil.copytree(paquets, copie / ".lake" / "packages")
         rc, sortie = lancer([lake or "lake", "build"], copie)
     if rc != 0:
-        return {"etat": "REFUSE", "raison": "lake build rc %s" % rc, "sortie": sortie[-1500:]}
+        # CI ref 13/12 (31521c596) : seule la FIN etait gardee, la premiere erreur (la cause) etait coupee.
+        erreurs = [l.strip()[:300] for l in sortie.splitlines() if "error" in l.lower()][:15]
+        return {"etat": "REFUSE", "raison": "lake build rc %s" % rc, "erreurs": erreurs, "lake": lake or "lake",
+                "sortie": sortie[-1500:]}
     if _RE_SORRY_SIGNALE.search(sortie):
         return {"etat": "REFUSE", "raison": "Lean signale une declaration qui utilise sorry"}
     theoremes = lire_axiomes(sortie)

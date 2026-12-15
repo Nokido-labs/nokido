@@ -3,7 +3,7 @@ type: guide
 title: 15 — Glossaire
 status: deprecated
 resource: repo://docs/wiki/15-Glossary.fr.md
-generated: {by: forge_wiki_modules@784db6d3c46d1ee60f196d39475e0572afeef748, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@175bece5068208c033079fc118c79bb5d427fe15, at: 2026-09-22T13:02:47+00:00}
 empreinte: 018c066192206be8
 ---
 

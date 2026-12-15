@@ -89,14 +89,17 @@ def _condition_de_refus(handler: str) -> str:
     raise AssertionError("condition de refus introuvable dans %s" % handler)
 
 
-def _refuse(condition: str, valid: bool, client: str) -> bool:
+def _refuse(condition: str, valid: bool, client: str, proprietaire: bool = True) -> bool:
     """Evalue la condition EXTRAITE, dans un espace de noms MINIMAL et FERME.
 
     Si la condition se met a dependre d'autre chose, on obtient une NameError
     -- un echec bruyant -- au lieu d'une mesure silencieusement fausse.
+    12/12 (EXG-C15, 6691be0dc) : la garde depend aussi du COMPTE de l'appelant loopback
+    (`_appelant_loopback_du_proprietaire`) ; `proprietaire` en est la valeur, le reste ne change pas.
     """
     return bool(eval(condition, {"__builtins__": {}},  # noqa: S307 - expression du depot
-                     {"valid": valid, "client": client}))
+                     {"valid": valid, "client": client, "request": None,
+                      "_appelant_loopback_du_proprietaire": lambda _req: proprietaire}))
 
 
 # ────────────────  L INSTRUMENT LIT BIEN LE HUB  ──────────────────────────
@@ -150,6 +153,16 @@ def test_quatre_situations_passent_sans_aucun_porteur():
     assert set(passent) == {"REMOTE_LOOPBACK", "LOCALHOST_NOM",
                             "LOOPBACK_IPV6", "CLIENT_VIDE"}, (
         "l'ensemble des situations qui passent SANS porteur a change : %s" % passent)
+
+
+def test_exg_c15_le_compte_du_bac_ne_passe_jamais_sans_porteur():
+    """EXG-C15 (12/12) : le loopback n'authentifie personne. Depuis le compte du bac, AUCUNE situation sans
+    porteur ne passe ; avec porteur valide, toutes passent (le refus vise l'absence de credential, pas le bac)."""
+    cond = _condition_de_refus("swarm_run")
+    sans = {nom: _refuse(cond, v, c, proprietaire=False) for nom, v, c in CAS if not v}
+    avec = {nom: _refuse(cond, v, c, proprietaire=False) for nom, v, c in CAS if v}
+    assert all(sans.values()), "un appel du bac SANS porteur passe : %s" % sans
+    assert not any(avec.values()), "un appel du bac AVEC porteur valide est refuse : %s" % avec
 
 
 def test_le_garde_refuse_bien_quelque_chose():

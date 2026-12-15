@@ -29,95 +29,92 @@
 | Docker | Optionnel (pour isolation) |
 | Git | ≥ 2.40 |
 
-### Installation rapide
+### Installation
+
+Le paquet `nokido-agent` n'est pas encore publié sur PyPI : il s'installe depuis les sources.
 
 ```bash
-# Via pip (recommandé)
-pip install laforge-agent
-
-# Ou depuis les sources
-git clone https://github.com/user/Nokido.git
-cd Nokido
+# Depuis un clone (développement)
+git clone https://github.com/Nokido-labs/nokido.git
+cd nokido
 pip install -e ".[dev]"
+
+# Ou le paquet seul, directement depuis GitHub
+pip install "nokido-agent @ git+https://github.com/Nokido-labs/nokido.git"
 ```
 
 ### Vérification
 
 ```bash
-nokido --version
-# laforge-agent 17.0.0
+nokido-doctor       # dit ce que Nokido cherche sur la machine et ne trouve pas
+nokido-composants   # pose les composants natifs et les modèles épinglés (somme et taille vérifiées)
 ```
+
+La wheel n'embarque aucun binaire tiers (licences, poids, builds par plateforme) :
+`nokido-doctor` est la première commande à lancer après l'installation.
 
 ---
 
 ## 2. Premiers pas
 
-### Démo intégrée (aucune config requise)
-
 ```bash
-nokido --demo
+nokido status                              # santé du serveur d'inférence + résumé des slots
+nokido tools                               # outils exposés par le hub Nokido
+nokido ask "Que fait forge_embed_router ?" # question one-shot, réponse streamée
+nokido                                     # sans argument : chat interactif multi-tour
 ```
-
-Rejoue en direct le fix `psf/requests` PR #7295 — parfait pour comprendre le workflow.
-
-### Voir les statistiques live
-
-```bash
-nokido --stats
-```
-
-Affiche un tableau Rich avec les PRs ouvertes, tests générés, repos touchés.
-
-### Premier fix en mode dry-run (simulation sans PR)
-
-```bash
-nokido "fix bugs in Delgan/loguru" --dry-run
-```
-
-Analyse le repo, trouve les bugs, génère le fix — **sans créer de PR ni modifier GitHub**.
 
 ---
 
 ## 3. Commandes CLI
 
+La commande `nokido` (alias `nokido-cli`) est le point d'entrée `tools/llama_cli.py`.
+
 ### Syntaxe générale
 
 ```bash
-nokido [TASK] [OPTIONS]
+nokido [COMMANDE] [ARGUMENTS]
 ```
 
 ### Commandes disponibles
 
 ```bash
-# Lancer un fix autonome
-nokido "fix bugs in <owner>/<repo>"
-nokido "find type errors in aio-libs/yarl"
-nokido "improve test coverage in tkem/cachetools"
+# Dialogue
+nokido chat                       # chat interactif multi-tour (défaut)
+nokido ask "<question>"           # question one-shot, réponse streamée
 
-# Mode simulation
-nokido "fix bugs in psf/requests" --dry-run
+# Serveur d'inférence local
+nokido models                     # modèles chargés
+nokido status                     # santé + résumé des slots
+nokido slots                      # détail des slots d'inférence
+nokido metrics                    # métriques Prometheus brutes (/metrics)
+nokido props                      # propriétés runtime (/props)
 
-# Informations
-nokido --stats       # Métriques live
-nokido --demo        # Démo animée
-nokido --version     # Version
-nokido --help        # Aide complète
+# Hub Nokido (:8766)
+nokido tools                      # liste des outils du hub
+nokido hub <outil> '<json>'       # appel direct d'un outil
+nokido <outil> '<json>'           # raccourci : une sous-commande par outil du hub
+
+# Revue
+nokido ultra --base origin/main   # Ultra-Review locale du diff (ForgeAudit, 4 prismes)
 ```
+
+Autres points d'entrée du paquet : `nokido-hub`, `nokido-doctor`, `nokido-vault`,
+`nokido-secrets`, `nokido-composants` (`[project.scripts]` de `pyproject.toml`).
 
 ### Exemples réels
 
 ```bash
-# Fix simple — 1 bug, 1 fichier
-nokido "fix CancelledError handling in jd/tenacity"
-
-# Fix complet — scan du repo entier
-nokido "find and fix bugs in BerriAI/litellm"
-
-# PR + tests uniquement
-nokido "write tests for untested functions in encode/httpcore" --dry-run
+nokido hub query '{"query":"rag_engine","limit":3}'
+nokido hub web_search '{"query":"llama.cpp vulkan"}'
+nokido ultra --base origin/alpha
 ```
 
 ---
+
+> ⚠️ **Sections 4 à 10 : archive de l'agent LaForge v17**, en cours de révision. Les modes
+> CHEF/CLINE/DEBAT, le workflow de correction de PR et les commandes qui y figurent ne
+> décrivent plus le Nokido actuel. Référence à jour : le [wiki](wiki/) et le `README.md`.
 
 ## 4. Architecture & agents
 
@@ -416,7 +413,7 @@ python cleanup_logs.py --all
 
 ## 📞 Support
 
-- **GitHub Issues** : https://github.com/user/Nokido/issues
+- **GitHub Issues** : https://github.com/Nokido-labs/nokido/issues
 - **Discord** : *(à venir)*
 
 ---

@@ -63,10 +63,10 @@ def set_ring(agent: str, new_ring, caller_ring: int, caller_agent: str = "") -> 
     return {"ok": True, "agent": agent, "old": old, "new": new_ring}
 
 
-def inscrire_client_oauth(identite: str, ring, note: str) -> dict:
-    """3/11 (decision owner « ring choisi au tray + inscrit au registre ») : inscrit/met a jour le ring d'un CLIENT
-    OAuth, decide par l'owner a la fenetre de consentement du tray (forge_ordres_bureau.decider ne l'admet que du
-    consommateur prouve). Appele par le decideur du hub, jamais par une route.
+def inscrire_client_oauth(identite: str, ring, note: str, write_paths=None) -> dict:
+    """3/11 (decision owner « ring choisi au tray + inscrit au registre ») : inscrit/met a jour le ring (et
+    eventuellement les `write_paths`, IDN-PAGE-004) d'un CLIENT OAuth, decide par l'owner a la fenetre de
+    consentement du tray (forge_ordres_bureau.decider ne l'admet que du consommateur prouve).
 
     Bornes, et pourquoi elles sont etroites (set_ring exige le ring 0 pour TOUT agent) : identite OAUTH_* seulement
     -- aucun organe ni agent existant ne se reecrit par ici ; ring 1..3, jamais 0 ; motif dans l'entree + audit ;
@@ -82,6 +82,18 @@ def inscrire_client_oauth(identite: str, ring, note: str) -> dict:
         return {"ok": False, "error": "ring invalide (entier attendu)"}
     if ring < 1 or ring > 3:
         return {"ok": False, "error": "ring hors borne [1..3] pour un client OAuth"}
+    chemins_valides = None
+    if write_paths is not None:
+        if not isinstance(write_paths, (list, tuple)):
+            return {"ok": False, "error": "write_paths invalide (liste attendue)"}
+        chemins_valides = []
+        for p in write_paths:
+            if not isinstance(p, str):
+                return {"ok": False, "error": "write_paths invalide (chaine attendue)"}
+            ps = p.strip().replace("\\", "/")
+            if not ps or ".." in ps.split("/") or any(ord(c) < 32 for c in ps):
+                return {"ok": False, "error": "write_paths interdit : %r" % p}
+            chemins_valides.append(ps)
     data = load()
     agents = data.setdefault("agents", {})
     ancien = agents.get(ident, {}).get("ring") if isinstance(agents.get(ident), dict) else None
@@ -91,6 +103,8 @@ def inscrire_client_oauth(identite: str, ring, note: str) -> dict:
     # 21/11 (NR test_consentement_garde_la_surface_nr) : le consentement met a jour ring + trace ; les champs
     # DESCRIPTIFS deja poses (surface headless d'un slot, choix owner) ne sont jamais ecrases -- defaut seulement.
     entree.update({"ring": ring, "kind": "oauth_client", "actor": ident, "_consentement": str(note or "")[:400]})
+    if chemins_valides is not None:
+        entree["write_paths"] = chemins_valides
     for _k, _v in (("surface", "interactive"), ("mailbox", ident), ("channel", "HTTP_DIRECT"), ("transport", "http"),
                    ("machine", "local")):
         entree.setdefault(_k, _v)
@@ -102,8 +116,10 @@ def inscrire_client_oauth(identite: str, ring, note: str) -> dict:
         os.replace(tmp, _STORE)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "ecriture store: %s" % type(e).__name__}
-    _audit("OAUTH-CONSENTEMENT %s ring %s -> %s (%s)" % (ident, ancien, ring, str(note or "")[:120]))
-    return {"ok": True, "agent": ident, "old": ancien, "new": ring}
+    extra_wp = (" write_paths=%s" % json.dumps(chemins_valides, ensure_ascii=False)) if chemins_valides is not None else ""
+    _audit("OAUTH-CONSENTEMENT %s ring %s -> %s%s (%s)" % (ident, ancien, ring, extra_wp, str(note or "")[:120]))
+    return {"ok": True, "agent": ident, "old": ancien, "new": ring,
+            **({"write_paths": chemins_valides} if chemins_valides is not None else {})}
 
 
 def retirer_client_oauth(identite: str, motif: str = "") -> dict:

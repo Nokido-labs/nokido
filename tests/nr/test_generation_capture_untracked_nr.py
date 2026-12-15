@@ -175,18 +175,36 @@ def test_l_inscription_differee_a_sa_branche_et_ne_se_dit_pas_inscrite() -> None
         "la branche differee ne doit jamais emprunter le message de succes")
 
 
-def test_capturer_ne_compte_pas_les_non_suivis_pour_propre() -> None:
+def test_capturer_ne_compte_pas_les_non_suivis_pour_propre(tmp_path, monkeypatch) -> None:
     """Le champ `depot.propre` portait le MEME defaut que le critere de la CI.
 
     Sans cette correction, toute generation s'inscrirait avec `propre: false` a jamais,
-    et se relirait comme batie sur un arbre sale."""
-    src = (ROOT / "app" / "forge_generation.py").read_text(encoding="utf-8",
-                                                           errors="replace")
-    i = src.find('"propre"')
-    assert i > 0, "le champ propre a disparu de la generation"
-    assert "--untracked-files=no" in src[i - 400:i + 200], (
-        "propre doit se juger sur les fichiers SUIVIS seulement")
-    assert '"non_suivis"' in src, "une borne dit COMBIEN, pas seulement TROP"
+    et se relirait comme batie sur un arbre sale.
+
+    12/12 : verifie par COMPORTEMENT (l'ancienne forme lisait le source autour de `"propre"` et cassait au
+    premier deplacement de la ligne). Un depot qui ne porte QUE des non-suivis est propre, et les compte."""
+    import sys
+    if str(ROOT / "app") not in sys.path:
+        sys.path.insert(0, str(ROOT / "app"))
+    import forge_generation as G
+
+    def _git(*args, cwd=None):
+        if args[:2] == ("rev-parse", "HEAD"):
+            return "a" * 40
+        if args[:1] == ("status",):
+            return "" if "--untracked-files=no" in args else "?? regenere.json\n?? autre.txt"
+        return ""
+
+    monkeypatch.setattr(G, "_git", _git)
+    monkeypatch.setattr(G, "DOSSIER", tmp_path / "gen")
+    monkeypatch.setattr(G, "DOSSIER_ATTENTE", tmp_path / "attente")
+    for nom, val in (("_lock", lambda: {}), ("_empreinte_capacites", lambda: {}), ("_submodules", lambda: []),
+                     ("_paquets", lambda: {}), ("_prochain_numero", lambda: 1),
+                     ("_gain_vs_precedente", lambda *a, **k: None), ("_append_oplog", lambda *a, **k: None)):
+        monkeypatch.setattr(G, nom, val)
+    depot = G.capturer(tests={"pure": "PASS"})["depot"]
+    assert depot["propre"] is True, "propre doit se juger sur les fichiers SUIVIS seulement"
+    assert depot["non_suivis"] == 2, "une borne dit COMBIEN, pas seulement TROP"
 
 
 def test_l_acl_differe_l_inscription_et_ne_perd_pas_la_mesure(tmp_path,

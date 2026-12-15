@@ -36,6 +36,32 @@ def test_pointeur_sans_empreinte_md_refuse():
     assert "consigne:<nom>@<sha256[:12]>" in err
 
 
+def test_refus_dit_l_empreinte_actuelle_si_la_consigne_existe(monkeypatch, tmp_path):
+    """13/12 (owner) : sans elle, le delegant devait calculer le sha lui-meme ; pendant une CI aucun calcul ne
+    passait et la delegation restait bloquee. Le refus la DIT (sans empreinte comme empreinte fausse)."""
+    monkeypatch.setattr(forge_task_executor, "_CONSIGNES_DIR", tmp_path)
+    contenu = "Consigne reelle.\nDeuxieme ligne.\n"
+    (tmp_path / "vraie.md").write_bytes(contenu.replace("\n", "\r\n").encode("utf-8"))  # CRLF sur disque
+    attendue = hashlib.sha256(contenu.encode("utf-8")).hexdigest()[:12]              # recette : texte LF
+    _, err = servir_consignes_a_l_assignation("tache consigne:vraie.md fin")
+    assert err is not None and ("consigne:vraie.md@%s" % attendue) in err
+    _, err_faux = servir_consignes_a_l_assignation("tache consigne:vraie.md@000000000000 fin")
+    assert err_faux is not None and ("consigne:vraie.md@%s" % attendue) in err_faux
+    # et l'empreinte dite est ACCEPTEE telle quelle
+    _, err_ok = servir_consignes_a_l_assignation("tache consigne:vraie.md@%s fin" % attendue)
+    assert err_ok is None
+
+
+def test_refus_ne_dit_rien_pour_une_consigne_absente_ou_hors_dossier(monkeypatch, tmp_path):
+    monkeypatch.setattr(forge_task_executor, "_CONSIGNES_DIR", tmp_path / "consignes")
+    (tmp_path / "consignes").mkdir()
+    (tmp_path / "dehors.md").write_text("hors dossier", encoding="utf-8")
+    for desc in ("t consigne:absente.md fin", "t consigne:absente.md@000000000000 fin"):
+        _, err = servir_consignes_a_l_assignation(desc)
+        assert err is not None and "empreinte du texte actuel" not in err
+    assert forge_task_executor._empreinte_consigne_actuelle("../dehors.md") is None
+
+
 def test_description_sans_pointeur_retournee_intacte():
     texte = "Tache ordinaire sans consigne particuliere."
     out_desc, err = servir_consignes_a_l_assignation(texte)

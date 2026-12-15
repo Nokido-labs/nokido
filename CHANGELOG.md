@@ -1,61 +1,355 @@
 # Changelog
 
-## Réveil du graphe muet, campagne sur une seule page, échantillon déclaré de /docs (11/12)
-
-- `app/web_hub/service_intention.py::_run_wake_safe` : journalise l'issue du réveil (service, ok/refus, motif, durée) — INFO si ok, WARNING sinon ; un refus (valeur non ok ou exception) efface `_last_wake_ts` (le battement suivant retente) et le motif est rendu à la page dans `last_wake_error` (champ additif de `get_service_state`).
-- Cause cherchée par lecture : **PROUVÉ** — la campagne interceptait les POST `/api/services/intention/open` et `/heartbeat` pendant la passe de clics (`forge_ui_campaign.py` `ECRITURES_SURES` ne les listait pas, `est_ecriture_sure` → `_intercepter_ecriture` répond `{"intercepte": true}` sans joindre le hub) : le bail (15 s, `service_demand.js` battement 4 s) n'était plus renouvelé, donc plus de réveil ni de maintien. Corrigé : ces deux chemins sont déclarés sûrs (`/close` reste intercepté). **PROBABLE** : une page rechargée dans la fenêtre d'interception n'a jamais déclaré son bail. **INCONNU** : la cause de l'échec de `ensure`/`launcher.start` (aucun journal avant ce lot) ; le bail 15 s face au battement 4 s et la course endormissement/nouveau bail n'ont pas montré de défaut (grâce de 45 s, `declare_intention` l'annule).
-- `tools/forge_ui_campaign.py` : `--routes a,b` (diagnostic) — deux passes limitées à ces routes, sortie dans `sandbox/ui_campaign/diagnostic/`, registre des instables non touché, verdict `DIAGNOSTIC`, code 2, route inconnue refusée par son nom avant toute écriture.
-- `/docs` : au plus 20 boutons par type (« copier le chemin », « déplier », « autres »), répartis du début à la fin (`ECHANTILLONS_DECLARES`, seule route). Rapport (`couverture_clics.echantillons_declares`) et sortie disent « /docs : 20 sur N (type) » ; les autres : `skipped = "hors echantillon declare"`, jamais comptés comme testés. `_BUDGET_S` inchangé.
-- NR `tests/nr/test_reveil_diagnostic_echantillon_nr.py` (dans `PURE_TESTS`). Non vérifié : campagne réelle, typage des boutons Swagger réels (classes `copy-to-clipboard`/`opblock-summary-control` supposées), cause du refus de réveil en production.
-
-## Recharger une page de service à la demande n'éteint plus le service (11/12)
-
-- `app/web_hub/service_intention.py` : `release_intention` laisse un délai de grâce (`RELEASE_GRACE_S` = 45 s) avant l'extinction ; un nouveau bail du même service l'annule ; passé le délai sans porteur, `expire_intentions` endort le service. Appelant périodique vérifié : `app/web_hub/app.py:322-331` (`_sweep_expired_intentions`, toutes les 2 s). Services essentiels, `FORBIDDEN_SERVICES` et porteurs externes inchangés.
-- `tools/forge_ui_campaign.py` : après chaque navigation de la passe de clics (ouverture et rechargements), la page d'attente `#nk-service-demand` (`data-available="true"`) est attendue, plafond 30 s par route, comptée dans `attentes_s`. Plafond atteint : route NON JUGÉE, motif « service a la demande pas pret ». `data-available="false"` : jugée telle quelle. Préparation en échec : dite dans `prep_errors` / `routes_prep_errors`, non rejouée, boutons et route NON JUGÉS.
-- NR `tests/nr/test_graph_bail_rechargement_nr.py`. NR adaptés (exigeaient l'extinction immédiate) : `test_fermeture_explicite_relache_et_endort_si_dernier_porteur` et `test_flux_http_complet_...` dans `test_service_a_la_demande_nr.py`.
-- Non vérifié : campagne réelle et balayage réel du hub.
-
-## Reprise de preuve par le runner : lots 2 et 2 bis (11/12)
-
-- Lot 2 : le job `pytest-pur` passe `--env-lock` avec `--reprendre-preuve` ; le runner juge le lock runtime de la suite (celui de la preuve) et non son venv. Aucun critère de `reprenable` retiré.
-- Lot 2 bis : le checkout du runner est nettoyé à chaque job, donc `_poser_env_lock` ne retrouvait pas l'env sous `ROOT/sandbox/env_lock` et le reconstruisait (réseau). Le workflow déclare `NOKIDO_ENV_LOCK_RACINE` (arbre principal, comme `NOKIDO_PREUVES_PARTAGEES`). La variable ne change que l'emplacement, pas le mode certifiant. Env absent (ECHEC) ou divergent : aucune reprise, motif nommé, suite rejouée.
-- NR `tests/nr/test_reprise_runner_env_lock_nr.py` et `tests/nr/test_reprise_runner_env_racine_nr.py` (dans `PURE_TESTS`). Non vérifié hors du runner réel : que le compte du runner lise `sandbox/env_lock` de l'arbre principal et que l'env y soit CONFORME.
-
-## Passe de clics de ui-acceptance dans son budget (lot 3, run 48772431316)
-
-- `tools/forge_ui_campaign.py` : attentes fixes (0,5 + 1,0 + 1,2 s par clic) remplacées par des attentes sur condition (empreinte DOM et réponses reçues stables 0,3 s), l'ancienne valeur restant le plafond ; rechargement avant un clic seulement si le précédent a changé l'empreinte, émis une requête, produit une erreur ou échoué (toujours si la route a une préparation déclarée) ; plafond entier tenu si le clic a émis une requête. Dédoublonnage du menu hub commun disponible mais INACTIF par défaut (`LAFORGE_UI_MENU_DEDUP=1` l'active) : chaque transition entre vues reste cliquée.
-- Services à la demande : une page morte ne raccourcit plus le délai de grâce de 45 s dû à une page fermée, et un service endormi par le portail se rallume sans attendre la période réfractaire de 180 s (`clore_reveil`).
-- Contrôle de release : la page d'un composant optionnel (`@7430/`, `laforge-redteam`) est exemptée seulement si son absence est prouvée, et le rapport la dit non testée.
-- Borne du job GitHub `pytest-pur` : 60 -> 90 min (suite mesurée à 59 min 28).
-- Job GitHub `ui-acceptance` : sans coffre ni jeton, il échoue au lieu de sortir vert sans rien juger.
-- `_BUDGET_S` : 480 -> 900 s, sur mesure (11/12 : 39 routes non jugées à 480 s, environ 715 s nécessaires pour les 54 routes) ; borne du job GitHub `ui-acceptance` : 15 -> 20 min.
-- Rapport JSON : `durees_par_route` (pages, clics, nombre de clics, attentes, rechargements faits/évités) et `routes_plus_couteuses`, imprimées en fin de campagne.
-- `tools/ci_local.py` : le message et le témoin ne disent plus « le service répondait » (non prouvé à l'arrêt) : des pages ont été servies avant l'arrêt, l'état du service à l'arrêt n'est pas mesuré. Route non jugée = NON JUGÉE, gate bloquant.
-- NR `tests/nr/test_ui_clics_budget_nr.py` (dans `PURE_TESTS`).
-
-## ui-acceptance mesurable (run 48772431316)
-
-- `/reports/` : inventaire des journaux en un seul parcours du dossier (1,4 à 4,4 s par affichage ramenées à 0,16 s à chaud, 12 648 journaux) ; au plus 20 lignes par catégorie (les plus récentes), « N sur TOTAL » affiché, lien « Voir tout » ; `GET /api/reports/liste` accepte `categorie`, `q`, `offset`, `limit` (sans paramètre : contrat inchangé). Aucun journal supprimé.
-- `/rag` : une réponse de tokenize sans `tokens` ou `chars` s'affiche « Réponse inattendue », sans exception. `POST /api/rag/tokenize` (calcul pur, sans écriture : lu dans `wired_routes.py` et `nokido_hub.py`) rejoint `ECRITURES_SURES`.
-- `tools/ci_local.py` : le gate distingue « service injoignable » de « budget épuisé ou page figée (phase, route nommées, pages mesurées) » dans le message et le témoin ; bloquant dans les deux cas. `/reports/` et `/rag` toujours dans la campagne.
-- NR `tests/nr/test_ui_acceptance_mesurable_nr.py` (dans `PURE_TESTS`).
-
-## Rouges du rejeu 8908d1923
-
-- Suite pure sous l'env isolé du lock (venv Windows : un lanceur plus l'interpréteur de base) : le diagnostic de santé reconnaît l'interpréteur de base comme témoin ; le nettoyage des faux agents compte un agent et non ses deux processus ; la NR du veilleur de runner lance son arbre sans lanceur intermédiaire. `observed_head` absent : conséquence du gate rouge (aucune capture), pas un défaut distinct. NR vertes sous Python 3.12 (venvs réels compris), NON rejouées sous l'env isolé py3.14.4 (exécution non autorisée à l'exécuteur).
-
-## Rouges du rejeu 4d898603f
-
-- CI `--reference --env-lock` : l'enfant du worktree détaché reçoit la racine des envs isolés et le mode certifiant du parent (il lançait pip hors ligne : ECHEC / ILLISIBLE).
-- Cliquet secrets : `LAFORGE_CLAUDE_COUNT_TOKENS` déclaré interrupteur, pour `tools/forge_task_executor.py` seul.
-- Cliquet duplication : clone interne de `tools/forge_dist_publish.py` factorisé ; celui de `app/forge_pipelines_gate.py` gelé au socle (deux résolveurs de chemin, `app/` hors contrat de la tâche).
-- Capacités : deux documents disent désormais l'état des ports 5557 et 8100.
-- Campagne UI : une page figée alors qu'il reste du budget ne perd que sa route ; une coupure par le budget restant est dite comme telle.
-
 > Note : les SHA cités sont ceux du dépôt privé de développement (MIRROR.md).
 
-Une section par push, générée par `tools/forge_changelog.py` à partir des messages de
-commit (rien n'est reformulé). Le détail de chaque changement est dans son commit.
+<!-- changelog: 449d948ac..175bece50 -->
+## 2026-12-15 — alpha `449d948ac..175bece50` (36 commits)
+
+### Nouveautés
+- **chantier** : ouvrir un chantier owner par decision au tray (`32854f0c1`)
+
+### Corrections
+- **veille,conseil** : veilleur ligne a ligne + conseil multi-roles (EX-ADV) (`b941f21f1`)
+- **ci-proof** : reprise exige le contexte d'env hors compte (`a1eed44fc`)
+- **garde-pipelines** : mot-cle veille colle a une lettre n'est pas une veille (`a2bee066b`)
+- **oauth** : portee mcp:hub seule annoncee a la ressource et au defi 401 (`b4437dc0c`)
+- **intent-risk** : le repli lexical ne scanne plus les donnees stockees (`743f8d24c`)
+- **post-commit** : un git diff-tree en echec est dit ILLISIBLE, pas 0 fichier (`2fde4a649`)
+- **tray** : fenetre de validation a delai, expiration = NON notifie (`8cf807af4`)
+- **intent-risk** : le contenu d'un script run_job est soumis aux motifs (`4138efcfc`)
+- **ordres** : une fenetre de validation expiree n'est pas un refus de l'owner (`f7aca191f`)
+- **tray** : Non par defaut sur toute fenetre Oui/Non (Entree tapee ailleurs valait Oui) (`110649f02`)
+- **tray** : une expiration = un seul toast EXPIRE ; demandeur notifie ERR_TIMEOUT (`a06e25829`)
+- **flaps** : un reveil a echeance ou un rendormissement du superviseur n'est pas un flap (`b77344143`)
+- **flaps** : ligne de boot illisible journalisee au lieu d'etre avalee (`6e1936d29`)
+
+### Documentation
+- **maturite** : exigences EX-CARD-01..05 au contrat (spec, sans code) (`0a4c1905b`)
+- **gouvernance** : spec conseil multi-roles (EX-ADV-01..06) (`dfd4911c5`)
+- **index** : INDEX.md regenere (CONTRACTS, SPEC_CONSEIL_MULTI_ROLES) (`8792e5f43`)
+- **specs** : retro-specification regeneree (forge_spec_extractor --ecrire) (`76f87d8c9`)
+- **backup** : marquer forge_backup_hotswap PERIME (F: plus hot-swap, disque 2, fin de vie) (`912798721`)
+- **contrat** : exigences normatives du pare-feu d'intention et de la negociation au tray (`0c62e3c73`)
+- **specs** : regeneration (05_UX_AX perimee au --verifier) (`df6b395c0`)
+- **index** : INDEX.md regenere (CHANTIER_CERTIF_INCREMENTALE) (`09b40fe23`)
+- **specs** : specs regenerees (05_UX_AX perimee, numeros de ligne) (`58bf807ea`)
+
+### Maintenance
+- **pure-tests** : inscrire les 7 NR des 14-15/12 dans PURE_TESTS (`05e4227d9`)
+- **chantier** : subprocess texte avec errors=replace (gate firehose) (`4f80f082d`)
+- **nr** : promotion canonique, signature doublee pour juger ce que le test vise (`34aab2583`)
+- **release** : version 0.23.0 (`175bece50`)
+
+### Autres
+- config(pairs): Perplexity ring 2 comme ChatGPT (decision owner 14/12) (`97031696e`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 6cf77ce3b, fichiers nommes seuls) (`a13ab7028`)
+- integre(OAUTH_nkc_b9STzonOBxBdx5G4b9P4J3Gz): livraison (reconcilie 5436e3e23, fichiers nommes seuls) (`8bf591c24`)
+- integre(OAUTH_nkc_b9STzonOBxBdx5G4b9P4J3Gz): livraison (reconcilie b09290e9e, fichiers nommes seuls) (`5b47ca948`)
+- integre(OAUTH_nkc_b9STzonOBxBdx5G4b9P4J3Gz): livraison (reconcilie ad3c39386, fichiers nommes seuls) (`6912590da`)
+- integre(OAUTH_nkc_b9STzonOBxBdx5G4b9P4J3Gz): livraison (reconcilie 5cb7fe36d, fichiers nommes seuls) (`8c9452942`)
+- integre(OAUTH_nkc_b9STzonOBxBdx5G4b9P4J3Gz): livraison (reconcilie 6604a9b30, fichiers nommes seuls) (`06daadc62`)
+- integre(OAUTH_nkc_b9STzonOBxBdx5G4b9P4J3Gz): livraison (reconcilie 884e8cd58, fichiers nommes seuls) (`4a3219291`)
+- integre(OAUTH_nkc_b9STzonOBxBdx5G4b9P4J3Gz): livraison (reconcilie c7a506433be9d5b1def4d706893007cd03b78126, fichiers nommes seuls) (`49d93594c`)
+
+
+<!-- changelog: e02658084..f3ce47139 -->
+## 2026-12-14 — alpha `e02658084..f3ce47139` (203 commits)
+
+### Nouveautés
+- **release** : release-notes@vX -- synthese en tete du corps, par le bot (`f3b687d29`)
+- **github-app** : notes de release ecrites cote hote par nokido-agent[bot] (`816357d29`)
+- **coffre** : --importer scelle une cle importee (cle du bot) au coffre reserve (`757127228`)
+- **ci-reference** : Lot 0a SPEC CI rev5 -- verrou, traces, flux, gates nommes (`fed6535fc`)
+- **ci** : etage 0 avant la suite complete, registre des cliquets, chantier actif cote hub (`5ffe543f1`)
+- **hooks** : mesure des hooks exportee sous l'owner (constitution L0) (`daa5a7c4d`)
+- **dev-mode** : attestation signee Ed25519, seul override owner (EXG-C11) (`7c96893fe`)
+- **personas** : gel des 9 personas sante + SPEC EXG-C14 agents metiers (`9181a6b1a`)
+- **personas** : contrat garde_fou sante v1 en liste blanche (`538aaf59e`)
+- **sandbox** : EXG-C16 G1 -- charger_profil ouvert a LaForgeSbxExec (profil AppContainer) (`0abe0c8a8`)
+- **sandbox** : EXG-C16 G2-G4 -- code non fiable en AppContainer sans reseau (interrupteur) (`753b792a7`)
+- **sandbox** : EXG-C16 -- le conteneur lit le code du depot (app/, tools/), pas ses donnees (`02a73861d`)
+- **sandbox** : EXG-C16 -- le reprovisioning rejoue le conteneur si l'interrupteur est pose (`68a4f8881`)
+- **sandbox** : EXG-C16 G6 -- l'oracle execute un extrait pur en CPython WASI dans le conteneur (`706c6e9e1`)
+- **qdrant** : EXG-C17 (a) -- les clients envoient la cle Qdrant si elle existe (`d8bb7fccb`)
+- **qdrant** : EXG-C17 (b)(c) -- sondes authentifiees, cles passees au serveur, --generer-cles (`2472da3e1`)
+- **audit** : EXG-C18 sentinelle API Docker en TCP (2375/2376), backend-agnostique (`92b44f2a1`)
+- **quota** : quota AGY reel via agy usage --json (reprise da218956b corrigee) (`eaeff4fce`)
+- **web** : page clients OAuth lot B (reprise ccdf0e06c, NR corriges) (`6b7a4118e`)
+- **identite** : Copilot CLI monte en ring 2 (decision owner 13/12) (`cb2a4c437`)
+- **oauth** : lot C page clients -- RFC 7592 sous gardes IDN-RAT, A1 fail-closed, A2 (`c0f69d252`)
+- **oauth** : servir la page Clients OAuth sous garde owner loopback (`dacc65460`)
+- **pare-feu** : negociation resolue au tray, accord a usage unique (`ab824fe57`)
+- **statusline** : ce qui travaille et a combien (TRAV), plus de DEL 0 (`a405e4066`)
+- **veille** : suivre une decision du tray (--ordre), rappel au depot (`9be7feaee`)
+- **ci-proof** : preuve CI signee (PRV-001 etape 2) (`c57d975bf`)
+- **ci-reference** : signer_run, le plan de controle reverifie puis signe (`dbccdcd18`)
+- **hub** : action signer_preuve_ci, identite HUB, journal canonique (`b1bb19843`)
+- **ci-proof** : cle publique HUB versionnee et lecteur verifie (`b1143cf95`)
+- **ci-reference** : --pre-vol, les gardes avant le GO (`bfe961498`)
+- **negociation** : l'owner lit l'intention, pas la requete brute (`9aa0e9045`)
+
+### Corrections
+- **ci** : push non certifie -> SUITE_NON_REJOUEE au lieu d'1 h de suite (`6c903a37a`)
+- **release** : le refus du jeton bot dit sa cause (`c3c41262e`)
+- **cortex** : Fork 2 avoue NON_CABLE au lieu d'un import fantome (`47c0dae0d`)
+- **rescue** : capture portable worktree, jamais d'ecrasement (`89ec863a0`)
+- **garde** : git -C <chemin> add n'est pas un lancement de CI (`d1eca83fc`)
+- **generation** : STABLE exige un arbre propre (`0125522f7`)
+- **promotion** : la preuve est jugee par certifie(), juge unique (`817d71b38`)
+- **otel** : l'export OTLP porte la parente des spans Nokido (`2d3a3ab7a`)
+- **nr** : solder les 3 rouges de la CI de reference bd22e96bc (`9cdbbfa0c`)
+- **tui** : /scan dit « retiree » au lieu d'ouvrir la page morte :7400/recon (`1c94b1f5b`)
+- **tool-gate** : chantier actif -- un worktree chantier/* declare est ecrivable (`88c22f861`)
+- **tool-gate** : chemin normalise avant de reconnaitre un worktree de chantier (`fd26d647c`)
+- **nr** : solde les 10 rouges de la CI de reference 898fa4736 (`2b2c42f32`)
+- **ci-reference** : ligne illisible du journal des runs dite ; reserve SPEC organ_map (`91b9caee4`)
+- **tool-gate** : panne du gate = refus d'ecrire, plus un ALLOW (constitution L1) (`6ff90d97c`)
+- **dev-mode** : chemin d'erreur de disarm marque muet-ok (`05a2ce92e`)
+- **depot** : fuite de chemin de profil retiree du suivi, EXG-C13 (liste blanche) (`d8f070ac0`)
+- **securite** : Compose local en loopback, .gitleaksignore non publie (`9a85c8526`)
+- **securite** : gateway a identite prouvee, images epinglees, cache sans pickle (`57451b7e7`)
+- **securite** : code genere sans secrets du hub, ClawHub confine (`eeaa440dc`)
+- **securite** : web_service gele, plus aucun shell=True actif (`0f68af0d7`)
+- **securite** : FORGE_DEV_MODE n'allege plus run python (EXG-C11) (`74f0c18d9`)
+- **securite** : R5 -- code non fiable sous un compte sans secrets (`38d5fa704`)
+- **sandbox** : provisionnement sans blocage ni creds desynchronises (`c452c4b83`)
+- **securite** : SQL lie dans mcp_bridge, pas de shell dicte au proxy cloud (`3ac88d312`)
+- **sandbox** : le groupe du bac ne lit plus que laforge_py314 (`74a70e5eb`)
+- **mcp_bridge** : query_rag passe par rag_fts, plus de balayage LIKE (`f5bb74b28`)
+- **sandbox** : retire le DENY sur les envs conda (hardlinks partages) (`544b11e53`)
+- **heartbeat** : pid d'un pouls jamais interpole dans un shell (`f26e2db95`)
+- **securite** : SQL n°2 et n°4 de l'audit Copilot (`d8d82ecb5`)
+- **census** : code d'un modele distant juge seulement sous un compte du bac (`adc4e52d7`)
+- **securite** : tout code d'agent ou de modele sous le compte sans secrets (`9f8ebae88`)
+- **securite** : dispatcher run_python des plans sous le compte sans secrets (`17a77dda4`)
+- **securite** : routes run du hub fermees au compte du bac par loopback (`6691be0dc`)
+- **securite** : API d'admin de Caddy coupee (`266ba549d`)
+- **securite** : artefacts de confiance de sandbox/ hors de portee du bac (`667a51895`)
+- **securite** : sortie reseau d'ollama coupee (voie de sortie du bac) (`bec682efc`)
+- **sandbox** : provisionnement idempotent, passes icacls /T evitees si deja heritables (`3b802c654`)
+- **sandbox** : identifiants du bac illisibles != compte non provisionne (R5) (`5b36f5c56`)
+- **sandbox** : EXG-C16 scripts du bac ecrits dans le dossier du conteneur (`9d24ff658`)
+- **sandbox** : EXG-C16 G3 -- ACE du conteneur en explicite sur l'env (liens durs pkgs) (`f0f8bd274`)
+- **run** : run python dit son code de sortie non nul ; EXG-C16 prouve par le chemin reel (`7c805f839`)
+- **sandbox** : EXG-C16 -- jamais de grant sur la racine du depot pour le conteneur (`340dab158`)
+- **sandbox** : EXG-C16 G5 -- le conteneur accede a la station et au bureau du lanceur (`379ee9527`)
+- **veille** : AGY (gemini_cli) reintegre le 13/12, quota OAuth rendu (owner) (`ee195621b`)
+- **bac** : EXG-C19 heritage de handles limite aux handles standard (HANDLE_LIST) (`8589638ec`)
+- **hub** : empreinte canonique d'integrer hors de la boucle asyncio (`5b24060e6`)
+- **oauth** : audience RFC 8693 inscrite dans le jeton echange (`5f3d7a4ed`)
+- **ci** : garde-pure -- 23 NR ajoutes declares (10 PURE_TESTS, 13 poste requis) (`1778fdcc7`)
+- **gardes** : la CI vit de son cote, negociation par elicitation (`723abeba8`)
+- **tray** : les decisions de la source reviennent au hub (`bd93202ce`)
+- **oauth** : jeton d'un client absent ou INCONNU refuse (fail-open) (`c3e58fbde`)
+- **ci** : 3 rouges de la CI e389 (import sys, RFC 7592, specs) + audit Copilot (`af7e4a4ae`)
+- **admission** : une CI = Python qui EXECUTE ci_local, pas sa mention (`a317a1950`)
+- **ci-reference** : instantane d'arbre lie au SHA sous le compte des jobs (`1ddb1f028`)
+- **hub** : search_recent par rag_fts, hors de la boucle d'evenements (`e4ad90d36`)
+- **signature** : typ JWS explicite et exige a la verification (`68c21cc43`)
+- **ci-proof** : JUnit illisible journalise, git status errors=replace (`5a642a9e3`)
+- **ci-proof** : etat_arbre lisible sous le compte des jobs (`73918b284`)
+- **hub** : signer_preuve_ci declaree dans le schema de l'outil hub (`6ef33fec1`)
+- **ci-proof** : une seule lecture de ci_proof.json pour verifier et signer (`7f369d335`)
+- **ci** : shard -- fermeture du job objet et detection OOM dites (`3ea4ae6b2`)
+- **tests** : instantane MCP et plafond de poids suivent signer_preuve_ci (`8849d5b68`)
+- **identites** : client OAuth de Copilot CLI rattache a COPILOT_CLI (`84caca0c6`)
+- **ci-reference** : signer_run refuse une preuve JSON non-objet (S6) (`36cb61a06`)
+- **tests** : 2 regressions de la CI de reference 31521c596 (`73da45888`)
+- **tests** : NR demandes_owner isoles du LLM local (CI ref 31521c596) (`d44dc350c`)
+- **bac,lean** : causes d'echec CI lisibles (groupes A et B, CI ref 31521c596) (`510c30f71`)
+- **bac** : regression de 510c30f71 + revue Copilot v3 verifiee (`6e0f2112b`)
+- **ci_local** : les blocs --impacte gardent le cacheprovider sous testmon (`a42e49a32`)
+- **dist** : git show rev:chemin suivi de --, plus de Filename too long (`abc55f482`)
+- **sandbox** : un worktree lit les identifiants du bac dans son depot principal (`6dd816784`)
+- **lean** : parallelisme Lean borne, plus d'echec .olean sous plafond memoire (`c1d5426f1`)
+- **ui** : plus d'import faiss inutilise, l'import d'un handler passe de 2486 a 67 Mo (`2fae1c616`)
+- **ci** : OpenMP borne a 1 thread dans les sous-processus CI, plus d'OOM de shard (`f8f613935`)
+- **securite** : leurre Slack de red team assemble a la compilation, plus de faux secret en clair (`f589c2952`)
+- **egress** : liste blanche sandbox/ au public, exception nominative '!chemin' (`789c0a203`)
+- **egress** : juge unique canonique, scan de promotion sans contournement (`024d11902`)
+
+### Documentation
+- aligner MANUAL, guide de survie, wiki et README sur le code vivant (`7ebdaa3cb`)
+- **llms** : llms-full.txt suit la preuve NPU du README (`575edc96f`)
+- **gouvernance** : SPEC constitution, policy, adaptateurs rev1 (`8ecd5ebbf`)
+- **gouvernance** : SPEC constitution rev2, decisions owner (`89728d035`)
+- **gouvernance** : SPEC constitution rev3, mode dev et roles metier (`ea632f439`)
+- **index** : regenere docs/INDEX.md (SPEC EXG-C14) (`15a4e0339`)
+- **constitution** : EXG-C15 code non fiable sans secrets + contrat sante (`19934b7ec`)
+- **constitution** : EXG-C15 compte exec PROUVE apres restart hub (`5c94b1f17`)
+- **constitution** : EXG-C15 oracle et shell PROUVES sous le compte sans secrets (`e30fe37c4`)
+- **constitution** : EXG-C15 loopback -- routes run et admin Caddy fermes, restes ouverts nommes (`dff15cfb8`)
+- **constitution** : EXG-C15 sortie -- ollama relais coupe, canal DNS du bac mesure (residuel) (`3d0881937`)
+- **constitution** : EXG-C15 canal ICMP du bac hors ligne mesure (`2eab47c94`)
+- **constitution** : EXG-C16 proposee -- code non fiable en AppContainer sans reseau (`eff27db1a`)
+- **constitution** : EXG-C16 criteres 2-5 mesures (AppContainer coupe DNS, ICMP, TCP, loopback) (`c1d8d6ada`)
+- **constitution** : EXG-C16 criteres 1 et 6 mesures (python en conteneur, arbre owner refuse) (`34c0c35b8`)
+- **spec** : EXG-C16 G5 prouve par le chemin reel (`65a783554`)
+- **spec** : EXG-C16 -- correction, CPython WASI existe (affirme absent a tort) (`c8ab6104a`)
+- **spec** : EXG-C16 G6 prouve par le chemin reel (oracle WASI dans le conteneur) (`867c26bc4`)
+- **spec** : EXG-C17 prouve -- Qdrant exige ses cles (401 sans, 403 en ecriture lecture seule) (`074c9f6ce`)
+- **gouvernance** : matrice conformite identite (SPIFFE, CapBAC, JWS) (`2a4cdd459`)
+- **gouvernance** : registre des comptes PARTIEL (owner sans label) (`3a409f8f3`)
+- **identite** : etats IDN-NOM/AGY apres 958ef79ef ; note consentement a venir (`4cc8ee506`)
+- **identite** : spec page locale Clients OAuth (IDN-PAGE-001..008, RFC) (`809dd4eef`)
+- **identite** : SPIFFE forme longue, RFC 7592 complete sous gardes IDN-RAT (`e87c5d64a`)
+- **identite** : spec executeur Copilot CLI headless (IDN-COP-001..009) (`db5bd9531`)
+- **identite** : isolement des executeurs delegues IDN-EXE-001..008 (mesure 13/12) (`8a717396c`)
+- **identite** : IDN-EXE-009/010 bac Docker autogere, parametrable par executeur (`273c91217`)
+- **gouvernance** : spec du proxy de session CLI (`47182a2f4`)
+- index a jour (spec proxy de session CLI) (`cacc54e87`)
+- **gouvernance** : proxy CLI, reservation/restitution et preuve de console (`252094220`)
+- **ci** : spec provenance de bout en bout CI -> release publique (`00a49d03d`)
+- **gouvernance** : spec arbre des capacites a roles croises (`7964f76d3`)
+- index des docs et specs produit regeneres (etage 0 CI) (`35324f787`)
+- **ci** : PRV-001 conception retenue -- signature par le hub, verificateur Rust (`19a1f1040`)
+- **ci** : PRV-TSA -- horodatage qualifie eIDAS des SHA certifies (`5f5deda69`)
+- **ci** : apport ChatGPT horodatage/INPI digere pour PRV-TSA (`dc84dcd7b`)
+- **ci** : revue AGY verifiee par attaque + tour d'experts PRV-001 (`b7ea4f544`)
+- **conformite** : matrice reglementaire de commercialisation digeree (`2a9a65fd9`)
+- **specs** : retro-spec regeneree apres l'instantane MCP (8849d5b68) (`17e07e061`)
+- **specs** : retro-spec regeneree (pre-CI apres S6) (`8860b83a8`)
+- **specs** : retro-spec regeneree (pre-CI apres 369791aa2) (`a446fc075`)
+- **specs** : regeneration apres 510c30f71 et 6e0f2112b (`c68ddcd4d`)
+- **maturite** : contrat TRL par profil + NTP (tenue de promesse) (`60239d9de`)
+- **maturite** : correspondance code resolue (fichier:ligne), signature CI nuancee (`0b780dce3`)
+- **maturite** : EX-FED-01..03, les cartes du corps comme sources de preuve (`222cd1337`)
+- **maturite** : EX-FED-04/05, coffre Obsidian comme rendu, collision VERIFIED (`4941334cf`)
+- **maturite** : niveaux MLTRL marques non sources (revue du livrable AGY) (`99a4492e0`)
+- **maturite** : niveaux MLTRL 0-9 sources sur l'article primaire (`c508328f4`)
+- **identite** : IDN-COP-001/004 mesures sous le compte owner (`dd8fd059a`)
+- **specs** : regeneration (03_APPFLOW perimee, rouge CI 948cf68cd) (`f3ce47139`)
+
+### Maintenance
+- **registry** : marquer muet-ok le repli nominal hors flux SSE (`c5699f28f`)
+- **ci** : inscrire les 3 NR du 12/12 dans PURE_TESTS (`5953821e7`)
+- **public** : suite pure sur push main, bloquante sur main (`ec1e22e64`)
+- **rescue** : subprocess texte avec errors=replace dans le NR (`8139d35ea`)
+- **ci** : NR du bot hermetiques, schema github a jour, PURE_TESTS (`33051d173`)
+- **tool-gate** : errors=replace sur le sous-processus du NR fail-closed (`0d650c47d`)
+- **appui** : retirer le test d'appui d'un module jamais suivi (`321cc860b`)
+- **sandbox** : ps() -- expiration de relecture marquee muet-ok (`21426c822`)
+- **miroirs** : secrets de publication dans l'environnement « miroirs » (`6f46e9bbf`)
+- **audit** : marquer muet-ok la cle PortProxy absente (aucune regle) (`5cb0aa835`)
+- **services** : NokidoTaskExecutorAntigravity reactive, quota AGY rendu (owner 13/12) (`6621280cd`)
+- **nr** : matrice loopback a jour d'EXG-C15 (dimension compte de l'appelant) + SPEC EXG-C19 prouve (`35d2afd80`)
+- **nr** : IDN-SIG-001 reel (tautologie retiree), etats matrice (`803c2d746`)
+- **oauth** : A1 observe le comportement, index des docs a jour (`2c9832eca`)
+- **hermetisme** : livraison AGY corrigee, rappel sans compteur vivant (`a013d4cd1`)
+- **garde-pure** : NR du miroir du tray dans PURE_TESTS (`ceebd1cc2`)
+- **bac** : skip motive quand les identifiants du bac sont illisibles (`8d5c62421`)
+- **ci** : ACL installeur capte icacls direct ; recon_run dit sa reponse (`d4a588ba3`)
+- **ci** : 8 NR du 13/12 inscrits dans PURE_TESTS (`0f4c8957a`)
+- **nr** : durcir NR TOCTOU et boucle hub (revue Copilot web v2) (`369791aa2`)
+- **negociation** : intention observee par comportement au depot tray (`54f11f92f`)
+- **maturite** : NR du niveau de tenue de promesse (rouge attendu) (`cf15d6284`)
+- **securite** : fixtures factices sans motif de secret en clair, NR etendu au depot (`03515277f`)
+- **ci** : NR borne OpenMP par comportement, plus par lecture de source (`9819a532b`)
+- **ci** : 7 rouges de la CI 948cf68cd (tests, pas le code) (`24733bfb6`)
+
+### Autres
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie ab1fe3d2d, fichiers nommes seuls) (`dc0e0ead4`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 9213d2e7e, fichiers nommes seuls) (`2a6dd94d3`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 23c9538df, fichiers nommes seuls) (`958ef79ef`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 11045a01a, fichiers nommes seuls) (`2f8307ab0`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 533317c48, fichiers nommes seuls) (`aec70f001`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 28055533d, fichiers nommes seuls) (`ebb5e702f`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): fix(membrane): 4 fuites P0 fail-closed MEM-CRYPTO/EGRESS/RESTORE (AGY 811ec19f8, NR corrige a part) (reconcilie 811ec19f8, fichiers nommes seuls) (`00a65bc92`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): test(membrane): NR P0 corrige (reprise agt_claude du NR AGY) (reconcilie 4d8e8c2d4, fichiers nommes seuls) (`2a1f74c03`)
+- integre(ANTIGRAVITY): livraison (reconcilie 0fa2f4719, fichiers nommes seuls) (`18b5d3a22`)
+- integre(ANTIGRAVITY): livraison (reconcilie 1f4ff9524, fichiers nommes seuls) (`cf0bac21e`)
+- integre(ANTIGRAVITY): livraison (reconcilie e301a91eb, fichiers nommes seuls) (`9338c6e7c`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie e7e86ad63, fichiers nommes seuls) (`bf776e154`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie bef092acb, fichiers nommes seuls) (`9a42465e7`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 2edcc742e, fichiers nommes seuls) (`cfc0f111b`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 9729f8efe, fichiers nommes seuls) (`ef3153921`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie b688d629f, fichiers nommes seuls) (`9680206a1`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 776e04610, fichiers nommes seuls) (`751e67b5b`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 05262b5b4, fichiers nommes seuls) (`9a93d4747`)
+- integre(OAUTH_nkc_nB_cVTqrBw29x1NEtsQlr_-o): livraison (reconcilie 004964345, fichiers nommes seuls) (`9e72313c6`)
+
+
+<!-- changelog: 91f14420e..0f68af0d7 -->
+## 2026-12-12 — alpha `91f14420e..0f68af0d7` (5 commits)
+
+### Nouveautés
+- **personas** : gel des 9 personas sante + SPEC EXG-C14 agents metiers (`9181a6b1a`)
+
+### Corrections
+- **securite** : Compose local en loopback, .gitleaksignore non publie (`9a85c8526`)
+- **securite** : gateway a identite prouvee, images epinglees, cache sans pickle (`57451b7e7`)
+- **securite** : code genere sans secrets du hub, ClawHub confine (`eeaa440dc`)
+- **securite** : web_service gele, plus aucun shell=True actif (`0f68af0d7`)
+
+
+<!-- changelog: 14eddd08e..d8f070ac0 -->
+## 2026-12-12 — alpha `14eddd08e..d8f070ac0` (3 commits)
+
+### Nouveautés
+- **dev-mode** : le mode dev se prouve par une attestation signee verifiable par tous les gardes, seul override de l'owner (`7c96893fe`)
+
+### Corrections
+- **depot** : le depot ne suit plus de chemin portant le profil de l'owner (sorties de build Cython) ; .gitignore assaini (`d8f070ac0`)
+
+<!-- changelog: 0d15c897c..0d650c47d -->
+## 2026-12-12 — alpha `0d15c897c..0d650c47d` (4 commits)
+
+### Nouveautés
+- **hooks** : la mesure des hooks Claude est exportee a chaque demarrage et jugee conforme seulement si elle est complete et prise par l'owner (`daa5a7c4d`)
+
+### Corrections
+- **tool-gate** : forge_tool_gate refuse l'ecriture et le shell quand il tombe en panne au lieu de les laisser passer (`6ff90d97c`)
+
+<!-- changelog: 5abbb01bd..89728d035 -->
+## 2026-12-12 — alpha `5abbb01bd..89728d035` (2 commits)
+
+### Documentation
+- **gouvernance** : SPEC de gouvernance : constitution, policy operationnelle et adaptateurs de surface (`8ecd5ebbf`)
+
+<!-- changelog: 732b25de9..5ffe543f1 -->
+## 2026-12-12 — alpha `732b25de9..5ffe543f1` (1 commit)
+
+### Nouveautés
+- **ci** : etage 0 avant la suite complete, registre des cliquets, chantier actif cote hub (`5ffe543f1`)
+
+<!-- changelog: 898fa4736..91b9caee4 -->
+## 2026-12-12 — alpha `898fa4736..91b9caee4` (5 commits)
+
+### Nouveautés
+- **ci-reference** : Lot 0a SPEC CI rev5 -- verrou, traces, flux, gates nommes (`fed6535fc`)
+
+### Corrections
+- **tool-gate** : chantier actif -- un worktree chantier/* declare est ecrivable (`88c22f861`)
+- **tool-gate** : chemin normalise avant de reconnaitre un worktree de chantier (`fd26d647c`)
+- **nr** : solde les 10 rouges de la CI de reference 898fa4736 (`2b2c42f32`)
+- **ci-reference** : ligne illisible du journal des runs dite ; reserve SPEC organ_map (`91b9caee4`)
+
+<!-- changelog: bd22e96bc..575edc96f -->
+## 2026-12-12 — alpha `bd22e96bc..575edc96f` (4 commits)
+
+### Corrections
+- **nr** : solder les 3 rouges de la CI de reference bd22e96bc (`9cdbbfa0c`)
+- **tui** : /scan dit « retiree » au lieu d'ouvrir la page morte :7400/recon (`1c94b1f5b`)
+
+### Documentation
+- aligner MANUAL, guide de survie, wiki et README sur le code vivant (`7ebdaa3cb`)
+- **llms** : llms-full.txt suit la preuve NPU du README (`575edc96f`)
+
+<!-- changelog: 805a17b72..33051d173 -->
+## 2026-12-12 — alpha `805a17b72..33051d173` (9 commits)
+
+### Corrections
+- **cortex** : Fork 2 avoue NON_CABLE au lieu d'un import fantome (`47c0dae0d`)
+- **rescue** : capture portable worktree, jamais d'ecrasement (`89ec863a0`)
+- **garde** : git -C <chemin> add n'est pas un lancement de CI (`d1eca83fc`)
+- **generation** : STABLE exige un arbre propre (`0125522f7`)
+- **promotion** : la preuve est jugee par certifie(), juge unique (`817d71b38`)
+- **otel** : l'export OTLP porte la parente des spans Nokido (`2d3a3ab7a`)
+
+### Maintenance
+- **public** : suite pure sur push main, bloquante sur main (`ec1e22e64`)
+- **rescue** : subprocess texte avec errors=replace dans le NR (`8139d35ea`)
+- **ci** : NR du bot hermetiques, schema github a jour, PURE_TESTS (`33051d173`)
 
 <!-- changelog: 21f103aee..9d979afa6 -->
 ## 2026-12-11 — alpha `21f103aee..9d979afa6` (21 commits)

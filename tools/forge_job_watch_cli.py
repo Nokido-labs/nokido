@@ -1217,6 +1217,51 @@ def surveiller_veilles(ids, max_s, intervalle, gel_s, db=None, ecrire=None, horl
         dormir(intervalle)
 
 
+_ORDRE_EN_ATTENTE = frozenset({"depose", "pris"})
+
+
+def surveiller_ordre(ordre_id, max_s=900, intervalle=2, journal=None, ecrire=print, horloge=time.time,
+                     dormir=time.sleep) -> int:
+    """Owner 13/12 « tu devrais le monitorer a chaque fois » : suit UNE decision deposee au tray dans
+    logs/ordres_bureau.jsonl. Chaque evenement neuf de l'ordre = une ligne ; le premier evenement qui n'est plus
+    une attente (depose, pris) est la decision : on l'imprime et on rend la main. Journal illisible : dit, jamais
+    lu comme « pas de decision ». NR tests/nr/test_job_watch_ordre_nr.py."""
+    import json as _json
+
+    chemin = Path(journal) if journal else Path(__file__).resolve().parents[1] / "logs" / "ordres_bureau.jsonl"
+    vus, debut, illisible_dit = 0, horloge(), False
+    while True:
+        try:
+            lignes = chemin.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            if not illisible_dit:
+                ecrire("ORDRE %s : journal ILLISIBLE (%s) -- l'absence de decision n'est pas prouvee"
+                       % (ordre_id, type(exc).__name__))
+                illisible_dit = True
+            lignes = []
+        evts = []
+        for brut in lignes:
+            if ordre_id not in brut:
+                continue
+            try:
+                e = _json.loads(brut)
+            except ValueError:  # muet-ok : ligne tronquee en cours d'ecriture, relue au tour suivant
+                continue
+            if ordre_id in (e.get("id"), e.get("ordre")):
+                evts.append(e)
+        for e in evts[vus:]:
+            nom = str(e.get("evenement") or "?")
+            extra = " ".join("%s=%s" % (k, e[k]) for k in ("action", "consommateur", "oui", "motif") if k in e)
+            ecrire("ORDRE %s %s %s" % (ordre_id, nom, extra))
+            if nom.lower() not in _ORDRE_EN_ATTENTE:
+                return 0
+        vus = len(evts)
+        if horloge() - debut >= max_s:
+            ecrire("ORDRE %s : AUCUNE decision en %d s (en attente au tray)" % (ordre_id, max_s))
+            return 3
+        dormir(intervalle)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # `--job` et `--task` s'excluent : un seul sujet par surveillance. Sans
@@ -1230,6 +1275,8 @@ def main(argv=None) -> int:
                        help="suit les delegations du demandeur (tasks.db) : transitions et gels")
     cible.add_argument("--hub-restart", action="store_true",
                        help="apres un ordre restart-hub : rend la main quand un NOUVEAU hub ecoute :8766 et repond")
+    cible.add_argument("--ordre", metavar="ORDRE_ID",
+                       help="decision deposee au tray (ordre-<hex>) : evenements, rend la main a la decision")
     cible.add_argument("--veille", metavar="WJ_IDS",
                        help="chaines de veille approfondie wj_a[,wj_b] : changements d'etat, verdict final")
     ap.add_argument("--listen", action="store_true",
@@ -1262,6 +1309,11 @@ def main(argv=None) -> int:
             print("REFUS : --veille attend des identifiants wj_<hex> separes par des virgules")
             return 2
         return surveiller_veilles(ids, a.max_s, a.intervalle, a.gel_s, db=a.db)
+    if a.ordre:
+        if not _re.fullmatch(r"ordre-[0-9a-f]{6,32}", a.ordre):
+            print("REFUS : --ordre attend un identifiant ordre-<hex>")
+            return 2
+        return surveiller_ordre(a.ordre, max_s=min(a.max_s, 1800), intervalle=min(a.intervalle, 3))
     if a.hub_restart:
         return surveiller_hub_restart(max_s=min(a.max_s, 900), intervalle=min(a.intervalle, 5))
     if a.delegations:
@@ -1942,7 +1994,10 @@ def ecouter_delegations(db=None, de=None, gel_s=300, max_s=4800, intervalle=20, 
 if __name__ == "__main__":
     # Sortie UTF-8 : elle est lue par Monitor, qui affichait « TERMINE rc=0 � le rc » en cp1252
     # (audit des prompts du 15/10, constat 1).
+    # line_buffering (14/12) : lu par un TUBE, stdout est tamponne par blocs ; `surveiller` ecrit par `print` nu, et
+    # le Monitor tue le veilleur a son echeance -> tampon PERDU : 2 x 30 min muets pendant la CI 948cf68cd, puis tout
+    # livre d'un bloc a la fin du job. Chaque ligne doit partir a l'instant ou elle est ecrite.
     for _flux in (sys.stdout, sys.stderr):
         if hasattr(_flux, "reconfigure"):
-            _flux.reconfigure(encoding="utf-8", errors="replace")
+            _flux.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     raise SystemExit(main())

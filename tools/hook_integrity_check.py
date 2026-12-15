@@ -528,6 +528,86 @@ def _ouvrir_tache_diagnostic(problemes, appel_hub=None, tasks_db=None, agent="CL
     return {"etat": "OUVERTE", "task_id": str(d["task_id"]), "marqueur": marqueur}
 
 
+# SPEC constitution rev2 (docs/gouvernance/SPEC_CONSTITUTION_POLICY_ADAPTATEURS_2026-12-12.md), lot L0 / EXG-C03 :
+# la mesure des hooks ne vaut que prise SOUS LE COMPTE OWNER (le compte des jobs lit `~/.claude/settings.json`
+# ILLISIBLE, job_e07b46615ce9). Ce hook tourne au SessionStart sous l'owner : il ECRIT sa mesure, les NR la jugent.
+# `sandbox/*.json` est ignore par git : la mesure, ecrite a chaque demarrage, ne salit jamais l'arbre.
+EXPORT_MESURE = Path(__file__).resolve().parent.parent / "sandbox" / "hooks_integrity_owner.json"
+EXPORT_MAX_AGE_S = 7 * 24 * 3600
+# Configurations des AUTRES clients dans le profil owner : EXISTENCE seulement, jamais le contenu (secrets possibles).
+CONFIGS_CLIENTS = {
+    "agy": ".gemini/settings.json",
+    "codex": ".codex/config.toml",
+    "opencode": ".config/opencode/opencode.json",
+    "vibe": ".vibe/config.toml",
+}
+
+
+def _etat_fichier(p: Path) -> str:
+    """Trois etats, jamais deux : present / absent / illisible:<raison>. N'ouvre PAS le fichier en lecture de contenu."""
+    try:
+        return "present" if p.is_file() else "absent"
+    except OSError as e:
+        return "illisible: %s" % type(e).__name__
+
+
+def construire_mesure(rows, inv, ref, compte, maintenant):
+    """Mesure exportable : rien n'y est conclu, `verdict_conformite` juge. `compte` = qui a mesure."""
+    home = _home_owner()
+    ecarts = _ecarts_au_reference(rows, ref) if ref is not None else []
+    return {
+        "schema": 1, "ts": maintenant, "compte": compte, "owner": home.name,
+        "perimetre_complet": _perimetre_complet(inv),
+        "settings": [{"chemin": c, "etat": e} for c, e in inv],
+        "n_cablages": len(rows),
+        "morts": [r["cible"] for r in rows if r.get("etat") == "mort"],
+        "illisibles": [r["cible"] for r in rows if r.get("etat") == "illisible"],
+        "reference": "ok" if ref is not None else "absente_ou_illisible",
+        "ecarts": [{"genre": g, "cle": k} for g, k, _a, _r in ecarts],
+        "dormants": [d["garde"] for d in _dormants(rows)],
+        "configs_clients": {nom: _etat_fichier(home / rel) for nom, rel in CONFIGS_CLIENTS.items()},
+    }
+
+
+def exporter_mesure(mesure, chemin=None):
+    """Ecriture atomique. Rend (ok, detail) : un export rate se DIT, il ne casse jamais le demarrage."""
+    cible = Path(chemin) if chemin else EXPORT_MESURE
+    try:
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cible.with_suffix(".tmp")
+        tmp.write_text(json.dumps(mesure, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, cible)
+        return True, str(cible)
+    except OSError as e:
+        return False, "%s: %s" % (type(e).__name__, e)
+
+
+def verdict_conformite(mesure, maintenant, owner=None):
+    """EXG-C03 : CONFORME seulement si TOUT est prouve (liste blanche). Mesure absente, prise par un autre compte,
+    perimee, perimetre incomplet, garde mort ou illisible, ou config client illisible -> NON_CONFORME + motifs."""
+    if not isinstance(mesure, dict):
+        return "NON_CONFORME", ["mesure absente ou illisible"]
+    motifs = []
+    attendu = owner or _home_owner().name
+    if str(mesure.get("compte", "")).lower() != attendu.lower():
+        motifs.append("mesure prise par %r, pas par l'owner %r" % (mesure.get("compte"), attendu))
+    ts = mesure.get("ts")
+    if not isinstance(ts, (int, float)) or maintenant - ts > EXPORT_MAX_AGE_S or ts > maintenant + 300:
+        motifs.append("mesure perimee ou non datee")
+    if mesure.get("perimetre_complet") is not True:
+        motifs.append("perimetre des settings incomplet")
+    if mesure.get("n_cablages", 0) <= 0:
+        motifs.append("aucun cablage vu (rien vu != rien a garder)")
+    if mesure.get("morts") or mesure.get("illisibles"):
+        motifs.append("garde(s) mort(s) ou illisible(s)")
+    if mesure.get("reference") != "ok":
+        motifs.append("reference de cablage absente ou illisible")
+    for nom, etat in (mesure.get("configs_clients") or {}).items():
+        if str(etat).startswith("illisible"):
+            motifs.append("config client %s illisible" % nom)
+    return ("CONFORME" if not motifs else "NON_CONFORME"), motifs
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -539,6 +619,9 @@ def main(argv=None):
     ap.add_argument("--detail", action="store_true",
                     help="tout le detail (ecarts, orphelins, recouvrements, dormants) ; par defaut UNE "
                          "ligne au demarrage quand rien n'est mort ni illisible (owner 4/11 : contexte)")
+    ap.add_argument("--exporter", default="",
+                    help="chemin de l'export JSON de la mesure (defaut : sandbox/hooks_integrity_owner.json, "
+                         "ecrit seulement pour le perimetre reel, sans --settings)")
     ap.add_argument("--ouvrir-tache", action="store_true",
                     help="si filet troue : ouvre une tache de diagnostic via `hub task assign` (idempotent)")
     args = ap.parse_args(argv)
@@ -648,6 +731,15 @@ def main(argv=None):
             suff = "" if d["compile"] == "ok" else " [%s]" % d["compile"]
             print("  DORMANT   %s%s" % (d["garde"], suff))
     sys.stdout = _vrai_stdout
+    # L0 / EXG-C03 : exporter la mesure du perimetre REEL (sans --settings : un perimetre de test ne remplace jamais
+    # la mesure owner) ; --exporter force un chemin (tests).
+    if args.exporter or not args.settings:
+        import getpass
+        import time
+        _ok, _det = exporter_mesure(construire_mesure(rows, inv, ref, getpass.getuser(), time.time()),
+                                    args.exporter)
+        if not _ok:
+            print("[hook-integrity] mesure NON exportee (%s) -- EXG-C03 la jugera NON_CONFORME" % _det)
     non_routes = _outils_non_routes(rows)
     if non_routes:
         # Alerte REELLE, toujours visible (owner 4/11 : une ligne si tout va bien, le detail en cas d'alerte).

@@ -149,8 +149,12 @@ def admettre_lancement(script: str, online: bool = False, lane: str = "", rss_ca
         return {"ok": True, "lane": lane}  # muet-ok: module du depot absent -> on ne bloque pas le hub
     # 4. CI EN COURS (2026-12-09, owner « inadmissible, apprends de tes erreurs ») : le runner GitHub tourne
     # sur ce poste ; un job ajoute pendant une CI la fait annuler au plafond (5 recidives, la derniere :
-    # run 48102930618). Refus pour TOUTES les voies, leger ou lourd. Interrupteur lu a chaque appel :
-    # LAFORGE_ADMISSION_CI_MODE = ferme (defaut, toute valeur inconnue) | observe (admet, journalise).
+    # run 48102930618). 13/12 (owner « la CI doit vivre de son cote ») : le refus EN BLOC gelait tout le poste
+    # (un calcul d'empreinte de 1 ms mure ~1 h). Desormais seule une CHARGE DE CI (pytest, ci_local,
+    # forge_ci_reference : forge_lane_admission.script_charge_ci) est refusee ; tout autre job passe l'admission
+    # RAM/CPU/disque ci-dessous, qui garde la place de la CI. Interrupteur lu a chaque appel :
+    # LAFORGE_ADMISSION_CI_MODE = charge (defaut) | ferme (ancien refus en bloc, et toute valeur inconnue)
+    # | observe (admet, journalise).
     import os as _os
     _ci_fn = getattr(_la, "ci_en_cours", None)
     if _ci_fn is not None:
@@ -160,11 +164,22 @@ def admettre_lancement(script: str, online: bool = False, lane: str = "", rss_ca
             _ci = None
             log.warning("[admission] detection de CI illisible (%s)", type(e).__name__)
         if _ci:
-            if _os.environ.get("LAFORGE_ADMISSION_CI_MODE", "ferme").lower().strip() == "observe":
+            _mode_ci = _os.environ.get("LAFORGE_ADMISSION_CI_MODE", "charge").lower().strip()
+            _charge_fn = getattr(_la, "script_charge_ci", None)
+            try:
+                _est_charge = True if _charge_fn is None else bool(_charge_fn(script))
+            except Exception as e:  # noqa: BLE001 -- jugement illisible : charge (ferme par defaut)
+                _est_charge = True
+                log.warning("[admission] jugement de charge illisible (%s) : refus par precaution", type(e).__name__)
+            if _mode_ci == "observe":
                 log.warning("[admission] CI en cours (%s) -- job ADMIS en mode observe : %s", _ci, lane)
+            elif _mode_ci == "charge" and not _est_charge:
+                log.info("[admission] CI en cours (%s) -- %s n'est pas une charge de CI : admission ressources", _ci, lane)
             else:
                 return {"ok": False, "admit": False, "lane": lane, "ci": _ci,
-                        "reason": "CI en cours sur ce poste (%s) : aucune charge ajoutee pendant une CI" % _ci,
+                        "reason": ("CI en cours sur ce poste (%s) : aucune charge de CI ajoutee pendant une CI%s" % (
+                            _ci, " (ce job lance pytest, ci_local ou forge_ci_reference)" if _mode_ci == "charge"
+                            else " (mode %s : refus en bloc)" % _mode_ci)),
                         "react": ("attendre le verdict de la CI (gh run view / forge_job_watch_cli) puis relancer ; "
                                   "pendant une CI : ecrire et lire seulement, jamais run_job ni Playwright ni pytest")}
     # CI-RAM-ADMISSION-004 : un `rss_cap_mb` explicite EST un poids declare (le gardien du wrapper l'impose,
@@ -277,6 +292,18 @@ def refus_script(sp: Path, root: Path, provenance: dict | None = None) -> str | 
         agent = str((provenance or {}).get("LAFORGE_AGENT") or "").strip().lower()
         if agent.startswith("agt_"):
             agent = agent[4:]
+        # 12/12 (decision owner « ACL + cablage ») : le worktree de CHANTIER declare (branche chantier/*) est celui de
+        # l'owner -- son code se lance, sinon un chantier ne peut jamais tester ce qu'il ecrit. Un EXECUTEUR delegue
+        # n'y a pas droit (CONTROL != OWNERSHIP) ; regle illisible = refus. Source unique : forge_worktree.
+        try:
+            from nokido_agent.tools import forge_worktree as _fwt
+        except Exception:  # noqa: BLE001  # muet-ok : sans la regle, le chantier n'est pas reconnu -> refus ci-dessous
+            _fwt = None
+        if _fwt is not None and _fwt.racine_chantier_declare(sp) is not None:
+            if agent and not _fwt.est_surface_executeur(agent):
+                return None
+            return ("script d'un worktree de chantier : reserve a l'owner, refuse a l'appelant %s (executeur ou "
+                    "anonyme)" % (agent or "inconnu"))
         parties = sp.relative_to(wt).parts
         dossier = (parties[1] if parties[0] == "taches" and len(parties) > 2 else parties[0]).lower() if parties else ""
         if agent and dossier and (dossier == agent or dossier.startswith(agent + "_")):

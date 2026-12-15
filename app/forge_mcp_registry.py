@@ -81,6 +81,36 @@ _RE_JETONS_BOT = re.compile(
 def _masquer_jetons_detail(texte: str) -> str:
     """Retire tout motif de jeton (ghs_, ghp_, -----BEGIN, eyJ) d'un message d'erreur."""
     return _RE_JETONS_BOT.sub("[REDACTED]", str(texte or ""))
+
+
+def _filtrer_sortie_recursif(
+    obj: Any,
+    redact_fn: Callable[..., tuple[str, dict]],
+    outil: str = "?",
+    bilan_acc: Optional[Dict[str, int]] = None,
+) -> Any:
+    """MEM-EGRESS-001 : applique `redact_fn` (`redact_tool_output`) récursivement sur
+    str, dict (clés str et valeurs), list et tuple en préservant structure et types non-chaîne."""
+    if isinstance(obj, str):
+        if not obj:
+            return obj
+        redige, bilan = redact_fn(obj, outil=outil)
+        if bilan_acc is not None and isinstance(bilan, dict):
+            bilan_acc["secrets_rediges"] += int(bilan.get("secrets_rediges", 0) or 0)
+            bilan_acc["dont_infrastructure"] += int(bilan.get("dont_infrastructure", 0) or 0)
+            bilan_acc["dont_clefs_api"] += int(bilan.get("dont_clefs_api", 0) or 0)
+        return redige
+    if isinstance(obj, dict):
+        return {
+            (_filtrer_sortie_recursif(k, redact_fn, outil=outil, bilan_acc=bilan_acc) if isinstance(k, str) else k):
+            _filtrer_sortie_recursif(v, redact_fn, outil=outil, bilan_acc=bilan_acc)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_filtrer_sortie_recursif(item, redact_fn, outil=outil, bilan_acc=bilan_acc) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(_filtrer_sortie_recursif(item, redact_fn, outil=outil, bilan_acc=bilan_acc) for item in obj)
+    return obj
 import os
 import sqlite3
 # 2026-10-02 : forge_intent_risk et non forge_spike_router, dont la tete importe torch -- chaque
@@ -103,7 +133,7 @@ import base64
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 import hashlib
 import hmac
 import math
@@ -189,7 +219,7 @@ def _session_courante(agent: str = "", args: Optional[Dict[str, Any]] = None) ->
         canal = _eli_s._CANAL.get()
         if canal is not None and getattr(canal, "session_id", ""):
             return str(canal.session_id).strip()
-    except Exception:  # noqa: BLE001 — canal absent hors flux SSE
+    except Exception:  # noqa: BLE001  # muet-ok : canal absent hors flux SSE = cas nominal, repli agent ci-dessous
         pass
     ag = str(agent or a.get("_br_agent") or a.get("agent") or "").strip()
     return f"agent:{ag.upper()}" if ag else ""
@@ -262,6 +292,94 @@ def verifier_et_consommer_accord_patch(accord_id: Any, session: Optional[str], o
         if consommer:
             entree["consomme"] = True
     return True, "ok"
+
+
+# 13/12 (owner « les deux ») : repli TRAY d'une negociation du pare-feu d'intention. Claude Code 2.1.346 ne rend pas
+# la reponse MRTR (config/mrtr_liste_blanche.json, essai du 13/12) : l'elicitation est INDISPONIBLE. La decision
+# `negociation-pare-feu` est deposee au tray ; sur le Oui, une preuve owner devient un accord a usage unique lie a
+# (session, outil, sha256 RFC 8785 des arguments) -- la primitive d'accord ci-dessus, pas un systeme parallele.
+# L'agent relance le MEME appel avec `_accord_negociation=<ordre>` ; rejeu ou argument modifie = refus.
+_NEGO_TTL_S = 900.0
+_NEGO_ACCORDS: Dict[str, str] = {}
+_NEGO_CLE = "_accord_negociation"
+
+
+def _contenu_negociation(outil: str, args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Ce que l'owner approuve : l'outil et ses arguments METIER (sans `explanation` ni cles techniques `_*`)."""
+    a = args if isinstance(args, dict) else {}
+    return {"outil": str(outil or ""),
+            "arguments": {k: v for k, v in a.items() if not str(k).startswith("_") and k != "explanation"}}
+
+
+def _intention_derivee(agent: str, outil: str, a: Dict[str, Any]) -> str:
+    """Intention d'un appelant INTERNE connu qui ne declare pas d'`explanation` ; chaine vide sinon."""
+    import re as _re_int
+    if str(outil) == "rag" and str(a.get("action")) == "index" and str(agent).upper() == "POST_COMMIT":
+        tid = str(a.get("task_id") or "")
+        fic = _re_int.search(r"^FILE:\s*(\S+)", str(a.get("result") or ""))
+        morceau = _re_int.search(r"_(p\d+)$", tid)
+        return "reindexer dans le RAG local (aucun envoi externe) %s de %s, apres un commit" % (
+            ("le morceau " + morceau.group(1)) if morceau else "un morceau", fic.group(1) if fic else (tid or "?"))
+    return ""
+
+
+def _texte_negociation(agent: str, outil: str, args: Optional[Dict[str, Any]], intent_check: Any) -> str:
+    """Ce que l'owner LIT avant de trancher une negociation (tray ou elicitation). Owner 13/12 : « l'intention devrait
+    etre affichee plutot que la requete » -- 5 negociations POST_COMMIT ce jour-la, illisibles sans demander a l'agent.
+    Ordre : intention (`explanation`, sinon derivee, sinon « non declaree », dit), auteur, motif du blocage, requete
+    brute en dernier. Le CONTENU approuve (`_contenu_negociation`, empreinte de l'accord) ne change pas.
+    NR tests/nr/test_negociation_intention_affichee_nr.py."""
+    import json as _json_int
+    a = args if isinstance(args, dict) else {}
+    ic = intent_check if isinstance(intent_check, dict) else {}
+    intention = (str(a.get("explanation") or "").strip() or _intention_derivee(agent, outil, a)
+                 or "non declaree par l'appelant (aucun champ explanation)")
+    motif = str(ic.get("ai_justification") or ic.get("categorie") or "?")
+    requete = _json_int.dumps(_contenu_negociation(outil, a)["arguments"], ensure_ascii=False, default=str)
+    return ("INTENTION : %s | PAR : %s via %s | BLOQUE CAR : %s | REQUETE : %s"
+            % (intention[:220], agent, outil, motif[:180], requete))[:480]
+
+
+def _decideur_negociation(cible: str, oui: bool, parametres: Optional[Dict[str, Any]] = None,
+                          ordre_id: str = "") -> Dict[str, Any]:
+    """Decideur tray de `negociation-pare-feu` : sur le Oui, preuve owner -> accord a usage unique."""
+    try:
+        from nokido_agent.app import forge_ordres_bureau as _ob
+    except ImportError:  # muet-ok : nom d'import des tests
+        from app import forge_ordres_bureau as _ob
+    err = _ob.consommer_empreinte(ordre_id, parametres)
+    if not oui:
+        return {"ok": False, "accorde": False, "decision": "refuse par l'owner"}
+    if err:
+        return {"ok": False, "accorde": False, "error": err}
+    p = parametres if isinstance(parametres, dict) else {}
+    if not (p.get("session") and p.get("outil") and isinstance(p.get("contenu"), dict)):
+        return {"ok": False, "accorde": False, "error": "parametres_invalides"}
+    from nokido_agent.app import forge_mcp_elicitation as _eli
+    entree = enregistrer_accord_patch(p["session"], p["outil"], p["contenu"], ttl_s=_NEGO_TTL_S,
+                                      preuve_owner=_eli.emettre_preuve_owner())
+    with _ACCORDS_PATCH_VERROU:
+        _NEGO_ACCORDS[str(ordre_id)] = entree["accord_id"]
+    logger.warning("[intent] negociation %s ACCORDEE au tray (ordre %s) : %s pour %s",
+                   cible, ordre_id, p["outil"], p.get("agent"))
+    return {"ok": True, "accorde": True, "ordre": ordre_id,
+            "relancer": "meme appel avec %s=%s (une fois, 15 min)" % (_NEGO_CLE, ordre_id)}
+
+
+def _armer_decideur_negociation() -> None:
+    try:
+        try:
+            from nokido_agent.app import forge_ordres_bureau as _ob
+        except ImportError:  # muet-ok : nom d'import des tests
+            from app import forge_ordres_bureau as _ob
+        _ob.enregistrer_decideur("negociation-pare-feu", _decideur_negociation)
+    except Exception as exc:  # noqa: BLE001 -- dit : sans decideur, le tray refusera (« aucun decideur »)
+        import logging as _lg_nego  # logger local : appele a l'import, avant toute autre definition
+        _lg_nego.getLogger(__name__).warning("[intent] decideur negociation-pare-feu non arme : %s",
+                                             type(exc).__name__)
+
+
+_armer_decideur_negociation()
 
 
 def _extra_args_trusted_script(args: Dict[str, Any]) -> List[str]:
@@ -1628,10 +1746,72 @@ class ToolRegistry:
             evaluate_intent, {"tools": [{"name": name, "arguments": args}]})
         if intent_bloque(intent_check):
             import json
-            return (
-                "SECURITY: Action suspendue. Negociation requise "
-                f"(Human-in-the-loop). Détails: {json.dumps(intent_check, default=str)}"
-            )
+            # 13/12 (owner « regarde la doc sur l'elicitation ») : la negociation n'avait AUCUNE voie de
+            # resolution -- ni l'accord dit en conversation, ni confirmer_owner, ni le depot au tray (eux-memes
+            # bloques par le motif lexical d'arret de processus). Elle passe desormais par l'ELICITATION MCP :
+            # dialogue affiche par le CLIENT a l'owner, que le modele ne remplit pas (forge_mcp_elicitation,
+            # modele d'integrer). Seul ACCEPTE laisse passer ; tout autre etat garde le refus et le DIT. Un statut
+            # inconnu (erreur d'embedding...) reste refuse sans dialogue : UNKNOWN n'est pas une intention.
+            _elic = None
+            _depot_tray = None
+            _ordre_accord = args.pop(_NEGO_CLE, None) if isinstance(args, dict) else None
+            if (_ordre_accord is not None and isinstance(intent_check, dict)
+                    and intent_check.get("status") == "requires_negotiation"):
+                # Relance apres le Oui du tray : l'accord doit valoir pour CETTE session, CET outil, CES arguments.
+                with _ACCORDS_PATCH_VERROU:
+                    _aid = _NEGO_ACCORDS.pop(str(_ordre_accord), None)
+                _ok_acc, _motif_acc = verifier_et_consommer_accord_patch(
+                    _aid, _session_courante(agent, args), name, _contenu_negociation(name, args))
+                if _ok_acc:
+                    logger.warning("[intent] negociation %s : accord tray %s consomme (%s pour %s)",
+                                   intent_check.get("intent_id"), _ordre_accord, name, agent)
+                    intent_check = dict(intent_check, status="accepte_owner_elicitation")
+                else:
+                    _elic = {"etat": "ACCORD_REFUSE", "raison": _motif_acc, "ordre": str(_ordre_accord)}
+            elif isinstance(intent_check, dict) and intent_check.get("status") == "requires_negotiation":
+                try:
+                    from nokido_agent.app import forge_mcp_elicitation as _eli_neg
+                    _elic = await _eli_neg.confirmer_owner(
+                        "%s demande %s (%s, famille %s)" % (
+                            agent, name, intent_check.get("categorie") or "DESTRUCTIVE",
+                            intent_check.get("famille") or "?"),
+                        # owner 13/12 : l'intention d'abord ; req_XXXX n'est qu'une reference, pas une intention
+                        "%s\nreference : %s" % (_texte_negociation(agent, name, args, intent_check),
+                                                intent_check.get("intent_id") or "?"))
+                    if (_elic or {}).get("etat") == _eli_neg.ACCEPTE:
+                        logger.warning("[intent] negociation %s ACCEPTEE par l'owner (elicitation) : %s pour %s",
+                                       intent_check.get("intent_id"), name, agent)
+                        intent_check = dict(intent_check, status="accepte_owner_elicitation")
+                except Exception as _e_neg:  # noqa: BLE001 -- elicitation illisible : le refus tient, dit
+                    _elic = {"etat": "INDISPONIBLE", "raison": "elicitation en echec (%s)" % type(_e_neg).__name__}
+                if (_elic or {}).get("etat") == "INDISPONIBLE":
+                    # Repli tray (owner 13/12) : la decision porte l'outil et les arguments EXACTS ; rien ne passe
+                    # sans le Oui, et l'accord ne vaut qu'une fois pour ce contenu.
+                    try:
+                        try:
+                            from nokido_agent.app import forge_ordres_bureau as _ob_neg
+                        except ImportError:  # muet-ok : nom d'import des tests
+                            from app import forge_ordres_bureau as _ob_neg
+                        _contenu = _contenu_negociation(name, args)
+                        _dep = _ob_neg.deposer(
+                            "negociation-pare-feu", agent,
+                            _texte_negociation(agent, name, args, intent_check),
+                            a_valider=True, cible=str(intent_check.get("intent_id") or "?"),
+                            parametres={"session": _session_courante(agent, args), "outil": name,
+                                        "contenu": _contenu, "agent": agent})
+                        _depot_tray = _dep.get("id")
+                    except Exception as _e_dep:  # noqa: BLE001 -- dit : pas de repli, le refus tient
+                        _depot_tray = None
+                        _elic = dict(_elic, depot_tray="echec (%s)" % type(_e_dep).__name__)
+            if not (isinstance(intent_check, dict) and intent_check.get("status") == "accepte_owner_elicitation"):
+                return (
+                    "SECURITY: Action suspendue. Negociation requise "
+                    f"(Human-in-the-loop). Détails: {json.dumps(intent_check, default=str)}"
+                    + (" ; elicitation owner : %s" % json.dumps(_elic, default=str) if _elic is not None else "")
+                    + (" ; DECISION DEPOSEE AU TRAY %s : SUIS-LA (Monitor tools/forge_job_watch_cli.py --ordre %s), "
+                       "puis apres le Oui de l'owner relance le MEME appel avec %s=%s (une fois, 15 min)"
+                       % (_depot_tray, _depot_tray, _NEGO_CLE, _depot_tray) if _depot_tray else "")
+                )
         # -----------------------------------------
         # P0 SECURITE : scan Unicode TAG-block U+E0000-E007F + invisibles (name et args)
         ok, reason = check_unicode_concealment(name)
@@ -2119,29 +2299,30 @@ class ToolRegistry:
                 # mesures DISJOINTS a 100 % (12 d'infrastructure, 10 de clefs
                 # d'API), en ecartant l'heuristique `[A-Za-z0-9]{64}` qui matchait
                 # tout hash sha256.
-                if isinstance(result, str) and result:
+                if isinstance(result, (str, dict, list, tuple)) and result:
                     try:
                         from nokido_agent.app.forge_semantic_firewall import (
                             redact_tool_output as _redact_outil,
                         )
 
-                        result, _bilan = _redact_outil(result, outil=name)
-                        if _bilan.get("secrets_rediges"):
+                        _bilan = {"secrets_rediges": 0, "dont_infrastructure": 0, "dont_clefs_api": 0}
+                        result = _filtrer_sortie_recursif(result, _redact_outil, outil=name, bilan_acc=_bilan)
+                        if _bilan["secrets_rediges"]:
                             logger.warning(
                                 "[L1] %s : %d secret(s) rediges avant remise au "
                                 "modele (%d infra + %d clefs)", name,
                                 _bilan["secrets_rediges"],
-                                _bilan.get("dont_infrastructure", 0),
-                                _bilan.get("dont_clefs_api", 0))
+                                _bilan["dont_infrastructure"],
+                                _bilan["dont_clefs_api"])
                     except Exception as _fe:  # noqa: BLE001
-                        # Fail-open ASSUME : un filtre casse ne doit pas briquer le
-                        # dispatch. Mais JAMAIS muet — sans cette trace, une sortie
-                        # non filtree serait indiscernable d'une sortie propre, ce
-                        # qui est exactement le defaut que ce bloc repare.
+                        # Fail-closed (MEM-EGRESS-002) : si le filtre de sortie est en panne,
+                        # aucun contenu brut ne part au modele ; le dispatch reste vivant en
+                        # retenant la sortie derriere un refus court et stable.
                         logger.error(
                             "[L1] filtrage de la sortie de %s INDISPONIBLE (%s: %s) "
-                            "— le resultat part au modele SANS avoir ete filtre",
+                            "— sortie retenue (fail-closed)",
                             name, type(_fe).__name__, str(_fe)[:100])
+                        result = f"ERR_FILTRE_SORTIE: sortie de {name} retenue (filtre indisponible)"
                 return result
             except SecretGuardViolation as e:
                 # v3 : violation SecretGuard = retour clair au caller, log deja fait par le guard
@@ -3368,9 +3549,12 @@ class ToolRegistry:
                                 "liberer_ram",
                                 "kaggle_writeups",
                                 "kaggle_mcp",
+                                "signer_preuve_ci",
                             ],
                         },
                         "needed_ram_gb": {"type": "number"},
+                        "preuve": {"type": "string", "description": "signer_preuve_ci : chemin de ci_proof.json"},
+                        "run_id": {"type": "string", "description": "signer_preuve_ci : run_id du journal des runs"},
                         "mode": {"type": "string"},
                         "message": {"type": "string"},
                         "to": {
@@ -3588,7 +3772,10 @@ class ToolRegistry:
                         "path": {"type": "string"},
                         "query": {"type": "string"},
                         "limit": {"type": "integer"},
-                        "action": {"type": "string", "enum": ["bot_commit", "bot_ref", "bot_publier_arbre"]},
+                        "action": {"type": "string",
+                                   "enum": ["bot_commit", "bot_ref", "bot_publier_arbre", "bot_release_notes"]},
+                        "version": {"type": "string", "description": "bot_release_notes : vX.Y.Z"},
+                        "notes": {"type": "string", "description": "bot_release_notes : texte mis en tete"},
                         "role": {"type": "string", "description": "agents|publieur"},
                         "depot": {"type": "string"},
                         "branche": {"type": "string"},
@@ -4722,10 +4909,21 @@ class ToolRegistry:
             _s.path.insert(0, _td)
         path_str = args.get("path", "")
         path = self.root / path_str
+        _chantier = None
         try:
             path.resolve().relative_to(self.root.resolve())
         except ValueError:
-            return f"SECURITY: edit hors projet refuse: {path_str}"
+            # 12/12 (decision owner « ACL + cablage ») : un chemin ABSOLU dans un worktree de CHANTIER declare
+            # (branche chantier/*) est ecrivable par l'owner -- regle unique forge_worktree.racine_chantier_declare.
+            try:
+                from nokido_agent.tools.forge_worktree import racine_chantier_declare as _rcd
+
+                _chantier = _rcd(path_str)
+            except Exception:  # noqa: BLE001  # muet-ok : regle illisible = hors projet, refus ci-dessous
+                _chantier = None
+            if _chantier is None:
+                return f"SECURITY: edit hors projet refuse: {path_str}"
+            path = type(_chantier)(path_str)
 
         # ETAPE 2 de P1_worktree_par_provenance_et_reconciliation_20261018 (decision owner 22/10) : une provenance
         # EXECUTEUR (identite CLAUDE_HEADLESS / OPENCODE_* / ANTIGRAVITY / MISTRAL, ou en-tete LaForge-Provenance
@@ -4748,7 +4946,10 @@ class ToolRegistry:
                       if _exec_wt else {"cible": "PARTAGE", "racine": None, "raison": ""})
         if _cible["cible"] == "REFUS":
             return f"GOVERNED EDIT BLOCKED (worktree_introuvable): {_cible['raison']}"
-        if _cible["cible"] == "WORKTREE":
+        if _chantier is not None and _cible["cible"] != "PARTAGE":
+            return ("SECURITY: worktree de chantier reserve a l'owner, refuse a l'executeur %s : %s"
+                    % (agent, path_str))
+        if _cible["cible"] == "WORKTREE" and _chantier is None:
             path = _cible["racine"] / path_str
             try:
                 path.resolve().relative_to(_cible["racine"].resolve())
@@ -5128,12 +5329,22 @@ class ToolRegistry:
         return sortie if rc == 0 else "[wasm rc=%s]\n%s" % (rc, sortie)
 
     def _sandbox_decision(self, args: dict, agent: str) -> tuple:
-        """(use_sandbox, online, reason). Gated by env SANDBOX_EXEC; off by
-        default so handle_run behaves exactly as before until enabled."""
+        """(use_sandbox, online, reason). BAC PAR DEFAUT (EXG-C15, 12/12).
+
+        Avant le 12/12 : l'absence de la variable SANDBOX_EXEC dans l'environnement du hub rendait « disabled », et
+        `run python` / `run shell` partaient dans le pool de workers du hub, SOUS LE COMPTE DU HUB (owner), sans un mot.
+        Une variable d'environnement ne decide plus de la frontiere : seul le mode dev ATTESTE (sceau signe,
+        forge_mcp_security._mode_dev_atteste) peut la lever, et c'est alors dit dans la raison."""
         import os as _os
 
-        if _os.environ.get("SANDBOX_EXEC", "").lower() not in ("1", "true", "on"):
-            return False, False, "disabled"
+        if _os.environ.get("SANDBOX_EXEC", "").lower() in ("0", "false", "off"):
+            try:
+                from nokido_agent.app.forge_mcp_security import _mode_dev_atteste
+
+                if _mode_dev_atteste():
+                    return False, False, "disabled-dev-atteste"
+            except Exception:  # noqa: BLE001  # muet-ok : attestation illisible -> le bac reste, fail-closed
+                pass
         online = bool(args.get("network"))
         if args.get("privileged"):
             # Fix B: the caller must PRESENT the dev-mode token. That file
@@ -5179,14 +5390,21 @@ class ToolRegistry:
         import uuid as _u
 
         _s.path.insert(0, str(self.root / "app"))
-        from nokido_agent.app.forge_sandbox_exec import WORKSPACE, spawn_as_sandbox
+        from nokido_agent.app.forge_sandbox_exec import compte_code_non_fiable, dossier_scripts_bac, spawn_as_sandbox
 
-        WORKSPACE.mkdir(parents=True, exist_ok=True)
-        script = WORKSPACE / f"_run_{_u.uuid4().hex[:12]}.py"
+        script = dossier_scripts_bac() / f"_run_{_u.uuid4().hex[:12]}.py"
         script.write_text(code, encoding="utf-8")
         try:
-            r = spawn_as_sandbox(f'"{_s.executable}" "{script}"', online=online, timeout=max(5, int(timeout)))
-            return (r.get("stdout") or "") + (r.get("stderr") or "")
+            # R5 (12/12) : code non fiable sous le compte SANS secrets des qu'il est provisionne.
+            r = spawn_as_sandbox(f'"{_s.executable}" "{script}"', online=online, timeout=max(5, int(timeout)),
+                                 user=compte_code_non_fiable(online))
+            sortie = (r.get("stdout") or "") + (r.get("stderr") or "")
+            code = r.get("exit_code")
+            if code not in (0, None) or r.get("timed_out"):
+                # 12/12 : python refuse en conteneur sortait VIDE -- un echec muet se lisait comme un succes sans
+                # print. Le code de sortie se dit toujours quand il n'est pas 0.
+                sortie += f"\n[run python : code de sortie {code}{' (expire)' if r.get('timed_out') else ''}]"
+            return sortie
         finally:
             try:
                 script.unlink()
@@ -5210,12 +5428,14 @@ class ToolRegistry:
         import sys as _s
 
         _s.path.insert(0, str(self.root / "app"))
-        from nokido_agent.app.forge_sandbox_exec import spawn_as_sandbox
+        from nokido_agent.app.forge_sandbox_exec import compte_code_non_fiable, spawn_as_sandbox
 
         _ag = (agent or "").strip().upper()
         _prov = {"LAFORGE_AGENT": _ag, "LAFORGE_AGENT_CHANNEL": "HUB_SHELL"} if _ag else None
+        # EXG-C15 (12/12) : une commande shell d'agent est du code non fiable -> compte sans acces aux secrets.
         return spawn_as_sandbox(f"cmd.exe /c {cmd}", online=online,
-                                timeout=max(5, int(timeout)), env_extra=_prov)
+                                timeout=max(5, int(timeout)), env_extra=_prov,
+                                user=compte_code_non_fiable(online))
 
     async def _handle_oracle_python_repl(self, name: str, args: dict, agent: str, ring: int) -> str:
         """Oracle d'exécution déterministe : exécute un snippet en sandbox OFFLINE (non-admin,
@@ -5232,10 +5452,48 @@ class ToolRegistry:
         import uuid as _u
 
         _s.path.insert(0, str(self.root / "app"))
-        from nokido_agent.app.forge_sandbox_exec import WORKSPACE, spawn_as_sandbox
+        from nokido_agent.app.forge_sandbox_exec import (argv_wasm, compte_code_non_fiable, dossier_scripts_bac,
+                                                          oracle_en_wasm, spawn_as_sandbox)
 
-        WORKSPACE.mkdir(parents=True, exist_ok=True)
-        script = WORKSPACE / f"_oracle_{_u.uuid4().hex[:12]}.py"
+        compte = compte_code_non_fiable(False)
+        if oracle_en_wasm(code, compte):
+            # EXG-C16 G6 (owner 13/12) : extrait PUR -> CPython WASI DANS le conteneur (AppContainer + WASI). /outil =
+            # sous-dossier jetable de CET appel seul, purge au retour.
+            import shutil as _sh_o
+            import subprocess as _sp_o
+            import asyncio as _aio_w
+
+            d = dossier_scripts_bac() / f"_oracle_wasm_{_u.uuid4().hex[:12]}"
+            d.mkdir()
+            try:
+                (d / "oracle.py").write_text(code, encoding="utf-8")
+                cmd = _sp_o.list2cmdline(argv_wasm(d, delai_s=max(1, timeout - 3), script="oracle.py"))
+                r = await _aio_w.to_thread(spawn_as_sandbox, cmd, online=False, timeout=timeout,
+                                           user=compte_code_non_fiable(False))
+            finally:
+                _sh_o.rmtree(d, ignore_errors=True)
+            try:
+                from nokido_agent.app.forge_swarm_bus import publish
+
+                publish(kind="ORACLE_INVOKED",
+                        data={"agent": agent, "exit": r.get("exit_code"), "moteur": "wasi_conteneur",
+                              "timed_out": r.get("timed_out"), "out_len": len(r.get("stdout") or "")},
+                        topic="oracle")
+            except Exception as e:  # noqa: BLE001
+                logger.debug("[oracle] publication ORACLE_INVOKED (wasi) impossible (%s) | consequence: invocation non "
+                             "tracee sur le bus swarm", type(e).__name__, exc_info=True)
+            if r.get("timed_out"):
+                return f"ÉCHEC DE L'ORACLE : timeout > {timeout}s (moteur : CPython WASI dans le conteneur)."
+            out = (r.get("stdout") or "").strip()
+            err = (r.get("stderr") or "").strip()
+            if r.get("exit_code") == 0:
+                tail = f"\n[stderr]\n{err[:500]}" if err else ""
+                return (f"VÉRITÉ DE L'ORACLE (stdout) :\n{out[:3500] or '(vide — ajoute des print())'}{tail}\n"
+                        "[moteur : CPython WASI dans le conteneur]")
+            return (f"ÉCHEC DE L'ORACLE (exit={r.get('exit_code')}) :\n{(err or out)[:3500]}\n"
+                    "[moteur : CPython WASI dans le conteneur ; un extrait qui importe forge_* passe en natif]")
+
+        script = dossier_scripts_bac() / f"_oracle_{_u.uuid4().hex[:12]}.py"
         # Préambule : CWD=ROOT + sys.path += app -> l'oracle peut importer les forge_* et
         # résoudre les chemins relatifs (RAG/*, logs/*, sandbox/*). Sinon ImportError
         # forge_metrics + 'db not found' (Gemini/tout agent bloqué). N'affecte PAS
@@ -5254,7 +5512,9 @@ class ToolRegistry:
             # 19/11 (alerte anti-embolie owner, loop_lag 6338 ms) : HORS de la boucle -- l'appel synchrone gelait le hub.
             import asyncio as _aio_o
 
-            r = await _aio_o.to_thread(spawn_as_sandbox, f'"{_s.executable}" "{script}"', online=False, timeout=timeout)
+            # EXG-C15 (12/12) : l'oracle tournait sous LaForgeSbxOffline, qui LIT le coffre (mesure 12/12).
+            r = await _aio_o.to_thread(spawn_as_sandbox, f'"{_s.executable}" "{script}"', online=False, timeout=timeout,
+                                       user=compte_code_non_fiable(False))
         finally:
             try:
                 script.unlink()
@@ -5606,7 +5866,10 @@ class ToolRegistry:
             return json.dumps({"applique": False, "decision": err}, ensure_ascii=False)
         # Accord lie au patch : (session, outil, sha256 RFC 8785 du contenu), usage unique.
         session_int = _session_courante(agent, args)
-        contenu_avant = _contenu_canonique_integrer(val, depot, args)
+        # 13/12 (coagulation sev=high, lag 3652 ms, pile logs/loop_lag.log) : les git de l'empreinte canonique
+        # tournaient SUR la boucle du hub. Hors boucle, comme le reste de cette fonction.
+        # NR tests/nr/test_integrer_hors_boucle_nr.py
+        contenu_avant = await asyncio.to_thread(_contenu_canonique_integrer, val, depot, args)
         sha_avant = sha256_canonique_rfc8785(contenu_avant)
         accord_fourni = val.get("accord_id")
         if accord_fourni is not None:
@@ -5664,7 +5927,8 @@ class ToolRegistry:
                                    "decision": "REFUS : derogation critique non confirmee par l'owner (%s)"
                                                % _etat}, ensure_ascii=False, default=str)
             # Anti-TOCTOU pendant l'elicitation : le patch courant doit avoir le sha256 approuve.
-            sha_apres = sha256_canonique_rfc8785(_contenu_canonique_integrer(val, depot, args))
+            sha_apres = sha256_canonique_rfc8785(
+                await asyncio.to_thread(_contenu_canonique_integrer, val, depot, args))
             if not hmac.compare_digest(sha_avant, sha_apres):
                 return json.dumps({
                     "applique": False, "elicitation": _r,
@@ -7672,16 +7936,32 @@ class ToolRegistry:
             return f"Erreur index: {e}"
 
     async def handle_search_recent(self, args: dict, agent: str, ring: int) -> str:
-        topic = args.get("topic", "")
-        limit = int(args.get("limit", 10))
+        """13/12 (coagulation sev=high, lag 4812 ms, logs/loop_lag.log) : `text LIKE '%topic%'` lisait le TEXTE de tous
+        les chunks mcp_result (idx_domain ne couvre pas le predicat) et SUR la boucle du hub. Regle d'or 1 : rag_fts ;
+        la lecture SQLite part dans un thread ; limite bornee. NR : tests/nr/test_search_recent_fts_hors_boucle_nr.py"""
+        import asyncio as _aio
+        topic = str(args.get("topic") or "")
+        try:
+            limit = max(1, min(int(args.get("limit", 10)), 50))
+        except (TypeError, ValueError):
+            limit = 10
+        return await _aio.to_thread(self._search_recent_sync, topic, limit)
+
+    def _search_recent_sync(self, topic: str, limit: int) -> str:
         try:
             conn = sqlite3.connect(str(self.db_path), timeout=10)
             conn.row_factory = sqlite3.Row
             sql = "SELECT source, text FROM rag_chunks WHERE domain='mcp_result' ORDER BY rowid DESC LIMIT ?"
             params = (limit,)
             if topic:
-                sql = "SELECT source, text FROM rag_chunks WHERE domain='mcp_result' AND text LIKE ? ORDER BY rowid DESC LIMIT ?"
-                params = (f"%{topic}%", limit)
+                from nokido_agent.app.forge_keeper_base import requete_fts_legere
+                expr = requete_fts_legere(topic)
+                if not expr:
+                    conn.close()
+                    return "Aucun resultat (sujet sans terme cherchable)."
+                sql = ("SELECT source, text FROM rag_fts WHERE rag_fts MATCH ? AND domain='mcp_result' "
+                       "ORDER BY rowid DESC LIMIT ?")
+                params = (expr, limit)
             rows = conn.execute(sql, params).fetchall()
             conn.close()
             if not rows:
@@ -9620,6 +9900,31 @@ class ToolRegistry:
             return await self.handle_search_recent(args, agent, ring)
         if action == "whoami":
             return await self.handle_whoami(args, agent, ring)
+        if action == "signer_preuve_ci":
+            # PRV-001 (13/12, docs/ci/SPEC_PROVENANCE_BOUT_EN_BOUT_2026-12-13.md §3 bis) : le PLAN DE CONTROLE signe la
+            # preuve CI avec l'identite HUB, jamais le compte de la CI. Journal des runs et racine CANONIQUES : un
+            # appelant ne fournit jamais son propre journal (faux TERMINAL). Revérifications : forge_ci_reference.signer_run.
+            import asyncio as _aio
+            import json as _json
+            from pathlib import Path as _P
+
+            if ring > 1:
+                return _json.dumps({"ok": False, "motif": "signer_preuve_ci : reserve aux rings 0-1 (ring %s)" % ring})
+            preuve = _P(str(args.get("preuve") or ""))
+            run_id = str(args.get("run_id") or "")
+            if preuve.name != "ci_proof.json" or not preuve.is_file() or not run_id:
+                return _json.dumps({"ok": False, "motif": "preuve=<chemin de ci_proof.json existant> et run_id requis"})
+
+            def _signer():
+                import forge_ci_reference as _cr
+                from nokido_agent.app import forge_signature_hub as _sh
+                return _cr.signer_run(preuve, run_id, _sh.obtenir_signataire(identite="HUB"))
+
+            try:
+                r = await _aio.to_thread(_signer)
+            except Exception as e:  # noqa: BLE001
+                r = {"ok": False, "motif": "signature impossible (%s: %s)" % (type(e).__name__, e)}
+            return _json.dumps(r, ensure_ascii=False, default=str)
         if action == "fils":
             # 4/11 (owner « introspection dans le hub ») : le hub lit SES fils -- rafales de lecture toutes les ~10 s
             # hors regulation et hors requetes, processus inaccessible de l'exterieur. app/forge_fils_hub.py.
@@ -12101,6 +12406,18 @@ class ToolRegistry:
                     {"ok": True, "action": "bot_ref", "ref": ref, "sha": sha, "result": res},
                     ensure_ascii=False,
                 )
+
+            if action == "bot_release_notes":
+                # 12/12 (owner, derogation fichier critique) : notes de version en tete du corps de la release, par
+                # nokido-agent[bot]. Portee deja verifiee ci-dessus (publieur : nokido-labs/nokido, refs/tags/v*).
+                res = await asyncio.to_thread(
+                    gh.prefixer_notes_release,
+                    str(depot),
+                    str(args.get("version") or ""),
+                    str(args.get("notes") or ""),
+                    role=str(role),
+                )
+                return json.dumps({"ok": True, "action": "bot_release_notes", **res}, ensure_ascii=False)
 
             if action == "bot_publier_arbre":
                 depot_git_raw = args.get("depot_git")

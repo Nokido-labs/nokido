@@ -397,6 +397,95 @@ def _surface_oauth(nom: str) -> str:
     return nom
 
 
+def est_surface_executeur(agent, provenance="") -> bool:
+    """L'identite designe-t-elle un EXECUTEUR delegue (worktree a lui, jamais un chantier de l'owner) ?
+    Meme liste blanche que `cible_ecriture` ; une identite *_HEADLESS non declaree compte comme executeur (refus)."""
+    nom = str(agent or "").strip().upper()
+    if nom.startswith("AGT_"):
+        nom = nom[4:]
+    if str(provenance or "").strip().upper() == _PROVENANCE_EXECUTEUR:
+        return True
+    return (nom in _ALIAS_WT_HEADLESS or nom in _EXECUTEURS_WT_EXACTS or nom.startswith(_EXECUTEURS_WT_PREFIXES)
+            or nom.endswith(_SUFFIXE_HEADLESS))
+
+
+def racine_chantier_declare(chemin):
+    """CHANTIER ACTIF (decisions owner 12/12) : racine du worktree de chantier DECLARE qui contient `chemin`, ou None.
+
+    Regle owner du 12/12 : tout chantier en worktree, `alpha` = reconciliation. SOURCE UNIQUE de la reconnaissance,
+    consommee par le deny natif (forge_tool_gate), run_job (forge_job_runner.refus_script) et governed_edit.
+    DECLARE = faits lus sur disque, aucun venant de l'agent : le chemin NORMALISE (`..` resolu : faille du 12/12,
+    fd26d647c) est sous `nokido_worktrees/<nom>/`, `<nom>/.git` est un fichier `gitdir:` qui pointe sous
+    `Nokido/.git/worktrees/`, et la branche de ce worktree est `chantier/*`. Tache deleguee (`tache/*`), HEAD
+    detache, copie sans `.git`, autre depot, illisible : None (le garde s'applique)."""
+    if not chemin:
+        return None
+    p = os.path.normpath(os.path.abspath(str(chemin))).replace("\\", "/")
+    m = re.match(r"^(.*?/nokido_worktrees/([^/]+))/.+", p, re.IGNORECASE)
+    if not m or m.group(2).lower() == "taches":
+        return None
+    racine = Path(m.group(1))
+    try:
+        lien = (racine / ".git").read_text(encoding="utf-8").strip()
+        if not lien.lower().startswith("gitdir:"):
+            return None
+        gitdir = Path(lien.split(":", 1)[1].strip())
+        if "/nokido/.git/worktrees/" not in str(gitdir).replace("\\", "/").lower():
+            return None
+        head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    return racine if head.startswith("ref: refs/heads/chantier/") else None
+
+
+#: Nom de chantier : un segment, minuscules/chiffres/_/-, jamais `taches` (reserve aux executeurs delegues).
+_NOM_CHANTIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+
+
+def nom_chantier_valide(nom) -> bool:
+    n = str(nom or "")
+    return bool(_NOM_CHANTIER.fullmatch(n)) and n != "taches"
+
+
+def ouvrir_chantier(nom, depot=None, wt_root=None, base="alpha") -> dict:
+    """Ouvre un CHANTIER de l'owner (choix owner 15/12 « Ordre au tray ») : worktree `<wt_root>/<nom>` sur la branche
+    neuve `chantier/<nom>` depuis `base`. SEUL createur ; l'appel vient du decideur tray `chantier-ouverture`.
+
+    Cause payee le 14/12 : worktree pose a la main sous `nokido_worktrees/chantiers/<nom>`, un niveau trop bas, jamais
+    reconnu par `racine_chantier_declare` -> governed_edit « hors projet » -> exception owner sur alpha. Ici le succes
+    n'est dit qu'apres RELECTURE par cette regle meme. Rend {ok, racine, branche} ou {ok: False, raison}."""
+    if not nom_chantier_valide(nom):
+        return {"ok": False, "raison": "nom de chantier invalide %r (motif [a-z0-9][a-z0-9_-]{0,39}, pas `taches`)"
+                                       % (str(nom)[:60],)}
+    depot = Path(depot) if depot is not None else ROOT
+    racine_wt = Path(wt_root) if wt_root is not None else WT_ROOT
+    wt = racine_wt / nom
+    branche = "chantier/%s" % nom
+    if wt.exists():
+        return {"ok": False, "raison": "chantier %s deja ouvert (%s existe) : rien n'est cree" % (nom, wt)}
+    if _git(["rev-parse", "--verify", "--quiet", "refs/heads/" + branche], cwd=depot).returncode == 0:
+        return {"ok": False, "raison": "branche %s deja presente : chantier deja ouvert ou clos sans reconciliation, "
+                                       "rien n'est cree" % branche}
+    try:
+        racine_wt.mkdir(parents=True, exist_ok=True)
+        r = _git(["worktree", "add", "-b", branche, str(wt), base], cwd=depot)
+    except OSError as exc:
+        return {"ok": False, "raison": "git worktree add impossible (%s: %s)" % (type(exc).__name__, str(exc)[:120])}
+    if r.returncode != 0:
+        return {"ok": False, "raison": "git worktree add rc=%s : %s" % (r.returncode, r.stderr.strip()[:200])}
+    if racine_chantier_declare(str(wt / "_sonde")) != wt:
+        return {"ok": False, "racine": str(wt),
+                "raison": "worktree cree mais NON reconnu comme chantier par racine_chantier_declare : a instruire"}
+    return {"ok": True, "racine": str(wt), "branche": branche, "base": base}
+
+
+def decideur_chantier_ouverture(cible, oui, ring=None, **_ignores):
+    """Decideur tray de `chantier-ouverture` : rien sans le Oui de l'owner."""
+    if not oui:
+        return "chantier %s NON ouvert : refus de l'owner, rien n'est cree" % (str(cible)[:40],)
+    return ouvrir_chantier(str(cible))
+
+
 def court_tache(task_id) -> str:
     """Identifiant court UNIQUE d'une tache (nom de son worktree et de sa branche `tache/<agent>/<court>`).
     SOURCE UNIQUE depuis le 31/10 (l'executeur `_wt_court` y delegue) : la portee du hub et le worktree de l'executeur

@@ -28,11 +28,13 @@ import numpy as np
 from qdrant_client import QdrantClient
 
 from nokido_agent.tools.forge_faiss_sidecar import _decode_emb
-from nokido_agent.tools.forge_qdrant_sidecar import COLLECTION_NAME, init_sovereign_db, upsert_chunks
+from nokido_agent.tools.forge_qdrant_sidecar import COLLECTION_NAME, _cle_qdrant, init_sovereign_db, upsert_chunks
 
 
 def fill(db: str, host: str, grpc_port: int, batch_size: int) -> dict:
-    client = QdrantClient(host=host, grpc_port=grpc_port, prefer_grpc=True, timeout=120)
+    # EXG-C17 : remplissage = cle d'ECRITURE
+    client = QdrantClient(host=host, grpc_port=grpc_port, prefer_grpc=True, timeout=120,
+                          api_key=_cle_qdrant(ecriture=True) or None, https=False)
     init_sovereign_db(client=client)
 
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)

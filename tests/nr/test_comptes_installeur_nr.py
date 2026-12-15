@@ -56,6 +56,10 @@ def test_les_acl_de_l_interpreteur_visent_des_chemins_reels(monkeypatch, tmp_pat
     (racine / "Lib").mkdir(parents=True)
     commandes, sous_arbres = [], []
     monkeypatch.setattr(S, "racines_python", lambda: [str(racine)])
+    # 12/12 (owner) : icacls est lance DIRECTEMENT, plus par PowerShell -- capter `ps` ne voyait plus rien et le
+    # test lancait un vrai icacls sur tmp_path. On capte icacls, sous la forme de la ligne de commande.
+    monkeypatch.setattr(S, "icacls", lambda cible, *a, **k: commandes.append(
+        'icacls "%s" %s' % (cible, " ".join('"%s"' % x if ":" in x else x for x in a))) or "")
     monkeypatch.setattr(S, "ps", lambda script, **k: commandes.append(script))
     monkeypatch.setattr(S, "_icacls_subtrees_parallel",
                         lambda paths, principal, perm, label="", **k: sous_arbres.extend(paths))

@@ -21,7 +21,7 @@ def _fonction_du_tray(nom: str, globales: dict):
     return types.FunctionType(code, globales, nom)
 
 
-def _tray(oui, eleves=False, action="oauth-consentement"):
+def _tray(oui, eleves=False, action="oauth-consentement", expire=False):
     appels, lances, vues, notes = [], [], [], []
     demandes_eleves = []
     ordre = {"id": "ordre-oauth1", "action": action, "demandeur": "HUB", "a_valider": True,
@@ -35,10 +35,12 @@ def _tray(oui, eleves=False, action="oauth-consentement"):
 
     g = {"_state": {"hub_up": True}, "_mcp": _mcp, "lancer_panneau": lambda a, **k: lances.append(a),
          "_notify": lambda m, *a, **k: notes.append(m),
-         "_valider_par_fenetre": lambda o: vues.append(o["id"]) or oui,
+         "_valider_par_fenetre": lambda o: vues.append(o["id"]) or (o.update(_expire=116) if expire else None) or oui,
          "_droits_eleves_par_fenetre": lambda o: demandes_eleves.append(o["id"]) or eleves,
          "ACTIONS_PANNEAU": ("start", "stop", "restart", "restart-hub", "status"),
          "DECISIONS_TRAY": ("oauth-consentement", "oauth-revocation")}
+    # 14/12 : la reponse renvoyee au hub vient de _reponse_decision (expire != refus), extraite du meme source
+    g["_reponse_decision"] = _fonction_du_tray("_reponse_decision", g)
     _fonction_du_tray("_prendre_ordre", g)()
     _tray.demandes_eleves = demandes_eleves
     return appels, lances, vues, notes
@@ -55,6 +57,14 @@ def test_revocation_une_seule_fenetre_jamais_les_droits_eleves():
     appels, lances, vues, notes = _tray(True, eleves=True, action="oauth-revocation")
     assert {"action": "demander_ordre", "ordre": "decision-oui", "cible": "ordre-oauth1"} in appels
     assert _tray.demandes_eleves == [] and lances == []
+
+
+def test_decision_expiree_un_seul_toast_jamais_refuse():
+    # 14/12 : apres expiration, le tray disait « EXPIREE » puis « refusee » (revocation, CI, GO) : deux toasts.
+    for action in ("oauth-revocation", "oauth-consentement"):
+        appels, lances, vues, notes = _tray(False, action=action, expire=True)
+        assert {"action": "demander_ordre", "ordre": "decision-expiree", "cible": "ordre-oauth1"} in appels
+        assert len(notes) == 1 and "EXPIR" in notes[0] and "refus" not in notes[0].lower(), notes
 
 
 def test_non_ne_demande_pas_les_droits_eleves():

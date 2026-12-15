@@ -334,12 +334,27 @@ async def _run_python(params: Dict[str, Any]) -> Dict[str, Any]:
         violation = sanitize_python_code(code, "TRAJECTORY", 2)
         if violation:
             return {"ok": False, "error": f"SecretGuard: {violation}"}
-        from nokido_agent.app.forge_python_runner import get_runner
+        # EXG-C15 (12/12) : ce dispatcher est atteint par les plans GOAP executes, `execute_action` et le pont Ollama
+        # -- du code PLANIFIE PAR UN MODELE. Il tournait dans le pool de workers du hub (compte owner), SecretGuard
+        # pour seule barriere. Desormais : compte du code non fiable, hors ligne, comme run python et l'oracle.
+        import sys as _sys
+        import uuid as _uuid
 
-        loop = asyncio.get_event_loop()
+        from nokido_agent.app.forge_sandbox_exec import compte_code_non_fiable, dossier_scripts_bac, spawn_as_sandbox
+
         t_out = min(float(params.get("timeout", 30)), 300.0)
-        result = await loop.run_in_executor(None, lambda: get_runner().run_code(code, t_out))
-        return {"ok": True, "stdout": result.get("stdout", "")[:50000], "stderr": result.get("stderr", "")[:5000]}
+        script = dossier_scripts_bac() / f"_traj_{_uuid.uuid4().hex[:12]}.py"
+        script.write_text(code, encoding="utf-8")
+        try:
+            r = await asyncio.to_thread(spawn_as_sandbox, f'"{_sys.executable}" "{script}"', online=False,
+                                        timeout=max(5, int(t_out)), user=compte_code_non_fiable(False))
+        finally:
+            try:
+                script.unlink()
+            except OSError:  # muet-ok : script temporaire, suppression best-effort
+                pass
+        return {"ok": True, "exit_code": r.get("exit_code"), "timed_out": bool(r.get("timed_out")),
+                "stdout": (r.get("stdout") or "")[:50000], "stderr": (r.get("stderr") or "")[:5000]}
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 

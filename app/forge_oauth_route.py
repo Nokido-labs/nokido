@@ -510,8 +510,14 @@ def _base(base: str) -> str:
     return base.rstrip("/")
 
 
-def metadonnees_ressource(base: str, chemin_mcp: str = "/mcp") -> Dict[str, Any]:
-    """RFC 9728 §2 : metadonnees de ressource protegee du point MCP."""
+def metadonnees_ressource(base: str, chemin_mcp: str = "/mcp",
+                          scopes_extra: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+    """RFC 9728 §2 : metadonnees de ressource protegee du point MCP.
+
+    `scopes_supported` = la portee du hub SEULE (14/12) : un client MCP sans 401 neuf (Claude Code 2.1.346,
+    /mcp -> Authenticate) demande TOUTES les portees listees ici ; son client DCR n'admet que `mcp:hub` ->
+    invalid_scope. `scopes_extra` reste annonce par l'autorite (metadonnees_autorite, RFC 8414).
+    """
     b = _base(base)
     return {
         "resource": b + chemin_mcp,
@@ -522,7 +528,8 @@ def metadonnees_ressource(base: str, chemin_mcp: str = "/mcp") -> Dict[str, Any]
     }
 
 
-def metadonnees_autorite(base: str, points: Dict[str, str]) -> Dict[str, Any]:
+def metadonnees_autorite(base: str, points: Dict[str, str],
+                         scopes_extra: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """RFC 8414 §2 : metadonnees du serveur d'autorisation. `points` = SEULS les points reellement servis."""
     inconnus = set(points) - set(_POINTS_CONNUS)
     if inconnus:
@@ -535,12 +542,13 @@ def metadonnees_autorite(base: str, points: Dict[str, str]) -> Dict[str, Any]:
     if "authorization_endpoint" in points:
         flots = ["authorization_code", "refresh_token"] + flots
         m["authorization_response_iss_parameter_supported"] = True        # RFC 9207 §3 : `iss` toujours rendu
+    portees = sorted({PORTEE_HUB, *(str(s) for s in (scopes_extra or ()) if isinstance(s, str) and s.strip())})
     m.update({
         "response_types_supported": ["code"],                 # OAuth 2.1 : pas de flot implicite
         "grant_types_supported": flots,
         "code_challenge_methods_supported": ["S256"],         # RFC 7636 : plain refuse
         "token_endpoint_auth_methods_supported": ["none"],    # clients publics (natifs, RFC 8252)
-        "scopes_supported": [PORTEE_HUB],
+        "scopes_supported": portees,
         "dpop_signing_alg_values_supported": list(DPOP_ALGS_SUPPORTES),  # RFC 9449, aligne sur verifier_preuve_dpop
     })
     return m
@@ -567,6 +575,9 @@ def defi_www_authenticate(base: str, chemin_mcp: str = "/mcp", erreur: Optional[
     parties = ['realm="nokido-hub"']
     if erreur:
         parties.append('error="%s"' % erreur)
+    # RFC 6750 §3 `scope` : la spec MCP fait demander au client la portee du DEFI avant `scopes_supported` ;
+    # sans elle, Claude Code 2.1.346 demandait toutes les portees annoncees -> invalid_scope (14/12).
+    parties.append('scope="%s"' % PORTEE_HUB)
     parties.append('resource_metadata="%s"' % url)
     return "Bearer " + ", ".join(parties)
 
@@ -610,7 +621,10 @@ REDIRECTIONS_HTTPS_ADMISES = ("https://claude.ai/api/mcp/auth_callback",
 
 
 def _redirection_admise(uri: str) -> bool:
-    return isinstance(uri, str) and (uri in REDIRECTIONS_HTTPS_ADMISES or _bouclage(uri) is not None)
+    # 12/12 (IDN-PAGE-003, RFC 9700) : jamais de joker dans une URI de redirection
+    if not isinstance(uri, str) or "*" in uri:
+        return False
+    return uri in REDIRECTIONS_HTTPS_ADMISES or _bouclage(uri) is not None
 
 
 def valider_inscription(meta: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -623,7 +637,8 @@ def valider_inscription(meta: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]],
     methode = meta.get("token_endpoint_auth_method", "none")
     flots = meta.get("grant_types", list(_FLOTS_CLIENT))
     reponses = meta.get("response_types", ["code"])
-    if methode != "none" or not isinstance(flots, list) or not set(flots) <= set(_FLOTS_CLIENT) \
+    if methode != "none" or meta.get("client_secret") not in (None, "") \
+            or not isinstance(flots, list) or not set(flots) <= set(_FLOTS_CLIENT) \
             or not isinstance(reponses, list) or set(reponses) != {"code"}:
         return None, "invalid_client_metadata"
     return {
@@ -674,8 +689,13 @@ def valider_autorisation(params: Dict[str, Any], clients: Dict[str, Dict[str, An
     cible = params.get("resource")
     if cible not in table:
         return None, "invalid_target", True
-    admises = table[cible]
-    portees = (params.get("scope") or " ".join(sorted(admises))).split()
+    scope_client = str(client.get("scope") or "").strip()
+    if scope_client:
+        admises = set(scope_client.split())
+        portees = (params.get("scope") or scope_client).split()
+    else:
+        admises = table[cible]
+        portees = (params.get("scope") or " ".join(sorted(admises))).split()
     if not portees or not set(portees) <= admises:
         return None, "invalid_scope", True
     return {

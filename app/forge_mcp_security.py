@@ -38,6 +38,7 @@ class SecretGuardViolation(PermissionError):
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -183,19 +184,32 @@ def safe_path(path: str | Path) -> Path:
 # ── 2. Allow-list & Code Scan ─────────────────────────────────────────────────
 
 
+def _mode_dev_atteste() -> bool:
+    """Seul override owner (EXG-C11) : attestation Ed25519 verifiee par tools/forge_dev_mode. Toute panne = NON arme."""
+    try:
+        _outils = str(ROOT / "tools")
+        if _outils not in sys.path:
+            sys.path.insert(0, _outils)
+        import forge_dev_mode  # type: ignore
+
+        return bool(forge_dev_mode.verifier_attestation()[0])
+    except Exception:  # noqa: BLE001  # muet-ok : l'echec vaut NON arme (fail-closed)
+        return False
+
+
 def validate_run_action(action: str, code: str = "") -> None:
     """
     Vérifie que l'action run() est autorisée et que le code ne contient pas
-    de patterns dangereux. En FORGE_DEV_MODE=1, seuls eval/exec/__import__ sont bloqués.
+    de patterns dangereux. Mode dev ATTESTE (EXG-C11) : seuls eval/exec/__import__ restent bloqués.
+    `FORGE_DEV_MODE` (variable d'environnement) n'allege PLUS rien : c'etait un override parallele que tout
+    processus pouvait poser (owner 12/12, « attestation seule »).
     """
-    import os as _vos
-
     base_action = action.split(":")[0] if ":" in action else action
     if base_action not in ALLOWED_RUN_ACTIONS and action not in ALLOWED_RUN_ACTIONS:
         raise ValueError(f"Action non autorisée: {action}")
 
     if code and base_action == "python":
-        _dev = _vos.environ.get("FORGE_DEV_MODE", "").lower() in ("1", "true", "yes")
+        _dev = _mode_dev_atteste()
         _checks = _danger_re if not _dev else [re.compile(p) for p in [r"eval\s*\(", r"exec\s*\(", r"__import__\s*\("]]
         for pattern in _checks:
             if pattern.search(code):

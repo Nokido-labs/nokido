@@ -7,3 +7,4 @@ par `tools/forge_dist_publish.py` à chaque snapshot.
 | Tag | SHA source privé | Date |
 |---|---|---|
 | v0.22.0 | 784db6d3c46d1ee60f196d39475e0572afeef748 | 2026-12-11 |
+| v0.23.0 | 175bece5068208c033079fc118c79bb5d427fe15 | 2026-12-15 |

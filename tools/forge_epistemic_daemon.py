@@ -616,7 +616,14 @@ def _reveiller_piliers(attente_s=None):
 
     def _repond(url: str) -> bool:
         try:
-            with _u.urlopen(url, timeout=3) as r:
+            import sys as _sys  # EXG-C17 : pilier Qdrant = cle lecture seule (seule source : forge_rag_store)
+
+            _app = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app")
+            if _app not in _sys.path:
+                _sys.path.insert(0, _app)
+            from forge_rag_store import requete_qdrant
+
+            with _u.urlopen(requete_qdrant(url), timeout=3) as r:
                 return r.status == 200
         except Exception:  # noqa: BLE001 - muet-ok : un pilier muet est l'objet meme de l'attente
             return False

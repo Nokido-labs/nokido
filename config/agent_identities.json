@@ -124,6 +124,18 @@
       "_note": "2026-11-21 CHOIX OWNER (« pre-inscrire nommes ») : slot HEADLESS 1 d'AGY CLI, client OAuth PRE-INSCRIT nkc_agy_headless_1 (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; redirection https://antigravity.google/oauth-callback, PKCE S256, client public sans secret). Remplace l'inscription DCR OAUTH_NKC_SXZ8GPBPZSLELAJWMADRVZVR (a revoquer apres constat d'un appel hub du nouveau client). Chaque autorisation repasse par le consentement owner au tray. NR tests/nr/test_slots_headless_preinscrits_nr.py",
       "_consentement": "consentement owner au tray 2026-11-29 15:35 : client 'Antigravity CLI headless (slot 1)', redirection https://antigravity.google/oauth-callback"
     },
+    "OAUTH_NKC_AGY_CLI_OAUTH_INTERACTIF": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_AGY_CLI_OAUTH_INTERACTIF",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_AGY_CLI_OAUTH_INTERACTIF",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "2026-12-13 DECISION OWNER (IDN-AGY-001) : client OAuth PRE-INSCRIT nkc_agy_cli_oauth_interactif (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; redirection https://antigravity.google/oauth-callback, PKCE S256, client public sans secret). Consentement owner au tray A VENIR (premiere autorisation /mcp auth du profil interactif), non encore donne au 13/12 05:52. NR tests/nr/test_gabarit_client_oauth_nr.py"
+    },
     "CLAUDE": {
       "ring": 1,
       "write_paths": [
@@ -398,7 +410,7 @@
       ]
     },
     "COPILOT": {
-      "ring": 3,
+      "ring": 2,
       "channel": "HTTP_DIRECT",
       "transport": "cli",
       "machine": "local",
@@ -413,7 +425,7 @@
       ]
     },
     "COPILOT_CLI": {
-      "ring": 3,
+      "ring": 2,
       "channel": "HTTP_DIRECT",
       "transport": "cli",
       "machine": "local",
@@ -424,7 +436,8 @@
       "audience": "http://127.0.0.1:8766/mcp",
       "aliases": [
         "agt_copilot_cli",
-        "copilot_cli"
+        "copilot_cli",
+        "agt_oauth_nkc_ez-ep8p1lrjfwlvjcihf5uh8"
       ]
     },
     "COPILOT_HOOK": {
@@ -3054,6 +3067,19 @@
       "transport": "http",
       "machine": "local",
       "_note": "consentement owner au tray 2026-12-10 02:26 : client 'Codex', redirection http://127.0.0.1:52405/callback"
+    },
+    "OAUTH_NKC_EZ-EP8P1LRJFWLVJCIHF5UH8": {
+      "ring": 2,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_EZ-EP8P1LRJFWLVJCIHF5UH8",
+      "_consentement": "modification page clients OAuth ordre-7284e49d5f64",
+      "write_paths": [],
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_EZ-EP8P1LRJFWLVJCIHF5UH8",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "modification page clients OAuth ordre-7284e49d5f64"
     }
   },
   "schema_version": 3,

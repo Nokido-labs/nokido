@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -269,6 +270,10 @@ def _delegations(db=None, maintenant=None, registre=None) -> str:
             age = "?"
         morceaux.append("%s%s%s" % (nom, "▶" if statut == "running" else "⏸", age))
     reste = " +%d" % (len(rows) - 4) if len(rows) > 4 else ""
+    # 13/12 (owner « DÉL 0 ✗ TESTS_TOUCHES INCONNU QUOTA, ce ne sont pas des informations tres pertinentes ») :
+    # aucune delegation vivante -> pas de « DÉL 0 », seulement le compte d'echecs.
+    if not rows:
+        return echecs.strip()
     return ("DÉL %d %s%s" % (len(rows), " ".join(morceaux), reste)).rstrip() + echecs
 
 
@@ -320,7 +325,74 @@ def _causes_recentes(db, ids, now, fenetre_s: int = 7200) -> str:
             continue
     if not compte:
         return ""
-    return " ✗ " + " ".join(c if n == 1 else "%s×%d" % (c, n) for c, n in compte.most_common(3))
+    # 13/12 : la liste seule des codes (TESTS_TOUCHES INCONNU QUOTA) ne disait pas combien ni sur quelle fenetre ; le
+    # compte et la fenetre d'abord, les causes ensuite (owner 3/11 : les raisons restent visibles). --acquitter solde.
+    return " ✗%d échec(s)/2h : %s" % (sum(compte.values()), " ".join(
+        c if n == 1 else "%s×%d" % (c, n) for c, n in compte.most_common(3)))
+
+
+_RE_POURCENT = re.compile(r"\[\s*(\d{1,3})%\]")
+
+
+def _travaux(jobs_dir=None, maintenant=None, fenetre_s: int = 86400, pid_vivant=None) -> str:
+    """Ce qui TRAVAILLE et a combien (owner 13/12 « il faut que ce soit repare et affiche ce qui travail, a combien ») :
+    les jobs detaches vivants (sandbox/jobs/*.json status=running, sans .rc), avec leur age et le dernier pourcentage
+    pytest lu dans la queue du journal. Pid illisible -> « ? » (jamais retire en silence) ; pid MORT prouve -> ignore.
+    NR tests/nr/test_statusline_travaux_nr.py."""
+    import os
+    import time
+    from datetime import datetime
+
+    d = Path(jobs_dir) if jobs_dir else RACINE / "sandbox" / "jobs"
+    now = maintenant or datetime.now()
+    seuil = time.time() - fenetre_s
+    if pid_vivant is None:
+        try:
+            import psutil  # type: ignore
+
+            pid_vivant = psutil.pid_exists
+        except Exception:  # noqa: BLE001 - muet-ok : sans psutil le pid est INCONNU, affiche « ? »
+            pid_vivant = None
+    morceaux = []
+    try:
+        entrees = [e for e in os.scandir(d) if e.name.endswith(".json") and e.name.startswith("job_")
+                   and e.stat().st_mtime >= seuil]
+    except OSError:  # muet-ok : dossier illisible -> segment absent (l'affichage d'avant)
+        return ""
+    for e in sorted(entrees, key=lambda x: x.stat().st_mtime):
+        try:
+            fiche = json.loads(Path(e.path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # muet-ok : fiche en cours d'ecriture -> prochain passage
+            continue
+        if fiche.get("status") != "running" or Path(e.path[:-5] + ".rc").exists():
+            continue
+        marque = ""
+        pid = fiche.get("pid")
+        if pid_vivant is None or not isinstance(pid, int):
+            marque = "?"
+        elif not pid_vivant(pid):
+            continue
+        nom = Path(str(fiche.get("script") or "job")).stem
+        nom = {"forge_ci_reference": "CI", "ci_local": "CI"}.get(nom, nom.replace("forge_", ""))[:18]
+        try:
+            age = "%dm" % max(0, int((now - datetime.fromisoformat(str(fiche.get("started"))[:26])).total_seconds() // 60))
+        except (TypeError, ValueError):  # muet-ok : age illisible -> « ? »
+            age = "?"
+        pct = ""
+        try:
+            with open(str(fiche.get("log") or e.path[:-5] + ".log"), "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 8192))
+                trouves = _RE_POURCENT.findall(f.read().decode("utf-8", "replace"))
+            if trouves:
+                pct = " %s%%" % trouves[-1]
+        except OSError:  # muet-ok : journal absent -> pas de pourcentage, jamais un faux 0 %
+            pass
+        morceaux.append("%s▶%s%s%s" % (nom, age, pct, marque))
+    if not morceaux:
+        return ""
+    reste = " +%d" % (len(morceaux) - 4) if len(morceaux) > 4 else ""
+    return "TRAV " + " ".join(morceaux[-4:]) + reste
 
 
 def _tours(charge, etat=None):
@@ -402,6 +474,9 @@ def main():
     tours = _tours(charge)
     if tours:
         mien = mien + " | " + ("TOURS %d OUTILS %d" % tours)
+    trav = _travaux()
+    if trav:
+        mien = mien + " | " + trav
     deleg = _delegations()
     if deleg:
         mien = mien + " | " + deleg

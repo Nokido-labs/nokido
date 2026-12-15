@@ -19,9 +19,9 @@ Cet outil NE POUSSE RIEN. rc=3 = garde, rc=2 = tarball non conforme, sinon rc de
 # nokido-compte: en_ligne
 # (git fetch vers GitHub ; :8099 reste joignable en boucle locale)
 import argparse
-import fnmatch
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -69,22 +69,75 @@ def git(*a, depot=DIST):
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
 
 
+def _juge(manifeste: dict) -> tuple:
+    """(ok, motif) : le juge UNIQUE d'une preuve est `forge_ci_proof.certifie()` (point d'injection des NR)."""
+    import forge_ci_proof as _cp
+    return _cp.certifie(manifeste)
+
+
+def _signature_valide(p: Path, sha: str, octets: bytes) -> tuple:
+    """(ok, motif) -- PRV-001 a la promotion (FERMETURE_167 lot 1, owner 15/12). La preuve jugee doit etre SIGNEE :
+    `ci_proof.jws` a cote, signature d'une cle du JWKS versionne (`forge_ci_proof.verifier_signature`, aucun second
+    verificateur), charge liee aux OCTETS juges ici (une seule lecture : pas de TOCTOU entre signature et jugement)
+    et au sha promu. Liste blanche : JWS absent, JWKS vide, signature refusee, autre sha, autres octets = refus."""
+    import hashlib
+    import forge_ci_proof as _cp
+    try:
+        jeton = p.with_name("ci_proof.jws").read_text(encoding="utf-8").strip()
+    except OSError:
+        return False, "ci_proof.jws absent : preuve non signee (hub signer_preuve_ci)"
+    jwks = _cp.jwks_versionne()
+    if not jwks:
+        return False, "JWKS versionne illisible ou vide : aucune signature verifiable"
+    charge, motif = _cp.verifier_signature(p, jeton, jwks)
+    if motif:
+        return False, "signature refusee : %s" % motif
+    if charge.get("proof_sha256") != hashlib.sha256(octets).hexdigest():
+        return False, "les octets juges ne sont pas ceux signes (ci_proof.json reecrit pendant la lecture)"
+    if charge.get("observed_head") != sha:
+        return False, "signature d'un autre sha (%s, attendu %s)" % (str(charge.get("observed_head"))[:12], sha[:12])
+    return True, ""
+
+
+_signature = _signature_valide  # point d'injection des NR (doublure declaree), comme _juge
+
+
 def certifications(sha: str, racine: Path = PREUVES) -> list:
-    """Dossiers de certification VERTS pour ce sha. Une preuve illisible est ecartee ET dite."""
+    """Dossiers de certification VERTS pour ce sha : preuve SIGNEE (`_signature`) puis CERTIFIEE (`_juge`), deux
+    conditions distinctes. Une preuve illisible, non signee ou non certifiante est ecartee ET dite."""
     certs = []
     for p in sorted(racine.glob("ci-reference-*/artefacts/ci_proof.json")):
         try:
-            j = json.loads(p.read_text(encoding="utf-8"))
+            octets = p.read_bytes()
+            j = json.loads(octets)
         except (OSError, ValueError) as e:
             print("preuve ILLISIBLE (ecartee, dite) :", p.parent.parent.name, e, flush=True)
             continue
         # 20/10 mesure : target_sha est le sha DEMANDE (court si --sha court) ; la preuve forte est
         # observed_head == sha complet, la cible n'en est qu'un prefixe (>= 7 caracteres).
         cible = str(j.get("target_sha") or "")
-        if len(cible) >= 7 and sha.startswith(cible) and j.get("observed_head") == sha \
-                and j.get("certification_state") == "SUITE_COMPLETE" and j.get("process_state") == "CAPTURED" \
-                and not j.get("incoherences") and not j.get("non_couvert"):
+        if not (len(cible) >= 7 and sha.startswith(cible) and j.get("observed_head") == sha) or j.get("non_couvert"):
+            continue
+        try:
+            signee, motif_sig = _signature(p, sha, octets)
+        except ImportError as e:
+            signee, motif_sig = False, "verificateur ILLISIBLE (%s)" % e
+        if not signee:
+            print("preuve NON signee ou signature refusee (ecartee, dite) :", p.parent.parent.name, "--", motif_sig,
+                  flush=True)
+            continue
+        # 12/12 (NR test_promotion_certifie_canonique_nr) : le juge est `forge_ci_proof.certifie()`, source UNIQUE
+        # des criteres. Ils etaient recopies ici, six en moins (schema, champs requis, contrat illisible, lock,
+        # dependency_match == CONFORME, tests) : un environnement DIVERGENT du lock pouvait certifier une promotion.
+        try:
+            ok, motif = _juge(j)
+        except ImportError as e:
+            print("certifie() ILLISIBLE (preuve ecartee, dite) :", e, flush=True)
+            continue
+        if ok:
             certs.append(p.parent)
+        else:
+            print("preuve NON certifiante (ecartee, dite) :", p.parent.parent.name, "--", motif, flush=True)
     return certs
 
 
@@ -95,27 +148,63 @@ def preuve_verte(journal: str, court: str) -> bool:
         and m.group(4) == "SUITE_COMPLETE"
 
 
+def _juge_egress():
+    """Le juge unique de blocked_paths. Introuvable = exception : un scan de promotion qui jugerait avec une
+    autre regle que le gate du push serait un faux vert (UNKNOWN != NO)."""
+    try:
+        from nokido_agent.app.forge_git_egress import _path_blocked
+    except ImportError:
+        sys.path.insert(0, str(ROOT))
+        from app.forge_git_egress import _path_blocked  # type: ignore[no-redef]
+    return _path_blocked
+
+
 def scan_tarball(tgz: str, regles: Path = REGLES) -> dict:
     """Comptes seuls : fichiers sous blocked_paths du profil public, fichiers portant un marqueur machine."""
     bloques = json.loads(regles.read_text(encoding="utf-8"))["profiles"]["public"]["blocked_paths"]
-    n, par_motif, marques = 0, {}, []
+    n, par_motif, marques, non_scannes = 0, {}, [], []
+    # UN SEUL JUGE (college d'experts 13/12, prisme architecture, AGY c872759d8) : la regle (`!chemin`, globs,
+    # forme canonique, casse) vit dans forge_git_egress._path_blocked ; la reimplementer ici donnait deux verdicts.
+    juge = _juge_egress()
     with tarfile.open(tgz) as t:
         for m in t:
-            if not m.isfile():
+            # Prisme securite (college 13/12, Claude headless 046e51049) : un LIEN (dur ou symbolique) publie le
+            # contenu de sa cible ; `isfile()` seul le laissait passer sans jugement.
+            if not (m.isfile() or m.islnk() or m.issym()):
                 continue
             n += 1
-            nom = m.name.split("/", 1)[1] if "/" in m.name else m.name
-            motifs = [b for b in bloques
-                      if fnmatch.fnmatch(nom, b) or fnmatch.fnmatch(nom, b.rstrip("*").rstrip("/") + "/*")]
-            if motifs:
-                par_motif[motifs[0]] = par_motif.get(motifs[0], 0) + 1
+            # nom canonique AVANT de retirer la racine : `./racine/sandbox/x` et `racine\sandbox\x` echappaient.
+            brut = posixpath.normpath(m.name.replace("\\", "/"))
+            racine, _, nom = brut.partition("/")
+            if not nom:
+                nom = brut
+            if brut == ".." or brut.startswith("../") or brut.startswith("/"):
+                motif = "<hors racine>"
+            else:
+                motif = juge(nom, bloques)
+            if not motif and (m.islnk() or m.issym()):
+                cible = m.linkname.replace("\\", "/")
+                if m.issym() and not cible.startswith("/"):
+                    cible = posixpath.join(posixpath.dirname(brut), cible)
+                cible = posixpath.normpath(cible)
+                if not cible.startswith(racine + "/"):
+                    motif = "<lien hors racine>"
+                elif juge(cible[len(racine) + 1:], bloques):
+                    motif = "<lien vers bloque>"
+            if motif:
+                par_motif[motif] = par_motif.get(motif, 0) + 1
+            if not m.isfile():
+                continue
             if m.size < 5_000_000 and not nom.endswith((".png", ".jpg", ".gz", ".zip", ".woff2", ".db", ".npz")):
                 mm = MARQUEURS.search(t.extractfile(m).read().decode("utf-8", "replace"))
                 if mm:
                     # chemin + NATURE du marqueur, jamais sa valeur
                     marques.append((nom, "hostname" if mm.group(0).lower().startswith("desktop") else "owner"))
+            else:
+                non_scannes.append(nom)   # contenu NON lu : dit, jamais compte propre
     return {"fichiers": n, "sous_blocked_paths": sum(par_motif.values()), "par_motif": par_motif,
-            "marques": marques}
+            "marques": marques, "marqueurs_non_scannes": len(non_scannes),
+            "marqueurs_non_scannes_ex": non_scannes[:20]}
 
 
 def _forcer(fonction, chemin, _exc):

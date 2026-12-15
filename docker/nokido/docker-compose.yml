@@ -25,11 +25,11 @@ x-laforge-base: &laforge-base
 services:
   # ─── Profile: core, full, all ───────────────────────────────────────────
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.22@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
     container_name: laforge-ollama
     restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_data:/root/.ollama
     environment:
@@ -52,7 +52,7 @@ services:
         VARIANT: ${BUILD_VARIANT:-hub}
     container_name: laforge-hub
     ports:
-      - "8766:8766"
+      - "127.0.0.1:8766:8766"
     volumes:
       - rag_data:/app/RAG
       - logs_data:/app/logs
@@ -72,7 +72,7 @@ services:
   # ─── Profile: full, all ─────────────────────────────────────────────────
   # Bus événementiel Deno (système nerveux)
   deno-webhub:
-    image: denoland/deno:alpine
+    image: denoland/deno:alpine-2.9.9@sha256:745ae2e79e43783b1847e2ab2af42d1ce86ae16ac8c48957ced7c227483b4ff4
     container_name: laforge-deno-webhub
     restart: unless-stopped
     working_dir: /app/proxy_deno
@@ -80,7 +80,7 @@ services:
     volumes:
       - ../../proxy_deno:/app/proxy_deno:ro
     ports:
-      - "7401:7401"
+      - "127.0.0.1:7401:7401"
     environment:
       - LAFORGE_HUB_URL=http://laforge-hub:8766
     depends_on:
@@ -98,7 +98,7 @@ services:
     container_name: laforge-brain-worker
     restart: unless-stopped
     ports:
-      - "5557:5557"
+      - "127.0.0.1:5557:5557"
     volumes:
       - rag_data:/app/RAG:ro
       - models_data:/app/models
@@ -113,8 +113,8 @@ services:
     container_name: laforge-netcfg-agent
     command: ["python", "-m", "netcfg.cli", "serve"]
     ports:
-      - "7500:7500"  # web UI
-      - "8767:8767"  # MCP
+      - "127.0.0.1:7500:7500"  # web UI
+      - "127.0.0.1:8767:8767"  # MCP
     volumes:
       - netcfg_data:/app/netcfg
     profiles: ["all"]
@@ -122,22 +122,22 @@ services:
   # ─── Profile: dev ───────────────────────────────────────────────────────
   # Adminer pour browse SQLite (RAG/embeddings.db)
   adminer:
-    image: adminer:latest
+    image: adminer:6@sha256:ca19a3992ca910769482874ddea3420da330232d29b36586ee3a78e0766dbfa5
     container_name: laforge-adminer
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       - ADMINER_DEFAULT_SERVER=laforge-hub
     profiles: ["dev"]
 
   # SearXNG pour web_search local
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng:2026.12.12-24d2ed53d@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
     container_name: laforge-searxng
     restart: unless-stopped
     ports:
-      - "8888:8080"
+      - "127.0.0.1:8888:8080"
     environment:
       - SEARXNG_BASE_URL=http://localhost:8888/
     volumes:

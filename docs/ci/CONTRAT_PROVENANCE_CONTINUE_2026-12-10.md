@@ -60,7 +60,14 @@ Modèle mesuré, `reprenable()` (`tools/forge_ci_proof.py:456-477`) — liste bl
 3. `plan`, `contrat`, `lock` égaux à ceux que le **repreneur mesure** (`:466-469`) ;
 4. repreneur lui-même CONFORME au lock (`:470`) ;
 5. même `os`, `arch`, `modele_cpu`, `processeur` (`:453,473-476`).
-Non re-mesurés et déclarés : compte, fichiers résidents du profil (`:452`). `environment_fingerprint` n'est pas comparé.
+6. même **contexte d'environnement hors compte** (`contexte_reprise_hash` de la preuve = `attendu["contexte"]` que le
+   repreneur recalcule par `contexte_reprise(empreinte_contexte())`) : interpréteur de l'orchestrateur, nom et empreinte
+   de préfixe de l'env, empreintes des fichiers résidents du profil. Absent d'un côté = `NON_MESURE`, refus ; les preuves
+   antérieures au 14/12 ne portent pas le champ et ne sont plus reprenables (SPEC_CI_ACCELEREE_2026-12-12 l.104 ;
+   NR `tests/nr/test_reprise_contexte_hors_compte_nr.py`).
+Non comparé et déclaré : le compte seul. `environment_fingerprint` (qui le hache) n'est toujours pas comparé tel quel.
+Effet assumé : une preuve du runner n'est reprise par l'owner (et inversement) que si leurs postes de profil ont la même
+empreinte ; tant que la trace par test (C6) n'existe pas, toute différence de poste refuse.
 
 **Généralisation (PROV-REPRISE-001).** Une attestation d'étape est réutilisable si et seulement si (a) elle est
 certifiante pour son étape, (b) sa clé `H(étape, matériaux, règle, lock, classe d'environnement)` égale la clé que le
@@ -77,7 +84,8 @@ ne servent jamais de valeur attendue.
 | Version d'un paquet ou racine du lock | E3, E5 | oui |
 | `--hash=` d'artefact ou index du lock, hors arbre | E3, E5 | **non** : `hash_lock` ne les couvre pas |
 | Machine (OS, arch, CPU) | E3 pour ce repreneur | oui |
-| Version de Python | E3 | seulement via la réconciliation du repreneur ; clé d'env `py<ver>` ; non comparée dans `reprenable` |
+| Version de Python | E3 | oui (14/12) : interpréteur de l'orchestrateur dans `contexte_reprise_hash` ; celui de l'env lock via la réconciliation du repreneur |
+| Fichier résident du profil (hors Git) | E3 pour ce repreneur | oui (14/12), `contexte_reprise_hash` |
 | Modules du substrat (torch, faiss, onnxruntime…) | à décider (owner) | non comparés |
 | Backend de build, `uv`, image du runner | E5 | INCONNU : E5 ne produit pas de preuve |
 | Composant d'un sous-module | E4 et aval | oui, `verifier()` (`forge_release_lock.py:374`) |

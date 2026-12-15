@@ -34,7 +34,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from nokido_agent.tools.forge_faiss_sidecar import _decode_emb  # noqa: E402
-from nokido_agent.tools.forge_qdrant_sidecar import COLLECTION_NAME, init_sovereign_db, upsert_chunks  # noqa: F401,E402
+from nokido_agent.tools.forge_qdrant_sidecar import (COLLECTION_NAME, _cle_qdrant, init_sovereign_db,  # noqa: F401,E402
+                                                     upsert_chunks)
 from nokido_agent.app.forge_db_path import open_writer  # noqa: E402
 
 HEARTBEAT = ROOT / "sandbox" / "qdrant_sync_daemon.heartbeat"
@@ -135,7 +136,9 @@ def _beat(msg: str) -> None:
 
 
 def run(host: str, grpc_port: int, interval: int, once: bool) -> int:
-    client = QdrantClient(host=host, grpc_port=grpc_port, prefer_grpc=True, timeout=120)
+    # EXG-C17 : synchro = cle d'ECRITURE
+    client = QdrantClient(host=host, grpc_port=grpc_port, prefer_grpc=True, timeout=120,
+                          api_key=_cle_qdrant(ecriture=True) or None, https=False)
     init_sovereign_db(client=client)
     # PATTERN PROUVE, pas un `sqlite3.connect()` nu (mesure 2026-08-20).
     # Ce daemon ecrit EN CONTINU (drain de la file qdrant) dans la meme base que

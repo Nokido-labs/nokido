@@ -95,11 +95,11 @@ def execute_local_tool(name, arguments):
 
     try:
         if name == "run_local_shell":
-            cmd = arguments.get("command", "")
-            result = subprocess.run(
-                cmd, shell=True, capture_output=True, text=True, cwd=LAFORGE_DIR
-            , errors="replace")
-            return result.stdout if result.stdout else result.stderr
+            # Audit externe 12/12 (Copilot, confirme) : une commande DICTEE PAR LE MODELE CLOUD partait en
+            # `shell=True`, sans confirmation. Refus permanent : l'execution passe par le hub (`run`, gardes
+            # videur/firewall/exec_tier, compte du bac), jamais par un proxy qui obeit au cloud.
+            return ("REFUS : run_local_shell desactive (execution dictee par un modele distant). "
+                    "Utiliser l'outil `run` du hub Nokido.")
 
         elif name == "nokido_hub_call":
             action = arguments.get("action")

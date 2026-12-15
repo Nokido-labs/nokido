@@ -269,7 +269,6 @@
   "tests/nr/test_gate_rafale_et_polling_nr.py::test_les_verdicts_existants_du_hook_sont_conserves",
   "tests/nr/test_gemini_modele_existant_nr.py::test_le_repli_global_n_est_pas_l_alias_retire",
   "tests/nr/test_generateurs_clients_sans_jeton_nr.py::test_sources_sans_entete_ni_env_en_clair",
-  "tests/nr/test_generation_capture_untracked_nr.py::test_capturer_ne_compte_pas_les_non_suivis_pour_propre",
   "tests/nr/test_generation_capture_untracked_nr.py::test_l_echec_de_capture_nomme_le_fichier",
   "tests/nr/test_generation_capture_untracked_nr.py::test_l_inscription_differee_a_sa_branche_et_ne_se_dit_pas_inscrite",
   "tests/nr/test_generation_capture_untracked_nr.py::test_la_capture_dit_ce_qu_elle_n_inclut_pas",

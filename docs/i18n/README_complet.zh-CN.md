@@ -964,7 +964,7 @@ PHYSIOLOGY
 
 NEURAL SUBSTRATE
   Software SNN                    ✅ experimental      `forge_snn_core` + `forge_snn_router`, on demand
-  NPU / edge                      🟡 in development    `NokidoBrainWorker`, disabled by default since 2026-07-24
+  NPU / edge                      🟡 in development    `NokidoBrainWorker`, disabled by default since 2026-07-24; NPU path measured 2026-11-22 (×3.9 quicktest), wired on demand
   Neuromorphic hardware           🔬 future            —
 ```
 

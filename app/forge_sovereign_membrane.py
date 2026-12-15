@@ -273,6 +273,34 @@ def _get_guardian():
 # ══════════════════════════════════════════════════════════════════════════════
 
 
+class CoffreIndisponible(RuntimeError):
+    """Levée quand le coffre DPAPI est indisponible (fail-closed, MEM-CRYPTO-001)."""
+
+
+class DechiffrementImpossible(CoffreIndisponible):
+    """Levée quand le déchiffrement d'un blob chiffré échoue (MEM-CRYPTO-001)."""
+
+
+def _never_restore_labels() -> frozenset[str]:
+    """Source unique des libellés jamais restitués (importée de forge_semantic_firewall)."""
+    from nokido_agent.app.forge_semantic_firewall import _NEVER_RESTORE_LABELS
+
+    return frozenset(_NEVER_RESTORE_LABELS)
+
+
+# Correspondance catégories membrane (`_make_alias`, alias `SRV_{category}_<12hex>`) <->
+# `forge_semantic_firewall._NEVER_RESTORE_LABELS` ({"SECRET", "SSH_KEY", "EXFIL", "EXFIL_WEBHOOK", "API_KEY"}) :
+#   - "SECRET"        (_motifs_secrets(), _REDACT_PATTERNS clefs/passwords/JWT, _EXTRA_PATTERNS 32+ chars) -> "SECRET"
+#   - "SSH_KEY"       (_REDACT_PATTERNS clés privées PEM/SSH)                                            -> "SSH_KEY"
+#   - "EXFIL_WEBHOOK" (_REDACT_PATTERNS webhooks d'exfiltration)                                         -> "EXFIL_WEBHOOK"
+#   - "EXFIL" / "API_KEY" (libellés hérités/futurs de la DLP)                                            -> "EXFIL" / "API_KEY"
+# Toute autre catégorie (IP, IP_INTERNAL, PATH_WIN, PATH_UNIX, HOST, EMAIL, SUJET_PRIVE, UUID, ...) reste restituable.
+def _categorie_depuis_alias(alias: str) -> str:
+    if isinstance(alias, str) and alias.startswith("SRV_") and alias.count("_") >= 2:
+        return alias[4:].rsplit("_", 1)[0]
+    return ""
+
+
 @dataclass
 class TraversalRecord:
     """Trace d'un signal traversant la membrane — sans contenu sensible."""
@@ -376,7 +404,9 @@ class SovereignMembrane:
         # Cache en RAM pour la session courante
         self._alias_cache: dict[str, str] = {}  # original  → alias
         self._reverse_cache: dict[str, str] = {}  # alias     → original
-        self.migrate_to_encryption()  # Assure que les originaux legacy sont chiffrés
+        self._one_way_hashes: dict[str, str] = {}  # alias -> sha256(original) pour catégories non restituables
+        self._plaintext_detected_count: int = 0
+        # MEM-CRYPTO-001 : ne PAS migrer l'historique en clair ; _load_aliases le détecte et le journalise.
         self._load_aliases()
 
     # ── Master secret (persistant pour determinisme HMAC) ────────────────────
@@ -401,6 +431,8 @@ class SovereignMembrane:
                 if count > 0:
                     conn.commit()
                     logger.info(f"[membrane] {count} originaux migrés vers chiffrement (at-rest)")
+        except CoffreIndisponible:
+            raise
         except Exception as e:
             logger.debug(f"[membrane] échec migration: {e}")
         return count
@@ -451,27 +483,52 @@ class SovereignMembrane:
 
     @staticmethod
     def _enc_original(s: str) -> str:
-        """Chiffre la valeur réelle AU REPOS (DPAPI machine, forge_machine_vault). Audit
-        2026-06-15 CRITICAL : `original`/`real` étaient stockés EN CLAIR (promesse 'jamais
-        le sensible at-rest' cassée). Réversible (unwrap post-restart en a besoin).
-        Dégradé -> clair si le vault est indispo (pas pire que l'état d'avant)."""
+        """Chiffre la valeur réelle AU REPOS (DPAPI machine, forge_machine_vault).
+        Fail-closed (MEM-CRYPTO-001) : si le coffre DPAPI est indisponible, lève
+        CoffreIndisponible ; aucun original en clair ne sort ni n'est persisté."""
         try:
             import base64 as _b64
             from nokido_agent.app.forge_machine_vault import _protect
-            return "ENC:" + _b64.b64encode(_protect(s.encode("utf-8"))).decode("ascii")
-        except Exception:
-            return s
+
+            blob = _protect(s.encode("utf-8"))
+            if not isinstance(blob, (bytes, bytearray)) or not blob:
+                raise CoffreIndisponible("chiffrement coffre vide ou invalide")
+            return "ENC:" + _b64.b64encode(blob).decode("ascii")
+        except CoffreIndisponible:
+            raise
+        except Exception as exc:
+            raise CoffreIndisponible(
+                f"coffre DPAPI indisponible pour chiffrement ({type(exc).__name__})"
+            ) from exc
 
     @staticmethod
     def _dec_original(s: str) -> str:
+        """Déchiffre un original chiffré (préfixe 'ENC:').
+        Fail-closed (MEM-CRYPTO-001) : tout échec de déchiffrement lève
+        DechiffrementImpossible (sous-classe de CoffreIndisponible), sans jamais
+        retourner le blob ni une valeur ambiguë."""
         if isinstance(s, str) and s.startswith("ENC:"):
+            payload = s[4:]
+            if not payload:
+                raise DechiffrementImpossible("blob ENC: vide")
             try:
                 import base64 as _b64
                 from nokido_agent.app.forge_machine_vault import _unprotect
-                return _unprotect(_b64.b64decode(s[4:])).decode("utf-8", "replace")
-            except Exception:
-                return s
-        return s  # legacy clair (rétro-compat)
+
+                raw = _b64.b64decode(payload, validate=True)
+                if not raw:
+                    raise DechiffrementImpossible("blob décodé vide")
+                plain = _unprotect(raw)
+                if not isinstance(plain, (bytes, bytearray)):
+                    raise DechiffrementImpossible("résultat _unprotect invalide")
+                return plain.decode("utf-8")
+            except CoffreIndisponible:
+                raise
+            except Exception as exc:
+                raise DechiffrementImpossible(
+                    f"échec de déchiffrement du blob ({type(exc).__name__})"
+                ) from exc
+        return s  # legacy clair (rétro-compat, détecté par _load_aliases)
 
     # ── DB ────────────────────────────────────────────────────────────────────
 
@@ -507,18 +564,34 @@ class SovereignMembrane:
         """Charge les alias existants de cette mission depuis SQLite."""
         with closing(sqlite3.connect(self._db)) as conn:
             rows = conn.execute(
-                "SELECT original, alias FROM alias_map WHERE mission_id=?", (self.mission_id,)
+                "SELECT original, alias, category FROM alias_map WHERE mission_id=?", (self.mission_id,)
             ).fetchall()
-        for orig_enc, alias in rows:
+        never_restore = _never_restore_labels()
+        clair_count = 0
+        for orig_enc, alias, category in rows:
+            if not (isinstance(orig_enc, str) and orig_enc.startswith("ENC:")):
+                clair_count += 1
             orig = self._dec_original(orig_enc)  # déchiffre la valeur réelle
+            cat = str(category or _categorie_depuis_alias(alias)).upper()
+            if cat in never_restore or _categorie_depuis_alias(alias).upper() in never_restore:
+                continue  # MEM-RESTORE-001 : jamais recharger un secret en table de restitution
             self._alias_cache[orig] = alias
             self._reverse_cache[alias] = orig
+        self._plaintext_detected_count = clair_count
+        if clair_count:
+            logger.info(
+                "[membrane] %d valeur en clair détectée à la lecture (mission=%s, historique non migré)",
+                clair_count,
+                self.mission_id,
+            )
 
     def _persist_alias(self, original: str, alias: str, category: str) -> None:
+        # MEM-CRYPTO-001 : chiffrer AVANT toute écriture SQLite ou JSONL (zéro écriture si coffre HS).
+        enc_original = self._enc_original(original)
         with closing(sqlite3.connect(self._db)) as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO alias_map (mission_id,original,alias,category) VALUES (?,?,?,?)",
-                (self.mission_id, self._enc_original(original), alias, category),
+                (self.mission_id, enc_original, alias, category),
             )
             conn.commit()
         # WAL mirror sur bind mount Windows (VSS-friendly).
@@ -532,7 +605,7 @@ class SovereignMembrane:
             record = {
                 "op": "set",
                 "alias": alias,
-                "real": self._enc_original(original),  # chiffré at-rest (audit CRITICAL)
+                "real": enc_original,  # chiffré at-rest (audit CRITICAL)
                 "mission": self.mission_id,
                 "category": category,
                 "ts": int(time.time() * 1000),
@@ -601,6 +674,19 @@ class SovereignMembrane:
     # ── Alias engine ──────────────────────────────────────────────────────────
 
     def _make_alias(self, original: str, category: str) -> str:
+        never_restore = _never_restore_labels()
+        if str(category).upper() in never_restore:
+            # MEM-RESTORE-001 : alias à sens unique — aucun original réversible persisté ni mis en cache.
+            digest = hashlib.sha256(original.encode("utf-8")).hexdigest()
+            sig = hmac.new(self._hmac_key, original.encode(), hashlib.sha256).hexdigest()[:12].upper()
+            alias = f"SRV_{category}_{sig}"
+            existing_digest = self._one_way_hashes.get(alias)
+            if existing_digest is not None and existing_digest != digest:
+                sig = hmac.new(self._hmac_key, (original + "\x00c").encode(), hashlib.sha256).hexdigest()[:12].upper()
+                alias = f"SRV_{category}_{sig}"
+            self._one_way_hashes[alias] = digest
+            return alias
+
         if original in self._alias_cache:
             return self._alias_cache[original]
 
@@ -613,9 +699,10 @@ class SovereignMembrane:
         if _existing is not None and _existing != original:
             sig = hmac.new(self._hmac_key, (original + "\x00c").encode(), hashlib.sha256).hexdigest()[:12].upper()
             alias = f"SRV_{category}_{sig}"
+        # MEM-CRYPTO-001 : persister AVANT de peupler les caches RAM ; si le coffre échoue, abort complet.
+        self._persist_alias(original, alias, category)
         self._alias_cache[original] = alias
         self._reverse_cache[alias] = original
-        self._persist_alias(original, alias, category)
         return alias
 
     def _apply_guardian(self, text: str) -> tuple[str, int]:
@@ -655,6 +742,8 @@ class SovereignMembrane:
                 for val in {m.group(0) for m in pattern.finditer(result)}:
                     result = result.replace(val, self._make_alias(val, category))
                     count += 1
+        except CoffreIndisponible:
+            raise
         except Exception as exc:  # noqa: BLE001 - sans la liste, la couverture baisse : on le DIT
             logger.warning("[membrane] sujets prives ou secrets illisibles (%s) : couverture reduite", type(exc).__name__)
 
@@ -717,8 +806,11 @@ class SovereignMembrane:
         return result, count
 
     def _restituer_texte(self, text: str, echapper_json: bool = False) -> str:
+        never_restore = _never_restore_labels()
         result = text
         for alias in sorted(self._reverse_cache.keys(), key=len, reverse=True):
+            if _categorie_depuis_alias(alias).upper() in never_restore:
+                continue  # MEM-RESTORE-001 : un secret ne se restitue jamais
             if alias in result:
                 original = self._reverse_cache[alias]
                 result = result.replace(alias, json.dumps(original)[1:-1] if echapper_json else original)
@@ -979,6 +1071,7 @@ class SovereignMembrane:
             conn.commit()
         self._alias_cache.clear()
         self._reverse_cache.clear()
+        self._one_way_hashes.clear()
 
     @classmethod
     def for_mission(cls, mission_id: str, **kwargs) -> "SovereignMembrane":

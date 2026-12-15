@@ -226,8 +226,14 @@ def _coverage_dense_brut(query: str) -> dict:
     import urllib.request as _u
 
     def _post(url, payload, timeout=20):
-        req = _u.Request(url, data=_j.dumps(payload).encode(),
-                         headers={"Content-Type": "application/json"}, method="POST")
+        entetes = {"Content-Type": "application/json"}
+        if ":6333/" in url:  # EXG-C17 : recherche Qdrant = cle LECTURE SEULE (rien tant qu'elle n'existe pas)
+            try:
+                from nokido_agent.app.forge_rag_store import entetes_qdrant
+            except ImportError:
+                from forge_rag_store import entetes_qdrant
+            entetes.update(entetes_qdrant())
+        req = _u.Request(url, data=_j.dumps(payload).encode(), headers=entetes, method="POST")
         with _u.urlopen(req, timeout=timeout) as r:
             return _j.loads(r.read())
 

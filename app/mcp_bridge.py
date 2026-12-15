@@ -452,13 +452,19 @@ async def handle_call_tool(name, arguments) -> list:
             if not db:
                 res = "DB non disponible."
             else:
-                words = [w for w in args["question"].split() if len(w) > 3][:5]
-                if not words:
+                # Audit externe 12/12 (Copilot) : chaque mot etait INTERPOLE dans un LIKE -> injection SQL ; et ce LIKE
+                # balayait rag_chunks entier (~45 Go, regle d'or 1). Index plein texte rag_fts desormais : requete
+                # MATCH liee en parametre, construite par la conversion du moteur (mots \w+ seuls : ni apostrophe ni
+                # operateur FTS ne passent).
+                from nokido_agent.app.forge_keeper_base import requete_fts_legere  # type: ignore
+
+                fts = requete_fts_legere(args["question"])
+                if not fts:
                     res = "Question trop courte."
                 else:
-                    like = " OR ".join(f"text LIKE '%{w}%'" for w in words)
                     rows = db.execute(
-                        f"SELECT source,text FROM rag_chunks WHERE {like} LIMIT ?", (int(args.get("k", 5)),)
+                        "SELECT source,text FROM rag_fts WHERE rag_fts MATCH ? ORDER BY bm25(rag_fts) LIMIT ?",
+                        (fts, int(args.get("k", 5))),
                     ).fetchall()
                     db.close()
                     res = "\n\n".join(f"**[{r['source']}]**\n{r['text'][:400]}" for r in rows) or "Aucun résultat."
