@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """NR -- 26/11 : les alertes reconciliateur:lot_pret_sauvegarde proposaient
 `forge_merge_gate --sauvegarde ... --fichiers RAG/embeddings.db ... --apply`. Dans l'arbre principal RAG/embeddings.db
-est le MEME fichier que %NOKIDO_DATA%\embeddings.db (48 Go) ; les sauvegardes portent des bases de test vides (154 fichiers, 0 Go).
+est le MEME fichier que %NOKIDO_DATA%/embeddings.db (48 Go) ; les sauvegardes portent des bases de test vides (154 fichiers, 0 Go).
 Appliquer = ecraser la base vivante. La fusion refuse toute base, nommement, AVANT toute copie, meme avec apply."""
 from __future__ import annotations
 

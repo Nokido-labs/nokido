@@ -4358,7 +4358,7 @@ def _embed_local_strict(textes: list, timeout: float = 120.0) -> list:
 
 
 def _lsh_conn(chemin):
-    """Magasin MinHash/LSH a part (jamais %NOKIDO_DATA%\embeddings.db) : signature par veille + index des bandes."""
+    """Magasin MinHash/LSH a part (jamais %NOKIDO_DATA%/embeddings.db) : signature par veille + index des bandes."""
     import sqlite3
     p = Path(chemin)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -4676,7 +4676,7 @@ def _step_digest(conn, job_id: str, theme: str, *,
     """8e etape (DigestAgent) : produit un BROUILLON de fiche Pipeline B a partir des fragments ingeres.
 
     Lecture ciblee par `(domain='watch_veille', role_hint='veille:<theme[:30]>')` — JAMAIS de balayage
-    global de %NOKIDO_DATA%\embeddings.db ni de RAGEngine. Modele LLM : voie souveraine locale uniquement
+    global de %NOKIDO_DATA%/embeddings.db ni de RAGEngine. Modele LLM : voie souveraine locale uniquement
     (`llm_fn` injectable ou `_llm_local`), repli extractif deterministe sans appel cloud.
     Ne marque JAMAIS `completed` a partir d'un brouillon : seul une fiche validee sous `docs/veilles/`
     permet `completed` ; sinon le verdict reste `ingere_non_digere`.

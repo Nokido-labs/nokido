@@ -2282,7 +2282,7 @@ def _backlog_embeddings() -> int:
     se serait JAMAIS armee. Un arbitre desarme par une base vide aurait passe
     tous les tests (la fonction pure, elle, est correcte) et n'aurait rien fait
     en production : exactement le faux-vert « garde qui ne mesure rien ».
-    La vraie base est %NOKIDO_DATA%\embeddings.db (~17 Go, 1,17 M chunks), montee aussi en
+    La vraie base est %NOKIDO_DATA%/embeddings.db (~17 Go, 1,17 M chunks), montee aussi en
     RAG/embeddings.db ; on garde `data/rag.db` en dernier ressort au cas ou le
     schema y migrerait un jour.
     """

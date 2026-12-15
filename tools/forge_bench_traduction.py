@@ -5,7 +5,7 @@ sandbox/workspace/trad_env, modeles opus-mt fr-en / en-fr convertis CTranslate2 
     python tools/forge_bench_traduction.py --setup      (cree le venv, installe, convertit ; en ligne)
     <trad_env>/Scripts/python.exe tools/forge_bench_traduction.py   (mesure ; rapport JSON + docs/mesures/*.md)
 Dependance absente => statut ILLISIBLE dit, jamais un gain invente. o200k_base / cl100k_base sont des
-APPROXIMATIONS : le tokenizer Claude n'est pas public. Jamais %NOKIDO_DATA%\embeddings.db.
+APPROXIMATIONS : le tokenizer Claude n'est pas public. Jamais %NOKIDO_DATA%/embeddings.db.
 """
 from __future__ import annotations
 

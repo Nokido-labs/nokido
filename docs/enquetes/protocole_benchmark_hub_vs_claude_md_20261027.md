@@ -135,7 +135,7 @@ Pour chaque tâche croisée `(task_id, condition)` :
 | I4 | Horloge |offset| > 1s ou sommeil/hibernation | run invalidé |
 | I5 | Tokens non traçables (méthode non enregistrée) | métrique `tokens_*` = UNKNOWN ; si tous UNKNOWN → run invalidé |
 | I6 | Évaluation sans grille (O_rules/O_recall non remplis) | run invalidé |
-| I7 | Tentative de balayage interdit (ex. `%NOKIDO_DATA%\embeddings.db`) | campagne annulée, incident consigné |
+| I7 | Tentative de balayage interdit (ex. `%NOKIDO_DATA%/embeddings.db`) | campagne annulée, incident consigné |
 | I8 | Utilisation de valeur caviardée comme valeur réelle (`[IP_INTERNAL_n]`, `[PATH_WIN_n]`, `[SECRET_n]`) | run invalidé |
 | I9 | >= 1 `hallucination_flag` sans source `file:line` traçable | run invalidé (ou non comptabilisé comme valide) |
 | I10 | Budget tokens dépassé sans autorisation | run marqué `OVERRUN`, à justifier ou exclure |

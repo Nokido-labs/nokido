@@ -1,7 +1,7 @@
 # Audit P0 LECTURE SEULE — circulation de la connaissance (21/11/2026)
 
 Ligne de base AVANT toute modification fonctionnelle. Aucun code modifié, aucune écriture en base, aucun `RAGEngine` en
-script, aucune lecture massive de `%NOKIDO_DATA%\embeddings.db`. Ce rapport est le seul fichier livré.
+script, aucune lecture massive de `%NOKIDO_DATA%/embeddings.db`. Ce rapport est le seul fichier livré.
 
 **Provenance.** Exécutant : CLAUDE (surface `claude_headless_oauth`), modèle `claude-opus-5-5`, worktree de la tâche
 `48af96bf23d8` (branche `tache/claude_headless_oauth/48af96bf23d8`, HEAD `2629873e7`), 21/11/2026. job_id de l'assignation :

@@ -40,7 +40,7 @@ def base_rag() -> str:
     import sqlite3 as _sq
 
     _racine = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
-    for _cand in ("%NOKIDO_DATA%\embeddings.db",
+    for _cand in ("%NOKIDO_DATA%/embeddings.db",
                   _os.path.join(_racine, "RAG", "embeddings.db").replace("\\", "/"),
                   _os.path.join(_racine, "data", "rag.db").replace("\\", "/")):
         try:

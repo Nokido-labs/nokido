@@ -4,7 +4,7 @@
 **Proprietaire de la decision :** 25/11  
 **Statut :** Fait (mesure, lecture seule, aucun module de production modifie)  
 **Livrable unique :** `docs/morphogenese/canalisation_mesure_20261125.md`  
-**Contrainte respectee :** aucun balayage de `%NOKIDO_DATA%\embeddings.db` (`rag` / FTS `MATCH` interdit) ; lecture seule uniquement.
+**Contrainte respectee :** aucun balayage de `%NOKIDO_DATA%/embeddings.db` (`rag` / FTS `MATCH` interdit) ; lecture seule uniquement.
 
 ---
 
@@ -40,7 +40,7 @@ Toute requete mesure sur base live doit respecter :
 1. `EXPLAIN QUERY PLAN` passe AVANT execution (pas de `SCAN TABLE` sur une table de production ; `SEARCH` avec index attendu).
 2. Index obligatoire sur la colonne de filtre (ex: `created_at`, `method`, `status`, `trace_id`).
 3. Fenetre bornee (14 jours) via `created_at > datetime(?, 'unixepoch')` sur `idx_agent_messages_created_at` (patron deja prouve par `pat_tool_effectiveness`, `app/forge_autonomous_loops.py`:1639-1646).
-4. Pas de `rag` / FTS `MATCH` ; pas de balayage `%NOKIDO_DATA%\embeddings.db`.
+4. Pas de `rag` / FTS `MATCH` ; pas de balayage `%NOKIDO_DATA%/embeddings.db`.
 
 ### 2.1 Top 10 des methodes/outils les plus frequents (14 j) — agent_messages
 
@@ -102,7 +102,7 @@ LIMIT 10;
 
 ## 3. Top 10 trajectoires sur 14 jours — resultat
 
-**Les bases live ne sont pas materialisees dans ce worktree** (aucun `.db` sous `sandbox/`, `RAG/` non monte) et le balayage de `%NOKIDO_DATA%\embeddings.db` est interdit. Le top 10 avec volumes reels (appels LLM, duree) n'a donc pas pu etre calcule ici.
+**Les bases live ne sont pas materialisees dans ce worktree** (aucun `.db` sous `sandbox/`, `RAG/` non monte) et le balayage de `%NOKIDO_DATA%/embeddings.db` est interdit. Le top 10 avec volumes reels (appels LLM, duree) n'a donc pas pu etre calcule ici.
 
 Le contrat ci-dessus (§ 2) est le livrable de mesure : il suffit de l'executer contre le hub live (`m2m_path()` pour `agent_messages`, `RAG/execution_traces.db` pour les traces) pour obtenir le classement et les coûts réels.
 
@@ -140,7 +140,7 @@ Le contrat ci-dessus (§ 2) est le livrable de mesure : il suffit de l'executer 
 
 - **Lecture seule :** aucun fichier de production n'a été lu en écriture, aucun modifié.
 - **Aucune base live dans ce worktree :** `sandbox/` ne contient aucun `.db` ; `m2m_path()` → `sandbox/m2m.db` absent ; `tasks_path()` → `sandbox/task_queue.db` absent ; `RAG/execution_traces.db` absent. Volumes et top-10 réels non calculables ici.
-- **Interdit :** balayage de `%NOKIDO_DATA%\embeddings.db` (ni `rag`, ni FTS `MATCH`). Les requêtes ci-dessus ciblent `agent_messages` (base M2M dédiée, hors RAG) et `execution_traces.db` avec index + `EXPLAIN QUERY PLAN`.
+- **Interdit :** balayage de `%NOKIDO_DATA%/embeddings.db` (ni `rag`, ni FTS `MATCH`). Les requêtes ci-dessus ciblent `agent_messages` (base M2M dédiée, hors RAG) et `execution_traces.db` avec index + `EXPLAIN QUERY PLAN`.
 - **Suivant (phase 2, hors portée ici) :** exécuter les requêtes § 2 sur le hub live, classer le top 10, puis durcir les candidates en règle déterministe / script / route sémantique, avec non-régression sur 3 agents (modèle des docs `morphologie_cible` / `blasteme`).
 
 ---

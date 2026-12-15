@@ -25,9 +25,9 @@ import forge_db_index_advisor as A  # noqa: E402
 
 def test_c_hors_depot_retenu_depot_exclu():
     depot = "C:/Users/moi/Projet"
-    textes = {"a.py": 'x = "C:/tmp/nokido-dist" ; y = "C:/Users/moi/Projet/RAG/e.db" ; z = "%NOKIDO_DATA%\embeddings.db"'}
+    textes = {"a.py": 'x = "C:/tmp/nokido-dist" ; y = "C:/Users/moi/Projet/RAG/e.db" ; z = "%NOKIDO_DATA%/embeddings.db"'}
     r = A.racines_hors_depot(textes, depot=depot)
-    assert "C:/tmp" in r and "%NOKIDO_DATA%\embeddings.db" in r
+    assert "C:/tmp" in r and "%NOKIDO_DATA%/embeddings.db" in r
     assert not any(x.lower().startswith(depot.lower()) for x in r)
 
 

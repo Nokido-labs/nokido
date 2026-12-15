@@ -65,7 +65,7 @@ def _db():
     except Exception as e:  # noqa: BLE001
         print("[index] forge_db_path indisponible (%s) — repli sur les chemins"
               " connus" % type(e).__name__, file=sys.stderr)
-    for c in (Path("%NOKIDO_DATA%\embeddings.db"),
+    for c in (Path("%NOKIDO_DATA%/embeddings.db"),
               Path(__file__).resolve().parents[1] / "RAG" / "embeddings.db"):
         if c.exists():
             return c

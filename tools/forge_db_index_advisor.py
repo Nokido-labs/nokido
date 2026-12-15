@@ -26,7 +26,7 @@ sain ce qu'il n'a pas pu lire surestime sa couverture.
 
 LA PORTEE (owner, 21/10/2026). « Il existe de la matiere hors RAG, sur d'autres
 disques. » Le census ne voit que le depot (`ROOT.rglob("*.db")`) ; le code, lui,
-designe ses bases PAR LEUR CHEMIN : %NOKIDO_DATA%\embeddings.db (la vraie),
+designe ses bases PAR LEUR CHEMIN : %NOKIDO_DATA%/embeddings.db (la vraie),
 E:/LaForge_tiede, D:/Temp. L'audit les cherche donc HORS du depot aussi, et DIT
 ce qu'il a pu voir de chaque racine : ABSENT (disque non monte), ILLISIBLE
 (refus) ou LU. Et une lecture d'index ENTIER (`SELECT COUNT(*)` sans WHERE) est
@@ -73,7 +73,7 @@ ECARTES = {"fichiers_illisibles": 0, "tables_non_mesurables": 0,
 # --- PORTEE : les bases ne sont pas QUE sous ROOT ----------------------------
 # Le census (`forge_savoir_census.bases`) fait `ROOT.rglob("*.db")` : il ne voit
 # que le depot. Or le code designe ses bases PAR LEUR CHEMIN, sur d'autres
-# lecteurs : %NOKIDO_DATA%\embeddings.db (la vraie), E:/LaForge_tiede, D:/Temp. Un chasseur
+# lecteurs : %NOKIDO_DATA%/embeddings.db (la vraie), E:/LaForge_tiede, D:/Temp. Un chasseur
 # qui ne sort pas du depot ne chasse pas.
 EXTENSIONS_BASE = (".db", ".sqlite", ".sqlite3")
 EXTENSIONS_SOURCE = (".py", ".ts", ".toml", ".json", ".ps1", ".bat")
@@ -239,7 +239,7 @@ def _textes_du_code():
     """{chemin relatif: texte} des sources que le code cite.
 
     Les bases hors depot sont designees par des CHEMINS ecrits dans le code ;
-    sans les lire, %NOKIDO_DATA%\, E:/ ou D:/ restent invisibles.
+    sans les lire, %NOKIDO_DATA%/, E:/ ou D:/ restent invisibles.
     """
     if "textes" in _CACHE_TEXTES:
         return _CACHE_TEXTES["textes"]

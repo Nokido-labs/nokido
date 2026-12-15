@@ -2,7 +2,7 @@
 
 Promu depuis C:\\tmp (chantier RAG 2026-07-06 — savoir souverain, pas C:\\tmp). Le binaire
 qdrant.exe + config vivent dans LAFORGE_QDRANT_BIN (defaut C:\\tmp\\qdrant_bin — A RELOCALISER
-hors tmp, ex C:\\nokido\\bin ; cf memory chantier_qdrant_rag_2026-07-06). Storage sur V:
+hors tmp, ex C:\\nokido\\bin ; cf memory chantier_qdrant_rag_2026-07-06). Storage sur %NOKIDO_DATA%
 (%NOKIDO_DATA%\\qdrant_server, defini dans config.yaml). Collection nokido_sovereign_rag ~544k pts INT8,
 HNSW Rust. Declare comme service NokidoQdrantServer (services.toml) pour survivre au reboot ;
 le sidecar :8098 (NokidoQdrantSidecar) en depend.

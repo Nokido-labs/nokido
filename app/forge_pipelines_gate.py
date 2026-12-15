@@ -22,7 +22,7 @@ Porte depuis la reference tache/antigravity/3a4bb3de63bd (b9f478492) sur alpha d
   - sous pytest sans `NOKIDO_PIPELINES_GATE_ETAT`, l'etat « deja refuse » reste en memoire
     (les NR existants des hooks n'ecrivent pas dans la racine de donnees reelle).
 
-Zero balayage de %NOKIDO_DATA%\embeddings.db, zero import de RAGEngine, donnees via `forge_db_path.racine_donnees()`.
+Zero balayage de %NOKIDO_DATA%/embeddings.db, zero import de RAGEngine, donnees via `forge_db_path.racine_donnees()`.
 """
 from __future__ import annotations
 

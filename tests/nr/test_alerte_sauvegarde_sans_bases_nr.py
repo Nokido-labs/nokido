@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """NR -- 26/11 : l'alerte reconciliateur:lot_pret_sauvegarde proposait `--fichiers RAG/embeddings.db ... --apply`
-(RAG/embeddings.db de l'arbre = %NOKIDO_DATA%\embeddings.db, 48 Go). La commande proposee est filtree par la MEME liste que la
+(RAG/embeddings.db de l'arbre = %NOKIDO_DATA%/embeddings.db, 48 Go). La commande proposee est filtree par la MEME liste que la
 porte (forge_merge_gate.DONNEES_JAMAIS_FUSIONNEES) ; le nombre ecarte est dit ; sauvegarde sans reste = pas d'alerte."""
 from __future__ import annotations
 

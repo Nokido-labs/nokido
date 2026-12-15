@@ -4,7 +4,7 @@
 Consigne : consigne:gate_digestion_veille_20261123.md@408cbfa075bb
 Tranche egalement le rouge alpha `test_veille_cloture_store_nr::test_le_job_se_clot_quand_store_est_sa_derniere_etape`.
 
-100 % hermetique (tmp_path / sqlite :memory:, 0 reseau, 0 ecriture dans %NOKIDO_DATA%\embeddings.db) :
+100 % hermetique (tmp_path / sqlite :memory:, 0 reseau, 0 ecriture dans %NOKIDO_DATA%/embeddings.db) :
   1. `create_job` cree un 8e noeud `digest` (`DigestAgent`) apres `store`, chaines URL comprises ;
   2. `_llm_digest_souverain` passe en local d'abord (intention Ollama + loopback), jamais en cloud non filtre ;
   3. `_step_digest` produit un brouillon Pipeline B sous `docs/veilles/brouillons/` (NOKIDO_EXISTING = A VERIFIER)

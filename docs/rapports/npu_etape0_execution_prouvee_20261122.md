@@ -74,4 +74,4 @@ Pronostic, à titre d'**hypothèse** et non de mesure : le reranker est un XLM-R
 | Exécution d'un modèle sur XDNA1 (quicktest INT8 QDQ, batch 1) | **NPU_PROUVE** : 398 opérateurs NPU, 1 sous-graphe, ×3,9, cosinus 0,998 |
 | Reranker servi (`bge-reranker-v2-m3`) | **BLOQUE** (artefact) : GGUF seulement ; l'ONNX demande un téléchargement, et peut-être une installation, à décider par l'owner |
 
-Aucune installation, aucune modification d'env conda ni du chemin de production, aucun accès à RAGEngine ni à `%NOKIDO_DATA%\embeddings.db`.
+Aucune installation, aucune modification d'env conda ni du chemin de production, aucun accès à RAGEngine ni à `%NOKIDO_DATA%/embeddings.db`.

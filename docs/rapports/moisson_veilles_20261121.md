@@ -2,7 +2,7 @@
 
 > **Date** : 2026-11-21 · **Surface** : AGY (Gemini 4 Hydrogen High) · **Base** : worktree `antigravity_5a2577ad64b0` (alpha).
 > **Méthode strictement observée** :
-> 1. Recensement des `watch_jobs` du `2026-11-15` uniquement par l'outil hub `query` (aucun SQL direct sur `rag_chunks`, aucun balayage de `%NOKIDO_DATA%\embeddings.db`, aucun `RAGEngine`).
+> 1. Recensement des `watch_jobs` du `2026-11-15` uniquement par l'outil hub `query` (aucun SQL direct sur `rag_chunks`, aucun balayage de `%NOKIDO_DATA%/embeddings.db`, aucun `RAGEngine`).
 > 2. Pour chacune des 41 veilles terminées (plus `wj_abcfd143a1` et contrôle `Z.ai`), appel réel `rag(action="search", topic=<thème>, limit=5)` — identifiants `[rag_recherche:...]` et `[chunk:...]` consignés tels quels.
 > 3. Vérification de l'existant Nokido sur HEAD par `introspect`, `get_file_skeleton`, `read_function_body` et `read` fenêtré (`fichier:ligne` observés).
 > 4. Croisement explicite avec la feuille du `14/11/2026` (`blackboard_read_zone` `zone="roadmap"`, fiches `project_veille_gains_inventaire_2026-11-14`, `project_veille_candidats_externes_2026-11-14`, `project_noosphere_et_veille_epistemique_2026-11-14`) sans la doubler.

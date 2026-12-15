@@ -42,7 +42,7 @@ def _racine_donnees():
 
 
 _RACINE_DONNEES = _racine_donnees()
-BASE = "%NOKIDO_DATA%\embeddings.db"
+BASE = "%NOKIDO_DATA%/embeddings.db"
 SORTIE = _RACINE_DONNEES / "sandbox" / "workspace" / "moelle_llm"
 
 THEMES = {

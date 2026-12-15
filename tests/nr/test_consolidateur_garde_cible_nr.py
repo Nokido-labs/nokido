@@ -2,7 +2,7 @@
 
 Mesure du 20/10 : le regulateur endort puis reveille NokidoMemoryConsolidator toutes les 10 a 30 min
 (POST /supervisor/sleep|wake). A chaque reveil le daemon relancait un cycle complet ; son garde
-`guarded_change(db_snapshot=True)` faisait un cold_backup de toute la base (%NOKIDO_DATA%\embeddings.db, 50 Go) et commencait par
+`guarded_change(db_snapshot=True)` faisait un cold_backup de toute la base (%NOKIDO_DATA%/embeddings.db, 50 Go) et commencait par
 un PRAGMA integrity_check -- ~47 min de lecture disque (17:05 -> 17:52) -- qui echouait (FTS5 rag_fts « malformed »).
 `last_consolidated_ts` n'avancant qu'en cas de succes, chaque reveil retrouvait les memes 5000 traces : boucle qui
 s'entretient (~49,5 Mo/s de lecture). Or le cycle n'ecrit que des chunks a identifiant DETERMINISTE.

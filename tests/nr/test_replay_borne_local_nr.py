@@ -6,7 +6,7 @@ Garanties :
   3. juge absent -> verdict "UNKNOWN" (jamais un faux zero) ;
   4. un ecart chiffre est rendu sur une entree simulee ;
   5. chemin reel : base SQLite temporaire (shared_prompt_log), sans data= ;
-  6. refus de tout chemin embeddings.db / sous %NOKIDO_DATA%\ ;
+  6. refus de tout chemin embeddings.db / sous %NOKIDO_DATA%/ ;
   7. exception du juge tracee dans error.
 """
 from __future__ import annotations
@@ -136,11 +136,11 @@ def test_chemin_reel_base_sqlite(tmp_path):
 
 def test_refus_embeddings_db():
     with pytest.raises(frb.ReplayError):
-        frb.select_entries(limit=1, db_path="%NOKIDO_DATA%\embeddings.db")
+        frb.select_entries(limit=1, db_path="%NOKIDO_DATA%/embeddings.db")
     with pytest.raises(frb.ReplayError):
         frb.select_entries(limit=1, db_path="C:/tmp/embeddings.db")
     with pytest.raises(frb.ReplayError):
-        frb.replay(provider="llama.cpp", db_path="%NOKIDO_DATA%\embeddings.db", limit=1)
+        frb.replay(provider="llama.cpp", db_path="%NOKIDO_DATA%/embeddings.db", limit=1)
 
 
 def test_db_path_requis():

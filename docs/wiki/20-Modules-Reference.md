@@ -738,7 +738,7 @@ can use without reading the implementation.
 | `tools/forge_jepa_finetune_local.py` | Fine-tune LoRA BGE-M3 EN LOCAL sur CPU | `main` | 149 |
 | `tools/forge_kaggle_embed_export.py` | Chantier A : export des chunks PUBLICS (embedding NULL) vers des shards jsonl.gz pour embedding BGE-M3 sur Kaggle GPU | `main` | 62 |
 | `tools/forge_kaggle_embed_import.py` | Chantier A3 : import GATÉ des vecteurs Kaggle | `main` | 175 |
-| `tools/forge_maintenance_arret.py` | maintenance de %NOKIDO_DATA%\embeddings.db QUAND LA STACK EST ARRETEE (owner 2026-11-17) | `decider_bascule`, `tables_fts5`, `executer`, `main` | 169 |
+| `tools/forge_maintenance_arret.py` | maintenance de %NOKIDO_DATA%/embeddings.db QUAND LA STACK EST ARRETEE (owner 2026-11-17) | `decider_bascule`, `tables_fts5`, `executer`, `main` | 169 |
 | `tools/forge_memory_compactor.py` | GC semantique de l'index memoire Claude (.claude/.../MEMORY.md) | `audit`, `corriger_renommages`, `rattacher`, `compact` *(+3)* | 865 |
 | `tools/forge_memory_consolidator.py` | Hippocampus→Cortex consolidation (Hassabis) | `run_consolidation_cycle`, `main` | 348 |
 | `tools/forge_memory_forensics.py` | le point complet sur les .md memoire | `analyser`, `recover`, `main` | 128 |

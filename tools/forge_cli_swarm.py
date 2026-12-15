@@ -110,7 +110,7 @@ async def _one(member: str, task: str, max_tokens: int) -> dict:
 SEUIL_CONSIGNE = int(os.environ.get("LAFORGE_SWARM_SEUIL", "12000"))
 SONDE = ROOT / "sandbox" / "tool_call_probe.json"
 TASKS_DB = ROOT / "sandbox" / "tasks.db"
-RAG_DB = Path("%NOKIDO_DATA%\embeddings.db")
+RAG_DB = Path("%NOKIDO_DATA%/embeddings.db")
 SORTIE_DIR = ROOT / "sandbox"
 RACINES_LECTURE = [ROOT / "sandbox" / "workspace", ROOT / "docs", Path("C:/tmp/laforge_jobs")]
 

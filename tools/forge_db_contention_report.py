@@ -16,7 +16,7 @@ L'IDENTITE PHYSIQUE EST LA PROPRIETE DE PREMIER ORDRE, et c'est une mesure, pas
 un principe. Le 2026-09-18, `V:` s'est revele etre un lecteur SUBSTITUE vers
 `Nokido/RAG/` :
 
-    %NOKIDO_DATA%\embeddings.db     dev=8967830048855926842 ino=281474976710724
+    %NOKIDO_DATA%/embeddings.db     dev=8967830048855926842 ino=281474976710724
     RAG/embeddings.db    dev=8967830048855926842 ino=281474976710724
 
 Un seul fichier, un seul WAL, un seul verrou d'ecriture -- alors que la

@@ -44,14 +44,14 @@ def _base(chemin, n=50):
 
 
 def test_racines_hors_depot():
-    textes = {"a.py": 'DB = "%NOKIDO_DATA%\embeddings.db" ; tiede = r"E:\\LaForge_tiede\\x"',
+    textes = {"a.py": 'DB = "%NOKIDO_DATA%/embeddings.db" ; tiede = r"E:\\LaForge_tiede\\x"',
               "b.py": 'p = "C:/Users/moi" ; q = "D:/" ; r = "F:/Grodata/z"'}
     # Depot EXPLICITE : `C:/Users` n'est ecarte que s'il CONTIENT le depot. Le defaut (ROOT) rendait le test
     # dependant de l'emplacement du checkout -- rouge sur le runner GitHub (25/10, run 40191424899).
     sous_profil = A.racines_hors_depot(textes, depot="%NOKIDO_ROOT%")
-    assert sous_profil == ["D:/", "E:/LaForge_tiede", "F:/Grodata", "%NOKIDO_DATA%\embeddings.db"]
+    assert sous_profil == ["D:/", "E:/LaForge_tiede", "F:/Grodata", "%NOKIDO_DATA%/embeddings.db"]
     ailleurs = A.racines_hors_depot(textes, depot="D:/runner/_work/nokido")
-    assert ailleurs == ["C:/Users", "E:/LaForge_tiede", "F:/Grodata", "%NOKIDO_DATA%\embeddings.db"], (
+    assert ailleurs == ["C:/Users", "E:/LaForge_tiede", "F:/Grodata", "%NOKIDO_DATA%/embeddings.db"], (
         "depot hors du profil : C:/Users est une racine a parcourir, D:/ contient le depot")
 
 

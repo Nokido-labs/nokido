@@ -1,7 +1,7 @@
 # Audit analogie corps — 2026-10-27 (partiel)
 
 Perimetre : MANIFESTO.md et docs/ARCHITECTURE.md contre le code de ce worktree.
-Limites : l'executeur n'autorise ni grep generique ni lecture de %NOKIDO_DATA%\embeddings.db. Le census `sandbox/workspace/organ_map_full.json` a ete lu sur ses 60 premieres lignes seulement (organe « Memoire (hippocampe/RAG) »). Les logs d'organes n'ont pas ete lus sauf un. Tout ce qui n'a pas ete lu est ILLISIBLE, pas NON. Les chiffres RAG du manifeste (2 179 864 fragments, etc.) n'ont pas ete remesures.
+Limites : l'executeur n'autorise ni grep generique ni lecture de %NOKIDO_DATA%/embeddings.db. Le census `sandbox/workspace/organ_map_full.json` a ete lu sur ses 60 premieres lignes seulement (organe « Memoire (hippocampe/RAG) »). Les logs d'organes n'ont pas ete lus sauf un. Tout ce qui n'a pas ete lu est ILLISIBLE, pas NON. Les chiffres RAG du manifeste (2 179 864 fragments, etc.) n'ont pas ete remesures.
 
 | organe | affirmation | module | preuve | verdict |
 |---|---|---|---|---|

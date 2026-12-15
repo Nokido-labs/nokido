@@ -129,7 +129,7 @@ def assembler_dossier(
                 from nokido_agent.app.forge_db_path import db_path
                 p = db_path()
             except Exception:
-                p = "%NOKIDO_DATA%\embeddings.db"
+                p = "%NOKIDO_DATA%/embeddings.db"
             if Path(p).exists():
                 db_conn = sqlite3.connect(p)
                 fermer_conn = True

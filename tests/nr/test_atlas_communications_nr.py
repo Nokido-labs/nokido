@@ -75,7 +75,7 @@ SRC = (
     "    getattr(m, 'x')()\n"
     "    requests.get(f'http://127.0.0.1:{port}/health')\n"
     "    requests.get('http://127.0.0.1:8766/mcp')\n"
-    "    sqlite3.connect('%NOKIDO_DATA%\embeddings.db')\n"
+    "    sqlite3.connect('%NOKIDO_DATA%/embeddings.db')\n"
 )
 
 

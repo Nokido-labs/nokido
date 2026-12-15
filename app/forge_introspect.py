@@ -69,7 +69,7 @@ MAX_POINTEURS = 3           # par terme et par famille
 _FTS_MAX_REQUETES = 6
 _FTS_PAR_TERME_S = 0.2      # mesure 5/11 : terme rare 14 a 73 ms, terme courant > 400 ms
 _FTS_TOTAL_S = 0.5
-_BASES_RAG = (ROOT / "RAG" / "embeddings.db", Path("%NOKIDO_DATA%\embeddings.db"))
+_BASES_RAG = (ROOT / "RAG" / "embeddings.db", Path("%NOKIDO_DATA%/embeddings.db"))
 # rag_fts, jamais rag_chunks_fts : autonome (texte et source dans l'index, aucune lecture de
 # rag_chunks), et seul alimente par l'ingestion de veille (94b56f548e7c). Interdit de balayage :
 # MATCH seul, LIMIT, connexion en lecture seule. Le texte n'est PAS rendu : la veille est du
@@ -278,7 +278,7 @@ def _dette_digestion(base: Path | None = None) -> str:
     """Une ligne si des veilles sont `ingere_non_digere`, vide sinon (toutes surfaces via introspect).
 
     Si `base` est fourni (ex. fixture de test), ouvre uniquement cette base SQLite en lecture seule
-    sans jamais toucher a `%NOKIDO_DATA%\embeddings.db`.
+    sans jamais toucher a `%NOKIDO_DATA%/embeddings.db`.
     """
     try:
         try:

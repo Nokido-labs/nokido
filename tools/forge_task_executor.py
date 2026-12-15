@@ -3639,7 +3639,7 @@ _CONTEXTE_ALLEGE = (
     "- tests : run_job tools/forge_nr_worktree.py, script_args est UNE chaine \"<worktree> <tests>\" ; attendre "
     "job_status, sans inventer ;\n"
     "- lire par pointeur (get_file_skeleton, read_function_body) ;\n"
-    "- jamais de balayage de %NOKIDO_DATA%\embeddings.db : `rag` ou FTS `MATCH` ;\n"
+    "- jamais de balayage de %NOKIDO_DATA%/embeddings.db : `rag` ou FTS `MATCH` ;\n"
     "- secrets au coffre, jamais affiches ;\n"
     "- ecrire sous la tache ; ne modifier aucun test existant.\n")
 _FICHIERS_CONTEXTE = ("GEMINI.md", "AGENTS.md", "CLAUDE.md")
@@ -3688,7 +3688,7 @@ def _bloc_memoire_travail(intention: str) -> str:
 def alerte_dette_digestion(conn=None) -> str:
     """Une ligne si des veilles sont `ingere_non_digere`, chaine vide sinon (regle 'une ligne quand tout va bien').
 
-    Sous pytest sans connexion de fixture injectee, ne touche jamais la base vivante %NOKIDO_DATA%\embeddings.db.
+    Sous pytest sans connexion de fixture injectee, ne touche jamais la base vivante %NOKIDO_DATA%/embeddings.db.
     """
     if conn is None and os.environ.get("PYTEST_CURRENT_TEST"):
         return ""

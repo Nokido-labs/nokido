@@ -95,7 +95,7 @@ nulle part n'existe pas — elle est gravee ici pour cesser de se reperdre.
 1. **JAMAIS d'acces aux fonctions du BIOS depuis Windows.** Carte mere ASUS.
    Interdit permanent, sans exception ni « juste pour lire ».
 2. **TOUJOURS verifier le CONTENU, pas le `rc`.** Vecu trois fois le 12/08 :
-   `rc=0` alors que le gate avait ete SAUTE, `/health` repondant `ok` avec V:
+   `rc=0` alors que le gate avait ete SAUTE, `/health` repondant `ok` avec %NOKIDO_DATA%
    non monte, `total_inserted: 0` pris pour un succes. Un code de retour dit
    qu'un programme s'est termine, pas qu'il a fait son travail.
 3. **Rien n'est supprime en base.** Marquer `[PERIME]` / `[RESOLU]` avec un

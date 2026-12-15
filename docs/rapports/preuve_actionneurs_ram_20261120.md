@@ -30,7 +30,7 @@ Statut : **non prouvée, non réfutée**. Les mesures ci-dessus sont cohérentes
 ## 4. Ce qui n'a pas été fait
 
 - Aucun service tué ni relancé.
-- Pas de RAGEngine, pas de `%NOKIDO_DATA%\embeddings.db`.
+- Pas de RAGEngine, pas de `%NOKIDO_DATA%/embeddings.db`.
 - Aucun défaut de code n'est encore prouvé : pas de NR émise.
 - Pas de `governed_edit` (aucun fichier critique touché ; seul ce rapport a été écrit).
 

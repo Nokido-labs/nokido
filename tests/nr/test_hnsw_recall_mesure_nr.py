@@ -175,7 +175,7 @@ def test_refus_demarrage_si_chargement_faiss_index_complet(tmp_path):
         refuser_chargement_index_complet(gros_index, max_size_bytes=512)
 
     with pytest.raises(RuntimeError, match="interdit"):
-        refuser_chargement_index_complet(Path("%NOKIDO_DATA%\faiss_index.bin"))
+        refuser_chargement_index_complet(Path("%NOKIDO_DATA%/faiss_index.bin"))
 
     with pytest.raises(RuntimeError, match="interdit"):
         executer_banc(paliers=(100,), n_queries=10, index_path=gros_index)
@@ -189,7 +189,7 @@ def test_ast_aucun_chargement_index_complet():
     verifier_absence_chargement_complet()
 
     with pytest.raises(RuntimeError, match="read_index"):
-        verifier_absence_chargement_complet(source_text="import faiss\nidx = faiss.read_index('%NOKIDO_DATA%\faiss_index.bin')\n")
+        verifier_absence_chargement_complet(source_text="import faiss\nidx = faiss.read_index('%NOKIDO_DATA%/faiss_index.bin')\n")
 
     with pytest.raises(RuntimeError, match="load"):
         verifier_absence_chargement_complet(source_text="vi.load()\n")

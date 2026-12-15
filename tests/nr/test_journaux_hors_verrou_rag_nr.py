@@ -9,7 +9,7 @@ Contrat arrêté par l'owner le 2026-09-22 :
 
 CE QUE LA MESURE DIT AUJOURD'HUI
 ================================
-`%NOKIDO_DATA%\embeddings.db` pèse 26 047 Mo et son WAL 1 699 Mo (+91,6 Mo en deux jours).
+`%NOKIDO_DATA%/embeddings.db` pèse 26 047 Mo et son WAL 1 699 Mo (+91,6 Mo en deux jours).
 Sur la fenêtre depuis le 2026-09-20, trois journaux prennent le verrou d'écriture
 **15 717 fois**, soit ~4,2 par minute, en concurrence avec le RAG, l'ingestion et
 l'embedding :

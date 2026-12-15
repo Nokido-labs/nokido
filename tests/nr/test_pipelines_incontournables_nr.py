@@ -5,7 +5,7 @@ Consigne : consigne:pipelines_incontournables_20261123.md@4f22f848c64b
 Inventaire mesure : feedback_gouvernance_biomimetique_gates_respectes_2026-11-23 (6 derives, sans audit GPTOSS).
 Porte depuis la reference tache/antigravity/3a4bb3de63bd (b9f478492) sur alpha du 08/12.
 
-Contrat verrouille (100 % hermetique, 0 reseau, 0 balayage %NOKIDO_DATA%\embeddings.db) :
+Contrat verrouille (100 % hermetique, 0 reseau, 0 balayage %NOKIDO_DATA%/embeddings.db) :
   1. Registre declaratif unique `config/pipelines_officiels.json` lu par tous les gardes :
      au minimum les 5 pipelines prouves (`reconciliation_merge_gate`, `veille_url_create_job`,
      `digestion_pipeline_b`, `ancrage_lecons`, `ci_impacte`) + `ci_reference` + `services_lifecycle_intention`.

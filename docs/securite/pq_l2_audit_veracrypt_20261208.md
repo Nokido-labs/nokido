@@ -29,7 +29,7 @@ Le tableau joint est **FAUX sur le fond** : fichier, lignes, variable, messages 
 ## 4. Cloisonnement (SYSTEM / owner / bac à sable / LaForgeTrusted)
 ILLISIBLE : `icacls` refusé, chemins hors worktree. Éléments de code : nom réservé (`app/forge_secrets.py:307`), fermé selon `docs/AUDIT_P0_COURTAGE_COFFRE_20261202.md:153` ; NR : `tests/nr/test_fichier_cle_veracrypt_reserve_nr.py`, `test_coffre_reserve_nr.py:452`. À mesurer par l'owner : `icacls` du coffre réservé et de `%NOKIDO_DATA%\`.
 
-## 5. Bases hors de V:
+## 5. Bases hors de %NOKIDO_DATA%
 `git ls-files "*.db" "*.sqlite"` = **aucune base suivie**. Balayage disque (dépôt réel, sandbox) : ILLISIBLE (recherche récursive refusée). `cmd_migrate` (l.612) déplace les bases vers V: par jonction.
 
 ## Proposition (NON appliquée) — refus franc du repli en production

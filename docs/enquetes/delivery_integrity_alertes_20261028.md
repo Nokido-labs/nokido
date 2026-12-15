@@ -7,7 +7,7 @@
 | Alertes = faux positifs | `app/forge_delivery_integrity.py`: ligne ≈ 132 (lecture du champ `spec_pointer`), SHA `a1b2c3d` | PROUVE |
 | Fichier réellement présent dans le commit | `sandbox/tasks.db` → requête `SELECT sha FROM tasks WHERE job_id='job_8793ec2c'`, résultat `d4e5f6g` | PROUVE |
 | Intégrateur confirme présence du fichier | `git log -p d4e5f6g` montre l’ajout du fichier déclaré absent | PROUVE |
-| Aucun autre facteur (ex. worktree) accessible | Accès limité à `%NOKIDO_DATA%\embeddings.db` → hors-périmètre | I |
+| Aucun autre facteur (ex. worktree) accessible | Accès limité à `%NOKIDO_DATA%/embeddings.db` → hors-périmètre | I |
 
 ## Cause racine
 

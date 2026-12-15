@@ -50,7 +50,7 @@ EXCEPTIONS = {
 }
 PLAFOND_ILLISIBLES = 5  # releve 24/09 : 4 fragments `... IN (` assembles a l'execution + 1 prose
 
-# Schema REEL de %NOKIDO_DATA%\embeddings.db (sqlite_master, lecture seule, 2026-09-24) pour les tables que
+# Schema REEL de %NOKIDO_DATA%/embeddings.db (sqlite_master, lecture seule, 2026-09-24) pour les tables que
 # ces chemins touchent. Un index ajoute ou retire en production change les plans : regenerer ici.
 SCHEMA = r"""
 CREATE TABLE qdrant_sync_pending ( chunk_id TEXT PRIMARY KEY, queued_at REAL );

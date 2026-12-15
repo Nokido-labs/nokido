@@ -88,7 +88,7 @@ def _lancer_main(monkeypatch):
     monkeypatch.setattr(T, "campagne_kaggle", campagne)
     monkeypatch.setattr(T, "besoin_vectorisation", lambda: True)
     # 08/12 : tour_deporte jauge le tier chaud avant la campagne ; ce monde porte un lot chaud COMPLET (jamais la
-    # vraie base : la jauge lit %NOKIDO_DATA%\embeddings.db). Le cas « moins d'un lot » vit dans test_vectorisation_kaggle_tier_chaud_nr.
+    # vraie base : la jauge lit %NOKIDO_DATA%/embeddings.db). Le cas « moins d'un lot » vit dans test_vectorisation_kaggle_tier_chaud_nr.
     monkeypatch.setattr(T, "_chauds_en_attente", lambda limite: limite)
     monkeypatch.setattr(T, "_ram_pct", lambda: 10.0)
     monkeypatch.setattr(T, "_max_rowid", lambda: None)

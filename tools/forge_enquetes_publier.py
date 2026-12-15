@@ -56,7 +56,7 @@ _COMPLEMENT: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", re.I), "<courriel>"),
     (re.compile(r"\b127\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "localhost"),
     (re.compile(r"\b(?:[A-Za-z]):[\\/]{1,2}Temp\b"), "%TEMP%"),
-    # Toute lettre de lecteur locale hors C: — D:/ (travail), %NOKIDO_DATA%\ (donnees).
+    # Toute lettre de lecteur locale hors C: — D:/ (travail), %NOKIDO_DATA%/ (donnees).
     # Mesure : apres les regles ci-dessus il en restait 6, et le controle
     # fail-closed a refuse la publication. C'est le garde qui a trouve la regle
     # manquante, pas moi.

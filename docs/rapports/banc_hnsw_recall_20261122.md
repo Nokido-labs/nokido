@@ -7,7 +7,7 @@
 ## 1. Changements apportés au banc (consigne AGY `gain3_correction_banc_hnsw_borne_20261122`)
 
 1. **Suppression totale du chargement complet de `faiss_index.bin`** (`tools/bancs/banc_hnsw_recall.py`) :
-   - Ajout de la garde `refuser_chargement_index_complet()` qui refuse le démarrage (`RuntimeError`, code retour `2` en CLI) dès qu'un chemin `--index-path` (ex. `%NOKIDO_DATA%\faiss_index.bin`) est fourni.
+   - Ajout de la garde `refuser_chargement_index_complet()` qui refuse le démarrage (`RuntimeError`, code retour `2` en CLI) dès qu'un chemin `--index-path` (ex. `%NOKIDO_DATA%/faiss_index.bin`) est fourni.
    - Ajout du contrôle statique AST `verifier_absence_chargement_complet()` interdisant `RAGEngine`, `read_index`, `load_checkpoint` et tout `.load()` hors désérialisation de données locales (`np.load`, `json.load`, etc.).
    - `stat_checkpoint_reel()` se limite à `Path.exists()` / `Path.stat()` sans jamais ouvrir ni lire de fichier d'index.
 2. **Échantillon borné avec plafond dur (`PLAFOND_ECHANTILLON = 2 000`, `PLAFOND_QUERIES = 500`)** :
@@ -55,7 +55,7 @@
 
 ## 4. Limites explicites
 
-- **Échantillon borné (`N <= 2 000`)** : mesure la qualité relative `IndexHNSWFlat(M=32, efSearch=64)` vs `IndexFlatIP` sur des chunks tirés par FTS (mots-clés `TERMES_FTS_DEFAUT`, tronqués à `max_chars=512`), pas sur la totalité du corpus de production (`%NOKIDO_DATA%\embeddings.db`, ~47,6 Go).
+- **Échantillon borné (`N <= 2 000`)** : mesure la qualité relative `IndexHNSWFlat(M=32, efSearch=64)` vs `IndexFlatIP` sur des chunks tirés par FTS (mots-clés `TERMES_FTS_DEFAUT`, tronqués à `max_chars=512`), pas sur la totalité du corpus de production (`%NOKIDO_DATA%/embeddings.db`, ~47,6 Go).
 - **Au-delà de `N = 2 000`** : les paliers `5 000` et `20 000` ne sont pas exécutés sous le plafond dur de `2 000` ; le comportement asymptotique du speedup à très grande échelle reste donc `UNKNOWN` (non extrapolé).
 - **Absence de `faiss_index.bin` réel** : `stat_checkpoint_reel()` indique `exists: false` pour tous les chemins globaux sondés au moment du tir ; le banc construit un `IndexHNSWFlat` vierge en mémoire uniquement sur l'échantillon.
 - **Variabilité de latence micro-seconde** : les mesures unitaires (`~0.03–0.19 ms`) sur petit corpus en cache L3 dépendent de la charge CPU locale au moment du tir (le tir initial `C:/tmp/banc_hnsw_res.json` donnait un croisement p50 interpolé à `N = 988` contre `N = 1 310` ici).

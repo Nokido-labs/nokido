@@ -4,7 +4,7 @@ Consigne : `gains_9_depots_agents_cognitifs_20261122.md`. Annexe contre-vérifi�
 
 ## Méthode et limites
 
-- **Corpus.** Les dépôts ont été lus dans `rag_chunks`, par requête SQL bornée sur la plage `source` (`github:<owner>/<repo>/…`) et `LIMIT`. Il n'y a eu ni RAGEngine, ni `%NOKIDO_DATA%\embeddings.db`, ni lecture de la base entière. Aucun paquet n'a été installé et aucun code des dépôts n'a été exécuté.
+- **Corpus.** Les dépôts ont été lus dans `rag_chunks`, par requête SQL bornée sur la plage `source` (`github:<owner>/<repo>/…`) et `LIMIT`. Il n'y a eu ni RAGEngine, ni `%NOKIDO_DATA%/embeddings.db`, ni lecture de la base entière. Aucun paquet n'a été installé et aucun code des dépôts n'a été exécuté.
 - **Couverture du corpus.**
   - **ruflo** : il ne contient pas seulement `docs/`. On y trouve aussi `plugins/*` (README, hooks, quelques `src`) et des README `v3/@claude-flow/*`. Le cœur `v3/@claude-flow/*/src` n'a **pas** été lu. Toute affirmation qui porte sur ce code est marquée « code non lu ».
   - **generative_agents** : seul `reverie/` et la fiche-dépôt sont ingérés.

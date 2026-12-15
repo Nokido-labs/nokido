@@ -2,7 +2,7 @@
 
 Mesure 24/10 : 81 Go lus en 40 min, 2 recherches expirees a 120 s. Base FACTICE au meme
 schema (index PK, index partiel idx_embedding_null, colonnes virtuelles, FTS) ; aucune
-ecriture sur %NOKIDO_DATA%\embeddings.db. Un SCAN de rag_chunks n'est admis que s'il est COUVRANT
+ecriture sur %NOKIDO_DATA%/embeddings.db. Un SCAN de rag_chunks n'est admis que s'il est COUVRANT
 (index seul, aucune page de texte).
 """
 from __future__ import annotations

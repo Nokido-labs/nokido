@@ -48,7 +48,7 @@ def _db_defaut() -> Path:
     """Base du registre de verrous : un fichier DEDIE, jamais celle du RAG.
 
     ⚠️ C'ETAIT `ROOT/RAG/embeddings.db` — mesure du 2026-09-12 : ce fichier porte
-    la MEME taille que `%NOKIDO_DATA%\embeddings.db` (26 519 080 960 octets) et la table
+    la MEME taille que `%NOKIDO_DATA%/embeddings.db` (26 519 080 960 octets) et la table
     `locks_state` y existait deja. Le registre ecrivait donc dans la base GELEE
     de 24,7 Go, que la roadmap sort de la chaine critique.
 

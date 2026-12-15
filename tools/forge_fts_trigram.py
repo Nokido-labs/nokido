@@ -50,7 +50,7 @@ EXTS = (".py", ".ts", ".js", ".tsx", ".jsx", ".rs", ".go", ".c", ".h", ".cpp",
 
 
 def _db():
-    for c in (Path("%NOKIDO_DATA%\embeddings.db"), ROOT / "RAG" / "embeddings.db"):
+    for c in (Path("%NOKIDO_DATA%/embeddings.db"), ROOT / "RAG" / "embeddings.db"):
         if c.exists():
             return c
     return None

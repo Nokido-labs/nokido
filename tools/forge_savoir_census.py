@@ -352,7 +352,7 @@ def supports_fichiers() -> dict:
 SEUIL_INTEGRITE_OCTETS = 1024 ** 3
 FRAICHEUR_PERIME_JOURS = 30.0
 NON_CONTROLEE_GROS = "integrite NON controlee (fenetre de maintenance)"
-RACINES_HORS_DEPOT = ("%NOKIDO_DATA%\", "E:/LaForge_tiede", "D:/", "F:/Grodata")
+RACINES_HORS_DEPOT = ("%NOKIDO_DATA%/", "E:/LaForge_tiede", "D:/", "F:/Grodata")
 _ID_SQL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 

@@ -9,7 +9,7 @@
 > lui-même. Le poids déclaré n'est pas journalisé dans la ligne de refus : 1b-1c restent INCONNUS pour cette raison,
 > pas faute de journal. Les constats 2-4 ne sont pas touchés par cet erratum.
 
-**Contexte.** Décision owner « mesurer d'abord ». Aucune modification de code ni de service. Aucun appel de service, aucune écriture ailleurs que ce livrable. Balayage de `%NOKIDO_DATA%\embeddings.db` interdit, `RAGEngine` non instancié. Une source muette s'écrit ILLISIBLE, jamais zéro.
+**Contexte.** Décision owner « mesurer d'abord ». Aucune modification de code ni de service. Aucun appel de service, aucune écriture ailleurs que ce livrable. Balayage de `%NOKIDO_DATA%/embeddings.db` interdit, `RAGEngine` non instancié. Une source muette s'écrit ILLISIBLE, jamais zéro.
 
 **Périmètre des organes lus (fonction précise, jamais fichier entier) :**
 - `app/forge_lane_admission.py` — garde d'admission de `run_job` (`acquire`, `arbitrer_ram`, `check_ressources`, `_ram_saturee`, `estimer_lourdeur`, `admettre_tache_lourde`).
@@ -55,4 +55,4 @@
 
 ---
 
-**Conformité interdits :** aucun balayage de `%NOKIDO_DATA%\embeddings.db`, aucun `RAGEngine`, aucun endormi/relancé de service, écriture uniquement dans ce livrable. Sources muettes écrites ILLISIBLE, jamais zéro.
+**Conformité interdits :** aucun balayage de `%NOKIDO_DATA%/embeddings.db`, aucun `RAGEngine`, aucun endormi/relancé de service, écriture uniquement dans ce livrable. Sources muettes écrites ILLISIBLE, jamais zéro.

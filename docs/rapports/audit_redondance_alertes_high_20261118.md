@@ -1,6 +1,6 @@
 # Audit redondance des alertes HIGH remontees a l'owner (lecture seule)
 
-Date : 2026-11-18. Portee principale : `app/forge_critical_events.py`, `tools/forge_organ_pulse.py`, `tools/claude_inbox_tick.py`. Complements lus : `tools/forge_coagulation.py`, `app/forge_oauth_clients.py`, `tools/forge_worktree.py`. Aucune modification de code, aucun scan de `%NOKIDO_DATA%\embeddings.db`, aucun commit. Precedents cites : `b14519182c8e`, `50ddd84d24fc`, `e82f68c1b340`, `4b5d2b8b6` (high sans habituation).
+Date : 2026-11-18. Portee principale : `app/forge_critical_events.py`, `tools/forge_organ_pulse.py`, `tools/claude_inbox_tick.py`. Complements lus : `tools/forge_coagulation.py`, `app/forge_oauth_clients.py`, `tools/forge_worktree.py`. Aucune modification de code, aucun scan de `%NOKIDO_DATA%/embeddings.db`, aucun commit. Precedents cites : `b14519182c8e`, `50ddd84d24fc`, `e82f68c1b340`, `4b5d2b8b6` (high sans habituation).
 
 ## 0. Methode
 
@@ -125,5 +125,5 @@ Aucun de ces tests n'est ecrit dans ce livrable (audit en lecture seule).
 ## 5. Limites de cet audit
 
 - Portee principale : les trois fichiers demandes. Les emetteurs secondaires coagulation, oauth et worktree sont traites en complement (1.4, 1.5). Les autres emetteurs de `persist` (hormones, veille, remediation, presence, service_crash_watcher, tdr_sentinel, comm_watch, epistemic_daemon, flap_journal, ami_train_cycle, homeostasis_orchestrator, watch_agent, supervisor_diag, autonomous_loops) sont marques `NON AUDITE` ; leur contribution a la redondance HIGH n'est pas etablie ici et meriterait un second passage.
-- `%NOKIDO_DATA%\embeddings.db` non consultee (interdit).
+- `%NOKIDO_DATA%/embeddings.db` non consultee (interdit).
 - Aucune mesure sur la base `critical_events.db` reelle (mode ro non utilise) ; les chiffres de redondance sont deduits du code, pas mesures.

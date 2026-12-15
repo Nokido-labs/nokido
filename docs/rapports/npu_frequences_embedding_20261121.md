@@ -1,7 +1,7 @@
 # NPU — Fréquences réelles des appels d'embedding candidats (2026-11-21)
 
 > [!NOTE]
-> **Posture** : Lecture seule sur le code et les journaux existants (`debat_npu_contradiction_20261121.md` §4). Aucune modification du code de production, aucune bascule NPU, aucun accès à `%NOKIDO_DATA%\embeddings.db` ni `RAGEngine`.
+> **Posture** : Lecture seule sur le code et les journaux existants (`debat_npu_contradiction_20261121.md` §4). Aucune modification du code de production, aucune bascule NPU, aucun accès à `%NOKIDO_DATA%/embeddings.db` ni `RAGEngine`.
 
 ---
 

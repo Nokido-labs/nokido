@@ -19,7 +19,7 @@ CE QUE LA VALIDATION A TROUVE, ET QUI A EMPECHE LA BASCULE
 
 2. ONZE lecteurs resolvaient leur base par une constante figee a l'import.
    Apres bascule, les ecrivains auraient ecrit dans `sandbox/*.db` pendant que
-   ces onze lisaient `%NOKIDO_DATA%\embeddings.db`, devenue figee — exactement ce que la
+   ces onze lisaient `%NOKIDO_DATA%/embeddings.db`, devenue figee — exactement ce que la
    regle du depot interdit : « un site qui bascule seul fait ecrire d'un cote
    et lire de l'autre ».
 

@@ -444,7 +444,7 @@ def vectorise_file(path: Path, dry_run: bool = False, use_hub: bool = True) -> s
         try:
             from nokido_agent.tools.forge_veille_index_e import indexer_fiche
             r = indexer_fiche(path.name, text, commit=_get_commit_sha())
-        except Exception as e:  # noqa: BLE001 - echec DIT, jamais de repli silencieux vers V:
+        except Exception as e:  # noqa: BLE001 - echec DIT, jamais de repli silencieux vers %NOKIDO_DATA%
             log.warning(f"FICHE H: FAIL {rel}: {type(e).__name__}: {e}")
             return "fail"
         log.info(f"FICHE H: {rel} -> {r}")

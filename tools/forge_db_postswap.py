@@ -70,7 +70,7 @@ def main():
         print("  !!! DELTA detecte -> NE PAS archiver, re-recover requis. STOP.", flush=True)
         return
 
-    # 3. forensic move corrompue hors V:
+    # 3. forensic move corrompue hors %NOKIDO_DATA%
     print("=== FORENSIC ===", flush=True)
     for ext in ("", "-wal", "-shm"):
         src = CORRUPT_V + ext
@@ -94,7 +94,7 @@ def main():
 
     # 6. recap espace
     import shutil as sh
-    for vol in ("%NOKIDO_DATA%\", "C:/"):
+    for vol in ("%NOKIDO_DATA%/", "C:/"):
         u = sh.disk_usage(vol)
         print(f"  {vol} free {round(u.free/1e9,1)}GB / {round(u.total/1e9,1)}GB", flush=True)
     print("POSTSWAP DONE", flush=True)

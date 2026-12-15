@@ -4128,7 +4128,7 @@ PURE_TESTS = [
     "tests/nr/test_stdout_import_self_patcher_nr.py",
     "tests/nr/test_stdout_import_paste_clean_nr.py",
     # NR des 20-22/10 restes hors suite (rouge test_suite_pure_ratchet_nr, CI de reference 172ae64c4) :
-    # relus un par un -- chemins %NOKIDO_DATA%\ et embeddings.db en CHAINES analysees, bases sous tmp_path,
+    # relus un par un -- chemins %NOKIDO_DATA%/ et embeddings.db en CHAINES analysees, bases sous tmp_path,
     # aucun port ouvert, aucun reseau, aucun secret.
     "tests/nr/test_ancrage_regles_memoire_nr.py",
     "tests/nr/test_bash_guard_monitor_delegations_nr.py",

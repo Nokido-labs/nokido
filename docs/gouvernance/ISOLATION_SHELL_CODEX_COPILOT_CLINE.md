@@ -6,7 +6,7 @@ Item P1_profils_cli_codex_copilot_cline_20261024. Rédigé le 2026-10-25.
 
 - Pages officielles lues en entier via l'outil `crawl` (texte reçu et lu).
 - Aucun fichier de profil utilisateur ni aucune config client n'a été lu.
-  `%NOKIDO_DATA%\embeddings.db` n'a pas été interrogée.
+  `%NOKIDO_DATA%/embeddings.db` n'a pas été interrogée.
 - Règle : un levier absent d'une page lue est absent du tableau. Aucun drapeau n'est déduit.
 - Limite : la page Codex `agent-approvals-security` et la référence CLI Cline ont été indexées en RAG
   (pages volumineuses). Les requêtes RAG ont expiré ou ont rendu du bruit non officiel.

@@ -6,7 +6,7 @@ Source : `docs/rapports/veille_9_depots_gains_nokido_20261122.md` §1.1 (verdict
 
 **AUCUN GAIN MESURÉ à ce jour. Le banc est livré, la mesure sur le corpus réel n'a pas été exécutée.**
 Je n'ai pas pu la lancer dans l'exécuteur : seul `python -m pytest` y est autorisé, et le sidecar `:8098` comme le graphe de
-`%NOKIDO_DATA%\embeddings.db` sont des services réels. Aucune valeur de rappel ou de latence n'est donc donnée ici. Les inventer serait faux.
+`%NOKIDO_DATA%/embeddings.db` sont des services réels. Aucune valeur de rappel ou de latence n'est donc donnée ici. Les inventer serait faux.
 Aucun changement de production. **Aucun NR avant un gain mesuré sur la moitié tenue à part.**
 
 ## Ce qui est livré

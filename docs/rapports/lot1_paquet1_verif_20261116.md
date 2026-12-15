@@ -1,6 +1,6 @@
 # Vérification de clôture — Lot 1 Paquet 1
 
-Audit LECTURE SEULE. Départ : HEAD `bf27cc029d74678808b042d9e16143a1fe7e3977` (alpha). Zone tableau noir : `architecture_rules`. 10 items vérifiés par lecture du texte complet (hub `blackboard_read_zone`), extraction du critère d'acceptation (« reste = … ») et recherche de preuve sur HEAD (`git grep`/`git log`/fichiers/tests). Aucune écriture au tableau noir. Aucun balayage de `%NOKIDO_DATA%\embeddings.db`.
+Audit LECTURE SEULE. Départ : HEAD `bf27cc029d74678808b042d9e16143a1fe7e3977` (alpha). Zone tableau noir : `architecture_rules`. 10 items vérifiés par lecture du texte complet (hub `blackboard_read_zone`), extraction du critère d'acceptation (« reste = … ») et recherche de preuve sur HEAD (`git grep`/`git log`/fichiers/tests). Aucune écriture au tableau noir. Aucun balayage de `%NOKIDO_DATA%/embeddings.db`.
 
 ## Tableau synthèse
 

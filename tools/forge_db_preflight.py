@@ -206,7 +206,7 @@ def relocate_if_symlink(db_path):
 def boot_db(db_path):
     """Séquence boot : décide RAPIDE vs RESCUE, relocalise si symlink->V:, self-heal.
 
-    RAPIDE (header ~1s) par défaut. RESCUE (full quick_check 8Go ~3min sur V:
+    RAPIDE (header ~1s) par défaut. RESCUE (full quick_check 8Go ~3min sur %NOKIDO_DATA%
     chiffré) ssi LAFORGE_DB_RESCUE=1, sandbox/db_rescue.flag, ou -wal résiduel
     (shutdown non-propre). Gain boot mesuré : ~196s -> ~8s en mode rapide.
     """

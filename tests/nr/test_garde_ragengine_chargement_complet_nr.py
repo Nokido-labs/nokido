@@ -1,6 +1,6 @@
 """NR : RAGEngine hors hub ne balaie pas rag_chunks sans autorisation explicite.
 
-Aucune connexion reelle : _db_connect est monkeypatche, %NOKIDO_DATA%\embeddings.db jamais ouvert.
+Aucune connexion reelle : _db_connect est monkeypatche, %NOKIDO_DATA%/embeddings.db jamais ouvert.
 """
 import threading
 

@@ -17,7 +17,7 @@ mesurer explicitement l'hypothese « loin du corpus = hors domaine ».
 CE QU'IL NE FAIT PAS, PAR CONSTRUCTION.
 - Il ne touche ni au `if False` du demon, ni a `coverage_dense`.
 - Il n'instancie JAMAIS `RAGEngine`.
-- Il ne balaie JAMAIS `%NOKIDO_DATA%\embeddings.db`.
+- Il ne balaie JAMAIS `%NOKIDO_DATA%/embeddings.db`.
 - Il ne RECALCULE JAMAIS la PCA : il charge `config/pca_64.npz` en lecture seule et
   l'injecte dans `_PCA_DATA`. Cache absent -> TOUTES les questions sont UNKNOWN, et le
   rapport le dit ; `coverage_dense` n'est alors pas appele (donc aucune lecture de base).

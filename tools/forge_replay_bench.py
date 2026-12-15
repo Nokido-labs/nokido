@@ -233,7 +233,7 @@ def _validate_db_path(db_path: Any) -> Path:
     if db_path is None or str(db_path).strip() == "":
         raise ReplayError("db_path required")
     s = str(db_path).strip().lower().replace("\\", "/")
-    if "embeddings.db" in s or s.startswith("v:") or "%NOKIDO_DATA%\" in s:
+    if "embeddings.db" in s or s.startswith("v:") or "%NOKIDO_DATA%/" in s:
         raise ReplayError("db path not allowed")
     return Path(db_path)
 

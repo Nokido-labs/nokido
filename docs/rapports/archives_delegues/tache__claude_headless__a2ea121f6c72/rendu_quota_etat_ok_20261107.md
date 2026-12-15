@@ -18,4 +18,4 @@ Le message est dans le journal ; je n'ai pas ecrit de colonne `result` en base p
 ## A prevoir, non code (si aucune tache S ou M n'arrive)
 Une sonde de sante : apres N heures d'attente de L (ex. 2 h), lancer une mini-delegation AGY S (repondre `ok`, budget minimal) sur le modele de L ; si elle reussit, `_noter_succes_agy`. Cout : une requete par TTL, plafonnee, a valider par l'owner. Autre option : alerte owner (hub alertes) apres attente longue.
 
-Aucun redemarrage, pas de push, config/agent_identities.json et %NOKIDO_DATA%\embeddings.db non touches.
+Aucun redemarrage, pas de push, config/agent_identities.json et %NOKIDO_DATA%/embeddings.db non touches.

@@ -50,7 +50,7 @@ chantier d'infrastructure dédié, mesures avant/après, post-mortem possible.
 ## JAMAIS de balayage massif de la base RAG (owner 24/10, règle répétée)
 
 « Les balayages massifs du RAG sont inadmissibles, il y a des index pour ça. » La base RAG
-(`%NOKIDO_DATA%\embeddings.db`, ~45 Go) ne se parcourt JAMAIS en entier : ni en lecture seule, ni « pour
+(`%NOKIDO_DATA%/embeddings.db`, ~45 Go) ne se parcourt JAMAIS en entier : ni en lecture seule, ni « pour
 mesurer », ni dans un script délégué. Payé le 24/10 : NVMe saturé deux fois (hub 81 Go lus en
 40 min ; puis 80 Mo/s par un `WHERE embedding IS NULL` lancé sur consigne de mesure).
 

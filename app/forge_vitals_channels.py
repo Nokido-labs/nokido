@@ -1453,7 +1453,7 @@ def grp_embedding(prev):
     sortait donc TOUJOURS absent, sans bruit.
 
     `emrel` (reliquat de vecteurs a produire) n'a AUCUNE source sans interroger
-    `%NOKIDO_DATA%\embeddings.db`, ce que la regle anti-balayage interdit. Le canal reste
+    `%NOKIDO_DATA%/embeddings.db`, ce que la regle anti-balayage interdit. Le canal reste
     donc ABSENT, avec son motif ecrit -- jamais un 0 qui se lirait « plus rien a
     faire ».
     """
@@ -1744,9 +1744,9 @@ def lisible(row: dict) -> dict:
 # sampler. Meme doctrine que le reste : illisible = canal ABSENT, jamais 0.
 # ---------------------------------------------------------------------------
 
-# bases.wal_max_mo : dossiers dont on STAT les *.db-wal (racine seule, aucune base ouverte). %NOKIDO_DATA%\ porte embeddings.db,
+# bases.wal_max_mo : dossiers dont on STAT les *.db-wal (racine seule, aucune base ouverte). %NOKIDO_DATA%/ porte embeddings.db,
 # le plus gros WAL (24/11 : il echappait a la mesure du lot C2).
-_DOSSIERS_WAL = (_ROOT / "sandbox", _ROOT / "RAG", _ROOT / "logs", Path("%NOKIDO_DATA%\"))
+_DOSSIERS_WAL = (_ROOT / "sandbox", _ROOT / "RAG", _ROOT / "logs", Path("%NOKIDO_DATA%/"))
 _ETAT_SUPERVISEUR = _ROOT / "sandbox" / "health.json"
 _URL_SUPERVISEUR = "http://127.0.0.1:8765/supervisor/status"
 _OTEL_HOTE, _OTEL_PORT = "127.0.0.1", 5080

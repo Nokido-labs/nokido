@@ -11,7 +11,7 @@ quatre precautions de style :
    rend QUE le fichier lui-meme). Un mecanisme present et non cable n'est pas
    une securite, c'est une dette de cablage.
 2. Son `DEFAULT_DB` pointait `ROOT/RAG/embeddings.db`, qui porte la MEME taille
-   que `%NOKIDO_DATA%\embeddings.db` (26 519 080 960 octets, table `locks_state` deja
+   que `%NOKIDO_DATA%/embeddings.db` (26 519 080 960 octets, table `locks_state` deja
    presente) : le verrou ecrivait dans la base GELEE de 24,7 Go que la roadmap
    sort de la chaine critique.
 3. Son `lock()` etait un `asyncio.Lock` IN-PROCESS. Or `forge_agent_proxy.GeminiCLI`

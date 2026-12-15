@@ -1,12 +1,12 @@
 # Audit P0 — cycle des contradictions (lecture seule)
 
-Date : 2026-11-21. Taille M. Aucune écriture en base. Aucun appel à `RAGEngine`. Base lue en mode `ro` : `%NOKIDO_DATA%\embeddings.db`.
+Date : 2026-11-21. Taille M. Aucune écriture en base. Aucun appel à `RAGEngine`. Base lue en mode `ro` : `%NOKIDO_DATA%/embeddings.db`.
 
 ## 0. Pré-requis vérifiés
 
 - `LAFORGE_EPISTEMIC_FERMER` : non défini (`None`) — fermeture désactivée, comme requis.
 - Accès lecture seule à `chunk_claims` et `claim_reevaluations` (plus `rag_chunks` par clé primaire, borné).
-- Aucune lecture massive de `%NOKIDO_DATA%\embeddings.db` ni de `rag_chunks` : jointures par `IN (...)` sur 16 claims / 12 chunks.
+- Aucune lecture massive de `%NOKIDO_DATA%/embeddings.db` ni de `rag_chunks` : jointures par `IN (...)` sur 16 claims / 12 chunks.
 
 Provenance env : commande shell `python -c "..."` (nokido `run` action=shell), sortie `FERMER= None`.
 
@@ -16,7 +16,7 @@ Provenance env : commande shell `python -c "..."` (nokido `run` action=shell), s
 - `chunk_claims` : 956 lignes.
 - Échantillon audité : **les 17 lignes** `reevaluation_type = 'contradicts'` (≤ 200), soit 16 claims distincts et 12 chunks distincts.
 
-`EXPLAIN QUERY PLAN` (commande shell, base `%NOKIDO_DATA%\embeddings.db`, mode ro) :
+`EXPLAIN QUERY PLAN` (commande shell, base `%NOKIDO_DATA%/embeddings.db`, mode ro) :
 
 ```
 SCAN claim_reevaluations
@@ -60,7 +60,7 @@ Critère de fermeture testé sur le chunk ancien : `active = 0` OU `meta.valid_t
 
 ### Étape 5 — Restitution lors d'une question ultérieure
 
-Test sur 9 chunks couvrant 3 groupes, via `forge_epistemic_retrieve.cluster_aware_retrieve(chunks=..., db_path='%NOKIDO_DATA%\embeddings.db')` et `qualifier_resultats(...)` :
+Test sur 9 chunks couvrant 3 groupes, via `forge_epistemic_retrieve.cluster_aware_retrieve(chunks=..., db_path='%NOKIDO_DATA%/embeddings.db')` et `qualifier_resultats(...)` :
 
 - `conflict_unresolved = 3` (un par groupe de chunks anciens), avec refuters listés.
 - `qualifier_resultats` : 3 clés de conflit, `illisible = None`, `retenus = 9`, `ecartes = 0`.

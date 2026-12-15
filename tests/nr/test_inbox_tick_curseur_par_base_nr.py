@@ -55,7 +55,7 @@ def test_un_curseur_d_une_autre_base_est_rebase(tmp_path, monkeypatch):
     c = _base(db)
     _msg(c, "m1", "ancien")
     # curseur herite de l'ancienne base, tres au-dessus des rowids de la nouvelle
-    (tmp_path / "cursor.json").write_text(json.dumps({"last_rowid": 25000, "db": "%NOKIDO_DATA%\ancienne.db"}), encoding="utf-8")
+    (tmp_path / "cursor.json").write_text(json.dumps({"last_rowid": 25000, "db": "%NOKIDO_DATA%/ancienne.db"}), encoding="utf-8")
     assert T._inbox(c) == [], "rebase : on repart du dernier message, sans rejouer l'historique"
     cj = json.loads((tmp_path / "cursor.json").read_text(encoding="utf-8"))
     assert cj["db"] == str(db) and cj["last_rowid"] == 1, cj

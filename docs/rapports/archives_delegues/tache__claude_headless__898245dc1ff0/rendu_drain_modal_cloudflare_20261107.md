@@ -75,7 +75,7 @@ Non exécuté : il demande du réseau et les secrets du coffre. Il n'ouvre aucun
    - Sortie : un petit JSON avec la date, le hash du lot et les statistiques min, médiane et rang. Aucune valeur de secret, aucun vecteur écrit en base.
 
 ## Interdits respectés
-- Aucune requête sur `%NOKIDO_DATA%\embeddings.db`. Je n'ai pas lancé `phase_b_embed`, qui fait un `COUNT` sur cette base.
+- Aucune requête sur `%NOKIDO_DATA%/embeddings.db`. Je n'ai pas lancé `phase_b_embed`, qui fait un `COUNT` sur cette base.
 - `config/agent_identities.json` non touché.
 - Pas de redémarrage ni de push.
 

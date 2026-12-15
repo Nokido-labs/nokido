@@ -6,7 +6,7 @@
 - `LAFORGE_VEC_SIDECAR_PORT` (existant : le hub, deja lu par skip_emb),
 - `LAFORGE_SERVICE_SELF` (existant : services supervises),
 - `LAFORGE_RAG_FULL_LOAD=1` (nouveau, autorisation explicite).
-NR : tests/nr/test_garde_ragengine_chargement_complet_nr.py (rouge vu, puis vert ; _db_connect monkeypatche, %NOKIDO_DATA%\embeddings.db jamais ouvert).
+NR : tests/nr/test_garde_ragengine_chargement_complet_nr.py (rouge vu, puis vert ; _db_connect monkeypatche, %NOKIDO_DATA%/embeddings.db jamais ouvert).
 
 ## Instanciations `RAGEngine(` (grep app/, tools/)
 - app/forge_rag_engine.py:2425 `get_rag()` singleton : charge tout (hub, et tous les appelants de get_rag : agentic_engine, dispatchers, handler_*, silo_engine, full_reindex_core, tmp_ingest_core...). AUTORISE seulement si env ci-dessus.

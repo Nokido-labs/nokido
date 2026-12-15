@@ -11,7 +11,7 @@ from nokido_agent.app import forge_watch_agent as wa
 def _base(index=True):
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, text TEXT, source TEXT, domain TEXT, role_hint TEXT)")
-    if index:  # index REELS de %NOKIDO_DATA%\embeddings.db (job_400678f6764c) ; un composite (domain, role_hint) est inutile sous +domain
+    if index:  # index REELS de %NOKIDO_DATA%/embeddings.db (job_400678f6764c) ; un composite (domain, role_hint) est inutile sous +domain
         c.execute("CREATE INDEX idx_rag_chunks_role_hint ON rag_chunks(role_hint)")
         c.execute("CREATE INDEX idx_rag_source ON rag_chunks(source)")
     c.execute("CREATE TABLE watch_jobs (id TEXT PRIMARY KEY, theme TEXT, status TEXT, step TEXT, n_ingested INT, "

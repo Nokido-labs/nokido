@@ -7876,7 +7876,7 @@ def _boot_emit_to_analysis(ring: int = 0) -> None:
                 detail=f"{total:.0f}s",
                 error=f"boot hub lent {total:.0f}s (>{_SLOW_BOOT_S:.0f}s) — voir phases ci-dessus",
             )
-        # Contexte topologie au boot-ready : dépendances serveur (%NOKIDO_DATA%\RAG, ollama,
+        # Contexte topologie au boot-ready : dépendances serveur (%NOKIDO_DATA%/RAG, ollama,
         # docker) pour corréler une régression de boot OU un reboot avant montage V:.
         # Probes cheap. (Les CLIs/Desktop/VSCode/Gemini = clients runtime, connectés
         # APRÈS le boot -> suivis par le network_log/agents_online, pas ici.)
@@ -7897,8 +7897,8 @@ def _boot_emit_to_analysis(ring: int = 0) -> None:
             boot_step(
                 name="env_deps",
                 ok=_db_ok,
-                detail=f"%NOKIDO_DATA%\RAG={'up' if _db_ok else 'DOWN'} ollama={'up' if _ollama_ok else 'down'} docker={'up' if _docker_ok else 'down'}",
-                error=("" if _db_ok else "%NOKIDO_DATA%\RAG indisponible au boot (volume chiffré non monté ? reboot avant mount)"),
+                detail=f"%NOKIDO_DATA%/RAG={'up' if _db_ok else 'DOWN'} ollama={'up' if _ollama_ok else 'down'} docker={'up' if _docker_ok else 'down'}",
+                error=("" if _db_ok else "%NOKIDO_DATA%/RAG indisponible au boot (volume chiffré non monté ? reboot avant mount)"),
             )
         except Exception as e:  # noqa: BLE001
             import logging as _lg

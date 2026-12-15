@@ -67,7 +67,7 @@ def test_le_compte_effectif_est_TOUJOURS_rendu(monkeypatch):
 def test_les_categories_distinguent_ce_qui_doit_etre_distingue():
     """Une base mappee, une DLL et le tas anonyme n'ont pas la meme cause."""
     c = fhmp._categorie
-    assert c("%NOKIDO_DATA%\embeddings.db") == c("x.db-wal") == c("y.sqlite")
+    assert c("%NOKIDO_DATA%/embeddings.db") == c("x.db-wal") == c("y.sqlite")
     assert c("python3.dll") == c("_ssl.pyd")
     assert c(None) == c("") == c("[anon]")
     assert len({c("a.db"), c("b.dll"), c("c.exe"), c(None), c("d.txt")}) == 5, \

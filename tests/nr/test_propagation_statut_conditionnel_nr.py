@@ -1,6 +1,6 @@
 """NR RIEMANN-a : propagation du statut conditionnel DANS forge_rag_truth, sur base FACTICE
 au schema de `rag_chunks` (les faits SONT les lignes de rag_chunks ; aucune table parallele).
-Jamais %NOKIDO_DATA%\embeddings.db, jamais RAGEngine."""
+Jamais %NOKIDO_DATA%/embeddings.db, jamais RAGEngine."""
 import json
 import sqlite3
 

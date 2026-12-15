@@ -5,7 +5,7 @@ Consignes :
   - consigne:gate_digestion_toutes_surfaces_20261125.md@4404a961751b
   - base : consigne:gate_digestion_veille_20261123.md@408cbfa075bb
 
-Contrat verrouille par ces tests (100 % hermetiques : 0 reseau, 0 ecriture %NOKIDO_DATA%\embeddings.db) :
+Contrat verrouille par ces tests (100 % hermetiques : 0 reseau, 0 ecriture %NOKIDO_DATA%/embeddings.db) :
   1. Le controle vit COTE HUB (`forge_hub_gate.resolve` -> check gouverne `digestion` fail-closed,
      `forge_watch_agent.create_job`, route `/api/watch/create`, plus parite `forge_tool_gate.decide`) :
      toute surface (CLAUDE, ANTIGRAVITY/AGY, OPENCODE, MISTRAL, MAMMOUTH, HEADLESS) passe par lui.

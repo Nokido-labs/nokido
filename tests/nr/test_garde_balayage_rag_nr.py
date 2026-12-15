@@ -3,7 +3,7 @@
 CE QUI A ETE PAYE (2026-10-24). « Les balayages massifs du RAG sont inadmissibles, il
 y a des index pour ca. » Regle deja donnee, deja ecrite -- et violee deux fois le meme
 jour : un script `run python` d'un executant (consigne « mesure la latence ») a lance
-`SELECT id FROM rag_chunks WHERE embedding IS NULL` sur %NOKIDO_DATA%\embeddings.db (45 Go) et
+`SELECT id FROM rag_chunks WHERE embedding IS NULL` sur %NOKIDO_DATA%/embeddings.db (45 Go) et
 sature le NVMe a 80 Mo/s. Une regle qui ne vit que dans un texte se re-paie : celle-ci
 vit desormais dans le preambule WorkspaceGuard injecte dans chaque script `run`.
 

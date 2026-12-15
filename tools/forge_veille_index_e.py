@@ -12,7 +12,7 @@ _blocs_fichiers_flux, prouve sur des dumps de 950 Mo) et le refus nominatif (for
 Usage (run_job) :
     --construire            indexe les dumps (v3 filtre > src_v1 > v1) dans H:/nokido_veille_index.db
     --cherche "requete"     interroge l'index (ILLISIBLE si E: absent, jamais « 0 resultat »)
-    --fiches                une fiche par depot dans V:, puis desactivation des fragments du dump dans V:
+    --fiches                une fiche par depot dans V:, puis desactivation des fragments du dump dans %NOKIDO_DATA%
 """
 from __future__ import annotations
 

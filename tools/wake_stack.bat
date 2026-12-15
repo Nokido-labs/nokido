@@ -1,7 +1,7 @@
 @echo off
 REM ============================================================================
 REM wake_stack.bat - reveil Nokido A LA DEMANDE (rien ne tourne au boot).
-REM   1) monte le volume chiffre (forge_at_rest_veracrypt.py --mount) -> verifie V:
+REM   1) monte le volume chiffre (forge_at_rest_veracrypt.py --mount) -> verifie %NOKIDO_DATA%
 REM   2) demarre le superviseur LaForge-Master (amene le hub :8766 + enfants)
 REM   3) [option /lm] demarre le pool LM Studio (:1234)
 REM Lancer EN ADMIN (clic droit > Executer en tant qu'administrateur) :

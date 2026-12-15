@@ -67,7 +67,7 @@ Retouches annexes, signalées parce qu'elles touchent des NR existants :
 
 **Tests lancés (fichiers NR concernés seulement) : 90 + 70 réussis.** Fichiers : oscillation, hamilton_*, journal_regulation_par_tick, regulation_graduee, regulation_pression_disque, regulation_replay, reveil_evinces, delegation_veto, regulation_reveille, circadien, bail_priorite, delestage_ram_par_cout, executif_hamilton_priorites, runner_ci, soif, sommeil_neversleep, travail_differe.
 
-Interdits respectés : seuils 82/88 inchangés (le 78 Python aussi), aucun service redémarré, ni tasks ni jobs touchés, `agent_identities.json`, `forge_docker_keeper.py` et `%NOKIDO_DATA%\embeddings.db` non touchés, pas de push.
+Interdits respectés : seuils 82/88 inchangés (le 78 Python aussi), aucun service redémarré, ni tasks ni jobs touchés, `agent_identities.json`, `forge_docker_keeper.py` et `%NOKIDO_DATA%/embeddings.db` non touchés, pas de push.
 
 ## 4. Ce qui devient actif sans full stack
 

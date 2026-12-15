@@ -1,4 +1,4 @@
-"""forge_maintenance_arret.py — maintenance de %NOKIDO_DATA%\embeddings.db QUAND LA STACK EST ARRETEE (owner 2026-11-17).
+"""forge_maintenance_arret.py — maintenance de %NOKIDO_DATA%/embeddings.db QUAND LA STACK EST ARRETEE (owner 2026-11-17).
 
 Owner 17/11 : VACUUM « a prevoir par script a l'arret ». Mesure du jour : 56,45 Go, freelist 280 pages (~0) ;
 desactiver ~470 k fragments n'a libere AUCUNE page (lignes gardees, rien n'est supprime en base). Le gain d'un VACUUM
@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = Path(os.environ.get("NOKIDO_RAG_DB") or "%NOKIDO_DATA%\embeddings.db")
+BASE = Path(os.environ.get("NOKIDO_RAG_DB") or "%NOKIDO_DATA%/embeddings.db")
 TRAVAIL = Path(os.environ.get("NOKIDO_MAINT_DIR") or "E:/nokido_maintenance")
 def _racine_donnees():
     """DONNEES par forge_db_path.racine_donnees() (cliquet racine_donnees) ; repli : racine du code, comme avant."""

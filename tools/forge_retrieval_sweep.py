@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DB_CANDIDATS = [ROOT / "RAG" / "embeddings.db", Path("%NOKIDO_DATA%\embeddings.db")]
+DB_CANDIDATS = [ROOT / "RAG" / "embeddings.db", Path("%NOKIDO_DATA%/embeddings.db")]
 PLAFOND = 500
 # Le comptage des sources DISTINCTES n'a pas la meme borne que l'echantillon : un
 # ensemble de sources est borne par le nombre de fichiers, pas de chunks. Cette

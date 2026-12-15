@@ -27,7 +27,7 @@ FAMILLES = {
     "A.gpu": ["gpu.moteur_video_pct", "gpu.moteur_copie_pct", "gpu.temperature_c", "gpu.puissance"],
     "A.npu": ["accelerateur.memoire_mo"],
     "A.energie": ["energie.paquet_w"],
-    # --- lot C : Nokido interne (lectures locales, AUCUN balayage de %NOKIDO_DATA%\embeddings.db) ---
+    # --- lot C : Nokido interne (lectures locales, AUCUN balayage de %NOKIDO_DATA%/embeddings.db) ---
     "C.modeles": ["modeles.charges_n", "modeles.en_traitement_n", "modeles.rss_go"],
     "C.embedding": ["embed.reliquat", "embed.sondages_sautes_pct"],
     "C.jobs": ["jobs.actifs_n", "jobs.en_attente_n", "taches.en_attente_n"],

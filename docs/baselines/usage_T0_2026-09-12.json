@@ -1,7 +1,7 @@
 {
   "note": "Baseline T0 de token_usage, figee AVANT le chantier P0-A (identite d'execution et centralisation du transient LLM). Sert de preuve a l'etape 5 'verifier compte / bornes / hash' : toute migration vers m2m.db doit reproduire lignes, bornes ts, sommes et empreinte. Ne JAMAIS regenerer ce fichier apres une migration -- il perdrait sa fonction de temoin.",
   "fige_le": "2026-09-12",
-  "source_db": "%NOKIDO_DATA%\embeddings.db",
+  "source_db": "%NOKIDO_DATA%/embeddings.db",
   "table": "token_usage",
   "lignes": 7839,
   "lignes_hachees": 7839,

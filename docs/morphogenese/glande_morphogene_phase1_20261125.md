@@ -3,7 +3,7 @@
 **Date :** 2026-11-25 (horodatage système Nokido)  
 **Livrable contractuel :** `docs/morphogenese/glande_morphogene_phase1_20261125.md` (nom de fichier exact imposé par `[LIVRABLE_CONTRAT]` et la consigne `consigne:glande_morphogene_phase1.md`).  
 **Décision owner :** 25/11 — évaluation factuelle de la proposition Gemini web (« tissu inter-organes » : gradients activateurs/inhibiteurs → `forge_orchestrator`) avant toute écriture de code.  
-**Périmètre :** lecture seule et mesures vérifiées sur le worktree git (`antigravity_c43e9634f185`) et le dépôt principal (`Nokido`, lecture seule hors git). Aucune modification de code, aucun balayage de `%NOKIDO_DATA%\embeddings.db`.
+**Périmètre :** lecture seule et mesures vérifiées sur le worktree git (`antigravity_c43e9634f185`) et le dépôt principal (`Nokido`, lecture seule hors git). Aucune modification de code, aucun balayage de `%NOKIDO_DATA%/embeddings.db`.
 
 ---
 

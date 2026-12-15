@@ -162,7 +162,7 @@ def test_embedding_reliquat_reste_absent_sans_balayage(tmp_path, monkeypatch):
     p.write_text(json.dumps(data) + "\n", encoding="utf-8")
     vals, _note = v.grp_embedding({})
     assert "emrel" not in vals, (
-        "le reliquat exige %NOKIDO_DATA%\embeddings.db, interdit au balayage : le canal reste ABSENT")
+        "le reliquat exige %NOKIDO_DATA%/embeddings.db, interdit au balayage : le canal reste ABSENT")
 
 
 def test_heartbeat_absent_laisse_le_groupe_absent(tmp_path, monkeypatch):

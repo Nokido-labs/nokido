@@ -1,6 +1,6 @@
 """NR 01/12 : la lecture des fragments par _step_digest n'etait PAS selective, et melangeait les veilles.
 
-Mesure (%NOKIDO_DATA%\embeddings.db, job_400678f6764c) : `WHERE domain='watch_veille' AND role_hint=?` -> plan
+Mesure (%NOKIDO_DATA%/embeddings.db, job_400678f6764c) : `WHERE domain='watch_veille' AND role_hint=?` -> plan
 `USING INDEX idx_domain (domain=?)` alors que idx_rag_chunks_role_hint (~101 lignes/valeur) et idx_rag_source existent :
 tout le domaine parcouru en rowid jusqu'a 120 correspondances (piege du 19/11 « USING INDEX mais 5,1 Go lus »).
 Et role_hint = theme[:30] est partage par 21 prefixes de themes distincts (job_8b408f52fac1).

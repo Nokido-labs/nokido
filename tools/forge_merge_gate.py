@@ -753,7 +753,7 @@ def _achever(r, plan, root, tests, message, origine=None) -> dict:
     return r
 
 
-# 26/11 : RAG/embeddings.db de l'arbre = MEME fichier que %NOKIDO_DATA%\embeddings.db (48 Go) ; les sauvegardes d'executeurs
+# 26/11 : RAG/embeddings.db de l'arbre = MEME fichier que %NOKIDO_DATA%/embeddings.db (48 Go) ; les sauvegardes d'executeurs
 # portent des bases de TEST vides que l'alerte reconciliateur proposait de fusionner avec --apply. Une base ou une
 # donnee de test regeneree n'entre JAMAIS par une fusion. NR tests/nr/test_fusion_sauvegarde_refuse_bases_nr.py.
 DONNEES_JAMAIS_FUSIONNEES = ("*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.sqlite", "*.sqlite3", "*.sqlite-*",

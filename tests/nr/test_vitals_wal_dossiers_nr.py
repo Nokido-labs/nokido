@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """NR -- 24/11 bases.wal_max_mo couvre la base RAG de V: (os.stat seul, jamais d'ouverture de base).
 
-Le lot C2 (eb6ef2d1c) ne regardait que sandbox/, RAG/ et logs/ : le WAL de %NOKIDO_DATA%\embeddings.db, le plus gros et le
+Le lot C2 (eb6ef2d1c) ne regardait que sandbox/, RAG/ et logs/ : le WAL de %NOKIDO_DATA%/embeddings.db, le plus gros et le
 plus risque, echappait a la mesure. Contrat :
 (a) la liste des dossiers est `_DOSSIERS_WAL` et contient la racine de V: ;
 (b) le plus gros *.db-wal de ces dossiers est rendu en Mo (stat seul) ;

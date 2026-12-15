@@ -2,8 +2,8 @@
 
 > Note : les SHA cités sont ceux du dépôt privé de développement (MIRROR.md).
 
-<!-- changelog: 449d948ac..175bece50 -->
-## 2026-12-15 — alpha `449d948ac..175bece50` (36 commits)
+<!-- changelog: 449d948ac..e7f2d98d9 -->
+## 2026-12-15 — alpha `449d948ac..e7f2d98d9` (37 commits)
 
 ### Nouveautés
 - **chantier** : ouvrir un chantier owner par decision au tray (`32854f0c1`)
@@ -39,6 +39,7 @@
 - **chantier** : subprocess texte avec errors=replace (gate firehose) (`4f80f082d`)
 - **nr** : promotion canonique, signature doublee pour juger ce que le test vise (`34aab2583`)
 - **release** : version 0.23.0 (`175bece50`)
+- **release** : version 0.23.1 (`e7f2d98d9`)
 
 ### Autres
 - config(pairs): Perplexity ring 2 comme ChatGPT (decision owner 14/12) (`97031696e`)

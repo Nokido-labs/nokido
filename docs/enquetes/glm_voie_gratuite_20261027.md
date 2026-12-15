@@ -180,4 +180,4 @@ faut rouvrir z.ai (paquet + probe) ; sinon, l'option B est la ligne à appliquer
   passerelle `:7777/v1`.
 - Aucune modification de `config/opencode_instances.json`, de
   `config/clients/opencode/opencode.jsonc`, ni de `tools/forge_tool_call_probe.py`.
-- Aucune clé affichée. Aucun balayage de `%NOKIDO_DATA%\embeddings.db`.
+- Aucune clé affichée. Aucun balayage de `%NOKIDO_DATA%/embeddings.db`.

@@ -751,7 +751,7 @@ def description_enquete_code(cle: str, q: str, internes) -> str:
     return (
         "Enquete de CODE (soif interne du daemon epistemique, LECTURE SEULE). Question : « %s ».\n"
         "Preuves du manque interne : %s.\n"
-        "Utilise `introspect` puis `forge_deep_explore` ; n'interroge pas %NOKIDO_DATA%\embeddings.db.\n"
+        "Utilise `introspect` puis `forge_deep_explore` ; n'interroge pas %NOKIDO_DATA%/embeddings.db.\n"
         # « SEUL fichier », jamais « ne modifie aucun code » : cette tournure exemptait le juge RIEN_PRODUIT
         # (2 faux OK_DONE le 24/10, gotcha_consigne_lecture_seule_exempte_juge).
         "SEUL fichier a creer et committer : docs/enquetes/%s.md (rapport citant file:line).\n"

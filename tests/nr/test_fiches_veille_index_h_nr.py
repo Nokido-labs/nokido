@@ -105,4 +105,4 @@ def test_post_commit_route_les_fiches_vers_h(tmp_path, monkeypatch):
     monkeypatch.setattr(P.Path, "read_text", lambda self, **k: TXT)
     monkeypatch.setattr(P, "_get_commit_sha", lambda: "abc")
     assert P.vectorise_file(f, use_hub=True) == "direct"
-    assert vus == ["fiche_nr_routage_h.md"] and not hub  # jamais vers V:
+    assert vus == ["fiche_nr_routage_h.md"] and not hub  # jamais vers %NOKIDO_DATA%

@@ -22,7 +22,7 @@ Trois états partout : **OK / KO / ILLISIBLE**. Piège mesuré : `run_job` tourn
 - Destination historique : `RAG/embeddings.db` jusqu'à `807de8807` (06/09, bascule sur l'interrupteur m2m), puis
   `sandbox/m2m.db` (job_c9aa99025cc3).
 - Comptage exact (`max/min(rowid)` couverts par `idx_agent_messages_method`, aucun balayage, job_796849bb21a3) :
-  **%NOKIDO_DATA%\embeddings.db = 0 et RAG/embeddings.db = 0 `conversation.turn` de toute leur histoire** ; m2m.db : premier
+  **%NOKIDO_DATA%/embeddings.db = 0 et RAG/embeddings.db = 0 `conversation.turn` de toute leur histoire** ; m2m.db : premier
   tour 2026-12-01T15:24:32Z. m2m.db garde ses messages depuis le 04/05 (aucune purge) : l'absence est réelle.
 - `cli_capture_errors.log` (2 965 lignes) : tentatives en échec du 21/05 au 01/09 (« database or disk is full »,
   « database is locked ») — le code le chiffre : 2 964 tours perdus jusqu'au 01/09. Après le 01/09 : **aucune trace,

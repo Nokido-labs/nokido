@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """NR (15/11) : l'appelant de forge_watch_agent.create_job en contexte de test/banc
-ne doit PAS polluer la base de veille de production (%NOKIDO_DATA%\embeddings.db ou db_path()).
+ne doit PAS polluer la base de veille de production (%NOKIDO_DATA%/embeddings.db ou db_path()).
 
 Constat 15/11 (forge_watch_agent.list_jobs) :
 La base de veille de production contenait 3 jobs d'axes de banc DLP :

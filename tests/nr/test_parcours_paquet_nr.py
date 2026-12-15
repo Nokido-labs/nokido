@@ -54,7 +54,7 @@ def test_le_point_d_entree_paquet_deroule_le_parcours_du_readme(monkeypatch, tmp
 def test_environnement_d_inconnu(monkeypatch):
     m = _module()
     monkeypatch.setenv("LAFORGE_ROOT", "C:/poste/du/dev")
-    monkeypatch.setenv("NOKIDO_RAG_DB", "%NOKIDO_DATA%\embeddings.db")
+    monkeypatch.setenv("NOKIDO_RAG_DB", "%NOKIDO_DATA%/embeddings.db")
     monkeypatch.setenv("PYTHONPATH", str(RACINE))
     env = m._env_p()
     assert not [k for k in env if k.upper().startswith(("LAFORGE_", "NOKIDO_")) and k != "LAFORGE_HUB_PORT"]

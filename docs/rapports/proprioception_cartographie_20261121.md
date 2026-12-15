@@ -1,7 +1,7 @@
 # Proprioception — cartographie du retour d'action (21/11/2026, lecture seule)
 
 Périmètre : chaîne DEMANDE → PRISE EN CHARGE → EXÉCUTION → RÉSULTAT → VÉRIFICATION. Aucune modification de code, aucune
-écriture en base, aucun balayage de `%NOKIDO_DATA%\embeddings.db`. Preuves = `fichier:ligne` lus dans ce worktree (HEAD 42c906cc1).
+écriture en base, aucun balayage de `%NOKIDO_DATA%/embeddings.db`. Preuves = `fichier:ligne` lus dans ce worktree (HEAD 42c906cc1).
 
 ## 0. Ce qui n'a PAS pu être consulté (ILLISIBLE, jamais NON)
 
