@@ -489,37 +489,10 @@
   }
  },
  "dernier": {
-  "ci_runs": {
-   "49558455195": {
-    "comptes": {},
-    "inconnus": 0,
-    "jour": "2026-12-15",
-    "workflow": "release.yml"
-   },
-   "49577664625": {
-    "comptes": {
-     "nokido-agent": 1
-    },
-    "inconnus": 0,
-    "jour": "2026-12-15",
-    "workflow": "release.yml"
-   },
-   "49579387097": {
-    "comptes": {
-     "netcfg-agent": 6,
-     "netcfg-agent-mcp": 6,
-     "nokido-agent": 3,
-     "pack": 3
-    },
-    "inconnus": 0,
-    "jour": "2026-12-15",
-    "workflow": "installation-complete.yml"
-   }
-  },
+  "ci_runs": {},
   "date": "2026-12-16",
   "etoiles": 1,
   "manques": {
-   "pypi:netcfg-agent-mcp": "HTTPError: HTTP Error 429: Too Many Requests",
    "trafic": "pas de jeton STATS_TOKEN : trafic NON mesure"
   },
   "organisme": {
@@ -530,8 +503,9 @@
    "sha": "0690e3a84"
   },
   "pypi_30j": {
-   "netcfg-agent": 72,
-   "nokido-agent": 270
+   "netcfg-agent": 68,
+   "netcfg-agent-mcp": 96,
+   "nokido-agent": 313
   },
   "pypi_jours": {
    "netcfg-agent": {
@@ -564,7 +538,8 @@
     "2026-12-08": 2,
     "2026-12-09": 2,
     "2026-12-11": 7,
-    "2026-12-14": 1
+    "2026-12-14": 1,
+    "2026-12-15": 6
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 17,
@@ -596,7 +571,8 @@
     "2026-12-08": 2,
     "2026-12-09": 2,
     "2026-12-11": 7,
-    "2026-12-14": 1
+    "2026-12-14": 1,
+    "2026-12-15": 6
    },
    "nokido-agent": {
     "2026-10-04": 14,
@@ -623,7 +599,8 @@
     "2026-11-17": 3,
     "2026-11-21": 1,
     "2026-12-11": 14,
-    "2026-12-12": 1
+    "2026-12-12": 1,
+    "2026-12-15": 14
    }
   },
   "pypi_robots": {
@@ -794,7 +771,8 @@
     "2026-12-11": 51,
     "2026-12-12": 22,
     "2026-12-13": 9,
-    "2026-12-14": 7
+    "2026-12-14": 7,
+    "2026-12-15": 59
    }
   },
   "releases": {
@@ -1442,6 +1420,14 @@
    }
   },
   "2026-12-15": {
+   "pypi": {
+    "netcfg-agent": 6,
+    "netcfg-agent-mcp": 6,
+    "nokido-agent": 14
+   },
+   "pypi_robots": {
+    "nokido-agent": 59
+   },
    "runs_ci": 1
   }
  }
