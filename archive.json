@@ -461,13 +461,65 @@
    "inconnus": 0,
    "jour": "2026-12-11",
    "workflow": "installation-complete.yml"
+  },
+  "49558455195": {
+   "comptes": {},
+   "inconnus": 0,
+   "jour": "2026-12-15",
+   "workflow": "release.yml"
+  },
+  "49577664625": {
+   "comptes": {
+    "nokido-agent": 1
+   },
+   "inconnus": 0,
+   "jour": "2026-12-15",
+   "workflow": "release.yml"
+  },
+  "49579387097": {
+   "comptes": {
+    "netcfg-agent": 6,
+    "netcfg-agent-mcp": 6,
+    "nokido-agent": 3,
+    "pack": 3
+   },
+   "inconnus": 0,
+   "jour": "2026-12-15",
+   "workflow": "installation-complete.yml"
   }
  },
  "dernier": {
-  "ci_runs": {},
-  "date": "2026-12-14",
+  "ci_runs": {
+   "49558455195": {
+    "comptes": {},
+    "inconnus": 0,
+    "jour": "2026-12-15",
+    "workflow": "release.yml"
+   },
+   "49577664625": {
+    "comptes": {
+     "nokido-agent": 1
+    },
+    "inconnus": 0,
+    "jour": "2026-12-15",
+    "workflow": "release.yml"
+   },
+   "49579387097": {
+    "comptes": {
+     "netcfg-agent": 6,
+     "netcfg-agent-mcp": 6,
+     "nokido-agent": 3,
+     "pack": 3
+    },
+    "inconnus": 0,
+    "jour": "2026-12-15",
+    "workflow": "installation-complete.yml"
+   }
+  },
+  "date": "2026-12-16",
   "etoiles": 1,
   "manques": {
+   "pypi:netcfg-agent-mcp": "HTTPError: HTTP Error 429: Too Many Requests",
    "trafic": "pas de jeton STATS_TOKEN : trafic NON mesure"
   },
   "organisme": {
@@ -478,9 +530,8 @@
    "sha": "0690e3a84"
   },
   "pypi_30j": {
-   "netcfg-agent": 70,
-   "netcfg-agent-mcp": 94,
-   "nokido-agent": 269
+   "netcfg-agent": 72,
+   "nokido-agent": 270
   },
   "pypi_jours": {
    "netcfg-agent": {
@@ -512,7 +563,8 @@
     "2026-12-05": 1,
     "2026-12-08": 2,
     "2026-12-09": 2,
-    "2026-12-11": 7
+    "2026-12-11": 7,
+    "2026-12-14": 1
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 17,
@@ -543,7 +595,8 @@
     "2026-12-05": 1,
     "2026-12-08": 2,
     "2026-12-09": 2,
-    "2026-12-11": 7
+    "2026-12-11": 7,
+    "2026-12-14": 1
    },
    "nokido-agent": {
     "2026-10-04": 14,
@@ -618,7 +671,8 @@
     "2026-12-03": 4,
     "2026-12-06": 3,
     "2026-12-07": 1,
-    "2026-12-10": 1
+    "2026-12-10": 1,
+    "2026-12-14": 1
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 94,
@@ -670,7 +724,8 @@
     "2026-12-08": 4,
     "2026-12-09": 1,
     "2026-12-10": 1,
-    "2026-12-13": 1
+    "2026-12-13": 1,
+    "2026-12-14": 4
    },
    "nokido-agent": {
     "2026-10-04": 1742,
@@ -738,15 +793,17 @@
     "2026-12-10": 2,
     "2026-12-11": 51,
     "2026-12-12": 22,
-    "2026-12-13": 9
+    "2026-12-13": 9,
+    "2026-12-14": 7
    }
   },
   "releases": {
-   "n": 13,
-   "total": 605
+   "n": 15,
+   "total": 722
   },
   "runs_ci": {
-   "2026-12-11": 1
+   "2026-12-11": 1,
+   "2026-12-15": 1
   }
  },
  "jours": {
@@ -1372,6 +1429,20 @@
     "netcfg-agent-mcp": 1,
     "nokido-agent": 9
    }
+  },
+  "2026-12-14": {
+   "pypi": {
+    "netcfg-agent": 1,
+    "netcfg-agent-mcp": 1
+   },
+   "pypi_robots": {
+    "netcfg-agent": 1,
+    "netcfg-agent-mcp": 4,
+    "nokido-agent": 7
+   }
+  },
+  "2026-12-15": {
+   "runs_ci": 1
   }
  }
 }
