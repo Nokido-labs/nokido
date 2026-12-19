@@ -622,6 +622,7 @@ PURE_TESTS = [
     # Verse le 2026-10-17 : suite pure PORTABLE sur runner GitHub heberge (meme liste lue par AST,
     # ecarts « poste » nommes, observation). Pur : tmp_path, aucun reseau, aucun service.
     "tests/nr/test_suite_pure_portable_nr.py",
+    "tests/nr/test_suite_pure_retraits_publication_nr.py",
     # Verse le 2026-10-17 : l'outillage du reseau de l'owner (forge_vm_dns, forge_swarm_team,
     # nokido_netmap) lit ses adresses depuis la config, jamais en dur (P1 dist sans IP). Pur : AST.
     "tests/nr/test_reseau_owner_lu_depuis_config_nr.py",

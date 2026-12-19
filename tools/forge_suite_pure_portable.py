@@ -26,6 +26,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CI_LOCAL = ROOT / "tools" / "ci_local.py"
 POSTE_REQUIS = ROOT / "config" / "suite_pure_poste_requis.txt"
+# Ecrit par forge_dist_publish dans le dist PUBLIC seulement (`chemin  # raison`) : un test de PURE_TESTS retire par
+# la politique de publication (module prive, blocked_paths) est DIT, avec sa raison ; seul un absent SANS raison
+# rend la suite incomplete (run public 49577664939 : absents=29 -> SUITE_INCOMPLETE par construction).
+RETRAITS_PUBLICATION = ROOT / "tests" / "nr" / "_retraits_publication.txt"
+
+
+def classer_absents(absents: list, retraits: dict) -> tuple[dict, list]:
+    """({test: raison} des absents DITS par la publication, [absents sans raison]). Un retrait declare mais dont
+    le fichier est present ne masque rien : il tourne."""
+    dits = {t: retraits[t] for t in absents if t in retraits}
+    return dits, [t for t in absents if t not in retraits]
 
 
 def lire_listes(source: Path = CI_LOCAL) -> tuple[list, list]:
@@ -99,9 +110,11 @@ def main(argv=None) -> int:
     ecartes = lire_poste_requis()
     presents = [t for t in pure if (ROOT / t).exists()]
     absents = [t for t in pure if not (ROOT / t).exists()]       # retires du depot public : DITS
+    retires_dits, absents_non_dits = classer_absents(absents, lire_poste_requis(RETRAITS_PUBLICATION))
     principal = [t for t in presents if t not in isoles and t not in ecartes]
     blocs = [t for t in presents if t in isoles and t not in ecartes]
-    rapport = {"declares": len(pure), "absents_du_depot": absents, "ecartes_poste": ecartes,
+    rapport = {"declares": len(pure), "absents_du_depot": absents, "retires_publication": retires_dits,
+               "absents_non_dits": absents_non_dits, "ecartes_poste": ecartes,
                "principal": len(principal), "isoles": len(blocs), "blocs": {}}
     t0 = time.time()
     rc = lancer(principal, sortie / "pytest_pur_junit.xml", sortie / "bt", a.timeout)
@@ -112,13 +125,16 @@ def main(argv=None) -> int:
     sans_preuve = [k for k, v in rapport["blocs"].items() if v["junit"] is None]
     tot = {k: sum((v["junit"] or {}).get(k, 0) for v in rapport["blocs"].values())
            for k in ("tests", "failures", "errors", "skipped")}
-    etat = "SUITE_COMPLETE" if not sans_preuve and not absents else "SUITE_INCOMPLETE"
+    etat = "SUITE_COMPLETE" if not sans_preuve and not absents_non_dits else "SUITE_INCOMPLETE"
     rapport.update(totaux=tot, blocs_sans_preuve=sans_preuve, etat=etat, duree_s=round(time.time() - t0, 1))
     (sortie / "rapport_suite_pure.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1),
                                                     encoding="utf-8")
     print("[preuve-portable] executes=%d skipped=%d echecs=%d erreurs=%d blocs_sans_preuve=%d absents=%d "
-          "ecartes_poste=%d etat=%s" % (tot["tests"] - tot["skipped"], tot["skipped"], tot["failures"],
-                                        tot["errors"], len(sans_preuve), len(absents), len(ecartes), etat))
+          "(dont retires_publication=%d) ecartes_poste=%d etat=%s" % (
+              tot["tests"] - tot["skipped"], tot["skipped"], tot["failures"], tot["errors"], len(sans_preuve),
+              len(absents), len(retires_dits), len(ecartes), etat))
+    for t in absents_non_dits:
+        print("[preuve-portable] ABSENT SANS RAISON : %s" % t)
     vert = etat == "SUITE_COMPLETE" and not tot["failures"] and not tot["errors"]
     return 0 if (vert or a.observation) else 1
 

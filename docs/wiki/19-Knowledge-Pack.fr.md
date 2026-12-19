@@ -3,7 +3,7 @@ type: guide
 title: 19 — Knowledge Pack
 status: stable
 resource: repo://docs/wiki/19-Knowledge-Pack.fr.md
-generated: {by: forge_wiki_modules@ca265b44a6176e9215d71c2b2788810a7b93cb59, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@0436508af76912bb40b58e434bd35d6a5045be8e, at: 2026-09-22T13:02:47+00:00}
 empreinte: e92a4fdf2380b374
 ---
 

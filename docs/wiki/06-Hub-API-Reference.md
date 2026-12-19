@@ -3,7 +3,7 @@ type: guide
 title: 06 — Hub API reference
 status: stable
 resource: repo://docs/wiki/06-Hub-API-Reference.md
-generated: {by: forge_wiki_modules@ca265b44a6176e9215d71c2b2788810a7b93cb59, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@0436508af76912bb40b58e434bd35d6a5045be8e, at: 2026-09-22T13:02:47+00:00}
 empreinte: 4a77a3cee21025a9
 ---
 

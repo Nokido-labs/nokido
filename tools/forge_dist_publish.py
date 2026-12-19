@@ -707,7 +707,10 @@ WORKFLOWS_DIST = (".github/workflows/release.yml", ".github/workflows/installati
                   # ne touche pas (HEAD:main + tag seulement).
                   ".github/workflows/cla.yml",
                   # scans BLOQUANTS gitleaks + semgrep sur push/PR (audit externe z.ai v2, A30-2, 15/12)
-                  ".github/workflows/scan-securite.yml")
+                  ".github/workflows/scan-securite.yml",
+                  # analyse de flux CodeQL sur main/next + hebdo (decision owner 19/12, static_analysis_often/_fixed :
+                  # le prive n'a pas GHAS, le public n'avait jamais analyse)
+                  ".github/workflows/codeql.yml")
 
 
 def _embarquer_workflows_dist(rev: str, dist: Path) -> None:
@@ -980,6 +983,12 @@ def _candidats_chemins_module(module: str) -> list[str]:
     return candidats
 
 
+# Cumul des tests retires comme orphelins sur TOUTE la construction du dist : `_appliquer_politique_publique` en retire
+# deja (essai a blanc 19/12 : 6 orphelins retires au 1er appel, le 2e dans `sync_snapshot` rendait une liste vide et
+# ces 6 tests restaient « absents sans raison »). Remis a zero au debut de `sync_snapshot`.
+_ORPHELINS_RETIRES: list = []
+
+
 def _retirer_tests_orphelins(
     dist: Path,
     *,
@@ -1085,13 +1094,51 @@ def _retirer_tests_orphelins(
             modules_str = ", ".join(manquants)
             logger.info("Test exclu : %s — module manquant : %s", rel, modules_str)
             print(f"[dist] test retire (module absent du dist : {modules_str}) : {rel}")
+            _ORPHELINS_RETIRES.append(rel)
     print(f"[dist] {len(retires)} test(s) orphelin(s) retire(s) (REL-DIST-IMPORT-001)")
     return retires
+
+
+def _declarer_retraits_suite_pure(dist: Path, orphelins: list, *, motifs=None, degages=None, _eg=None) -> dict:
+    """Ecrit `tests/nr/_retraits_publication.txt` (`chemin  # raison`) dans le dist : chaque test de PURE_TESTS absent
+    du dist PARCE QUE la publication l'a retire (orphelin d'un module prive, chemin bloque par la politique publique)
+    est DIT, avec sa raison. Un absent dont la raison n'est pas prouvee n'y figure PAS : la suite pure publique le
+    dira « ABSENT SANS RAISON » et restera incomplete (on ne cache pas un test sous la publication)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("forge_suite_pure_portable",
+                                                  ROOT / "tools" / "forge_suite_pure_portable.py")
+    portable = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(portable)
+    ci_local = dist / "tools" / "ci_local.py"
+    if not ci_local.is_file():
+        print("[dist] retraits suite pure : tools/ci_local.py absent du dist, rien a declarer")
+        return {}
+    pure, _isoles = portable.lire_listes(ci_local)
+    if _eg is None or motifs is None:
+        _eg, _profil, motifs, degages_defaut = _charger_politique_publique()
+        if degages is None:
+            degages = degages_defaut
+    orphelins = set(orphelins or ()) | set(_ORPHELINS_RETIRES)
+    retraits = {}
+    for t in pure:
+        if (dist / t).exists():
+            continue
+        if t in orphelins:
+            retraits[t] = "importe un module prive absent du dist (REL-DIST-IMPORT-001)"
+        elif _eg._path_blocked(t, motifs, degages or set()):
+            retraits[t] = "retire par la politique publique (blocked_paths)"
+    cible = dist / "tests" / "nr" / "_retraits_publication.txt"
+    cible.parent.mkdir(parents=True, exist_ok=True)
+    cible.write_text("# Ecrit par forge_dist_publish : tests de PURE_TESTS retires par la publication, avec raison.\n"
+                     + "".join("%s  # %s\n" % (t, r) for t, r in sorted(retraits.items())), encoding="utf-8")
+    print(f"[dist] {len(retraits)} retrait(s) de la suite pure declare(s) avec raison (tests/nr/_retraits_publication.txt)")
+    return retraits
 
 
 def sync_snapshot(branch: str, dist: Path, *, changelog_source: Path | None = None) -> None:
     """Replace dist working tree with the curated beta snapshot (export-ignore
     PUIS blocked_paths du profil public -- le push dist contourne le gate egress)."""
+    _ORPHELINS_RETIRES.clear()
     for entry in dist.iterdir():
         if entry.name == ".git":
             continue
@@ -1124,7 +1171,8 @@ def sync_snapshot(branch: str, dist: Path, *, changelog_source: Path | None = No
     _verifier_identite_civile(dist)
     _caviarder_sujets(dist)
     _verifier_sujets_prives(dist)
-    _retirer_tests_orphelins(dist)  # APRES les gardes qui retirent les modules prives
+    orphelins = _retirer_tests_orphelins(dist)  # APRES les gardes qui retirent les modules prives
+    _declarer_retraits_suite_pure(dist, orphelins)
     _scanner_secrets(dist)
 
 
