@@ -68,7 +68,7 @@ DEDIEES = ("FORGE_ENCRYPT_KEY", "LAFORGE_DB_KEY")
 # Nouvelle valeur, jamais une copie (etape 2b-1, 2026-09-28) -- voir la docstring. Etape
 # 2b-3 : la cle privee Ed25519 des JWT du hub, NEUVE -- la generer n'invalide aucune
 # signature existante (HS256 reste accepte en transition), donc sans drapeau de rotation.
-NOUVELLES = ("FORGE_PERSONA_HMAC_KEY", "LAFORGE_JWT_ED25519_PRIVE")
+NOUVELLES = ("FORGE_PERSONA_HMAC_KEY", "LAFORGE_JWT_ED25519_PRIVE")  # gitleaks:allow
 _EXIGE_ROTATION = frozenset({"FORGE_PERSONA_HMAC_KEY"})
 # 2026-12-04 : cle IMPORTEE (lot 3, 9da078b1c) -- cle privee RSA de la GitHub App nokido-agent, generee par GitHub et
 # scellee cote hote par son import ; cet outil ne la genere ni ne la copie jamais. Sans cette decision, l'outil

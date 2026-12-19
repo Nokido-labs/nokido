@@ -250,14 +250,15 @@ def _notifier_demandeur(destinataire: str, message: str) -> bool:
         import hashlib
         try:
             from nokido_agent.app.forge_db_path import open_m2m
+            from nokido_agent.app import forge_m2m_protocol
         except ImportError:  # repli checkout
             from forge_db_path import open_m2m
+            import forge_m2m_protocol
         mid = hashlib.sha256(("HUB%s%s" % (destinataire, time.time())).encode()).hexdigest()[:16]
         conn = open_m2m(timeout=3)
         try:
-            conn.execute("INSERT INTO agent_messages(id,from_agent,to_agent,correlation_id,method,payload,status) "
-                         "VALUES(?,?,?,?,?,?,?)", (mid, "HUB", destinataire, mid, "ordre.atteint", message, "pending"))
-            conn.commit()
+            forge_m2m_protocol.ecrire_message(conn, id=mid, from_agent="HUB", to_agent=destinataire, correlation_id=mid,
+                                              method="ordre.atteint", payload=message, status="pending")
         finally:
             conn.close()
         return True

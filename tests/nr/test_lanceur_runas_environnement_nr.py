@@ -88,8 +88,10 @@ def test_le_service_lance_voit_l_environnement_prepare(env):
     m = _lanceur()
     vus: dict = {}
 
-    def _faux_lancement(command, online=False, cwd=None):
-        vus.update(os.environ)
+    def _faux_lancement(command, online=False, cwd=None, environ=None):
+        # 17/12 : la primitive n'herite plus -- on capture l'environnement TRANSMIS, pas celui du processus.
+        assert environ is not None, "spawn_as_sandbox_jobbed appele sans environnement explicite"
+        vus.update(environ)
         raise m.SandboxError("arret du test apres capture")
 
     env.setattr(m, "spawn_as_sandbox_jobbed", _faux_lancement)

@@ -19,7 +19,7 @@ CLIENT = SimpleNamespace(client_id="client-nr")
 
 @pytest.fixture()
 def oauth(monkeypatch, tmp_path):
-    monkeypatch.setenv("NOKIDO_BRIDGE_CAPABILITY_KEY", "cle-factice-de-test-renouvellement-0123456789")
+    monkeypatch.setenv("NOKIDO_BRIDGE_CAPABILITY_KEY", "cle-factice-de-test-renouvellement-0123456789")  # gitleaks:allow
     monkeypatch.delenv("NOKIDO_BRIDGE_REVOKED", raising=False)
     monkeypatch.setenv("NOKIDO_BRIDGE_OAUTH_CLIENTS", str(tmp_path / "clients.json"))
     spec = importlib.util.spec_from_file_location("forge_bridge_oauth_nr_renouvellement", CHEMIN)

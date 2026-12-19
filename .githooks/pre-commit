@@ -34,6 +34,16 @@ env = dict(os.environ)
 env["PYTHONPATH"] = os.pathsep.join(
     [os.path.join(root, "app"), os.path.join(root, "tools"), env.get("PYTHONPATH", "")]
 )
+def _resolve_python() -> str:
+    env_py = os.environ.get("LAFORGE_PYTHON")
+    if env_py:
+        return env_py
+    home_py = os.path.join(os.path.expanduser("~"), "miniforge3", "python.exe")
+    if os.path.exists(home_py):
+        return home_py
+    return "python"
+
+
 sys.exit(subprocess.run(
-    ["%USERPROFILE%/miniforge3/python.exe", gate, "precommit"], cwd=root, env=env
+    [_resolve_python(), gate, "precommit"], cwd=root, env=env
 ).returncode)

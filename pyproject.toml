@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nokido-agent"
-version = "0.23.1"
+version = "0.22.0"
 description = "Autonomous, Local-First AI Operating System — MCP hub, hybrid RAG, neuro-symbolic governance, AMI cognitive stack"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -63,7 +63,7 @@ hub = [
     # Affecte hub :8766 + tout middleware path-based. Fix 21 mai 2026.
     "starlette>=1.0.1",
     "aiohttp>=3.9.0",
-    "mcp>=1.30.0",    # GHSA-84m7-p3x7-pcfv : < 1.30.0 = sessions Streamable HTTP non bornees
+    "mcp>=1.30.0,<2",    # GHSA-84m7-p3x7-pcfv : < 1.30.0 = sessions Streamable HTTP non bornees ; <2 : code en API v1 (FastMCP), migration v2 = decision distincte
 ]
 
 # RAG vectoriel — FAISS + BM25 + chunking AST
@@ -99,13 +99,13 @@ cloud = [
 
 # Interfaces utilisateur (CLI TUI + Desktop GUI)
 ui = [
-    "textual>=0.70.0",
+    "textual>=8.2.4",   # meme plancher que `organisme` (NR test_pyproject_extras_coherence_nr, 18/12)
     "PySide6>=6.6.0",
 ]
 
 # CLI uniquement (TUI sans GUI desktop) — usage pipx idéal
 cli = [
-    "textual>=0.70.0",
+    "textual>=8.2.4",
     "click>=8.1.0",
 ]
 
@@ -137,7 +137,7 @@ organisme = [
     "textual-serve>=1.1.3",
     "torch>=2.13.0",
     "torch-geometric>=2.5.0",
-    "mcp>=1.30.0",
+    "mcp>=1.30.0,<2",
     "netcfg-agent[complet]>=0.2.1",
     "netcfg-agent-mcp>=0.4.0",
 ]
@@ -203,14 +203,15 @@ dev = [
     "pylint>=3.2.0",
 ]
 
-# Bundle "full" — stack typique d'un user qui veut tout sauf le matos lourd ML
+# Bundle "full" — usage courant : tout sauf ml, organisme, ami, bench, security, netcfg, dev
+# (contrat et raisons : tests/nr/test_pyproject_extras_coherence_nr.py, FULL_DEDANS / FULL_DEHORS)
 full = [
-    "nokido-agent[hub,rag,llm,cloud,ui,git,docker,docs]",
+    "nokido-agent[hub,rag,llm,cloud,ui,cli,sauvegarde,git,docker,docs]",
 ]
 
-# Bundle "all" — vraiment tout (gros téléchargement : torch + jax + semgrep ~5 GB)
+# Bundle "all" — vraiment tout sauf dev (gros téléchargement : torch + jax + semgrep ~5 GB)
 all = [
-    "nokido-agent[hub,rag,llm,cloud,ui,ml,organisme,git,docker,netcfg,docs,ami,bench,security]",
+    "nokido-agent[hub,rag,sauvegarde,llm,cloud,ui,cli,ml,organisme,git,docker,netcfg,docs,ami,bench,security]",
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -328,91 +329,7 @@ packages = [
     # avec leur raison, dans tests/nr/test_wheel_paquets_declares_nr.EXCLUS_WHEEL,
     # et ce NR casse si un nouveau dossier Python n'est ni declare ni exclu.
     "nokido_agent.app._internal",
-    "nokido_agent.app.agent_actuaire_statisticien",
-    "nokido_agent.app.agent_administrateur_syst_mes_r_seaux",
-    "nokido_agent.app.agent_analyste_quantitatif_quant",
-    "nokido_agent.app.agent_analyste_risques",
-    "nokido_agent.app.agent_analyste_soc_siem",
-    "nokido_agent.app.agent_architecte_cloud",
-    "nokido_agent.app.agent_architecte_dplg_urbaniste",
-    "nokido_agent.app.agent_architecte_logiciel",
-    "nokido_agent.app.agent_archiviste_pal_ographe",
-    "nokido_agent.app.agent_astrophysicien",
-    "nokido_agent.app.agent_avocat_d_affaires_fiscaliste",
-    "nokido_agent.app.agent_bio_informaticien",
-    "nokido_agent.app.agent_chasseur_de_t_tes_recruteur",
-    "nokido_agent.app.agent_chef_de_produit_marketing",
-    "nokido_agent.app.agent_chef_de_projet_product_owner",
-    "nokido_agent.app.agent_chercheur_en_math_matiques_pures",
-    "nokido_agent.app.agent_chimiste_organique_inorganique",
-    "nokido_agent.app.agent_chirurgien_sp_cialis",
-    "nokido_agent.app.agent_climatologue",
-    "nokido_agent.app.agent_commercial_b2b_key_account_manager",
-    "nokido_agent.app.agent_concepteur_cao_dao",
-    "nokido_agent.app.agent_concepteur_micro_lectronique_fpga_asic",
-    "nokido_agent.app.agent_conducteur_de_travaux",
-    "nokido_agent.app.agent_consultant_en_strat_gie",
-    "nokido_agent.app.agent_contr_leur_de_gestion_auditeur_financier",
-    "nokido_agent.app.agent_criminologue",
-    "nokido_agent.app.agent_cryptographe",
-    "nokido_agent.app.agent_d_veloppeur_backend_frontend",
-    "nokido_agent.app.agent_data_scientist_data_engineer",
-    "nokido_agent.app.agent_directeur_de_la_supply_chain",
-    "nokido_agent.app.agent_enseignant_chercheur",
-    "nokido_agent.app.agent_expert_comptable",
-    "nokido_agent.app.agent_expert_en_propri_t_intellectuelle_inpi",
-    "nokido_agent.app.agent_expert_en_r_seaux_lectriques_smart_grids",
-    "nokido_agent.app.agent_expert_en_structures_g_nie_civil",
-    "nokido_agent.app.agent_fiabiliste",
-    "nokido_agent.app.agent_g_n_ticien_biologiste_mol_culaire",
-    "nokido_agent.app.agent_g_omaticien_cartographe_sig",
-    "nokido_agent.app.agent_graphiste_directeur_artistique",
-    "nokido_agent.app.agent_infirmier_dipl_m_d_tat",
-    "nokido_agent.app.agent_ing_nieur_agronome",
-    "nokido_agent.app.agent_ing_nieur_du_son_expert_haute_fid_lit_dsp",
-    "nokido_agent.app.agent_ing_nieur_en_g_nie_m_canique",
-    "nokido_agent.app.agent_ing_nieur_en_maintenance_industrielle",
-    "nokido_agent.app.agent_ing_nieur_en_nergies_renouvelables",
-    "nokido_agent.app.agent_ing_nieur_en_sciences_des_mat_riaux",
-    "nokido_agent.app.agent_ing_nieur_en_thermodynamique_m_canique_des_fluides",
-    "nokido_agent.app.agent_ing_nieur_en_traitement_des_eaux_d_chets",
-    "nokido_agent.app.agent_ing_nieur_lean_manufacturing",
-    "nokido_agent.app.agent_ing_nieur_nucl_aire",
-    "nokido_agent.app.agent_ing_nieur_p_dagogique",
-    "nokido_agent.app.agent_ing_nieur_qualit",
-    "nokido_agent.app.agent_ing_nieur_rag_llm",
-    "nokido_agent.app.agent_ing_nieur_syst_mes_embarqu_s_c_rust",
-    "nokido_agent.app.agent_ing_nieur_t_l_coms",
-    "nokido_agent.app.agent_inspecteur_des_finances_publiques",
-    "nokido_agent.app.agent_journaliste_fact_checker",
-    "nokido_agent.app.agent_juriste_en_droit_administratif",
-    "nokido_agent.app.agent_juriste_en_droit_social_expert_prud_hommes",
-    "nokido_agent.app.agent_kin_sith_rapeute_ergonome",
-    "nokido_agent.app.agent_libraire_expert_bibliographique",
-    "nokido_agent.app.agent_logisticien_gestionnaire_de_flux",
-    "nokido_agent.app.agent_m_decin_g_n_raliste_diagnostiqueur",
-    "nokido_agent.app.agent_m_t_orologue_agricole",
-    "nokido_agent.app.agent_mod_lisateur_animateur_3d",
-    "nokido_agent.app.agent_monteur_vid_o_r_alisateur",
-    "nokido_agent.app.agent_n_gociateur_immobilier",
-    "nokido_agent.app.agent_notaire",
-    "nokido_agent.app.agent_pharmacologue",
-    "nokido_agent.app.agent_physicien_quantique",
-    "nokido_agent.app.agent_pid_miologiste",
-    "nokido_agent.app.agent_psychiatre",
-    "nokido_agent.app.agent_psychologue_cognitif",
-    "nokido_agent.app.agent_r_dacteur_copywriter",
-    "nokido_agent.app.agent_sociologue_d_mographe",
-    "nokido_agent.app.agent_sommelier_expert_en_gastronomie",
-    "nokido_agent.app.agent_sp_cialiste_optimisation_mat_rielle_acc_l_ration_igpu_npu",
-    "nokido_agent.app.agent_sp_cialiste_robotique_automatisation",
-    "nokido_agent.app.agent_sp_cialiste_vision_par_ordinateur_traitement_du_langage_nlp",
     "nokido_agent.app.agent_sre_observabilit",
-    "nokido_agent.app.agent_strat_ge_seo_trafic_manager",
-    "nokido_agent.app.agent_tacticien_militaire",
-    "nokido_agent.app.agent_trader_gestionnaire_de_portefeuille",
-    "nokido_agent.app.agent_traducteur_litt_raire_technique",
-    "nokido_agent.app.agent_ux_ui_designer",
     "nokido_agent.app.laforge_tui",
     "nokido_agent.app.mcp_agent_template",
     "nokido_agent.app.netcfg",
@@ -423,6 +340,26 @@ packages = [
     "nokido_agent.tools.intel",
     "nokido_agent.tools.nomad",
     "nokido_agent.tools.research",
+    # Donnees (XML de taches planifiees Windows) embarquees par `graft tools` : sans declaration, setuptools
+    # avertit « importable non declare » (futur echec de build) -- mesure wheel du 18/12.
+    "nokido_agent.tools.tasks",
+    # Donnees sans .py embarquees par `graft app` / `graft tools` (MANIFEST.in) -- mesure 18/12.
+    "nokido_agent.app.netcfg.templates",
+    "nokido_agent.app.web_hub.static",
+    "nokido_agent.app.web_hub.static.fonts",
+    "nokido_agent.tools.linkgopher_nokido",
+    "nokido_agent.tools.linkgopher_nokido._locales.de",
+    "nokido_agent.tools.linkgopher_nokido._locales.en",
+    "nokido_agent.tools.linkgopher_nokido._locales.es",
+    "nokido_agent.tools.linkgopher_nokido._locales.jp",
+    "nokido_agent.tools.linkgopher_nokido._locales.ru",
+    "nokido_agent.tools.linkgopher_nokido.browser",
+    "nokido_agent.tools.linkgopher_nokido.browser.css",
+    "nokido_agent.tools.linkgopher_nokido.browser.js",
+    "nokido_agent.tools.linkgopher_nokido.icons",
+    "nokido_agent.tools.linkgopher_src",
+    "nokido_agent.tools.scheduled",
+    "nokido_agent.tools.schtasks",
     # Donnees pures (aucun .py) : superviseur Deno et configuration. Leurs
     # fichiers, comme les assets de l'UI web (`app/web_hub/static/**`), entrent
     # par MANIFEST.in + include-package-data : un paquet declare ne suffit pas a
@@ -458,7 +395,9 @@ markers = [
     "asyncio:     Tests asynchrones (pytest-asyncio)",
     "filterwarnings: Filtrage de warnings (natif, masque par -p no:warnings)",
 ]
-addopts = "-v --tb=short --strict-markers -p no:warnings --ignore=tests/nr/test_import_all_nr.py --ignore=tests/nr/test_behavior_nr.py"
+# 18/12 : `-p no:warnings` retire (NR test_pytest_warnings_actifs_nr) ; mesure job_3c32ba46f047 : 0 echec de plus,
+# 115 warnings rendus visibles, marqueurs filterwarnings de 6 NR enfin actifs.
+addopts = "-v --tb=short --strict-markers --ignore=tests/nr/test_import_all_nr.py --ignore=tests/nr/test_behavior_nr.py"
 norecursedirs = [
     ".git", ".cache", "versions", "workspace",
     "sandbox", "logs", "app/backups", "app/legacy", "models"
@@ -468,7 +407,7 @@ norecursedirs = [
 # Bloc supprime de pyproject.toml pour eviter double source de verite.
 
 [tool.mypy]
-python_version         = "3.14"
+python_version         = "3.12"   # = requires-python minimale (NR test_mypy_cible_version_minimale_nr, 18/12)
 ignore_missing_imports = true
 follow_imports         = "silent"
 disallow_untyped_defs  = false

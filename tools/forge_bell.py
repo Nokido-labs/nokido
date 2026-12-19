@@ -63,12 +63,9 @@ def log(msg, level="INFO"):
 
 
 def _token() -> str:
-    for line in (ROOT / "Nokido.env").read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("FORGE_TOKEN_SERVICES="):
-            return line.split("=", 1)[1].strip()
     from nokido_agent.app.forge_secrets import get_secret  # coffre d'abord, env en dernier repli (16/10)
 
-    return get_secret("FORGE_MCP_TOKEN") or ""
+    return get_secret("FORGE_TOKEN_SERVICES") or get_secret("FORGE_MCP_TOKEN") or ""
 
 
 def _mcp(name, args, token, timeout=15):

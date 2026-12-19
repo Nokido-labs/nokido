@@ -564,10 +564,12 @@ def phase_create_remote() -> str:
 # ─── Phase 4 : Push the clean snapshot ──────────────────────────────────────
 
 
-def phase_push(esoleau_confirmed: bool) -> None:
+def phase_push(esoleau_confirmed: bool, *, sans_bot: bool = False) -> None:
     """Push the staging branch + tag to the public remote.
 
     REQUIRES --i-have-esoleau-receipt to be passed at command line.
+    REL-SIGN-001 : passe par `nokido-agent[bot]` (`bot_publier_arbre_via_hub` + `bot_ref_via_hub`)
+    pour produire des commits signes Verified sur `main` ; `--sans-bot` requis pour l'ancien push brut.
     """
     if not esoleau_confirmed:
         fail(
@@ -590,33 +592,38 @@ def phase_push(esoleau_confirmed: bool) -> None:
     if not _ok_gate:
         fail(_motif_gate)
 
-    # Add remote (idempotent)
-    run(
-        [
-            "git",
-            "remote",
-            "remove",
-            "origin",
-        ],
-        cwd=STAGING,
-        check=False,
-        capture=True,
-    )
-
-    run(
-        [
-            "git",
-            "remote",
-            "add",
-            "origin",
-            f"https://github.com/{NEW_REPO_FULL}.git",
-        ],
-        cwd=STAGING,
-    )
-
-    info(f"Pushing main + tag v{VERSION}")
-    run(["git", "push", "-u", "origin", "main"], cwd=STAGING)
-    run(["git", "push", "origin", f"v{VERSION}"], cwd=STAGING)
+    if sans_bot:
+        run(["git", "remote", "remove", "origin"], cwd=STAGING, check=False, capture=True)
+        run(["git", "remote", "add", "origin", f"https://github.com/{NEW_REPO_FULL}.git"], cwd=STAGING)
+        info(f"Pushing main + tag v{VERSION} (--sans-bot)")
+        run(["git", "push", "-u", "origin", "main"], cwd=STAGING)
+        run(["git", "push", "origin", f"v{VERSION}"], cwd=STAGING)
+    else:
+        app_dir = str(ROOT / "app")
+        if app_dir not in sys.path:
+            sys.path.insert(0, app_dir)
+        from forge_github_app import GitHubAppError, bot_publier_arbre_via_hub, bot_ref_via_hub  # noqa: PLC0415
+        sha_local = run(["git", "rev-parse", "HEAD"], cwd=STAGING, capture=True).stdout.strip()
+        message = run(["git", "log", "-1", "--pretty=%B", sha_local], cwd=STAGING, capture=True).stdout.strip()
+        info(f"Pushing signed main + tag v{VERSION} via nokido-agent[bot] (REL-SIGN-001)")
+        try:
+            res_gh = bot_publier_arbre_via_hub(
+                NEW_REPO_FULL,
+                "main",
+                STAGING,
+                sha_local,
+                message,
+                role="publieur",
+                github_url=f"https://github.com/{NEW_REPO_FULL}.git",
+            )
+            oid_final = res_gh.get("oid_final") or res_gh["oid"]
+            # Liste BLANCHE (constitution) : seul verified is True publie ; None = verification ILLISIBLE, refusee.
+            if res_gh.get("verified") is not True:
+                fail(f"REL-SIGN-001 : commit distant {oid_final[:12]} non verifie ou verification illisible "
+                     f"(verified={res_gh.get('verified')!r}, raison={res_gh.get('verification_reason')!r})")
+            bot_ref_via_hub(NEW_REPO_FULL, f"refs/tags/v{VERSION}", oid_final, role="publieur")
+        except GitHubAppError as exc:
+            fail(f"REL-SIGN-001 : echec bot publieur (--sans-bot requis pour contourner) : {exc}")
 
     print()
     print("=" * 70)
@@ -731,6 +738,11 @@ def main() -> int:
         help="Run all phases except --push (push requires manual confirm)",
     )
     p.add_argument("--beta", default="beta", help="Source branch to snapshot (default: beta)")
+    p.add_argument(
+        "--sans-bot",
+        action="store_true",
+        help="Echappatoire explicite : ancien push git sans nokido-agent[bot]",
+    )
     args = p.parse_args()
 
     actions = (
@@ -766,7 +778,7 @@ def main() -> int:
         phase_create_remote()
 
     if args.push:
-        phase_push(args.i_have_esoleau_receipt)
+        phase_push(args.i_have_esoleau_receipt, sans_bot=args.sans_bot)
 
     if args.protect_main:
         phase_protect_main()

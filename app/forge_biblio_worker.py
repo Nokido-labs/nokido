@@ -252,21 +252,16 @@ def _persist_topics(conn: sqlite3.Connection, entry_id: str, topics: list[tuple[
 
 def _write_heartbeat(stats: dict, interval: int) -> None:
     """Persiste l'état du worker pour le launcher (sandbox/biblio_worker.heartbeat)."""
+    # E-002 (bus du corps, 16/12) : UN seul ecrivain des pouls, forge_heartbeat.beat_daemon (meme ts ISO, meme pid,
+    # + tick_coeur et identite du code). NR : tests/nr/test_ecrivain_unique_pouls_nr.py
     try:
-        SANDBOX.mkdir(parents=True, exist_ok=True)
-        HEARTBEAT.write_text(
-            json.dumps(
-                {
-                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    "pid": os.getpid(),
-                    "interval_s": interval,
-                    "searxng_url": SEARXNG_URL,
-                    "last_cycle_stats": stats,
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
+        try:
+            from nokido_agent.app import forge_heartbeat as _hb
+        except ImportError:
+            import forge_heartbeat as _hb
+        if not _hb.beat_daemon("biblio_worker", interval_s=interval, searxng_url=SEARXNG_URL,
+                               last_cycle_stats=stats):
+            raise OSError("beat_daemon a rendu False")
     except Exception as e:  # noqa: BLE001
         import logging as _lg
 

@@ -95,6 +95,9 @@ def _serveur(port: int, journal: list, srv_cert: Path | None = None,
     """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(srv_cert or SRV_CERT), str(srv_key or SRV_KEY))
+    # 19/12 (crypto_pfs) : suites a confidentialite persistante seulement, TLS 1.2 minimum.
+    from forge_gen_tls_cert import durcir_contexte_pfs
+    durcir_contexte_pfs(ctx)
     # LE POINT CENTRAL : le serveur EXIGE un certificat client, et il le verifie
     # contre la CA Nokido. CERT_OPTIONAL accepterait une absence en silence.
     ctx.verify_mode = ssl.CERT_REQUIRED

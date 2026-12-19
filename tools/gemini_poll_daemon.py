@@ -102,7 +102,16 @@ def _env_from_nokido(key: str, default: str = "") -> str:
         return val
     env_file = ROOT / "Nokido.env"
     if env_file.exists():
-        for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            contenu = env_file.read_text(encoding="utf-8", errors="ignore")
+        except OSError as e:
+            import logging
+            # 18/12 : sous le compte bac le fichier est ILLISIBLE (PermissionError a l'import -> collecte pytest
+            # cassee). Illisible != absent : defaut pris ET dit (NR test_gemini_poll_daemon_env_illisible_nr).
+            logging.getLogger(__name__).warning(
+                "Nokido.env illisible (%s) : %s prend sa valeur par defaut", type(e).__name__, key)
+            return default
+        for line in contenu.splitlines():
             line = line.strip()
             if line.startswith(f"{key}=") and not line.startswith("#"):
                 return line.split("=", 1)[1].split("#")[0].strip()
@@ -151,18 +160,7 @@ def load_token() -> str:
     tok = get_secret("FORGE_TOKEN_GEMINI") or ""
     if tok:
         return tok
-    tok = get_secret("FORGE_MCP_TOKEN") or ""
-    if tok:
-        return tok
-    env = ROOT / "Nokido.env"
-    if env.exists():
-        for line in env.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line.startswith("FORGE_TOKEN_GEMINI="):
-                return line.split("=", 1)[1].split("#")[0].strip()
-            if line.startswith("FORGE_MCP_TOKEN=") and not tok:
-                tok = line.split("=", 1)[1].split("#")[0].strip()
-    return tok
+    return get_secret("FORGE_MCP_TOKEN") or ""
 
 
 def mcp_call(method: str, params: dict | None = None, token: str = "", timeout: int = 15) -> dict:
@@ -365,12 +363,7 @@ def call_gemini_cli(prompt: str, token: str = "", timeout: int = 120) -> str:
 
 def call_groq_fallback(prompt: str, timeout: int = 30) -> str:
     """Fallback Groq (Llama 70B) -- gratuit, zero dependance."""
-    tok = ""
-    env_path = ROOT / "Nokido.env"
-    if env_path.exists():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("GROQ_API_KEY="):
-                tok = line.split("=", 1)[1].strip()
+    tok = get_secret("GROQ_API_KEY") or ""
     if not tok:
         return "ERR:GROQ_NO_KEY"
     import json as _j
@@ -483,23 +476,18 @@ def deliver_to_mailbox(
         conn = _sq.connect(_db_path(), timeout=15)
         conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            "INSERT INTO agent_messages"
-            "(id, from_agent, to_agent, correlation_id, method,"
-            " payload, status, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (
-                msg_id,
-                from_agent,
-                to_agent,
-                f"daemon_{int(time.time())}",
-                method,
-                payload_json,
-                "unread",
-                now,
-            ),
+        from nokido_agent.app import forge_m2m_protocol
+        forge_m2m_protocol.ecrire_message(
+            conn,
+            id=msg_id,
+            from_agent=from_agent,
+            to_agent=to_agent,
+            correlation_id=f"daemon_{int(time.time())}",
+            method=method,
+            payload=payload_json,
+            status="unread",
+            created_at=now,
         )
-        conn.commit()
         conn.close()
         log(f"Mailbox [{from_agent}→{to_agent}] {method}: {str(payload)[:80]}")
         return True
@@ -791,8 +779,8 @@ def main() -> int:
         log("FORGE_MCP_TOKEN absent (env ou Nokido.env). Aborting.", "ERR")
         return 2
 
-    # API key si mode active — lit depuis env OS ou Nokido.env
-    api_key = _env_from_nokido("GEMINI_API_KEY", "")
+    # API key si mode active — lit depuis le coffre
+    api_key = get_secret("GEMINI_API_KEY") or ""
     if mode == "active" and not api_key:
         log("Mode active: GEMINI_API_KEY absent, utilisation du CLI OAuth.", "INFO")
 
@@ -967,21 +955,18 @@ def main() -> int:
                     # Écrire résultat + marquer read dans nouvelle connexion
                     conn2 = sqlite3.connect(str(_DB_PATH), timeout=15)
                     conn2.execute("PRAGMA journal_mode=WAL")
-                    conn2.execute(
-                        """INSERT OR REPLACE INTO agent_messages
-                           (id,from_agent,to_agent,correlation_id,method,payload,result,status,created_at)
-                           VALUES (?,?,?,?,?,?,?,?,?)""",
-                        (
-                            str(uuid.uuid4()),
-                            _CLI_AGENT,
-                            row["from_agent"] or "agt_claude",
-                            row["id"],
-                            "task.result",
-                            json.dumps({"original_method": row["method"]}, ensure_ascii=False),
-                            result_text[:4000],
-                            "unread",
-                            time.strftime("%Y-%m-%dT%H:%M:%S"),
-                        ),
+                    from nokido_agent.app import forge_m2m_protocol
+                    forge_m2m_protocol.ecrire_message(
+                        conn2,
+                        id=str(uuid.uuid4()),
+                        from_agent=_CLI_AGENT,
+                        to_agent=row["from_agent"] or "agt_claude",
+                        correlation_id=row["id"],
+                        method="task.result",
+                        payload=json.dumps({"original_method": row["method"]}, ensure_ascii=False),
+                        result=result_text[:4000],
+                        status="unread",
+                        created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                     )
                     conn2.execute(
                         "UPDATE agent_messages SET status='read', read_at=? WHERE id=?",

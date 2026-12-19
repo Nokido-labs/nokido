@@ -73,6 +73,13 @@ REDUCTEURS = frozenset({"_fp", "bool", "len", "hash", "sha256", "md5",
                         "masquer", "type", "id", "isinstance", "any", "all"})
 
 
+import re as _re
+
+# Invite de saisie qui demande un secret (mot de passe, jeton, cle, PAT, ou la forme generique de forge_secrets).
+_SAISIE_SECRET = _re.compile(
+    r"(?i)(token|jeton|secret|password|passwd|mot de passe|api[_ -]?key|\bpat\b|credential|\bcl[eé]s?\b|valeur pour)")
+
+
 class _Visiteur(ast.NodeVisitor):
     """Repere un appel « qui rend un secret » DANS un appel « qui sort »."""
 
@@ -125,6 +132,10 @@ class _Visiteur(ast.NodeVisitor):
     # -- visite ------------------------------------------------------------
     def visit_Call(self, node: ast.Call):
         nom, _attr = self._nom_appele(node)
+        # Saisie EN ECHO d'un secret (owner 17/12, « actions sensibles a securiser systematiquement ») :
+        # `input("Valeur pour <cle>")` affiche le secret dans le terminal et son historique -> getpass.
+        if nom == "input" and node.args and _SAISIE_SECRET.search(ast.unparse(node.args[0])):
+            self.trouves.append((node.lineno, "input", "saisie-en-echo"))
         if nom in SORTIES:
             for arg in list(node.args) + [kw.value for kw in node.keywords]:
                 dedans = self._secret_dedans(arg)

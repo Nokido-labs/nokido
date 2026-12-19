@@ -86,6 +86,8 @@ EXCLUDE = "Nokido.py,legacy,_attic,sandbox,inspirations,_mcp_repos,tmp_*.py"
 # L'ecart est sans effet tant que ci.yml reste manuel, mais la phrase, elle, envoyait
 # chercher la liste au mauvais endroit. Un commentaire perime coute une enquete.
 PURE_TESTS = [
+    # 16/12 gate workflows (actionlint + zizmor) dans la CI primaire : ILLISIBLE bloquant, cible .github, diagnostics. Pur : mocks, aucun binaire reel.
+    "tests/nr/test_ci_gate_workflows_nr.py",
     # 13/12 Lot 1 CI ressources (EXG-12, EXG-13) : bail unique renouvelable, shards bornes, Job Object rss_cap_mb. Pur : horloge/RAM/Job Object simules, aucun reseau ni sous-processus reel.
     "tests/nr/test_ci_lot1_ressources_nr.py",
     # 13/12 lot membrane P0 : 4 fuites fail-closed (MEM-CRYPTO-001, MEM-EGRESS-001/002, MEM-RESTORE-001). Pur : tmp_path + faux DPAPI.
@@ -4761,6 +4763,7 @@ PURE_TESTS = [
     "tests/nr/test_ci_reference_preflight_nr.py",  # 10/12 : ci_local factice, zero service externe
     # P0-3a (10/12) : NR du jour hors plan, cables (preuve : test_nr_du_10_12_dans_le_plan_certifiant).
     "tests/nr/test_ci_lock_hashes_nr.py",
+    "tests/nr/test_ci_hygiene_c10_nr.py",  # lot C10 (17/12) : AST/YAML + lanceur factice, zero service externe
     "tests/nr/test_claude_headless_advisor_trace_nr.py",
     "tests/nr/test_audit_paquet_saute_nr.py",  # lot trous avant GO : paquet saute = ILLISIBLE, faux executeur
     "tests/nr/test_changelog_voie_officielle_nr.py",  # forme de la CI de reference, depot git temporaire
@@ -5133,6 +5136,7 @@ PURE_TESTS = [
     "tests/nr/test_dist_public_sandbox_liste_blanche_nr.py",
     "tests/nr/test_correspondance_mltrl_niveaux_sources_nr.py",
     "tests/nr/test_niveau_ntp_nr.py",
+    "tests/nr/test_ps_sandbox_confinement_nr.py",
 ]
 
 # ── tests d'APPUI generes ────────────────────────────────────────────────────
@@ -5359,7 +5363,8 @@ def _anergie_detail(cle: str) -> str:
 
 _DOMAINES_CRITIQUES = ("gitleaks", "pip-audit", "archi-lint", "golden-rules",
                        "duplication", "license", "capacites",
-                       "ui-acceptance", "integration", "ast-bunker")
+                       "ui-acceptance", "integration", "ast-bunker",
+                       "workflows")
 _SUPPLEANTS = {
     "gitleaks": "pre-commit secret-guard (hook Nokido, scanne chaque commit)",
     # `forge_golden_rules_ast` a ete ecrit POUR remplacer semgrep, devenu aveugle
@@ -6234,19 +6239,29 @@ class _GestionnaireBailPriorite:
         global _BAIL_ACTIF
         if not self._est_proprietaire:
             return False
+        # ruff B012 (19/12) : le `return` place dans `finally` avalait EN SILENCE toute exception de l'arret du
+        # battement. Meme comportement (la sortie du contexte reste prioritaire), mais l'erreur est journalisee.
+        erreur = None
         try:
             if self._stop is not None:
                 self._stop.set()
             if self._thread is not None and self._thread.is_alive():
                 self._thread.join(timeout=2.0)
+        except BaseException as exc:  # noqa: BLE001 -- repropagee plus bas si aucun contexte ne la prend
+            erreur = exc
+        try:
+            if self._ctx is not None:
+                if erreur is not None:
+                    __import__("logging").getLogger(__name__).warning(
+                        "arret du battement du bail en echec (%s) : sortie du contexte prioritaire",
+                        type(erreur).__name__)
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
         finally:
-            try:
-                if self._ctx is not None:
-                    return self._ctx.__exit__(exc_type, exc_val, exc_tb)
-            finally:
-                with _BAIL_VERROU:
-                    if _BAIL_ACTIF is not None and _BAIL_ACTIF.get("gestionnaire") is self:
-                        _BAIL_ACTIF = None
+            with _BAIL_VERROU:
+                if _BAIL_ACTIF is not None and _BAIL_ACTIF.get("gestionnaire") is self:
+                    _BAIL_ACTIF = None
+        if erreur is not None:
+            raise erreur
         return False
 
 
@@ -7309,6 +7324,26 @@ def _reserver_ram_suite(shards: int, reserver=None, *,
     return n, res
 
 
+def _jouer_suite_pure_sous_ram(shards: int, resa: dict | None, *, lancer, rendre, inconclus: list,
+                               results: list) -> tuple:
+    """CI-RAM-SHARD-002 : decision de `_main_impl` apres `_reserver_ram_suite` -> (verdict, nom, res_blocs|None).
+
+    0 shard accorde : la suite n'est PAS lancee, ni verte ni rouge ; l'inconclus est BLOQUANT (le juge le rend
+    `GATE_NON_MESURE`) et rien n'est rendu (rien n'a ete pris). Sinon `lancer(shards)` puis la reservation est
+    TOUJOURS rendue, meme si le lancement leve. NR tests/nr/test_ci_hygiene_c10_nr.py."""
+    if not shards:
+        etat = (resa or {}).get("etat") or "INTERRUPTED_LOW_RAM"
+        print("  ⚠ %s : RAM insuffisante meme pour 1 shard (libre=%s Go < %.1f Go), suite NON lancee"
+              % (etat, (resa or {}).get("libre_go"), _SHARD_BUDGET_GO + _SHARD_MARGE_GO), flush=True)
+        inconclus.append(("pytest (suite pure)", True, None))
+        results.append(("pytest (suite pure) [%s — RAM]" % etat, False))
+        return True, "", None
+    try:
+        return None, None, lancer(shards)
+    finally:
+        rendre(resa)
+
+
 def _demander_reservation_hub(besoin: float, mini: float) -> dict:
     """La reservation s'execute DANS LE HUB. Hub injoignable ou refus : aucun levier, mais la RAM libre se mesure
     quand meme (et c'est DIT) ; illisible -> pas ok."""
@@ -8132,7 +8167,9 @@ _ETAT_SUITE = None
 # distincte de « qu'est-ce qui devait tourner ? » (le plan). Mesure 2026-09-19 :
 # une seule entree de PURE_TESTS separe un sha certifie d'un sha publie.
 _CONTRAT_CI = ("tools/ci_local.py", "tools/forge_ci_selection.py",
-               "tools/forge_ci_proof.py")
+               "tools/forge_ci_proof.py",
+               # PROV-REGLE-001 (lot C2) : le juge du lock et celui de la promotion jugent aussi la preuve.
+               "tools/forge_ci_lock.py", "tools/dist_promotion.py")
 
 
 # D — TELEMETRIE DE BLOC. Bornee : une preuve ne grossit pas sans fin.
@@ -9110,12 +9147,13 @@ def _attendu_reprise(ref: str = "HEAD") -> tuple:
     attendu["tree"] = _out_t.split()[0] if _rc_t == 0 and _out_t else None
     details = None
     try:
-        from forge_ci_lock import fermeture, hash_lock, lire_lock, reconcilier
+        from forge_ci_lock import fermeture, hash_lock, hash_lock_v2, lire_lock, reconcilier
         _lock, _motif = lire_lock(_lock_juge())
         if _lock is None:
             details = _motif
         else:
             attendu["lock"] = hash_lock(_lock)
+            attendu["lock_v2"] = hash_lock_v2(_lock)  # PROV-LOCKH-001 : --hash= et index compris
             if _ENV_LOCK is not None and _ENV_LOCK.get("etat") != "ECHEC":
                 attendu["match"], details = _ENV_LOCK["match"], _ENV_LOCK.get("details")
             else:
@@ -9431,7 +9469,7 @@ def _trouver_binaire(nom: str, env_map: dict[str, str]) -> str | None:
 
 
 def run_workflows_gate(root: Path | None = None, env: dict[str, str] | None = None) -> int:
-    """Gate workflows : actionlint + zizmor --offline sur .github/workflows."""
+    """Gate workflows : actionlint + zizmor --offline sur .github."""
     base = Path(root) if root is not None else ROOT
     env_map = dict(os.environ)
     if env is not None:
@@ -9440,51 +9478,72 @@ def run_workflows_gate(root: Path | None = None, env: dict[str, str] | None = No
     try:
         actionlint_bin = _trouver_binaire("actionlint", env_map)
         zizmor_bin = _trouver_binaire("zizmor", env_map)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, OSError) as exc:
         print(f"ILLISIBLE : binaire absent ({exc})", flush=True)
         return RC_ILLISIBLE
-    if not actionlint_bin or not zizmor_bin:
-        manquants = [n for n, b in (("actionlint", actionlint_bin), ("zizmor", zizmor_bin)) if not b]
-        print(f"ILLISIBLE : binaire(s) absent(s) (NOKIDO_BIN/PATH) : {', '.join(manquants)}", flush=True)
+    manquants = [
+        n for n, b in (("actionlint", actionlint_bin), ("zizmor", zizmor_bin)) if not b
+    ]
+    if manquants:
+        details = ", ".join(f"{n} absent" for n in manquants)
+        print(f"ILLISIBLE : {details} (NOKIDO_BIN/PATH)", flush=True)
         return RC_ILLISIBLE
 
-    wf_dir = base / ".github" / "workflows"
-    yml_files = sorted(str(p) for p in wf_dir.glob("*.yml")) + sorted(str(p) for p in wf_dir.glob("*.yaml"))
+    dot_github = base / ".github"
+    wf_dir = dot_github / "workflows"
+    yml_files = sorted(str(p) for p in wf_dir.glob("*.yml")) + sorted(
+        str(p) for p in wf_dir.glob("*.yaml")
+    )
     if not yml_files:
         print("ILLISIBLE : aucun workflow dans .github/workflows", flush=True)
         return RC_ILLISIBLE
 
-    al_proc = subprocess.run(
-        [actionlint_bin, *yml_files],
-        cwd=str(base),
-        env=env_map,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=60,
-    )
+    try:
+        al_proc = subprocess.run(
+            [actionlint_bin, *yml_files],
+            cwd=str(base),
+            env=env_map,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"ILLISIBLE : actionlint inexecutable ({exc})", flush=True)
+        return RC_ILLISIBLE
+
     al_lines = [ln for ln in (al_proc.stdout or "").splitlines() if ln.strip()]
+    al_err_lines = [ln for ln in (al_proc.stderr or "").splitlines() if ln.strip()]
     if al_proc.returncode != 0 or al_lines:
-        print(f"actionlint : {len(al_lines)} constat(s) (rc={al_proc.returncode})", flush=True)
-        if al_proc.stdout:
-            print(al_proc.stdout.strip(), flush=True)
-        if al_proc.stderr:
-            print(al_proc.stderr.strip(), flush=True)
+        print(
+            f"actionlint : {len(al_lines)} constat(s) (rc={al_proc.returncode})",
+            flush=True,
+        )
+        for ln in al_lines[:20]:
+            print(f"  {ln}", flush=True)
+        for ln in al_err_lines[:10]:
+            print(f"  {ln}", flush=True)
 
     zm_cmd = [zizmor_bin, "--offline", "--format=json"]
-    zm_conf = base / ".github" / "zizmor.yml"
+    zm_conf = dot_github / "zizmor.yml"
     if zm_conf.exists():
         zm_cmd += ["--config", str(zm_conf)]
-    zm_proc = subprocess.run(
-        [*zm_cmd, str(wf_dir)],
-        cwd=str(base),
-        env=env_map,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=60,
-    )
+    try:
+        zm_proc = subprocess.run(
+            [*zm_cmd, str(dot_github)],
+            cwd=str(base),
+            env=env_map,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"ILLISIBLE : zizmor inexecutable ({exc})", flush=True)
+        return RC_ILLISIBLE
+
     zm_bloquants = 0
+    zm_diags: list[str] = []
     raw_json = (zm_proc.stdout or "").strip()
     if raw_json:
         try:
@@ -9495,23 +9554,45 @@ def run_workflows_gate(root: Path | None = None, env: dict[str, str] | None = No
                         continue
                     if item.get("suppressed"):
                         continue
-                    # Format reel zizmor 1.33.1 : determinations.severity (mesure 02/12). Liste BLANCHE :
-                    # une severite illisible n'est jamais comptee saine.
-                    sev = str((item.get("determinations") or {}).get("severity") or "").strip().lower()
+                    # Format reel zizmor 1.33.1 : determinations.severity (mesure 02/12).
+                    # Liste BLANCHE : une severite illisible n'est jamais comptee saine.
+                    sev = str(
+                        (item.get("determinations") or {}).get("severity") or ""
+                    ).strip().lower()
                     if not sev:
-                        print(f"ILLISIBLE : severite zizmor absente ({item.get('ident')})", flush=True)
+                        print(
+                            f"ILLISIBLE : severite zizmor absente ({item.get('ident')})",
+                            flush=True,
+                        )
                         return RC_ILLISIBLE
                     if sev in _ZIZMOR_SEVERITIES_BLOQUANTES:
                         zm_bloquants += 1
+                        ident = str(item.get("ident") or "?").strip()
+                        desc = str(item.get("desc") or "").strip()
+                        msg = f"[{sev}] {ident}: {desc}" if desc else f"[{sev}] {ident}"
+                        zm_diags.append(msg)
         except json.JSONDecodeError:
             print("ILLISIBLE : sortie JSON zizmor invalide", flush=True)
+            for ln in raw_json.splitlines()[:5]:
+                print(f"  {ln}", flush=True)
+            for ln in (zm_proc.stderr or "").splitlines()[:5]:
+                if ln.strip():
+                    print(f"  {ln}", flush=True)
             return RC_ILLISIBLE
     elif zm_proc.returncode != 0:
-        print(f"ILLISIBLE : zizmor rc={zm_proc.returncode} sans sortie JSON", flush=True)
+        print(
+            f"ILLISIBLE : zizmor rc={zm_proc.returncode} sans sortie JSON",
+            flush=True,
+        )
+        for ln in (zm_proc.stderr or "").splitlines()[:5]:
+            if ln.strip():
+                print(f"  {ln}", flush=True)
         return RC_ILLISIBLE
 
     if zm_bloquants > 0:
         print(f"zizmor : {zm_bloquants} constat(s) >= medium", flush=True)
+        for diag in zm_diags[:10]:
+            print(f"  {diag}", flush=True)
 
     if al_proc.returncode != 0 or al_lines or zm_bloquants > 0:
         return 1
@@ -10481,32 +10562,27 @@ def _main_impl() -> int:
                               % (len(_paralleles), len(_blocs_purs), _taille_bloc()),
                               flush=True)
                         _shards, _resa = _reserver_ram_suite(_shards_suite_pure(_turbo), attente_max_s=15.0)
+                        if _shards > 1:
+                            print("  [shards] %d bloc(s) en %d processus pytest isoles (JUnit et basetemp par bloc)"
+                                  % (len(_blocs_purs), _shards), flush=True)
+                        # CI-RAM-SHARD-002 : meme 1 shard ne tient pas -> NON lancee, BLOQUANT ; sinon lancee puis
+                        # la reservation est rendue (decision isolee pour etre jouee par un NR).
+                        _v_ram, _n_ram, _res_blocs = _jouer_suite_pure_sous_ram(
+                            _shards, _resa,
+                            lancer=lambda _n: _lancer_blocs_suite_pure(
+                                ROOT, _blocs_purs, _btmp.parent, _btmp, plug,
+                                {"PYTHONPATH": str(ROOT / "app"),
+                                 "LAFORGE_SQLITE_BUSY_MS": "9000",
+                                 "NOKIDO_FAULTHANDLER_DIR": str(_fh_dir),
+                                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **_impacte_env},
+                                nom=_nom, timeout=30, args_extra=_impacte_args,
+                                veilleur=(300, lambda _d=_fh_dir: _diag_worker_mort(_d)),
+                                fusion=_xml, paralleles=_n,
+                                collecter=_collecter_attendus),
+                            rendre=_rendre_ram_suite, inconclus=_INCONCLUS, results=results)
                         if not _shards:
-                            # Meme 1 shard ne tient pas : on ne lance pas. Ni vert ni rouge, et BLOQUANT.
-                            _etat_ram = (_resa or {}).get("etat") or "INTERRUPTED_LOW_RAM"
-                            print("  ⚠ %s : RAM insuffisante meme pour 1 shard (libre=%s Go < %.1f Go), suite NON lancee"
-                                  % (_etat_ram, (_resa or {}).get("libre_go"), _SHARD_BUDGET_GO + _SHARD_MARGE_GO),
-                                  flush=True)
-                            _INCONCLUS.append(("pytest (suite pure)", True, None))
-                            results.append(("pytest (suite pure) [%s — RAM]" % _etat_ram, False))
-                            _verdict, _nom = True, ""
+                            _verdict, _nom = _v_ram, _n_ram
                         else:
-                            if _shards > 1:
-                                print("  [shards] %d bloc(s) en %d processus pytest isoles (JUnit et basetemp par bloc)"
-                                      % (len(_blocs_purs), _shards), flush=True)
-                            try:
-                                _res_blocs = _lancer_blocs_suite_pure(
-                                    ROOT, _blocs_purs, _btmp.parent, _btmp, plug,
-                                    {"PYTHONPATH": str(ROOT / "app"),
-                                     "LAFORGE_SQLITE_BUSY_MS": "9000",
-                                     "NOKIDO_FAULTHANDLER_DIR": str(_fh_dir),
-                                     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **_impacte_env},
-                                    nom=_nom, timeout=30, args_extra=_impacte_args,
-                                    veilleur=(300, lambda _d=_fh_dir: _diag_worker_mort(_d)),
-                                    fusion=_xml, paralleles=_shards,
-                                    collecter=_collecter_attendus)
-                            finally:
-                                _rendre_ram_suite(_resa)
                             _PREUVE_TESTS.clear()
                             _PREUVE_TESTS.update(_res_blocs)
                             _blocs = dict(_res_blocs["blocs"])
@@ -11303,6 +11379,9 @@ def capture_depuis_worktree(proof_root, target_sha=None, execution_id=None) -> t
     # Illisible -> None, et la reprise ne se fera alors que par le sha.
     _arbre = _g(["rev-parse", "HEAD^{tree}"])
     ctx["tree"] = _arbre.stdout.strip() if _arbre.returncode == 0 else None
+    # PROV-GIT-001 : les parents du commit juge voyagent avec la preuve. [] = commit racine MESURE ; illisible -> None.
+    _par = _g(["rev-parse", "HEAD^@"])
+    ctx["parents"] = _par.stdout.split() if _par.returncode == 0 else None
     ctx["detached"] = _g(["symbolic-ref", "-q", "HEAD"]).returncode != 0
 
     if target_sha and not ctx["head"].startswith(str(target_sha).strip()):
@@ -11364,6 +11443,21 @@ def _gates_fautifs(noms, etat: str) -> list:
             for n in (noms or [])]
 
 
+_EXECUTION_ID_LOCAL = None
+
+
+def _execution_id_local() -> str:
+    """PROV-EXEC-001 (lot C2, correctif 17/12) : identifiant d'execution d'une CI locale lancee SANS
+    NOKIDO_EXECUTION_ID. Sans lui la preuve (schema 3, `execution_id` requis) ne serait jamais certifiable. uuid4,
+    UN par process (un run = un identifiant). Jamais ecrit dans os.environ : la variable bascule `basetemp_reference`
+    et `basetemp_exclusif` en mode preuve."""
+    global _EXECUTION_ID_LOCAL
+    if not _EXECUTION_ID_LOCAL:
+        import uuid as _uuid
+        _EXECUTION_ID_LOCAL = str(_uuid.uuid4())
+    return _EXECUTION_ID_LOCAL
+
+
 def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
                      target_sha=None, execution_id=None, gates_fautifs=None) -> None:
     """A3 — le verdict devient un ARTEFACT PORTABLE, sur TOUS les chemins de sortie.
@@ -11385,7 +11479,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
     import os as _os
     ctx = ctx or {}
     target_sha = target_sha or _os.environ.get("NOKIDO_TARGET_SHA")
-    execution_id = execution_id or _os.environ.get("NOKIDO_EXECUTION_ID")
+    execution_id = execution_id or _os.environ.get("NOKIDO_EXECUTION_ID") or _execution_id_local()
     try:
         from forge_ci_proof import (certifie, ecrire, hash_canonique, hash_contrat,
                                     hash_plan, manifeste)
@@ -11432,13 +11526,13 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
     # y correspond. Sans elle, `dependency_lock_hash` affirmerait quelque chose
     # sur un FICHIER. Avec un laforge_py314 PERMANENT partage avec le hub vivant,
     # c'est exactement l'ecart a mesurer.
-    _lock_hash, _match = None, None
+    _lock_hash, _lock_hash_v2, _match = None, None, None
     # Le DETAIL voyage avec la preuve (2026-10-14) : le runner du poste sortait DIVERGENT sans qu'on puisse dire
     # pourquoi -- l'ecart n'etait qu'imprime, et le journal GitHub n'est lisible qu'apres coup, tronque. Un verdict
     # qui ne nomme pas son ecart oblige a le re-mesurer ailleurs, sous un autre compte, donc a cote.
     _dependances = None
     try:
-        from forge_ci_lock import fermeture, hash_lock, lire_lock, reconcilier
+        from forge_ci_lock import fermeture, hash_lock, hash_lock_v2, lire_lock, reconcilier
         _lock, _motif_lock = lire_lock(_lock_juge())
         if _lock is None:
             _match = "ILLISIBLE"
@@ -11446,6 +11540,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
                   % _motif_lock)
         else:
             _lock_hash = hash_lock(_lock)
+            _lock_hash_v2 = hash_lock_v2(_lock)  # PROV-LOCKH-001 : v1 gelee, v2 couvre --hash= et index
             if _ENV_LOCK is not None:
                 # CI-ENV-PREUVE-003 : on reconcilie l'env QUI A SERVI, pas celui du process.
                 _match, _det = _ENV_LOCK["match"], _ENV_LOCK["details"]
@@ -11493,6 +11588,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         target_sha=target_sha,
         observed_head=ctx.get("head"),
         observed_tree=ctx.get("tree"),
+        observed_parents=ctx.get("parents"),
         process_state=process_state,
         certification_state=_cert_state,
         failure_stage=failure_stage,
@@ -11505,6 +11601,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         contexte_reprise_hash=_contexte_reprise(_ctx_env),
         proof_root=ctx.get("proof_root"), execution_id=execution_id,
         dependency_lock_hash=_lock_hash, dependency_match=_match,
+        dependency_lock_hash_v2=_lock_hash_v2,
         contrat_illisible=illisibles,
         # D : la telemetrie VOYAGE avec la preuve. Un journal affiche puis perdu
         # ne permet pas de comparer deux runs du meme sha — c'est exactement ce

@@ -86,17 +86,8 @@ Nokido は、多くのプロジェクトが混同する三つのものを区別�
 
 ## 🚀 クイックスタート
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**PyPI から** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), Linux・Windows・macOS でのインストール検証後に公開. 完全なオーガニズム、固定されたコンポーネント（チェックサム検証済み）、そして hub：
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno、llama.cpp、モデル、ナレッジパック、ローカルトークン
-nokido-doctor                     # このマシンにあるもの、足りないもの、読めないもの
-nokido-hub                        # 次に：curl http://localhost:8766/health
-```
-
-クライアントのみ（既存の hub に接続）： `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **まだ PyPI にありません。** この README が信頼するインデックスは PyPI だけです：バージョンは Linux・Windows・macOS でのインストール検証後にのみ公開されます。それまではクローンからインストールしてください。
 <!-- PIP:END -->
 
 **クローンから** — CI 自身が使う手順です（[詳細](#-インストール)）：
@@ -1102,8 +1093,6 @@ AGPL の条項に基づいて、Nokido を実行、研究、改変、および�
 * ホワイトラベル配布；
 * プロプライエタリな組み込みデプロイ。
 
-[`COMMERCIAL.md`](../archive/COMMERCIAL.md) を参照してください。
-
 AGPL に基づいて Nokido を個人利用または内部利用するだけであれば、商用ライセンスは**不要**です。
 
 ## サードパーティソフトウェアおよびモデル
@@ -1256,7 +1245,6 @@ continuous neural substrate
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1278,7 +1266,7 @@ Nokido は、単なるもうひとつのチャットボットになろうとし�
 
 **AGPLv3-or-later** · 商用ライセンスも利用可能
 
-[`LICENSE`](../../LICENSE) および [`COMMERCIAL.md`](../archive/COMMERCIAL.md) を参照してください。
+[`LICENSE`](../../LICENSE) を参照してください。
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

@@ -33,7 +33,7 @@ def test_seules_les_variables_presentes_sont_realignees(rot):
 
 
 def test_aucune_valeur_n_est_affichee(rot):
-    out = "\n".join(rot._propager_env({"FORGE_TOKEN_CODEX": "valeur-secrete-xyz"},
+    out = "\n".join(rot._propager_env({"FORGE_TOKEN_CODEX": "valeur-secrete-xyz"},  # gitleaks:allow
                                       presentes={"FORGE_TOKEN_CODEX"},
                                       poser=lambda nom, val: "MISE A JOUR"))
     assert "valeur-secrete-xyz" not in out
@@ -48,7 +48,7 @@ def test_execute_propage_la_nouvelle_valeur(rot, monkeypatch, capsys):
     for nom in ("nokido_agent", "nokido_agent.app"):
         monkeypatch.setitem(sys.modules, nom, sys.modules.get(nom) or types.ModuleType(nom))
     monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_secrets", secrets_factices)
-    monkeypatch.setattr(rot, "_vault_tokens", lambda: (None, {"FORGE_TOKEN_CODEX": "jeton-perime-qx7"}))
+    monkeypatch.setattr(rot, "_vault_tokens", lambda: (None, {"FORGE_TOKEN_CODEX": "jeton-perime-qx7"}))  # gitleaks:allow
     monkeypatch.setattr(rot, "CONFIG_FILES", [])
     vus = {}
     monkeypatch.setattr(rot, "_propager_env", lambda nouvelles, **kw: vus.update(nouvelles) or ["  ENV ok"])

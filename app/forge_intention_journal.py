@@ -59,6 +59,38 @@ def record(agent: str, intent_type: str, target: str = "", payload: dict | None 
         return {"ok": False, "error": f"{type(e).__name__}: {str(e)[:90]}"}
 
 
+def extraire_creations_et_intentions(added_files: list[str], message: str = "") -> dict:
+    """Extrait les creations eligibles (app/*.py, tools/*.py, app/<dir>/) et les trailers Intent:/Refs:."""
+    import re
+
+    creations: list[str] = []
+    seen: set[str] = set()
+    for raw in added_files or []:
+        p = str(raw).strip().replace("\\", "/").lstrip("./")
+        if not p or p in seen:
+            continue
+        parts = p.split("/")
+        est_app_py = len(parts) == 2 and parts[0] == "app" and parts[1].endswith(".py")
+        est_tools_py = len(parts) == 2 and parts[0] == "tools" and parts[1].endswith(".py")
+        est_app_dir = len(parts) >= 3 and parts[0] == "app" and bool(parts[1])
+        if est_app_py or est_tools_py or est_app_dir:
+            seen.add(p)
+            creations.append(p)
+
+    intent = "ABSENT"
+    refs = ""
+    for line in (message or "").splitlines():
+        m_intent = re.match(r"^\s*Intent:\s*(.+?)\s*$", line)
+        if m_intent and m_intent.group(1):
+            intent = m_intent.group(1)
+            continue
+        m_refs = re.match(r"^\s*Refs:\s*(.+?)\s*$", line)
+        if m_refs and m_refs.group(1):
+            refs = m_refs.group(1)
+
+    return {"creations": creations, "intent": intent, "refs": refs}
+
+
 def replay(session_id: str = "", limit: int = 50) -> list:
     """Rejoue les intentions (timeline du journal) — pour reconstruire le contexte."""
     try:

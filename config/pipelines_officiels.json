@@ -8,7 +8,7 @@
       "nom": "Reconciliation des livraisons (forge_merge_gate)",
       "organe": "Immunitaire (firewall/garde)",
       "statut_constate": "CONTOURNE",
-      "point_entree": "tools/forge_merge_gate.py --reconcilier <sha> --fichiers <...> --apply (ou voie hub sous compte owner)",
+      "point_entree": "tools/forge_merge_gate.py --agent <A> --commit <sha> --fichiers <...> --tests <...> --apply (compte owner) ; voie hub : run action=integrer agent=<A> sha=<sha> fichiers=[...] tests=[...] sujet=<sans caractere special>",
       "fenetre_usage_jours": 14,
       "seuil_echecs_consecutifs": 3,
       "refus_mode": "une_fois",
@@ -63,7 +63,7 @@
         {
           "id": "script_maison_veille_url",
           "cible": "all",
-          "regex": "(?:^|[/\\\\\"'\\s])(?:c:[/\\\\]tmp|[/\\\\]tmp)[/\\\\][^\\s\"']*(?<![a-z])(?:veille|ingest|crawl|watch)[^\\s\"']*\\.py\\b",
+          "regex": "(?:^|[/\\\\\"'\\s])(?:c:[/\\\\]tmp|[/\\\\]tmp)[/\\\\][^\\s\"']*(?<![a-z])(?:veille|ingest|crawl|watch_?agent)[^\\s\"']*\\.py\\b",
           "description": "script maison hors depot pour ingerer/crawler une veille a URL au lieu de create_job(urls=) ; mot-cle non colle a une lettre (14/12 : « reveille » refuse a tort)"
         },
         {

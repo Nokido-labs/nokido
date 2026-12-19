@@ -12,3 +12,10 @@ component = "health-embedded"
 [component.health-embedded]
 source = "health_embedded.wasm"
 allowed_outbound_hosts = []
+
+# OSPS-QA-05.01 (17/12) : binaire non versionne, regenere bit a bit depuis le WAT
+# au `spin build` (repertoire de travail = celui de ce manifeste). NR :
+# tests/nr/test_wasm_embedded_genere_au_build_nr.py.
+[component.health-embedded.build]
+command = "python ../sandbox/spin_pilot/compile_embedded_wat.py health_embedded.wasm"
+watch = ["../sandbox/spin_pilot/compile_embedded_wat.py"]

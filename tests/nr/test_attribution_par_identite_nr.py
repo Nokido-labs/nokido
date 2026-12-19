@@ -110,7 +110,7 @@ def test_le_vrai_chemin_demande_a_l_inventaire_avec_coherence_temporelle(monkeyp
             300: {"identite": "job_x", "debut": T0 + 5},          # coherent : cree a T0
             301: {"identite": "job_recycle", "debut": T0 - 86400},  # pid RECYCLE : job d'hier
         })
-        monkeypatch.setattr(m, "_battements_par_pid", lambda: {})
+        monkeypatch.setattr(m, "_battements_par_pid", lambda **_k: {})
     ids = rm._identites_corps({p.info["pid"]: p for p in _procs()})
     assert ids[300]["preuve"] == "job"
     assert 301 not in ids or ids[301]["preuve"] != "job"

@@ -76,19 +76,10 @@ complete in CI. Details: [the organism](docs/README_complet.md#-the-organism) ·
 
 <!-- DIST:nokido-agent -->
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**From PyPI** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), published after the
-install proof on Linux, Windows and macOS. The complete organism, its pinned components
-(checksums verified), then the hub:
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno, llama.cpp, models, knowledge pack, local token
-nokido-doctor                     # what this machine has, lacks, or cannot read
-nokido-hub                        # then: curl http://localhost:8766/health
-```
-
-Client only (talks to an existing hub): `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **not on PyPI yet.** PyPI is the only index this README
+trusts: a version reaches it only after the install proof on Linux, Windows
+and macOS. Until then, install from a clone.
 <!-- PIP:END -->
 
 > **Alpha.** The package published on PyPI installs with pip (see the block above), and
@@ -99,7 +90,7 @@ Client only (talks to an existing hub): `pip install nokido-agent==0.22.0`.
 | Requirement | Measured |
 | ----------- | -------- |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** (MCP hub + shared memory, no supervisor fleet, no local models) measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** (`tools/bench/mesure_profil_client.py`, [protocol](docs/enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** (MCP hub + shared memory, no supervisor fleet, no local models) measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** (`tools/bench/mesure_profil_client.py`) |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 **From a clone** — the path CI itself uses:
@@ -125,6 +116,14 @@ Then `curl http://localhost:8766/health` should answer. `pyproject.toml` declare
 `full` bundles). Requirements, Docker / native paths and verification:
 [installation](docs/README_complet.md#-installation) · [verify](docs/README_complet.md#-verify-the-installation) ·
 [first use](docs/README_complet.md#-first-use).
+
+## 📊 Public statistics
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, releases, mirrors, organism size" width="1200"></p>
+
+Read-only mirrors of this repository: [Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) —
+issues and contributions on GitHub. Each platform is measured in its own unit; the numbers are never added together.
 
 ## 🔌 Connect a client
 
@@ -206,9 +205,6 @@ and disclose vulnerabilities privately first. Model: [07 — Security](docs/wiki
 
 ## License
 
-**AGPLv3-or-later** · commercial licensing available — see [`LICENSE`](LICENSE) and
-[`COMMERCIAL.md`](docs/archive/COMMERCIAL.md).
-
-<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
+**AGPLv3-or-later** · commercial licensing available — see [`LICENSE`](LICENSE).
 
 <!-- STATS:0690e3a84:2026-09-23 modules=582 rag_chunks=4899487 embeddings=1581437 -->

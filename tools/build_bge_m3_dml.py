@@ -154,27 +154,36 @@ def mean_pool(last_hidden: np.ndarray, attention_mask: np.ndarray) -> np.ndarray
 
 
 def fetch_chunks(domains: list[str], limit: int, recode_old: bool) -> list[tuple[str, str]]:
+    if isinstance(limit, bool):
+        raise ValueError(f"limit invalide : {limit!r}")
+    limit_val = int(limit)
+    if limit_val < 0:
+        raise ValueError(f"limit negatif refuse : {limit_val}")
     con = sqlite3.connect(str(RAG_DB))
-    ph = ",".join("?" * len(domains))
-    if recode_old:
-        sql = f"""
-            SELECT id, text FROM rag_chunks
-            WHERE domain IN ({ph})
-              AND (embedding IS NULL OR embedding = ''
-                   OR length(embedding) IN (1536, 3072))
-            ORDER BY domain, rowid
-        """
-    else:
-        sql = f"""
-            SELECT id, text FROM rag_chunks
-            WHERE domain IN ({ph})
-              AND (embedding IS NULL OR embedding = '')
-            ORDER BY domain, rowid
-        """
-    if limit > 0:
-        sql += f" LIMIT {limit}"
-    rows = con.execute(sql, domains).fetchall()
-    con.close()
+    try:
+        ph = ",".join("?" * len(domains))
+        if recode_old:
+            sql = f"""
+                SELECT id, text FROM rag_chunks
+                WHERE domain IN ({ph})
+                  AND (embedding IS NULL OR embedding = ''
+                       OR length(embedding) IN (1536, 3072))
+                ORDER BY domain, rowid
+            """
+        else:
+            sql = f"""
+                SELECT id, text FROM rag_chunks
+                WHERE domain IN ({ph})
+                  AND (embedding IS NULL OR embedding = '')
+                ORDER BY domain, rowid
+            """
+        params: list[object] = list(domains)
+        if limit_val > 0:
+            sql += " LIMIT ?"
+            params.append(limit_val)
+        rows = con.execute(sql, params).fetchall()
+    finally:
+        con.close()
     log.info("Chunks to encode: %d (domains: %s)", len(rows), ", ".join(domains))
     return rows
 

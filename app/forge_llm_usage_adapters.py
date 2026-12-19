@@ -184,11 +184,17 @@ def depuis_agy(charge):
     """
     if not isinstance(charge, dict):
         return None
-    if charge.get("type") not in ("step_update", "turn_complete", "result"):
+    # 15/12 (statebus) : le flux agy porte `event`, pas `type` (reference openagents antigravity-stream.js) ;
+    # filtrer sur `type` seul rendait cet adaptateur MUET. L'usage peut etre a la racine ou dans le corps de l'evenement.
+    t = charge.get("event") or charge.get("type")
+    if t not in ("step_update", "turn_complete", "result"):
         return None
     if "quota" in charge:
         return None
     u = charge.get("usage")
+    if not isinstance(u, dict):
+        corps = charge.get(t)
+        u = corps.get("usage") if isinstance(corps, dict) else None
     if not isinstance(u, dict):
         return None
     return _ev(

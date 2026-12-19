@@ -217,18 +217,43 @@ def jetons_ajoutes(diff: str) -> dict:
     return out
 
 
-def _jetons_caviardage_warn(files: list[str]) -> None:
-    """P1_gate_jetons_de_caviardage_20261026 : un executeur avait recopie [IP_INTERNAL_1] dans SECURITY.md a la
-    place de l'adresse (2584d3d70). OBSERVATION, jamais bloquant : mesurer le bruit avant de promouvoir."""
+#: Code et donnees : un jeton ajoute y est une valeur PERDUE (le programme, le test ou le jeu de reference porte le
+#: jeton au lieu de l'adresse). La doc peut citer un jeton (revue, journal) : elle avertit seulement.
+_CAVIARDAGE_BLOQUANT = (".py", ".ts", ".js", ".mjs", ".toml", ".json", ".jsonl", ".ps1", ".yml", ".yaml")
+_CAVIARDAGE_EXEMPTION = "caviardage-ok"
+
+
+def _sans_lignes_exemptees(diff: str) -> str:
+    """Retire du diff les lignes ajoutees qui portent `caviardage-ok` (test qui manipule VOLONTAIREMENT un texte
+    caviarde : test_tray_commandes_presse_papier_nr, seul cas legitime de la mesure du 17/12)."""
+    return "\n".join(l for l in diff.splitlines() if not (l.startswith("+") and _CAVIARDAGE_EXEMPTION in l))
+
+
+def _jetons_caviardage_gate(files: list[str]) -> int:
+    """P1_gate_jetons_de_caviardage : un executeur avait recopie [IP_INTERNAL_1] dans SECURITY.md (2584d3d70), puis
+    un lot AGY dans un test (33e203e60, 17/12). Observation du 26/10 au 17/12, PROMU apres mesure du bruit (6
+    declenchements / 4423 commits rejoues, job_c9a0f528c143) : 1 = bloque (code/donnees), 0 sinon ; la doc avertit.
+    Outil en panne : DIT « NON verifie », ne bloque pas (le gate ne casse jamais sur son propre outil)."""
     try:
         r = _git(["diff", "--cached", "-U0", "--"] + list(files))
-        trouves = jetons_ajoutes(r.stdout or "")
-        if trouves:
-            print("[gate][caviardage][warn] jeton(s) de caviardage AJOUTE(S) -- jamais une valeur, relire :")
-            for f, js in trouves.items():
-                print(f"  ! {f} : {', '.join(js[:5])}{' ...' if len(js) > 5 else ''}")
-    except Exception as e:  # noqa: BLE001 — le gate ne casse jamais sur son propre outil
-        print(f"[gate][caviardage] skip: {str(e)[:80]}")
+        trouves = jetons_ajoutes(_sans_lignes_exemptees(r.stdout or ""))
+    except Exception as e:  # noqa: BLE001
+        print(f"[gate][caviardage] NON verifie ({type(e).__name__}: {str(e)[:60]})")
+        return 0
+    bloquants = {f: js for f, js in trouves.items() if f.lower().endswith(_CAVIARDAGE_BLOQUANT)}
+    for f, js in trouves.items():
+        niveau = "BLOQUE" if f in bloquants else "warn"
+        print(f"[gate][caviardage][{niveau}] jeton(s) AJOUTE(S) a la place d'une valeur -- {f} : "
+              f"{', '.join(js[:5])}{' ...' if len(js) > 5 else ''}")
+    if bloquants:
+        print(f"  restaurer la valeur reelle ; test qui manipule volontairement un texte caviarde : "
+              f"`# {_CAVIARDAGE_EXEMPTION}` sur la ligne")
+    return 1 if bloquants else 0
+
+
+def _jetons_caviardage_warn(files: list[str]) -> None:
+    """Compatibilite (appelants historiques) : le controle vit dans _jetons_caviardage_gate."""
+    _jetons_caviardage_gate(files)
 
 
 def _firehose_warn(files: list[str]) -> None:
@@ -460,7 +485,8 @@ def _ps1_parse_gate(files: list[str]) -> int:
 # ── Garde transitoires / verrous orphelins (demande owner R7 demande_b623ecc7915c) ──────────────────────────────
 # Livre par OPENCODE_GPTOSS (job_ff49eb01) ; son commit avait ete REFUSE par la garde syntaxique (insertion au milieu
 # du docstring de _ts_parse_gate) -- applique et repare a l'integration.
-_VERROUS_LEGITIMES = {"requirements-ci.lock", "vendor.lock"}
+# 17/12 (L4R-HERM-001) : requirements-build.lock = entrees du build de release epinglees par empreinte.
+_VERROUS_LEGITIMES = {"requirements-ci.lock", "vendor.lock", "requirements-build.lock"}
 
 
 def _fichiers_transitoires(ajoutes: list[str], modifies: list[str]) -> list[str]:
@@ -670,7 +696,7 @@ def _ts_parse_gate(files: list[str]) -> int:
 # `--no-verify` quand un .ts/.ps1 bloque -- desarmait AUSSI le scan de secrets. La derogation
 # vise desormais LE CONTROLE FAUTIF, nommement, et laisse une TRACE : sans trace ecrite, pas de
 # derogation (fail-closed). Le scan de secrets n'est JAMAIS derogeable : il tourne avant tout.
-_DEROGEABLES = ("ts", "ps1")
+_DEROGEABLES = ("ts", "ps1", "caviardage")
 _TRACE_DEROGATIONS = ROOT / "sandbox" / "git_gate_derogations.jsonl"
 
 
@@ -733,6 +759,112 @@ def _critical_warn(files: list[str]) -> None:
         print(f"[gate][critical] skip: {str(e)[:80]}")
 
 
+def _dans_owners_toml(chemin: str) -> bool:
+    """Vrai si le chemin EXACT (ou, pour app/<paquet>/..., le paquet) est declare dans OWNERS.toml.
+
+    16/12 (B90-7) : l'ancienne version lisait OWNERS.toml dans le repertoire COURANT et tenait pour couvert tout
+    fichier dont le dossier parent (« app », « tools ») apparaissait en sous-chaine : en commit reel, toute creation
+    app/ ou tools/ passait -- garde sans effet. Racine du depot, correspondance par jeton entier.
+    """
+    owners = Path(__file__).resolve().parents[1] / "OWNERS.toml"
+    if not owners.exists():
+        return False
+    try:
+        contenu = owners.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    norm = chemin.replace("\\", "/").strip("/")
+    parties = norm.split("/")
+    jetons = [norm] + (["/".join(parties[:2])] if len(parties) >= 3 else [])
+    return any(re.search(r"(?<![\w/.-])" + re.escape(j) + r"/?(?![\w/.-])", contenu) for j in jetons)
+
+
+def _intention_creation_warn(added_files: list[str], message: str = "") -> int:
+    """Refuse les creations sans Intent: ni OWNERS.toml (ARMEE par defaut depuis le 16/12, B90-7 : 400 commits
+    rejoues, 0 faux positif, job_551b7b858bb1). Opt-out explicite : NOKIDO_INTENTION_CREATION_ARME=0."""
+    from nokido_agent.app.forge_intention_journal import extraire_creations_et_intentions
+
+    info = extraire_creations_et_intentions(added_files, message)
+    if not info["creations"] or info["intent"] != "ABSENT":
+        return 0
+    arme = os.environ.get("NOKIDO_INTENTION_CREATION_ARME", "1").strip().lower() not in ("0", "false", "non", "off")
+    manquants = [c for c in info["creations"] if not _dans_owners_toml(c)]
+    for chemin in manquants:
+        print(f"[intention] creation sans Intent: ni OWNERS.toml : {chemin}")
+    if arme and manquants:
+        return 1
+    return 0
+
+
+_BIN_EXTS = frozenset({".pkl", ".npz", ".prof", ".wasm", ".webm", ".exe", ".dll"})
+_BIN_WHITELIST_PATH = Path("docs/ci/binaires_liste_blanche.json")
+
+
+def _charger_liste_blanche_binaires() -> dict[str, str]:
+    """Charge docs/ci/binaires_liste_blanche.json -> {chemin_normalise: motif}."""
+    p = ROOT / _BIN_WHITELIST_PATH
+    if not p.is_file():
+        return {}
+    try:
+        import json
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    fichiers = data.get("fichiers") if isinstance(data, dict) else None
+    if not isinstance(fichiers, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in fichiers.items():
+        cle = str(k).replace("\\", "/").removeprefix("./")
+        if isinstance(v, str) and v.strip():
+            out[cle] = v.strip()
+        elif isinstance(v, dict) and isinstance(v.get("motif"), str) and v["motif"].strip():
+            out[cle] = v["motif"].strip()
+    return out
+
+
+def _est_binaire_nouveau(rel: str) -> bool:
+    """True si extension binaire connue ou octet NUL dans les 8 premiers Ko."""
+    if Path(rel).suffix.lower() in _BIN_EXTS:
+        return True
+    p = ROOT / rel
+    if not p.is_file():
+        return False
+    try:
+        with p.open("rb") as fh:
+            return b"\x00" in fh.read(8192)
+    except OSError:
+        return False
+
+
+def _binaires_gate(files: list[str]) -> int:
+    """Refuse tout NOUVEAU binaire suivi absent de docs/ci/binaires_liste_blanche.json."""
+    r = _git(["diff", "--cached", "--name-only", "--diff-filter=A"])
+    if r.returncode != 0:
+        return 0
+    # removeprefix et non lstrip("./") : lstrip retire aussi le point de
+    # `.github/`, le fichier n'est plus trouve et le binaire passe (17/12).
+    staged_set = {f.replace("\\", "/").removeprefix("./") for f in files}
+    ajoutes = [
+        p.strip().replace("\\", "/").removeprefix("./")
+        for p in (r.stdout or "").splitlines()
+        if p.strip()
+    ]
+    if staged_set:
+        ajoutes = [p for p in ajoutes if p in staged_set]
+    if not ajoutes:
+        return 0
+    whitelist = _charger_liste_blanche_binaires()
+    refuses = [rel for rel in ajoutes if rel not in whitelist and _est_binaire_nouveau(rel)]
+    if not refuses:
+        return 0
+    print("[gate][binaires] nouveau(x) binaire(s) suivi(s) refuse(s) (OSPS-QA-05) :")
+    for rel in refuses:
+        print(f"  ! {rel}")
+    print("[gate][binaires] -> retirer du staging ou ajouter avec motif dans docs/ci/binaires_liste_blanche.json")
+    return 1
+
+
 def _precommit() -> int:
     files = _staged_files()
     if not files:
@@ -753,7 +885,12 @@ def _precommit() -> int:
         _firehose_warn(files)
     except Exception as e:
         print(f"[gate] firehose skip: {str(e)[:80]}")
-    _jetons_caviardage_warn(files)
+    if _jetons_caviardage_gate(files):
+        if "caviardage" in _derogations() and _tracer_derogation("caviardage", files):
+            print("[gate][caviardage] DEROGATION tracee -- commit autorise sans CE controle")
+        else:
+            print(_conseil_bloque("caviardage"))
+            return 1
     _critical_warn(files)
     try:
         _syntax_warn(files)
@@ -767,6 +904,8 @@ def _precommit() -> int:
         _recidive_warn(files)
     except Exception as e:
         print(f"[gate][recidive] skip: {str(e)[:80]}")
+    # 15/12 : la regle d'intention sur creation a quitte ce stade -- elle lit le MESSAGE (trailer Intent:), que
+    # pre-commit n'a pas ; elle s'execute dans _prepare_msg (prepare-commit-msg).
     # BLOQUANT : transitoires, verrous orphelins, marqueur de worktree (demande owner R7 b623ecc7915c).
     try:
         rc_tr = _transitoires_gate(files)
@@ -776,6 +915,14 @@ def _precommit() -> int:
     rc_tr = _bloquant_ou_derogation("transitoires", rc_tr, files)
     if rc_tr != 0:
         return rc_tr
+    try:
+        rc_bin = _binaires_gate(files)
+    except Exception as e:  # noqa: BLE001 — le gate ne casse jamais sur son propre outil
+        print(f"[gate][binaires] skip: {str(e)[:80]}")
+        rc_bin = 0
+    rc_bin = _bloquant_ou_derogation("binaires", rc_bin, files)
+    if rc_bin != 0:
+        return rc_bin
     # BLOQUANT, en dernier pour que tous les diagnostics soient affiches d'abord.
     try:
         rc_ts = _ts_parse_gate(files)
@@ -864,6 +1011,116 @@ def _untested_gate(txt: str) -> "str | None":
     return f"Untested-Warn: {m.group(0).lower()} (avertissement du gate, non assume)"
 
 
+# ── GRC-004 commit -> session (docs/specs_grille/SPEC_GRILLE_COGNITIVE_2026-12-15.md §4) ──
+# Source PROUVEE : `session_id` de l'entree du hook PreToolUse (bash_guard la recoit deja). Aucune variable
+# d'environnement de session n'est demontree. Destination : la note LOCALE refs/notes/laforge-agent (post-commit),
+# jamais le message : un trailer partirait en clair au push (decision owner 29/08).
+_DEPOT_SESSION = Path(__file__).resolve().parents[1] / "sandbox" / "provenance" / "commit_en_cours"
+_FRAICHEUR_SESSION_S = 120.0
+
+
+def _est_git_commit(cmd: str) -> bool:
+    import re as _re
+    motif = _re.compile(r"^\s*git(?:\s+(?:-c\s+\S+|-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)))*\s+commit\b")
+    return any(motif.match(seg) for seg in _re.split(r"&&|\|\||;", cmd or ""))
+
+
+def noter_session_commit(payload, depot=None, maintenant=None) -> bool:
+    """Hook PreToolUse : si la commande est un `git commit`, depose la session qui le lance. Jamais d'exception."""
+    import json as _json, re as _re, time as _time
+    try:
+        p = payload or {}
+        sid = str(p.get("session_id") or "").strip()
+        cmd = str((p.get("tool_input") or {}).get("command") or "")
+        if not sid or not _re.fullmatch(r"[\w.-]{1,128}", sid) or not _est_git_commit(cmd):
+            return False
+        d = Path(depot) if depot else _DEPOT_SESSION
+        d.mkdir(parents=True, exist_ok=True)
+        ts = _time.time() if maintenant is None else float(maintenant)
+        (d / ("%s.json" % sid)).write_text(
+            _json.dumps({"session_id": sid, "ts": ts, "cwd": str(p.get("cwd") or "")}), encoding="utf-8")
+        return True
+    except Exception as e:  # noqa: BLE001 -- un depot rate n'empeche jamais la commande, mais se dit
+        print("[gate][session] depot non ecrit: %s" % str(e)[:80], file=sys.stderr)
+        return False
+
+
+def session_du_commit(depot=None, maintenant=None, fraicheur_s=_FRAICHEUR_SESSION_S) -> str:
+    """Post-commit : la session du commit. "" = UNKNOWN (jamais un id invente) ; plusieurs sessions fraiches =
+    "INCERTAIN a,b" (jamais un choix arbitraire). Les depots lus ou perimes sont retires."""
+    import json as _json, time as _time
+    d = Path(depot) if depot else _DEPOT_SESSION
+    now = _time.time() if maintenant is None else float(maintenant)
+    frais = set()
+    try:
+        fichiers = sorted(d.glob("*.json"))
+    except Exception as e:  # noqa: BLE001 -- depot ILLISIBLE : session inconnue, et cela se dit
+        print("[gate][session] depot illisible: %s" % str(e)[:80], file=sys.stderr)
+        return ""
+    for f in fichiers:
+        try:
+            e = _json.loads(f.read_text(encoding="utf-8"))
+            age = now - float(e.get("ts") or 0)
+            if 0 <= age <= fraicheur_s and e.get("session_id"):
+                frais.add(str(e["session_id"]))
+            if age >= 0:
+                f.unlink(missing_ok=True)
+        except Exception as e:  # noqa: BLE001 -- un depot casse ne vaut pas session, mais se dit
+            print("[gate][session] depot %s illisible: %s" % (f.name, str(e)[:80]), file=sys.stderr)
+            continue
+    if not frais:
+        return ""
+    return min(frais) if len(frais) == 1 else "INCERTAIN " + ",".join(sorted(frais))
+
+
+# Owner 16/12 (« avant, traite ça ») : un correctif qui ferme une exigence doit remettre sa ligne de matrice a jour
+# (REL-ORDER-001 restait « sans statut » apres 92460bf49, B90-7 « chez AGY » apres c95a460a0). Identifiant
+# d'exigence = PREFIXE(S)-NNN (ou -T03 au bus), ou action de registre A30/B90/C180-n ; seule compte la PREMIERE
+# cellule d'une ligne de tableau (la colonne ID) : un « SHA-256 » cite plus loin dans la ligne n'est pas une exigence.
+_RE_EXIGENCE = re.compile(r"\b(?:[A-Z][A-Z0-9]*-)+[A-Z]?\d{2,3}\b|\b(?:A30|B90|C180)-\d+\b")
+_GLOBS_MATRICES = ("docs/**/MATRICE_*.md", "docs/audits/*REGISTRE*.md")
+
+
+def index_exigences(racine: Path | None = None) -> dict[str, set[str]]:
+    """{identifiant: {matrices qui le portent dans une ligne de tableau}}, chemins relatifs POSIX."""
+    racine = Path(racine) if racine is not None else Path(__file__).resolve().parents[1]
+    index: dict[str, set[str]] = {}
+    for motif in _GLOBS_MATRICES:
+        for f in sorted(racine.glob(motif)):
+            rel = f.relative_to(racine).as_posix()
+            try:
+                lignes = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:  # muet-ok : une matrice illisible ne fabrique aucun identifiant
+                continue
+            for ligne in lignes:
+                if not ligne.lstrip().startswith("|"):
+                    continue
+                cellules = [c.strip() for c in ligne.strip().strip("|").split("|")]
+                for rid in _RE_EXIGENCE.findall(cellules[0] if cellules else ""):
+                    index.setdefault(rid, set()).add(rel)
+    return index
+
+
+def exigences_sans_matrice(message: str, indexees: list[str], index: dict[str, set[str]]) -> list[tuple[str, list[str]]]:
+    """Exigences citees dans le message, connues d'une matrice, sans qu'AUCUNE de leurs matrices soit indexee."""
+    indexees_posix = {f.replace("\\", "/") for f in indexees}
+    sortie = []
+    for rid in dict.fromkeys(_RE_EXIGENCE.findall(message or "")):
+        matrices = index.get(rid)
+        if matrices and not (matrices & indexees_posix):
+            sortie.append((rid, sorted(matrices)))
+    return sortie
+
+
+def _matrice_sync_warn(indexees: list[str], message: str) -> int:
+    """Observe les exigences citees sans mise a jour de leur matrice. Refuse seulement si NOKIDO_MATRICE_SYNC_ARME."""
+    manques = exigences_sans_matrice(message, indexees, index_exigences())
+    for rid, matrices in manques:
+        print(f"[matrice] {rid} cite par le commit, mais sa ligne n'est pas mise a jour : {', '.join(matrices)}")
+    arme = os.environ.get("NOKIDO_MATRICE_SYNC_ARME", "").strip().lower() in ("1", "true", "oui", "on")
+    return 1 if (arme and manques) else 0
+
+
 def _prepare_msg(msg_path: str) -> int:
     try:
         p = Path(msg_path)
@@ -896,6 +1153,24 @@ def _prepare_msg(msg_path: str) -> int:
     # dans le refspec de push par défaut, donc elle reste locale.
     #
     # Provenance par acteur : `git log --notes=laforge-agent` (plus `--grep`).
+    #
+    # 15/12 (B90-7, owner « une creation doit porter une intention au moment de la creation ») : la regle lit
+    # le message (trailer Intent:) -- seul ce stade l'a. Observation par defaut, refus si NOKIDO_INTENTION_CREATION_ARME.
+    try:
+        ajouts = [
+            f.strip()
+            for f in (_git(["diff", "--cached", "--name-only", "--diff-filter=A"]).stdout or "").splitlines()
+            if f.strip()
+        ]
+        if _intention_creation_warn(ajouts, txt) != 0:
+            return 1
+    except Exception as e:  # noqa: BLE001 — le gate ne casse jamais sur son propre outil
+        print(f"[gate][intention] skip: {str(e)[:80]}")
+    try:  # owner 16/12 : exigence citee => sa matrice mise a jour dans le meme commit (observation, refus si arme)
+        if _matrice_sync_warn(_staged_files(), txt) != 0:
+            return 1
+    except Exception as e:  # noqa: BLE001 — le gate ne casse jamais sur son propre outil
+        print(f"[gate][matrice] skip: {str(e)[:80]}")
     return 0
 
 

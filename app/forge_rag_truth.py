@@ -1402,20 +1402,29 @@ def batch_promote_draft(
 
     Retourne {"promoted": n, "skipped": n, "errors": n}
     """
+    if isinstance(limit, bool):
+        raise ValueError(f"limit invalide : {limit!r}")
+    limit_val = int(limit)
+    if limit_val < 0:
+        raise ValueError(f"limit negatif refuse : {limit_val}")
+
     db = db_path or _DB
     stats = {"promoted": 0, "skipped": 0, "errors": 0}
 
     try:
         conn = sqlite3.connect(str(db))
-        q = """SELECT id, text, domain, meta FROM rag_chunks
-               WHERE json_extract(meta,'$.consensus_level') = 'draft'"""
-        params = []
-        if domain:
-            q += " AND domain = ?"
-            params.append(domain)
-        q += f" LIMIT {limit}"
-        rows = conn.execute(q, params).fetchall()
-        conn.close()
+        try:
+            q = """SELECT id, text, domain, meta FROM rag_chunks
+                   WHERE json_extract(meta,'$.consensus_level') = 'draft'"""
+            params = []
+            if domain:
+                q += " AND domain = ?"
+                params.append(domain)
+            q += " LIMIT ?"
+            params.append(limit_val)
+            rows = conn.execute(q, params).fetchall()
+        finally:
+            conn.close()
     except Exception as e:
         logger.error(f"[truth] batch_promote: {e}")
         return stats

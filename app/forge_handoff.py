@@ -1005,9 +1005,9 @@ def compacter_trajectoire_par_sous_but(traj: Any) -> Any:
                 ended_at=ended,
                 status="completed",
             )
-            setattr(summary_step, "subgoal", nom)
-            setattr(summary_step, "subgoal_closed", True)
-            setattr(summary_step, "subgoal_id", sid)
+            summary_step.subgoal = nom
+            summary_step.subgoal_closed = True
+            summary_step.subgoal_id = sid
             new_steps.append(summary_step)
         elif id(item) in step_by_msg_id:
             new_steps.append(step_by_msg_id[id(item)])

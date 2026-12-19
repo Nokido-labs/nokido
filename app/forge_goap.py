@@ -1223,8 +1223,8 @@ async def _execute_subgoal(sg: SubGoal, dispatch_fn: Any, traj: Trajectory) -> N
     for action in sg.actions:
         step = traj.append(action, agent="goap")
         idx = len(traj.steps) - 1
-        setattr(step, "subgoal", sg.name)
-        setattr(step, "subgoal_closed", False)
+        step.subgoal = sg.name
+        step.subgoal_closed = False
         sg_steps.append(step)
         try:
             # Dispatcher strict ALLOWED_METHODS via forge_trajectory
@@ -1262,7 +1262,7 @@ async def _execute_subgoal(sg: SubGoal, dispatch_fn: Any, traj: Trajectory) -> N
 
     # Sortie sans exception = sous-but clos (jamais clos en cas d'echec)
     for step in sg_steps:
-        setattr(step, "subgoal_closed", True)
+        step.subgoal_closed = True
 
 
 async def execute_plan(

@@ -34,7 +34,7 @@ def _preuve(ctx_hash):
     return P.manifeste(target_sha=SHA[:9], process_state="CAPTURED", certification_state="SUITE_COMPLETE",
                        test_plan_hash="p", ci_contract_hash="c", environment_fingerprint="env", observed_head=SHA,
                        dependency_lock_hash="L", dependency_match="CONFORME", substrat=dict(SUBSTRAT),
-                       contexte_reprise_hash=ctx_hash)
+                       contexte_reprise_hash=ctx_hash, execution_id="ci-reference-ctx")  # requis schema 3
 
 
 def _attendu(ctx_hash):

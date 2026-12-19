@@ -32,6 +32,19 @@ paths = [
   '''(^|/)app/web_hub/static/.*''',
 ]
 
+# .secrets.baseline (detect-secrets) : chaque entrée porte `hashed_secret`, l'EMPREINTE SHA1 d'un faux positif
+# connu, jamais la valeur. Condition AND : seul ce fichier, et seule une chaîne de 40 hexadécimaux exacte ; toute
+# autre forme dans ce fichier reste signalée (audit z.ai v2, A30-2, mesuré 15/12 : 2 alertes, lignes 128 et 137).
+[[allowlists]]
+description = "Empreintes SHA1 de .secrets.baseline — pas des secrets"
+condition = "AND"
+paths = [
+  '''(^|/)\.secrets\.baseline$''',
+]
+regexes = [
+  '''^[0-9a-f]{40}$''',
+]
+
 # Seeds JSONL : data versionnable pour bootstrap fresh-clone. Depuis l'audit
 # pré-public 2026-05-26, token_hash dans seed/forge_entities.jsonl est TOUJOURS
 # vide ("") ; les valeurs réelles sont resolves au boot depuis vault DPAPI

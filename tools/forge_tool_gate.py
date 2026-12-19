@@ -794,6 +794,12 @@ def main() -> int:
             hso["additionalContext"] = reste
         else:
             del hso["additionalContext"]
+    # 19/12 (owner, enquete contexte ; NR test_hooks_muets_sans_perte_nr) : une sortie Claude qui ne porte QUE
+    # hookEventName ne dit rien -- ni decision ni conseil -- et coutait ~308 injections par session. Rien n'est emis :
+    # PreToolUse sorti en 0 sans contenu laisse passer, comme le JSON vide. Deny, conseil, entree illisible et voie
+    # Gemini sont inchanges ; l'observation a deja tourne.
+    if cli != "gemini" and out == {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}:
+        return 0
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

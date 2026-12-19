@@ -180,6 +180,7 @@ def selftest(epochs: int = 60, seed: int = 0) -> dict:
 
     acc0 = accuracy()
     last_spikes = 0.0
+    loss = None  # epochs=0 : aucune perte, jamais UnboundLocalError (pyright B90-3)
     for _ in range(epochs):
         opt.zero_grad()
         out, last_spikes = net(X)
@@ -189,7 +190,7 @@ def selftest(epochs: int = 60, seed: int = 0) -> dict:
     acc1 = accuracy()
     return {"ok": True, "backend": "snntorch" if _HAS_SNNTORCH else "builtin-lif",
             "acc_before": round(acc0, 3), "acc_after": round(acc1, 3),
-            "final_loss": round(float(loss.item()), 4),
+            "final_loss": round(float(loss.item()), 4) if loss is not None else None,
             "spikes_last_pass": int(last_spikes),
             "learned": acc1 > acc0 + 0.1}
 

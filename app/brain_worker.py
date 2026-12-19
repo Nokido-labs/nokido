@@ -1106,6 +1106,32 @@ class SshManager:
 # =============================================================================
 
 
+SERVICES_TOML = Path(__file__).resolve().parents[1] / "proxy_deno" / "core" / "services.toml"
+
+
+def _politique_demarrage(services_toml: Path | None = None) -> tuple[bool, str]:
+    """Politique de demarrage lue dans services.toml (service NokidoBrainWorker), bibliotheque standard seule.
+
+    Meme verdict que forge_startup._brain_worker_autorise (NR d'egalite) ; ce module tourne aussi sous un
+    environnement sans nokido_agent (ryzen-ai), d'ou une lecture autonome. disabled -> refus ; absent,
+    illisible ou non declare -> ILLISIBLE, refus. Aucune echappatoire : reactiver = editer services.toml.
+    """
+    import tomllib
+
+    chemin = services_toml or SERVICES_TOML
+    try:
+        with open(chemin, "rb") as fh:
+            donnees = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return False, f"ILLISIBLE : politique services.toml non lue ({type(exc).__name__})"
+    for svc in donnees.get("service", []) or []:
+        if isinstance(svc, dict) and svc.get("name") == "NokidoBrainWorker":
+            if svc.get("disabled"):
+                return False, "NokidoBrainWorker disabled dans services.toml"
+            return True, "NokidoBrainWorker actif dans services.toml"
+    return False, "ILLISIBLE : NokidoBrainWorker non declare dans services.toml"
+
+
 class BrainService:
     """
     Boucle ZMQ REP — répond TOUJOURS immédiatement, jamais bloquant.
@@ -1130,6 +1156,12 @@ class BrainService:
 
     def start(self) -> None:
         """Start."""
+        # Cartographie ZMQ P1 (ecarts 1 et 3) : :5557/:5558 n'ont ni authentification ni autorisation
+        # (ssh_run, surgery_sync, shutdown) et plusieurs lanceurs ignorent services.toml. Le garde vit donc ICI.
+        _ok_politique, _motif_politique = _politique_demarrage()
+        if not _ok_politique:
+            logger.error("[BrainService] demarrage refuse : %s", _motif_politique)
+            sys.exit(3)
         try:
             import zmq
         except ImportError:

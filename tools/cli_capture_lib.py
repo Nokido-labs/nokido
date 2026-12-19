@@ -151,23 +151,19 @@ def record_turn(
     try:
         conn = sqlite3.connect(str(db), timeout=5.0)
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            "INSERT OR IGNORE INTO agent_messages "
-            "(id, from_agent, to_agent, correlation_id, method, "
-            " payload, status, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (
-                msg_id,
-                from_agent,
-                "cli_capture",
-                session,
-                "conversation.turn",
-                payload_json,
-                "unread",
-                ts,
-            ),
+        from nokido_agent.app import forge_m2m_protocol
+        forge_m2m_protocol.ecrire_message(
+            conn,
+            id=msg_id,
+            from_agent=from_agent,
+            to_agent="cli_capture",
+            correlation_id=session,
+            method="conversation.turn",
+            payload=payload_json,
+            status="unread",
+            created_at=ts,
+            doublon="ignorer",
         )
-        conn.commit()
         conn.close()
         return msg_id
     except Exception as e:

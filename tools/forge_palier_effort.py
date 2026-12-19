@@ -35,13 +35,23 @@ DRAPEAUX_LUS = {
               "niveaux_aide": ("low", "medium", "high")},
     "claude": {"drapeau": "--effort", "commande_aide": "claude --help",
                "niveaux_aide": ("low", "medium", "high", "xhigh", "max")},
-    # agy : aide RELUE le 30/10 (sortie owner) : --effort low|medium|high|xhigh|max, --model, `agy models`.
-    "agy": {"drapeau": "--effort", "commande_aide": "agy --help (relue le 30/10, sortie owner)",
-            "niveaux_aide": ("low", "medium", "high", "xhigh", "max")},
-    "vibe": {"drapeau": None, "commande_aide": "vibe --help (non relue le 23/10 : binaire hors portee)",
-             "niveaux_aide": ()},
-    "opencode": {"drapeau": None, "commande_aide": "opencode run --help (non relue le 23/10 : binaire hors portee)",
+    # agy : aide RELUE le 30/10 puis le 18/12 (agy 1.6.0, sortie owner cmd-009ebbd895a4) : --effort none|...|max.
+    "agy": {"drapeau": "--effort", "commande_aide": "agy --help (agy 1.6.0, relue le 18/12, sortie owner)",
+            "niveaux_aide": ("none", "low", "medium", "high", "xhigh", "max")},
+    # 18/12 (sortie owner cmd-009ebbd895a4, NR test_palier_effort_drapeaux_mesures_nr) : aides RELUES sur les binaires.
+    # Un drapeau lu ici n'est consomme que par l'executeur qui l'ECRIT dans l'argv ; aujourd'hui seul AGY le fait.
+    "vibe": {"drapeau": "--thinking", "commande_aide": "vibe --help (vibe 3.1.5, relue le 18/12)",
+             "niveaux_aide": ("off", "low", "medium", "high", "xhigh", "max")},
+    # opencode v2 : l'effort est un SUFFIXE du modele (`--model provider/model#variant`), pas un drapeau separe.
+    "opencode": {"drapeau": "#variant", "commande_aide": "opencode run --help (opencode v2.4.2, relue le 18/12)",
                  "niveaux_aide": ()},
+    "copilot": {"drapeau": "--reasoning-effort", "commande_aide": "copilot --help (Copilot CLI 1.0.128, relue le 18/12)",
+                "niveaux_aide": ("none", "minimal", "low", "medium", "high", "xhigh", "max")},
+    "mammouth": {"drapeau": "--variant", "commande_aide": "mammouth run --help (1.17.11.2, relue le 18/12)",
+                 "niveaux_aide": ()},
+    # gemini 0.51.0 : AUCUN drapeau d'effort dans l'aide relue le 18/12 -> None (UNKNOWN), jamais invente.
+    "gemini": {"drapeau": None, "commande_aide": "gemini --help (0.51.0, relue le 18/12 : pas de drapeau d'effort)",
+               "niveaux_aide": ()},
     "claude_api": {"drapeau": "effort", "commande_aide": "API Messages : parametre effort (doc platform.claude.com)",
                    "niveaux_aide": ("low", "medium", "high")},
 }
@@ -77,11 +87,16 @@ REPLIS = {
     "agy": {
         # 02/12 (OPENCODE_GLM 797137820, relecture externe) : gemini-3.8-flash-* n'est plus servi par AGY (owner :
         # absent des modeles disponibles) -- un repli vers lui n'aboutissait jamais.
-        "S": (("claude-sonnet-5-5-low", "low"),),
-        "M": (("claude-sonnet-5-5-low", "low"),),
-        "L": (("claude-opus-5-5-medium", "medium"),),
+        # 16/12 owner « sur neon, argon et carbon il doit repondre » : rester sur Gemini (neon puis carbon, ids
+        # `agy models` du 06/12) avant le groupe Claude. NR test_agy_trois_orchestrateurs_nr.
+        "S": (("gemini-4-neon-low", "low"), ("gemini-4-carbon-low", "low"), ("claude-sonnet-5-5-low", "low")),
+        "M": (("gemini-4-neon-low", "low"), ("gemini-4-carbon-low", "low"), ("claude-sonnet-5-5-low", "low")),
+        "L": (("gemini-4-neon-high", "high"), ("gemini-4-carbon-high", "high"), ("claude-opus-5-5-medium", "medium")),
     },
 }
+
+# 16/12 owner : les trois orchestrateurs AGY, dans l'ordre d'essai (Neon, Carbon, Argon) avant la table.
+ORCHESTRATEURS_AGY = ("gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon")
 
 # Efforts supportes par modele connu sur sa surface.
 # Modele absent = pas de plafond connu (INCONNU, on ne bride pas).
@@ -156,12 +171,15 @@ def modele_de(surface: str, taille: str):
     return TABLE[surface][_taille(taille)][0]
 
 
-def resoudre(surface: str, taille="M", effort=None, escalade=None, census=None, maintenant: float | None = None) -> dict:
-    """Modele + effort retenus pour (surface, taille). ValueError : surface/taille/escalade/effort refuses ;
+def resoudre(surface: str, taille="M", effort=None, escalade=None, census=None, maintenant: float | None = None,
+             mode: str | None = None) -> dict:
+    """Modele + effort retenus pour (surface, taille). ValueError : surface/taille/escalade/effort/mode refuses ;
     ModeleHorsQuota : census a 0 req/min ou quota epuise. Si le modele de la table est epuise, bascule sur les
     replis declares par la table. `effort` n'est accepte que s'il n'est pas haut (sinon escalade exigee)."""
     if surface not in TABLE:
         raise ValueError("surface refusee : %r (attendu : %s)" % (surface, "|".join(SURFACES)))
+    if mode is not None and mode != "orchestrator":
+        raise ValueError("mode inconnu : %r" % (mode,))
     t = _taille(taille)
     if escalade is not None and escalade not in ESCALADES:
         raise ValueError("escalade refusee : %r (preuve attendue : %s)" % (escalade, "|".join(ESCALADES)))
@@ -175,6 +193,22 @@ def resoudre(surface: str, taille="M", effort=None, escalade=None, census=None, 
     dernier_motif = None
 
     import forge_task_executor
+    if mode == "orchestrator" and surface == "agy":
+        for orch_modele in ORCHESTRATEURS_AGY:
+            motif_orch = forge_task_executor.surface_est_indisponible(orch_modele, maintenant)
+            if not motif_orch:
+                motif_orch = forge_task_executor._modele_hors_quota(FOURNISSEUR[surface], orch_modele, census,
+                                                                    maintenant=maintenant)
+            if not motif_orch:
+                drap = DRAPEAUX_LUS[surface]
+                inconnu = None
+                if drap["drapeau"] is None:
+                    inconnu = "UNKNOWN : drapeau d'effort absent/non lu pour %s (%s)" % (surface, drap["commande_aide"])
+                    _LOG.warning(inconnu)
+                return {"surface": surface, "taille": t, "modele": orch_modele, "effort": None,
+                        "drapeau_effort": drap["drapeau"], "inconnu": inconnu}
+            _LOG.warning("orchestrateur %s indisponible (%s) -> orchestrateur suivant", orch_modele, motif_orch)
+        _LOG.warning("orchestrateurs %s tous indisponibles -> repli sur la table", "/".join(ORCHESTRATEURS_AGY))
     for cand_modele, cand_effort in candidats:
         if cand_modele:
             if "argon" in cand_modele.lower():

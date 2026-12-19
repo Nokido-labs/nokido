@@ -7,8 +7,11 @@ any service whose ServiceDef carries one of :
   sandbox-offline — LaForgeSbxOffline low-priv user (loopback only)
   interactive     — active console user session via WTSQueryUserToken
                     (GUI-needing services : Playwright Firefox, OAuth flow…)
+  trusted         — LaForgeTrusted, compte de CONFIANCE deja provisionne par
+                    tools/forge_sandbox_setup.py (SEC-COF-016) ; identifiants
+                    absents ou illisibles -> REFUS, jamais de repli bac/interactive
 
-In all three cases the wrapper :
+In all cases the wrapper :
   1. spawns the real command via the matching pywin32 helper,
   2. inside a Job Object with KILL_ON_JOB_CLOSE,
   3. waits on the child and exits with the child's exit code.
@@ -22,7 +25,7 @@ The supervisor sets cwd + env on THIS process; both spawn helpers propagate
 them to the child.
 
 Usage (argv as the supervisor builds it):
-  forge_runas_launcher.py <sandbox-online|sandbox-offline|interactive> \\
+  forge_runas_launcher.py <sandbox-online|sandbox-offline|interactive|trusted> \\
                           <cmd> [args...]
 """
 
@@ -36,12 +39,161 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nokido_agent.app.forge_sandbox_exec import (
+    USER_TRUSTED,
+    CompteExecIndisponible,
     SandboxError,
+    _load_creds,
     spawn_as_interactive_jobbed,
     spawn_as_sandbox_jobbed,
 )
 
-_MODES = ("sandbox-online", "sandbox-offline", "interactive")
+_MODES = ("sandbox-online", "sandbox-offline", "interactive", "trusted")
+#: Modes de BAC (comptes du code non fiable ou de l'entree non fiable) : un lecteur de secret privilegie n'y a pas sa
+#: place (SEC-COF-016) -- `recenser_lecteurs_secret_sous_bac` les mesure, sans rien basculer.
+_MODES_BAC = ("sandbox-offline", "sandbox-online")
+
+
+# --- MODE DE CONFIANCE (17/12, SEC-COF-016) -------------------------------------------------------------------------
+#
+# `trusted` lance le service sous le compte de confiance DEJA provisionne par tools/forge_sandbox_setup.py
+# (TRUSTED_USER = LaForgeTrusted, mot de passe dans `.sandbox_creds` via save_creds) : ce lanceur ne cree ni ne
+# reinitialise aucun compte, il relit les identifiants par la lecture existante (`_load_creds`). Absents ou
+# illisibles -> REFUS nomme, JAMAIS de repli sur un compte de bac ni sur `interactive` (motif de SEC-COF-017).
+class CompteConfianceIndisponible(CompteExecIndisponible):
+    """SEC-COF-016 : les identifiants du compte de confiance sont absents ou illisibles ; le service `trusted` est
+    REFUSE plutot que lance sous un compte de bac (qui partagerait le principal du code non fiable) ou interactive."""
+
+
+def compte_de_confiance(creds=None) -> str:
+    """Le compte du mode `trusted` (USER_TRUSTED), ou CompteConfianceIndisponible. Illisible n'est pas absent."""
+    try:
+        connus = creds if creds is not None else _load_creds()
+    except Exception as exc:  # noqa: BLE001 -- illisible : refus DIT illisible (UNKNOWN != NO)
+        raise CompteConfianceIndisponible(
+            f"RUNAS_CONFIANCE_ILLISIBLE : identifiants illisibles depuis ce processus ({type(exc).__name__}) -- "
+            f"presence de {USER_TRUSTED} INCONNUE ; service trusted REFUSE (aucun repli bac/interactive)") from None
+    if not connus.get(USER_TRUSTED):
+        raise CompteConfianceIndisponible(
+            f"RUNAS_CONFIANCE_ABSENT : {USER_TRUSTED} non provisionne ; service trusted REFUSE (aucun repli "
+            f"bac/interactive) -- geste owner : tools/forge_sandbox_setup.py en console admin")
+    return USER_TRUSTED
+
+
+_MARQUEURS_SECRET = ("get_secret", "forge_secrets", "machine_vault", "vault_get")
+
+
+#: Lanceurs qui MEDIENT (SEC-COF-022) : sous SYSTEM ils lisent les seuls secrets du profil et lancent le serveur sous un
+#: compte de bac -- une entree exposee sans runAs mais lancee par eux n'est PAS sous SYSTEM.
+_LANCEURS_MEDIATEURS = ("tools/forge_bridge_launch.py",)
+#: Comptes de service admis pour un service NSSM : tout autre (compte humain, owner) est signale.
+_COMPTES_SERVICE = ("localsystem", "nt authority\\system", "nt authority\\localservice", "nt authority\\networkservice")
+#: Valeur `Start` du registre : seul `desactive` sort du recensement (un service manuel peut etre demarre).
+_DEMARRAGES = {0: "boot", 1: "systeme", 2: "auto", 3: "manuel", 4: "desactive"}
+
+
+def lire_services_nssm() -> list:
+    """Services NSSM declares au registre (ImagePath contenant nssm) : [{nom, compte}] -- compte = ObjectName. Lisible
+    par un compte de bac (mesure 17/12, job_16dae46d5136). Hors Windows : []. Leve si la racine est illisible."""
+    if os.name != "nt":
+        return []
+    import winreg
+
+    sortie = []
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services") as racine:
+        i = 0
+        while True:
+            try:
+                nom = winreg.EnumKey(racine, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                with winreg.OpenKey(racine, nom) as k:
+                    if "nssm" not in str(winreg.QueryValueEx(k, "ImagePath")[0]).lower():
+                        continue
+                    try:
+                        compte = str(winreg.QueryValueEx(k, "ObjectName")[0])
+                    except OSError as exc:
+                        compte = "ILLISIBLE(%s)" % type(exc).__name__
+                    try:
+                        demarrage = _DEMARRAGES.get(int(winreg.QueryValueEx(k, "Start")[0]), "inconnu")
+                    except (OSError, ValueError, TypeError):
+                        demarrage = "ILLISIBLE"
+                    sortie.append({"nom": nom, "compte": compte, "demarrage": demarrage})
+            except OSError:  # muet-ok : cle sans ImagePath lisible = pas un service NSSM reconnaissable
+                continue
+    return sortie
+
+
+def _compte_humain(compte: str) -> bool:
+    bas = compte.strip().lower()
+    if bas.startswith("illisible"):
+        return False  # illisible n'est pas « humain » : rapporte a part par l'appelant si besoin
+    nom = bas.rsplit("\\", 1)[-1]
+    return bas not in _COMPTES_SERVICE and not nom.startswith("laforge")
+
+
+def recenser_exposition_principaux(services_toml=None, *, texte_toml=None, nssm=None, lire_nssm=None) -> dict:
+    """Recensement MESURE (lecture seule, 17/12, famille SEC-COF-016/022) : (1) entrees `ingress:*` de services.toml
+    sans runAs ni lanceur mediateur = lancees sous SYSTEM ; (2) services NSSM sous un compte ni service ni LaForge*
+    (compte humain/owner) ; (3) services NSSM aussi declares au superviseur (deux voies de lancement). Registre
+    illisible -> `nssm: ILLISIBLE`, listes NSSM a None (jamais vides). NR test_recensement_exposition_principaux_nr."""
+    import tomllib
+
+    if texte_toml is None:
+        texte_toml = Path(services_toml).read_text(encoding="utf-8")
+    doc = tomllib.loads(texte_toml)
+    services = doc.get("service", [])
+    ingress = [{"service": s.get("name"), "intention": s.get("intention")} for s in services
+               if str(s.get("intention") or "").startswith("ingress:") and not s.get("runAs")
+               and not any(str(a).replace("\\", "/") in _LANCEURS_MEDIATEURS for a in s.get("args") or [])]
+    r = {"ingress_sous_systeme": ingress, "nssm": "LU", "nssm_sous_compte_humain": None, "nssm_double_lancement": None}
+    if nssm is None:
+        try:
+            nssm = (lire_nssm or lire_services_nssm)()
+        except Exception as exc:  # noqa: BLE001 -- illisible n'est pas « aucun »
+            r["nssm"] = "ILLISIBLE"
+            r["nssm_erreur"] = type(exc).__name__
+            return r
+    noms_superviseur = {str(s.get("name")) for s in services}
+    actifs = [e for e in nssm if e.get("demarrage") != "desactive"]  # illisible/inconnu restent : jamais rangés sains
+    r["nssm_desactives"] = len(nssm) - len(actifs)
+    r["nssm_sous_compte_humain"] = [e for e in actifs if _compte_humain(e["compte"])]
+    r["nssm_double_lancement"] = [e for e in actifs if e["nom"] in noms_superviseur]
+    return r
+
+
+def recenser_lecteurs_secret_sous_bac(services_toml=None, racine=None, *, texte_toml=None, lire_script=None) -> dict:
+    """Recensement MESURE (lecture seule) : nombre de services par mode runAs, et les services declares sous un mode
+    de bac dont le script lance (premier `.py` des args) lit un secret au coffre (marqueurs `_MARQUEURS_SECRET`,
+    critere STATIQUE). Ne bascule rien : la bascule vers `trusted` est un geste owner (services.toml + redemarrage).
+    `texte_toml` / `lire_script(chemin_relatif) -> str` remplacent les lectures disque (NR sur fixture inline)."""
+    import tomllib
+
+    if texte_toml is None:
+        texte_toml = Path(services_toml).read_text(encoding="utf-8")
+    if lire_script is None:
+        def lire_script(rel):
+            try:
+                return (Path(racine) / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return ""
+    doc = tomllib.loads(texte_toml)
+    modes: dict = {}
+    lecteurs = []
+    for s in doc.get("service", []):
+        mode = s.get("runAs")
+        if not mode:
+            continue
+        modes[mode] = modes.get(mode, 0) + 1
+        if mode not in _MODES_BAC:
+            continue
+        script = next((a for a in s.get("args") or [] if str(a).endswith(".py")), "")
+        texte = lire_script(script) if script else ""
+        vus = [m for m in _MARQUEURS_SECRET if m in texte]
+        if vus:
+            lecteurs.append({"service": s.get("name"), "runAs": mode, "script": script, "marqueurs": vus})
+    return {"modes": modes, "lecteurs_sous_bac": lecteurs}
 
 # --- SECRETS DU SUPERVISEUR : plus transmis (2026-09-28) ------------------------------------
 #
@@ -238,7 +390,8 @@ def _preparer_environnement(environ) -> str:
 # Meme patron que Windows : des comptes systeme DEDIES (crees par tools/forge_sandbox_setup.py), un superviseur en
 # root (equivalent de SYSTEM), un enfant qui meurt avec son lanceur. Mesure 4 : sous Linux et macOS les 10 services
 # runAs mouraient sur `No module named 'win32event'` -- ce lanceur n'avait qu'une branche Windows.
-UTILISATEURS_POSIX = {"sandbox-offline": "nokido-sbx-offline", "sandbox-online": "nokido-sbx-online"}
+UTILISATEURS_POSIX = {"sandbox-offline": "nokido-sbx-offline", "sandbox-online": "nokido-sbx-online",
+                      "trusted": "nokido-trusted"}  # POSIX_TRUSTED de forge_sandbox_setup (absent -> REFUS, l. getpwnam)
 
 
 def utilisateur_posix(mode: str, environ) -> str | None:
@@ -298,17 +451,29 @@ def main() -> int:
     if os.name != "nt":
         return main_posix(mode, sys.argv[2:])
     command = subprocess.list2cmdline(sys.argv[2:])
+    compte = None
+    if mode == "trusted":
+        # AVANT _preparer_environnement : aucun jeton court emis pour un lancement refuse.
+        try:
+            compte = compte_de_confiance()
+        except CompteConfianceIndisponible as exc:
+            sys.stderr.write(f"[runas_launcher] REFUS trusted : {exc}\n")
+            return 1
     sys.stderr.write(f"[runas_launcher] {_preparer_environnement(os.environ)}\n")
 
     import win32event
     import win32process
 
     try:
-        if mode == "interactive":
+        if mode == "trusted":
+            # Branche PROPRE : tomber dans le `else` lancerait sous LaForgeSbxOffline (repli interdit).
+            # Environnement EXPLICITE (la primitive n'herite plus) : celui que _preparer_environnement a filtre.
+            spawned = spawn_as_sandbox_jobbed(command, cwd=os.getcwd(), user=compte, environ=os.environ)
+        elif mode == "interactive":
             spawned = spawn_as_interactive_jobbed(command, cwd=os.getcwd())
         else:
             online = mode == "sandbox-online"
-            spawned = spawn_as_sandbox_jobbed(command, online=online)
+            spawned = spawn_as_sandbox_jobbed(command, online=online, environ=os.environ)
     except SandboxError as exc:
         sys.stderr.write(f"[runas_launcher] {mode} spawn failed: {exc}\n")
         return 1

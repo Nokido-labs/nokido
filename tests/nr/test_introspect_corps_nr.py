@@ -227,8 +227,11 @@ def test_rien_trouve_garde_le_verdict_d_absence(monkeypatch):
 
 
 def _introspect_isole(monkeypatch, budget=4000):
-    for nom in ("_code", "_litteraux", "_veille", "_enquetes", "_succes"):
+    # 15/12 : `_fiches_memory` y entre -- l'arete chemin -> fiche interroge l'index REEL par les graines
+    # (forge_a...), resultat variable selon le plafond de temps, hors du sujet de ce banc (le corps).
+    for nom in ("_code", "_litteraux", "_veille", "_enquetes", "_succes", "_fiches_memory"):
         monkeypatch.setattr(fi, nom, lambda *a, **k: [])
+    monkeypatch.setattr(fi, "_memoire_active", lambda *a, **k: "")
     monkeypatch.setattr(fi, "_modules", lambda *a, **k: [{"module": "forge_x"}])
     monkeypatch.setattr(fi, "_voisinage", lambda *a, **k: {})
     monkeypatch.setattr(fi, "_corps_census", lambda _n: CENSUS)
@@ -299,5 +302,9 @@ def test_budget_serre_retire_le_corps_module_par_module(monkeypatch):
 def test_les_enquetes_tombent_avant_le_corps(monkeypatch):
     enquetes = [{"id": "e%d" % i, "conclusion": "x" * 200} for i in range(3)]
     res = _introspect_a_budget_serre(monkeypatch, retrait=5, enquetes=enquetes)
-    assert res["budget"]["retire"].get("enquetes_anterieures", 0) >= 1
+    # 15/12 (owner, grille cognitive) : les enquetes CEDENT toujours avant le corps, mais en se compressant en
+    # pointeurs (id conserve) -- plus jamais perdues d'un bloc.
+    assert res["budget"]["compresse"].get("enquetes_anterieures", 0) >= 1
     assert "corps" not in res["budget"]["retire"]
+    assert all("conclusion" not in e for e in res["enquetes_anterieures"] if e.get("pointeur"))
+    assert {e.get("id") for e in res["enquetes_anterieures"]} <= {"e0", "e1", "e2"}

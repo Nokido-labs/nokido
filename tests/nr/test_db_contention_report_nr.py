@@ -158,12 +158,19 @@ def test_aucun_chemin_de_profil_utilisateur_dans_le_rapport_complet():
     )
 
 
-def test_morsure_la_generification_agit_vraiment():
+def test_morsure_la_generification_agit_vraiment(monkeypatch, tmp_path):
     """CONTROLE NEGATIF du precedent — si `_generifier` rendait son entree telle
-    quelle, le test ci-dessus pourrait passer par hasard."""
-    brut = str(RACINE / "sandbox" / "x.db")
+    quelle, le test ci-dessus pourrait passer par hasard.
+
+    CI-HERM-ETAT-001 (17/12) : depot et profil sont des dossiers de test, ni le vrai depot ni le vrai HOME."""
+    import tools.forge_db_contention_report as R
+    depot, maison = tmp_path / "depot", tmp_path / "maison"
+    monkeypatch.setattr(R, "ROOT", depot)
+    monkeypatch.setattr(Path, "home", lambda: maison)
+    brut = str(depot / "sandbox" / "x.db")
     assert _generifier(brut).startswith("<NOKIDO>")
-    assert str(RACINE) not in _generifier(brut)
+    assert str(depot) not in _generifier(brut)
+    assert _generifier(str(maison / ".codex" / "a.db")) == "<HOME>/.codex/a.db"
 
 
 def test_le_rapport_complet_porte_ses_non_mesures():

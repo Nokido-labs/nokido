@@ -104,17 +104,8 @@ verlässt. Ihre eigene Compliance hängt weiterhin davon ab, wie Sie es einsetze
 
 ## 🚀 Schnellstart
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**Von PyPI** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), veröffentlicht nach dem Installationsnachweis unter Linux, Windows und macOS. Der vollständige Organismus, seine fixierten Komponenten (Prüfsummen verifiziert), dann der Hub:
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno, llama.cpp, Modelle, Knowledge Pack, lokales Token
-nokido-doctor                     # was dieser Rechner hat, was fehlt oder was er nicht lesen kann
-nokido-hub                        # dann: curl http://localhost:8766/health
-```
-
-Nur Client (spricht mit einem bestehenden Hub): `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **noch nicht auf PyPI.** PyPI ist der einzige Index, dem dieses README vertraut: Eine Version gelangt erst nach dem Installationsnachweis unter Linux, Windows und macOS dorthin. Bis dahin aus einem Klon installieren.
 <!-- PIP:END -->
 
 **Aus einem Klon** — der Weg, den auch die CI nimmt ([Details](#-installation)):
@@ -1132,8 +1123,6 @@ Eine separate kommerzielle Lizenz ist für Anwendungsfälle verfügbar, die nich
 * White-Label-Distributionen;
 * proprietärer eingebetteter Implementierungen.
 
-Siehe [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
-
 Sie benötigen **keine** kommerzielle Lizenz, nur um Nokido privat oder intern unter der AGPL zu nutzen.
 
 ## Software und Modelle von Drittanbietern
@@ -1286,7 +1275,6 @@ Die Hardware-Roadmap folgt explizit diesem Fortschritt.
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1308,7 +1296,7 @@ Dieser Organismus existiert noch nicht vollständig. Doch mehrere Organe sind be
 
 **AGPLv3-or-later** · Kommerzielle Lizenzierung verfügbar
 
-Siehe [`LICENSE`](../../LICENSE) und [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
+Siehe [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 
 # --- amorce namespace (point d'entree) : `sys.path[0]` vaut le dossier du
@@ -62,6 +63,19 @@ def chemin_tmp_sandbox() -> str:
     """
     force = (os.environ.get("LAFORGE_SANDBOX_TMP") or "").strip()
     return force or str(WORKSPACE / "tmp")
+
+
+def dossier_travail_execution(prefixe: str = "exec") -> Path:
+    """Cree et retourne un sous-dossier unique sous `chemin_tmp_sandbox()`.
+
+    Derive toujours du point unique `chemin_tmp_sandbox()` (interrupteur
+    `LAFORGE_SANDBOX_TMP` lu a chaque appel).
+    """
+    racine = Path(chemin_tmp_sandbox())
+    racine.mkdir(parents=True, exist_ok=True)
+    dossier = racine / f"{prefixe}_{uuid.uuid4().hex[:8]}"
+    dossier.mkdir(parents=True, exist_ok=True)
+    return dossier
 CREDS_FILE = ROOT / "sandbox" / ".sandbox_creds"
 
 
@@ -109,12 +123,18 @@ USER_EXEC = "LaForgeSbxExec"
 _R5_SIGNALE = False
 
 
+class CompteExecIndisponible(RuntimeError):
+    """SEC-COF-017 : le compte du code non fiable (USER_EXEC) est absent ou ses identifiants illisibles ; le code
+    est REFUSE plutot que lance sous USER_OFFLINE, qui LIT le coffre (data/machine_vault.dat, mesure 17/12)."""
+
+
 def compte_code_non_fiable(online: bool, creds=None) -> str:
     """Compte sous lequel executer du code NON FIABLE.
 
-    Hors ligne : USER_EXEC des que ses identifiants sont provisionnes ; avant le geste owner (provisionnement
-    admin), repli SIGNALE sur USER_OFFLINE pour ne pas casser `run python` -- l'ecart reste visible (journal
-    R5_COMPTE_EXEC_ABSENT), jamais tu. En ligne : USER_ONLINE (absent de l'ACL du coffre, mesure 12/12)."""
+    Hors ligne : USER_EXEC, et lui seul. 17/12 (SEC-COF-017) : le repli SIGNALE sur USER_OFFLINE est RETIRE --
+    ce compte porte une ACE de lecture sur le coffre machine ; y lancer du code non fiable ouvrait le coffre.
+    Absent ou illisible -> CompteExecIndisponible (motif exact : illisible != absent). En ligne : USER_ONLINE
+    (absent de l'ACL du coffre, mesure 12/12)."""
     global _R5_SIGNALE
     if online:
         return USER_ONLINE
@@ -125,19 +145,19 @@ def compte_code_non_fiable(online: bool, creds=None) -> str:
         connus, illisible = {}, exc
     if USER_EXEC in connus:
         return USER_EXEC
+    if illisible is not None:
+        # 12/12 : console owner NON elevee -> .sandbox_creds (SYSTEM+Admins) illisible, et le message disait
+        # « non provisionne » d'un compte que le hub utilisait. Illisible n'est pas absent.
+        motif = ("R5_COMPTE_EXEC_ILLISIBLE : identifiants du bac illisibles depuis ce processus (%s) -- presence de "
+                 "%s INCONNUE ; code non fiable REFUSE (pas de repli sur %s, qui lit le coffre)"
+                 % (type(illisible).__name__, USER_EXEC, USER_OFFLINE))
+    else:
+        motif = ("R5_COMPTE_EXEC_ABSENT : %s non provisionne ; code non fiable REFUSE (pas de repli sur %s, qui lit "
+                 "le coffre) -- geste owner : tools/forge_sandbox_setup.py en console admin" % (USER_EXEC, USER_OFFLINE))
     if not _R5_SIGNALE:
         _R5_SIGNALE = True
-        journal = __import__("logging").getLogger(__name__)
-        if illisible is not None:
-            # 12/12 : console owner NON elevee -> .sandbox_creds (SYSTEM+Admins) illisible, et le message disait
-            # « non provisionne » d'un compte que le hub utilisait. Illisible n'est pas absent.
-            journal.warning("R5_COMPTE_EXEC_ILLISIBLE : identifiants du bac illisibles depuis ce processus (%s) -- "
-                            "presence de %s INCONNUE ; repli sur %s", type(illisible).__name__, USER_EXEC,
-                            USER_OFFLINE)
-        else:
-            journal.warning("R5_COMPTE_EXEC_ABSENT : %s non provisionne, code non fiable sous %s (coffre LISIBLE) -- "
-                            "geste owner : tools/forge_sandbox_setup.py en console admin", USER_EXEC, USER_OFFLINE)
-    return USER_OFFLINE
+        __import__("logging").getLogger(__name__).warning(motif)
+    raise CompteExecIndisponible(motif)
 
 
 _RACINE_DEPOT = Path(__file__).resolve().parents[1]
@@ -190,6 +210,10 @@ _CREDS_CACHE_TTL_S: float = 30.0  # auto-expire si cache pas purge explicitement
 
 class SandboxError(RuntimeError):
     """Raised when the sandbox cannot be used (missing creds, logon fail)."""
+
+
+class EnvironManquantError(SandboxError):
+    """Raised when spawn_as_sandbox_jobbed is called without an explicit environ."""
 
 
 def _load_creds() -> dict:
@@ -719,6 +743,18 @@ def _creer_processus(app, commande, pa, ta, heriter, flags, env, cwd, si):
     return _creer_processus_as_user(None, app, commande, pa, ta, heriter, flags, env, cwd, si)
 
 
+def _refus_hors_windows(lanceur: str) -> None:
+    """R3 (audit z.ai 12/12) : le bac repose sur LogonUser / CreateProcessAsUser / AppContainer, qui n'existent que
+    sous Windows. Hors Windows il n'y a AUCUN confinement equivalent ici (ni setpriv, ni unshare, ni seccomp) :
+    refus DIT, avant tout effet, au lieu d'un ModuleNotFoundError tardif ou d'un repli silencieux. Le code non fiable
+    passe alors par forge_docker_sandbox (conteneur durci) ou n'est pas execute."""
+    import sys as _sys
+
+    if _sys.platform != "win32":
+        raise SandboxError(f"{lanceur} : bac a sable Windows seulement (plateforme {_sys.platform!r}) ; aucun "
+                           "confinement natif ici -- utiliser forge_docker_sandbox, rien n'est lance")
+
+
 def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, user: str | None = None,
                      env_extra: dict[str, str] | None = None, classe: str = "NORMAL",
                      charger_profil: bool = False) -> dict:
@@ -735,6 +771,7 @@ def spawn_as_sandbox(command: str, online: bool = False, timeout: int = 120, use
     `charger_profil` (08/12) : LaForgeTrusted ; (owner 12/12, EXG-C16) aussi LaForgeSbxExec, dont le lanceur de
     confiance doit creer le profil AppContainer (sans profil Windows : CreateProcess en conteneur = erreur 2). Les
     autres comptes du bac n'ont jamais de profil (refus avant tout logon)."""
+    _refus_hors_windows("spawn_as_sandbox")
     if charger_profil and user not in (USER_TRUSTED, USER_EXEC):
         raise SandboxError(f"charger_profil refuse pour {user!r} : reserve a {USER_TRUSTED} et {USER_EXEC}")
     if user == USER_EXEC and conteneur_actif():
@@ -1305,7 +1342,9 @@ def spawn_as_sandbox_detached(command: str, out_file: str, err_file: str, online
                 pass
 
 
-def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None = None) -> dict:
+def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None = None,
+                            user: str | None = None,
+                            environ: Mapping[str, str] | None = None) -> dict:
     """Launch `command` as the sandbox user inside a Job Object with
     KILL_ON_JOB_CLOSE; return immediately.
 
@@ -1321,7 +1360,15 @@ def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None 
     `cwd` defaults to this process's cwd. The child env = sandbox token env
     block + this process's os.environ (the supervisor passes service env
     straight through the launcher process).
+
+    `user` (17/12, SEC-COF-016) : None = compte de bac selon `online` (inchange) ; sinon USER_TRUSTED SEUL, pour le
+    mode runAs « trusted » du lanceur -- tout autre compte est refuse (SandboxError), jamais choisi en silence.
     """
+    if environ is None:
+        raise EnvironManquantError("Environnement explicite requis")
+    if user is not None and user != USER_TRUSTED:
+        raise SandboxError(f"spawn_as_sandbox_jobbed : compte {user!r} refuse (seul {USER_TRUSTED} est nommable)")
+    _refus_hors_windows("spawn_as_sandbox_jobbed")
     import win32api
     import win32con
     import win32file
@@ -1330,7 +1377,7 @@ def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None 
     import win32profile
     import win32security
 
-    user = USER_ONLINE if online else USER_OFFLINE
+    user = user or (USER_ONLINE if online else USER_OFFLINE)
     pwd = _load_creds().get(user)
     if not pwd:
         raise SandboxError(f"no credentials for {user}")
@@ -1379,7 +1426,7 @@ def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None 
                 r"C:\Windows",
             ]
         )
-        for _k, _v in os.environ.items():
+        for _k, _v in environ.items():
             if _v is not None:
                 env[_k] = _v
         env["PATH"] = _extra + ";" + (env.get("PATH") or env.get("Path") or "")
@@ -2296,6 +2343,10 @@ class ConsolePolicy:
             return (False, f"arg interpreteur ({base}) -> approbation humaine requise")
 
         if mode == SandboxMode.READ_ONLY:
+            if workspace is not None:
+                confined, conf_reason = _check_workspace_confinement(args, workspace, cwd)
+                if not confined:
+                    return (False, f"{conf_reason} -> hors sandbox read-only")
             pred = _CONSOLE_SAFE.get(base)
             if pred is None:
                 return (False, f"exe hors set-sur: {base} -> approbation humaine requise")
@@ -2522,6 +2573,68 @@ def run_argv_as_owner(
         "sandbox_user": spawned.get("sandbox_user"),
         "stdout": out,
         "stderr": err,
+    }
+
+
+def verifier_refus_os_bac(
+    chemin_sensible: str | Path,
+    *,
+    user: str = USER_EXEC,
+    lanceur=None,
+    timeout: int = 15,
+) -> dict:
+    """Sonde le refus OS effectif (PermissionError) quand un compte de bac lit un chemin sensible."""
+    import sys as _sys
+
+    cible = str(chemin_sensible)
+    if lanceur is None:
+        pret, raison = sandbox_ready()
+        if not pret:
+            return {
+                "ok": False,
+                "etat": "ILLISIBLE",
+                "refus_os": False,
+                "user": user,
+                "raison": raison,
+            }
+        lanceur = spawn_as_sandbox
+    cmd = (
+        f'"{_sys.executable}" -c '
+        f'"import sys; open(sys.argv[1], \'rb\').read(1)" "{cible}"'
+    )
+    try:
+        res = lanceur(cmd, timeout=timeout, user=user)
+    except SandboxError as exc:
+        return {
+            "ok": False,
+            "etat": "ILLISIBLE",
+            "refus_os": False,
+            "user": user,
+            "raison": str(exc),
+        }
+    sbx_user = res.get("sandbox_user") or user
+    if res.get("ok") and res.get("exit_code", 1) == 0:
+        return {
+            "ok": False,
+            "etat": "FUITE",
+            "refus_os": False,
+            "user": sbx_user,
+            "detail": "lecture autorisee hors workspace",
+        }
+    err = (res.get("stderr") or "") + "\n" + (res.get("stdout") or "")
+    if any(m in err for m in ("PermissionError", "Access is denied", "Errno 13", "WinError 5")):
+        return {
+            "ok": True,
+            "etat": "REFUS_OS",
+            "refus_os": True,
+            "user": sbx_user,
+        }
+    return {
+        "ok": False,
+        "etat": "INDETERMINE",
+        "refus_os": False,
+        "user": sbx_user,
+        "stderr": err.strip()[:200],
     }
 
 

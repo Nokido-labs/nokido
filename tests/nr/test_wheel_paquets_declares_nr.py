@@ -149,6 +149,28 @@ def test_chaque_dossier_python_suivi_est_declare_ou_exclu_nommement():
     assert not perimees, f"exclusion(s) perimee(s), a retirer : {perimees}"
 
 
+def test_chaque_dossier_identifiant_suivi_est_declare_ou_exclu_nommement():
+    """Tout dossier suivi sous app/ ou tools/ dont chaque composant est un
+    identifiant Python (meme sans .py) est embarque par MANIFEST.in et doit
+    etre declare dans `packages` ou exclu nommement (mesure 18/12)."""
+    conf = _conf()["tool"]["setuptools"]
+    declares = {_resoudre(p, conf["package-dir"]) for p in conf["packages"]}
+    dossiers_id = {
+        os.path.dirname(f)
+        for f in _fichiers_git()
+        if f.split("/")[0] in RACINES_PYTHON
+        and all(part.isidentifier() for part in os.path.dirname(f).split("/"))
+    }
+    manquants = sorted(
+        d for d in dossiers_id - declares
+        if not any(_sous(d, e) for e in EXCLUS_WHEEL)
+    )
+    assert not manquants, (
+        "%d dossier(s) suivi(s) (identifiant Python) hors `packages`, sans exclusion nommee :\n  %s"
+        % (len(manquants), "\n  ".join(manquants[:40]))
+    )
+
+
 def test_chaque_paquet_declare_survit_a_la_vue_DIST():
     """Un paquet present dans la source mais retire du dist (export-ignore ou
     chemin bloque) casserait le build du workflow de release, qui tourne sur le

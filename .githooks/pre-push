@@ -67,7 +67,17 @@ os.dup2(_entree.fileno(), 0)
 egress = os.path.join(root, "app", "forge_git_egress.py")
 if not egress or not os.path.exists(egress):
     sys.exit(0)  # gate absent = ne pas bloquer (mais signaler dans les logs egress)
+def _resolve_python() -> str:
+    env_py = os.environ.get("LAFORGE_PYTHON")
+    if env_py:
+        return env_py
+    home_py = os.path.join(os.path.expanduser("~"), "miniforge3", "python.exe")
+    if os.path.exists(home_py):
+        return home_py
+    return "python"
+
+
 # argv + stdin transmis tels quels à forge_git_egress.main() (stdin hérité).
 sys.exit(subprocess.run(
-    [os.environ.get("NOKIDO_EGRESS_PYTHON", "%USERPROFILE%/miniforge3/python.exe"), egress, *sys.argv[1:]], cwd=root, env=env
+    [os.environ.get("NOKIDO_EGRESS_PYTHON") or _resolve_python(), egress, *sys.argv[1:]], cwd=root, env=env
 ).returncode)

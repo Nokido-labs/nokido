@@ -92,7 +92,8 @@ _DOIT_PARTIR = [
     "tools/cline_mcp_settings.json",
     "deploy/com.nokido.master.plist",
     "tools/tasks/LaForge-EmbedRebuild.xml",
-    "docs/launch/legal_protection.md",
+    # 17/12 : docs/launch/legal_protection.md retire -- choix owner 15/12 « liste blanche docs/ des v0.23.2 »
+    # (52c817aa0) : seule la doc utilisateur de docs/ part au public ; NR test_dist_public_docs_liste_blanche_nr.
     "sandbox/workspace/organ_map_full.json",
 ]
 
@@ -102,14 +103,11 @@ _NE_DOIT_PAS_ETRE_BLOQUE = [
     "tools/forge_worktree.py",                                   # preuve
     "tests/nr/test_egress_profil_public_atteignable_nr.py",      # les NR SONT la credibilite
     "docs/skills/nokido/SKILL.md",                               # skills canoniques
-    "docs/internal/cartographie_autopoietique_organes_computationnels.md",
     "design_handoff_nokido/SKILL.md",                            # design system
     "docs/launch/media/demo_feed_real.webm",                     # demonstration
-    # les brouillons editoriaux restent publiables : le blocage vise les documents
-    # OPERATIONNELS de docs/launch/, pas le domaine entier.
-    "docs/launch/show_hn.md",
-    "docs/launch/tweet_thread.md",
-    "docs/launch/followup_24h.md",
+    # 17/12 : docs/internal/cartographie... et les brouillons editoriaux de docs/launch/ (show_hn,
+    # tweet_thread, followup_24h) retires -- choix owner 15/12 « liste blanche docs/ des v0.23.2 »
+    # (52c817aa0) : rapports internes et brouillons ne sont plus publies ; la liste blanche a son NR.
     # amorcage d'un clone public : REQUIRED au sens runtime_criticality. Les bloquer
     # rendrait le snapshot public non amorcable -- un depot creux d'un autre genre.
     "seed/manifest.json",

@@ -1697,8 +1697,8 @@ def _resolve_ring(request) -> tuple[int, str]:
         try:
             from nokido_agent.app.forge_videur import borne_porteur_maitre as _borne
             _ring, _ = _borne(_ring, agent_id)
-        except Exception:  # noqa: BLE001 - videur illisible : fail-closed si arme
-            if os.environ.get("LAFORGE_MASTER_BORNE") == "1" and agent_id not in ("MASTER", "MASTER_TOKEN"):
+        except Exception:  # noqa: BLE001 - videur illisible : fail-closed, arme par defaut (IDN-RBAC-005)
+            if os.environ.get("LAFORGE_MASTER_BORNE", "1") != "0" and agent_id not in ("MASTER", "MASTER_TOKEN"):
                 _ring = max(_ring, 4)
         _capturer_repli(agent_id, _ring, "ALLOW")
         return _ring, agent_id
@@ -3973,7 +3973,9 @@ async def _build_app():
                     _rr = _res.lire(str(_rp.get("uri") or ""), msg_ring)
                     if _rr is None:
                         return 200, {"jsonrpc": "2.0", "id": bid, "error": {
-                            "code": -32002, "message": "Resource not found", "data": {"uri": str(_rp.get("uri"))[:200]}}}, {}, None
+                            # MCP 2026-07-28 : -32602 (Invalid Params) ; -32002 garde pour les clients anterieurs.
+                            "code": -32602 if _est26 else -32002, "message": "Resource not found",
+                            "data": {"uri": str(_rp.get("uri"))[:200]}}}, {}, None
                 return 200, {"jsonrpc": "2.0", "id": bid,
                              "result": _res.habiller_resultat(method, _rr, _est26)}, {}, None
 
@@ -5207,21 +5209,12 @@ for(const a of document.querySelectorAll('a[href^="http://127.0.0.1:"]'))a.href=
             except Exception as _e_ph:  # noqa: BLE001
                 __import__("logging").getLogger(__name__).debug(
                     "[m2m] phase non estampillee (%s) | consequence: message biblio sans phase", type(_e_ph).__name__)
-            _m2m.execute(
-                "INSERT OR IGNORE INTO agent_messages"
-                "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    mid,
-                    "agt_hub",
-                    "agt_gemini",
-                    mid,
-                    "tool.hub.arg.message",
-                    _j.dumps(_bulk_payload),
-                    "unread",
-                    now,
-                ),
-            )
+            # Point d'ecriture unique IDN-M2M-009 (derogation owner 16/12). Il VALIDE sur `_m2m` : l'ancien code
+            # ne faisait commit() que sur `conn` (base biblio), jamais sur la connexion qui portait le message.
+            from nokido_agent.app import forge_m2m_protocol as _m2mp
+            _m2mp.ecrire_message(_m2m, id=mid, from_agent="agt_hub", to_agent="agt_gemini", correlation_id=mid,
+                                 method="tool.hub.arg.message", payload=_j.dumps(_bulk_payload), status="unread",
+                                 created_at=now, doublon="ignorer")
             conn.commit()
             conn.close()
             return JSONResponse(
@@ -5372,21 +5365,11 @@ Retourne exactement ce JSON:
             except Exception as _e_ph:  # noqa: BLE001
                 __import__("logging").getLogger(__name__).debug(
                     "[m2m] phase non estampillee (%s) | consequence: message browser sans phase", type(_e_ph).__name__)
-            _m2m.execute(
-                "INSERT OR IGNORE INTO agent_messages"
-                "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    notif_id,
-                    "agt_hub",
-                    "agt_gemini",
-                    notif_id,
-                    "tool.hub.arg.message",
-                    _j.dumps(_qual_payload),
-                    "unread",
-                    now,
-                ),
-            )
+            from nokido_agent.app import forge_m2m_protocol as _m2mp   # point d'ecriture unique, valide sur _m2m
+            _m2mp.ecrire_message(_m2m, id=notif_id, from_agent="agt_hub", to_agent="agt_gemini",
+                                 correlation_id=notif_id, method="tool.hub.arg.message",
+                                 payload=_j.dumps(_qual_payload), status="unread", created_at=now,
+                                 doublon="ignorer")
             conn.commit()
             conn.close()
 
@@ -7605,13 +7588,71 @@ Retourne exactement ce JSON:
             "http://127.0.0.1:8766",
             "http://localhost:8766",
             "app://obsidian.md",
-            "null",
-            "*",
+            # 16/12 (decision owner « 2 temps », temps 1) : plus de « * » ni de « null ». Avec eux, TOUTE page web
+            # ouverte chez l'owner LISAIT les routes sans jeton (10 GET a 200 mesurees). Le webhub :7400 (meme
+            # machine) remplace le joker. Verrouille par tests/nr/test_hub_garde_navigateur_globale_nr.py.
+            "http://localhost:7400",
+            "http://127.0.0.1:7400",
         ],
         allow_headers=["*"],
         allow_methods=["*"],
         allow_credentials=False,
     )
+    _ORIGINES_AMIES = frozenset({"app://obsidian.md", "http://localhost:7400", "http://127.0.0.1:7400"})
+    _HOTES_LOOPBACK = frozenset({"127.0.0.1", "localhost", "[::1]"})
+
+    def _nom_hote(hote: str) -> str:
+        hote = (hote or "").strip().lower()
+        if hote.startswith("["):
+            return hote.split("]", 1)[0] + "]"
+        return hote.rsplit(":", 1)[0]
+
+    def _hote_sur(hote: str) -> bool:
+        """Loopback nomme, ou IP LITTERALE (LAN, Tailscale) : un DNS rebinding passe toujours par un NOM de domaine."""
+        nom = _nom_hote(hote)
+        if nom in _HOTES_LOOPBACK:
+            return True
+        try:
+            import ipaddress as _ipa  # noqa: PLC0415
+            _ipa.ip_address(nom.strip("[]"))
+            return True
+        except ValueError:
+            return False
+
+    class _GardeNavigateurMW(BaseHTTPMiddleware):
+        """Garde navigateur GLOBALE (16/12, decision owner « 2 temps », temps 1).
+
+        `_appel_navigateur_etranger` (audit 08/12) ne gardait que trois routes `run` ; le hub decide l'auth route par
+        route, et 10 routes GET rendaient 200 sans jeton, lisibles par toute page web (CORS « * »). Ici, AVANT tout
+        handler : une requete de NAVIGATEUR (en-tete Origin ou Sec-Fetch-Site) sans porteur valide est refusee si
+        elle vient d'un autre site, d'une Origin « null », ou d'un hote non loopback (DNS rebinding : Origin == Host
+        mais le nom resolu n'est pas le notre). Appel sans en-tete navigateur (curl, demon local) : inchange ici --
+        le jeton par defaut est le temps 2, mesure d'abord en observation. Libres : /health, /.well-known/*.
+        """
+
+        async def dispatch(self, request, call_next):
+            # `scope["path"]`, jamais `request.url.path` (fabrique avec l'en-tete Host, CVE-2026-48710).
+            path = request.scope["path"]
+            if path == "/health" or path.startswith("/.well-known/"):
+                return await call_next(request)
+            origine = (request.headers.get("origin", "") or "").strip().lower()
+            sfs = (request.headers.get("sec-fetch-site", "") or "").strip().lower()
+            if not origine and not sfs:
+                return await call_next(request)
+            auth = request.headers.get("authorization", "")
+            tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if tok and tok in set(filter(None, list(_AGENT_TOKENS.values()) + [HUB_TOKEN])):
+                return await call_next(request)
+            if not _hote_sur(request.headers.get("host", "")):
+                return _refus_origine_etrangere(request, "garde_navigateur_hote_non_loopback")
+            if origine in _ORIGINES_AMIES:
+                return await call_next(request)
+            if _appel_navigateur_etranger(request):
+                return _refus_origine_etrangere(request, "garde_navigateur")
+            return await call_next(request)
+
+    # Ajoute APRES CORSMiddleware : il l'enveloppe, donc un preflight etranger est refuse avant que CORS ne reponde.
+    app.add_middleware(_GardeNavigateurMW)
     app.add_middleware(_PressureReliefMW)
 
     # OBSERVATION RFC 9449 des appels ring <= 3 (suite 4) : observer_appel, enforcement DESARME
@@ -8013,6 +8054,17 @@ async def main():
 
     threading.Thread(target=_controle_exposition, daemon=True).start()
 
+    # SEC-COF-012 : audit des ACL du coffre au demarrage (non bloquant, n'ecrit jamais l'attendu).
+    def _audit_acl_coffre_boot():
+        try:
+            from nokido_agent.app.forge_audit_acl_coffre import controler_au_demarrage as _audit_acl
+
+            _audit_acl(logger=logger)
+        except Exception as _e:  # noqa: BLE001 -- jamais bloquant au boot, mais DIT : non execute = ILLISIBLE
+            logger.warning(f"[audit_acl_coffre] ILLISIBLE, audit non execute: {type(_e).__name__}: {_e}")
+
+    threading.Thread(target=_audit_acl_coffre_boot, daemon=True, name="audit-acl-coffre-boot").start()
+
     if os.environ.get("SESSIONNAME"):
         threading.Thread(target=_start_tray, daemon=True).start()
     else:
@@ -8043,9 +8095,12 @@ async def main():
     _tls_key = os.environ.get("LAFORGE_HUB_TLS_KEY")
     if _tls_cert and _tls_key and os.path.isfile(_tls_cert) and os.path.isfile(_tls_key):
         _tls_port = int(os.environ.get("LAFORGE_HUB_TLS_PORT", "8443"))
+        # 19/12 (crypto_pfs) : le defaut d'uvicorn (`ssl_ciphers="TLSv1"`) admettait 27 suites sans PFS ; source
+        # unique forge_gen_tls_cert.CHIFFRES_PFS (cliquet tests/nr/test_tls_serveurs_pfs_nr.py).
+        from forge_gen_tls_cert import CHIFFRES_PFS
         _https_cfg = uvicorn.Config(
             app, host=HUB_HOST_BIND, port=_tls_port,
-            ssl_certfile=_tls_cert, ssl_keyfile=_tls_key, **_base_kwargs,
+            ssl_certfile=_tls_cert, ssl_keyfile=_tls_key, ssl_ciphers=CHIFFRES_PFS, **_base_kwargs,
         )
         _servers.append((uvicorn.Server(_https_cfg), f"https:{_tls_port}"))
         logger.info(f"[hub] HTTPS (TLS) on :{_tls_port} — cert={_tls_cert}")

@@ -1262,6 +1262,46 @@ def surveiller_ordre(ordre_id, max_s=900, intervalle=2, journal=None, ecrire=pri
         dormir(intervalle)
 
 
+_COMMANDE_FINIE = ("faite", "annulee")
+
+
+def _lire_commandes():
+    """Evenements du journal des commandes du tray, par la lecture de l'organe (meme chemin, meme parseur)."""
+    racine = str(Path(__file__).resolve().parents[1])
+    if racine not in sys.path:
+        sys.path.insert(0, racine)
+    from app import forge_ordres_bureau as _ob  # noqa: PLC0415 -- import tardif : le veilleur reste leger
+
+    return _ob._evenements_commandes()  # pylint: disable=protected-access
+
+
+def surveiller_commande(cmd_id, max_s=1800, intervalle=3, lire=None, ecrire=print, horloge=time.time,
+                        dormir=time.sleep) -> int:
+    """17/12 : suit UNE commande deposee au tray (cmd-<hex>) jusqu'a `faite` ou `annulee` ; imprime l'extrait
+    rendu par l'owner. Journal illisible : DIT, jamais lu comme « pas encore faite ». rc 0 = fin, 3 = delai.
+    NR tests/nr/test_job_watch_commande_nr.py."""
+    lire = lire or _lire_commandes
+    debut, illisible_dit = horloge(), False
+    while True:
+        try:
+            evts = [e for e in (lire() or []) if isinstance(e, dict) and e.get("id") == cmd_id]
+        except Exception as exc:  # noqa: BLE001 -- illisible n'est pas « en attente »
+            if not illisible_dit:
+                ecrire("COMMANDE %s : journal ILLISIBLE (%s) -- l'absence de fin n'est pas prouvee"
+                       % (cmd_id, type(exc).__name__))
+                illisible_dit = True
+            evts = []
+        fin = next((e for e in evts if e.get("evt") in _COMMANDE_FINIE), None)
+        if fin is not None:
+            extrait = str(fin.get("texte") or fin.get("sortie") or "")[:600]
+            ecrire("COMMANDE %s %s %s" % (cmd_id, fin.get("evt"), extrait))
+            return 0
+        if horloge() - debut >= max_s:
+            ecrire("COMMANDE %s : pas de fin en %d s (en attente au tray)" % (cmd_id, max_s))
+            return 3
+        dormir(intervalle)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # `--job` et `--task` s'excluent : un seul sujet par surveillance. Sans
@@ -1310,8 +1350,10 @@ def main(argv=None) -> int:
             return 2
         return surveiller_veilles(ids, a.max_s, a.intervalle, a.gel_s, db=a.db)
     if a.ordre:
+        if _re.fullmatch(r"cmd-[0-9a-f]{6,32}", a.ordre):  # 17/12 : commande deposee au tray
+            return surveiller_commande(a.ordre, max_s=min(a.max_s, 1800), intervalle=min(a.intervalle, 3))
         if not _re.fullmatch(r"ordre-[0-9a-f]{6,32}", a.ordre):
-            print("REFUS : --ordre attend un identifiant ordre-<hex>")
+            print("REFUS : --ordre attend un identifiant ordre-<hex> ou cmd-<hex>")
             return 2
         return surveiller_ordre(a.ordre, max_s=min(a.max_s, 1800), intervalle=min(a.intervalle, 3))
     if a.hub_restart:

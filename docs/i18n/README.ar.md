@@ -66,23 +66,14 @@
 
 <!-- DIST:nokido-agent -->
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**من PyPI** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), نُشر بعد إثبات التثبيت على Linux وWindows وmacOS. الكائن الكامل ومكوّناته المثبّتة (مع التحقق من المجاميع الاختبارية)، ثم الـ hub:
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno، llama.cpp، النماذج، حزمة المعرفة، الرمز المحلي
-nokido-doctor                     # ما لدى هذا الجهاز وما ينقصه وما لا يستطيع قراءته
-nokido-hub                        # ثم: curl http://localhost:8766/health
-```
-
-عميل فقط (يتصل بـ hub موجود): `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **ليس على PyPI بعد.** PyPI هو الفهرس الوحيد الذي يثق به هذا الملف: لا تصل إليه نسخة إلا بعد إثبات التثبيت على Linux وWindows وmacOS. حتى ذلك الحين، ثبّت من نسخة مستنسخة.
 <!-- PIP:END -->
 
 | المتطلب | المقيس |
 | ------- | ------ |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** ([protocol](../../docs/enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 **من نسخة مُستنسخة** — المسار الذي تستخدمه CI نفسها:
@@ -173,7 +164,7 @@ NEURAL SUBSTRATE
 
 ## الترخيص
 
-**AGPLv3-or-later** · تراخيص تجارية متاحة — انظر [`LICENSE`](../../LICENSE) و [`COMMERCIAL.md`](../../docs/archive/COMMERCIAL.md).
+**AGPLv3-or-later** · تراخيص تجارية متاحة — انظر [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

@@ -264,19 +264,17 @@ def escalate_embolie(conn, worker: str, breach: dict) -> dict:
     # sandbox/m2m.switch) ; `conn` reste la base du RAG pour coagulation_events.
     from nokido_agent.app.forge_db_path import open_m2m
     _m2m = open_m2m(timeout=10)
-    _m2m.execute(
-        "INSERT INTO agent_messages(id, from_agent, to_agent, correlation_id, "
-        "method, payload, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            msg_id,
-            "agt_coagulation",
-            "agt_naarob",
-            msg_id,
-            "alert.embolie",
-            payload,
-            "unread",
-            datetime.now().isoformat(),
-        ),
+    from nokido_agent.app import forge_m2m_protocol
+    forge_m2m_protocol.ecrire_message(
+        _m2m,
+        id=msg_id,
+        from_agent="agt_coagulation",
+        to_agent="agt_naarob",
+        correlation_id=msg_id,
+        method="alert.embolie",
+        payload=payload,
+        status="unread",
+        created_at=datetime.now().isoformat(),
     )
     # 3. Mark escalated
     conn.execute("UPDATE coagulation_events SET status='escalated' WHERE worker=? AND status='active'", (worker,))

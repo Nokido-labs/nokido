@@ -182,31 +182,29 @@ _BASE_FLOWS = [
 
 
 def _read_heartbeats(window_seconds: int) -> list:
-    now = time.time()
+    """Pouls du bac par le LECTEUR UNIQUE (E-003, 16/12 : forge_heartbeat.lire_tous). La politique reste ici (fenetre
+    `window_seconds`, champs session_*). Un pouls illisible ou sans horodatage rend `alive: None` (INCONNU) et son
+    statut canonique, jamais `False` : avant E-003 il etait declare mort (UNKNOWN != NO)."""
+    try:
+        from nokido_agent.app import forge_heartbeat as _fhb
+    except ImportError:  # repli checkout : app/ dans sys.path
+        import forge_heartbeat as _fhb
     results = []
-    for fp in glob.glob(str(_SANDBOX / "*.heartbeat")):
-        try:
-            data = json.loads(Path(fp).read_text(encoding="utf-8", errors="replace"))
-            ts = data.get("timestamp") or data.get("ts_unix") or data.get("ts") or 0
-            if isinstance(ts, str):  # ISO format possible
-                try:
-                    from datetime import datetime
-
-                    ts = datetime.fromisoformat(ts).timestamp()
-                except Exception:
-                    ts = 0
-            age = now - ts if ts else 99999
-            results.append(
-                {
-                    "name": Path(fp).stem,
-                    "age_s": round(age, 1),
-                    "alive": age < window_seconds,
-                    "errors": data.get("session_errors", 0),
-                    "embedded": data.get("session_embedded", 0),
-                }
-            )
-        except Exception:
-            results.append({"name": Path(fp).stem, "age_s": -1, "alive": False})
+    for p in _fhb.lire_tous():
+        if not p.get("lisible"):
+            results.append({"name": p["nom"], "age_s": -1, "alive": None, "statut": p.get("statut")})
+            continue
+        data = p["contenu"] if isinstance(p.get("contenu"), dict) else {}
+        age = float(p["age_s"])
+        results.append(
+            {
+                "name": p["nom"],
+                "age_s": round(age, 1),
+                "alive": age < window_seconds,
+                "errors": data.get("session_errors", 0),
+                "embedded": data.get("session_embedded", 0),
+            }
+        )
     return results
 
 

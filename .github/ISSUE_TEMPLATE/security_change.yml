@@ -1,0 +1,31 @@
+name: Security-sensitive change (not a vulnerability)
+description: Required before any PR touching the firewall, membrane, vault, hooks, RBAC rings, sandboxing or egress.
+title: "[security] "
+labels: ["security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Found a vulnerability? Do not open a public issue.** Use private disclosure as described in `SECURITY.md`.
+        This form is for *planned changes* to security-sensitive code, which CONTRIBUTING requires to be discussed
+        in a separate `security` issue before the PR.
+  - type: textarea
+    id: area
+    attributes:
+      label: Area and files
+      description: Which guard or module (for example the semantic firewall, the vault, a hook, ring resolution).
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: Intended change and why
+    validations:
+      required: true
+  - type: textarea
+    id: threat
+    attributes:
+      label: Threat model
+      description: What the change protects against, what it could weaken, and how you will prove both (tests).
+    validations:
+      required: true

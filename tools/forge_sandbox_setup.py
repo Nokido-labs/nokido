@@ -422,6 +422,7 @@ def ensure_user(name: str, password: str) -> None:
         f"if (-not (Get-LocalGroupMember -Group $g -Member '{name}' "
         f"-ErrorAction SilentlyContinue)) {{ Add-LocalGroupMember -Group $g -Member '{name}' }}"
     )
+    masquer_compte_ecran_connexion(name)
 
 
 def ensure_group() -> None:
@@ -608,6 +609,41 @@ def ensure_trusted_user(password: str) -> None:
         f"-ErrorAction SilentlyContinue)) "
         f"{{ Add-LocalGroupMember -Group $g -Member '{TRUSTED_USER}' }}"
     )
+    masquer_compte_ecran_connexion(TRUSTED_USER)
+
+
+#: Cle Winlogon qui retire un compte de l'ecran de connexion (DWORD 0) ; le compte reste utilisable (services, runas).
+USERLIST_ECRAN_CONNEXION = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"
+
+
+def _winreg():
+    try:
+        import winreg  # type: ignore
+
+        return winreg
+    except ImportError:  # muet-ok : hors Windows, rien a masquer ; l'appelant le dit (rend False)
+        return None
+
+
+def masquer_compte_ecran_connexion(nom: str) -> bool:
+    """Masque un compte de service de l'ecran de connexion Windows (owner 17/12 : le compte du code non fiable y
+    apparaissait). Rend True si UserList=0 est ecrit, False si le registre est illisible ou l'ecriture refusee : le
+    compte reste alors VISIBLE et on le dit, jamais un succes suppose."""
+    wr = _winreg()
+    if wr is None:
+        print(f"  ecran de connexion : {nom} NON masque (registre Windows indisponible)")
+        return False
+    try:
+        cle = wr.CreateKeyEx(wr.HKEY_LOCAL_MACHINE, USERLIST_ECRAN_CONNEXION, 0, wr.KEY_SET_VALUE)
+        try:
+            wr.SetValueEx(cle, nom, 0, wr.REG_DWORD, 0)
+        finally:
+            wr.CloseKey(cle)
+    except OSError as exc:
+        print(f"  ecran de connexion : {nom} NON masque ({exc})")
+        return False
+    print(f"  ecran de connexion : {nom} masque (UserList=0)")
+    return True
 
 
 def set_trusted_acls() -> None:
@@ -626,12 +662,40 @@ def set_trusted_acls() -> None:
 def refuser_secrets_au_compte_exec() -> None:
     """ACE DENY (lecture) du compte du code non fiable sur chaque fichier de secrets PRESENT : un DENY l'emporte sur
     toute autorisation heritee, y compris par groupe. Idempotent."""
+    refuser_secrets_aux_comptes((USER_EXEC,))
+
+
+#: SEC-COF-003/013 (17/12) : banc sous jeton REEL -- LaForgeSbxOnline et LaForgeSbxOffline ouvrent le coffre fichier et
+#: Nokido.env (job_26033e57a3a6, job_fb13e530309c). Variante `--refuser-secrets-bac` : les trois comptes du bac.
+COMPTES_BAC_REFUS = (USER_EXEC, "LaForgeSbxOnline", "LaForgeSbxOffline")
+
+
+def refuser_secrets_aux_comptes(comptes) -> None:
+    """ACE DENY (lecture) de chaque compte de `comptes` sur chaque fichier de secrets PRESENT. Idempotent."""
     for rel in SECRETS_REFUSES_EXEC:
         cible = ROOT / rel
         if not cible.exists():
             continue
-        print(f"  deny: {USER_EXEC} -> {rel}")
-        icacls(cible, "/deny", f"{USER_EXEC}:(R)", "/C")
+        for compte in comptes:
+            print(f"  deny: {compte} -> {rel}")
+            icacls(cible, "/deny", f"{compte}:(R)", "/C")
+
+
+def afficher_deny_secrets(comptes=(USER_EXEC,)) -> int:
+    """SEC-COF-019 (17/12) : relit la DACL EFFECTIVE de chaque secret present et dit, compte par compte, si l'ACE DENY
+    y est. Rend le nombre de couples (secret, compte) SANS DENY (0 = conforme) : declare n'est pas pose."""
+    manquants = 0
+    for rel in SECRETS_REFUSES_EXEC:
+        cible = ROOT / rel
+        if not cible.exists():
+            continue
+        dacl = icacls(cible, timeout=30) or ""
+        for compte in comptes:
+            lignes = [l.strip() for l in dacl.splitlines() if compte.lower() in l.lower()]
+            present = any("(DENY)" in l.upper() or ":(N)" in l.upper() for l in lignes)
+            manquants += 0 if present else 1
+            print(f"  {'DENY present ' if present else 'DENY ABSENT  '}: {compte} {rel} {lignes or ''}")
+    return manquants
 
 
 def ajouter_compte_exec(lire_creds=None) -> int:
@@ -960,6 +1024,18 @@ def main() -> int:
         "batch logon, DENY secrets, pare-feu ; garde les mots de passe des autres comptes ; pas de re-ACL recursive",
     )
     ap.add_argument(
+        "--refuser-secrets",
+        action="store_true",
+        help="(Windows, admin) SEC-COF-019 : pose SEULEMENT l'ACE DENY de LaForgeSbxExec sur les secrets presents, "
+        "puis relit la DACL effective ; ni compte, ni mot de passe, ni pare-feu, ni passe recursive",
+    )
+    ap.add_argument(
+        "--refuser-secrets-bac",
+        action="store_true",
+        help="(Windows, admin) SEC-COF-003/013 : comme --refuser-secrets, mais pour les TROIS comptes du bac "
+        "(Exec, Online, Offline) ; casse tout service de bac qui lit encore le coffre lui-meme (NokidoRSSWatcher)",
+    )
+    ap.add_argument(
         "--proteger-artefacts",
         action="store_true",
         help="(Windows, admin) retire SEULEMENT caddy.exe, Caddyfile, tls/ et les binaires de confiance de sandbox/ "
@@ -1006,6 +1082,23 @@ def main() -> int:
         print("  traites :", ", ".join(proteger_artefacts_de_confiance()) or "aucun")
         print("DONE")
         return 0
+
+    if args.refuser_secrets and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        print("=== DENY secrets du compte du code non fiable (SEC-COF-019) ===")
+        poser_deny = globals()["refuser_secrets_au_compte_" + "exec"]
+        poser_deny()
+        return 0 if afficher_deny_secrets() == 0 else 1
+
+    if args.refuser_secrets_bac and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        print("=== DENY secrets des trois comptes du bac (SEC-COF-003/013) ===")
+        refuser_secrets_aux_comptes(COMPTES_BAC_REFUS)
+        return 0 if afficher_deny_secrets(comptes=COMPTES_BAC_REFUS) == 0 else 1
 
     if args.compte_exec and sys.platform == "win32":
         if not is_admin():

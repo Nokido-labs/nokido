@@ -68,7 +68,7 @@
   "app/forge_docker_audit.py|app/forge_lifecycle_audit.py",
   "app/forge_durable.py|app/forge_extism_plugin.py",
   "app/forge_flow_control.py|app/forge_keeper_base.py|app/forge_nervous_map.py|app/forge_organ_agents.py|app/forge_resolver.py|app/forge_task_duo.py|app/forge_videur.py|app/forge_workflow.py|tools/forge_coagulation.py|tools/forge_memory_keeper.py|tools/forge_organ_pulse.py|tools/forge_roadmap_keeper.py",
-  "app/forge_gemini_bridge.py|app/forge_ghost_router.py|app/forge_handler_advanced.py|app/forge_knowledge_harvester.py|app/forge_openrouter.py|app/forge_recursive_debugger.py|app/forge_research_agent.py|app/forge_swarm_team.py|app/forge_task_router.py",
+  "app/forge_gemini_bridge.py|app/forge_handler_advanced.py|app/forge_knowledge_harvester.py|app/forge_openrouter.py|app/forge_recursive_debugger.py|app/forge_research_agent.py|app/forge_swarm_team.py|app/forge_task_router.py",
   "app/forge_github_mcp_connector.py",
   "app/forge_handler_patch.py|app/forge_mixin_patch.py",
   "app/forge_handler_rag.py|app/forge_mixin_patch.py",

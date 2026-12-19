@@ -66,23 +66,14 @@ Nokidoは**宣言された**、**観測された**、**検証された**もの�
 
 <!-- DIST:nokido-agent -->
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**PyPI から** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), Linux・Windows・macOS でのインストール検証後に公開. 完全なオーガニズム、固定されたコンポーネント（チェックサム検証済み）、そして hub：
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno、llama.cpp、モデル、ナレッジパック、ローカルトークン
-nokido-doctor                     # このマシンにあるもの、足りないもの、読めないもの
-nokido-hub                        # 次に：curl http://localhost:8766/health
-```
-
-クライアントのみ（既存の hub に接続）： `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **まだ PyPI にありません。** この README が信頼するインデックスは PyPI だけです：バージョンは Linux・Windows・macOS でのインストール検証後にのみ公開されます。それまではクローンからインストールしてください。
 <!-- PIP:END -->
 
 | 要件 | 実測 |
 | ---- | ---- |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** ([protocol](../../docs/enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 **クローンから始める** — CIが使用するパス：
@@ -173,7 +164,7 @@ NEURAL SUBSTRATE
 
 ## ライセンス
 
-**AGPLv3-or-later** · 商用ライセンス利用可能 — [`LICENSE`](../../LICENSE)と[`COMMERCIAL.md`](../../docs/archive/COMMERCIAL.md)を参照。
+**AGPLv3-or-later** · 商用ライセンス利用可能 — [`LICENSE`](../../LICENSE)を参照。
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

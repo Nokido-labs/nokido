@@ -811,12 +811,14 @@ def _resolve_identity_core(agent_hdr: str, token: str = "", local: bool = True,
 def borne_porteur_maitre(ring, agent) -> tuple:
     """Regle PURE de la borne du jeton maitre -- SOURCE UNIQUE (videur ET repli du hub).
 
-    Porteur du maitre se declarant un autre nom que MASTER/MASTER_TOKEN, interrupteur
-    LAFORGE_MASTER_BORNE=1 (lu a chaque appel) -> ring >= _HEADER_FLOOR_RING.
+    Porteur du maitre se declarant un autre nom que MASTER/MASTER_TOKEN -> ring >= _HEADER_FLOOR_RING.
+    IDN-RBAC-005 (15/12) : ARMEE PAR DEFAUT. Interrupteur LAFORGE_MASTER_BORNE lu a chaque appel ;
+    seule la valeur explicite "0" desarme (rollback owner). Avant, seul "1" armait : tout lanceur sans la
+    variable rendait au porteur du maitre le ring de l'organe declare (fail-open).
     Rend (ring, borne_appliquee)."""
     if agent in ("MASTER", "MASTER_TOKEN"):
         return int(ring), False
-    if _os.environ.get("LAFORGE_MASTER_BORNE") == "1" and int(ring) < _HEADER_FLOOR_RING:
+    if _os.environ.get("LAFORGE_MASTER_BORNE", "1") != "0" and int(ring) < _HEADER_FLOOR_RING:
         return _HEADER_FLOOR_RING, True
     return int(ring), False
 

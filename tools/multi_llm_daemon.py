@@ -164,23 +164,19 @@ def _mark_read(conn: sqlite3.Connection, msg_id: str) -> None:
 
 
 def _write_result(conn: sqlite3.Connection, original: sqlite3.Row, result_text: str) -> None:
-    conn.execute(
-        """INSERT OR REPLACE INTO agent_messages
-           (id, from_agent, to_agent, correlation_id, method, payload, result, status, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?)""",
-        (
-            str(uuid.uuid4()),
-            original["to_agent"],  # from = l'agent qui a traité
-            original["from_agent"] or "agt_claude",  # to   = l'expéditeur original
-            original["id"],
-            "task.result",
-            json.dumps({"original_method": original["method"]}, ensure_ascii=False),
-            result_text[:4000],
-            "unread",
-            time.strftime("%Y-%m-%dT%H:%M:%S"),
-        ),
+    from nokido_agent.app import forge_m2m_protocol
+    forge_m2m_protocol.ecrire_message(
+        conn,
+        id=str(uuid.uuid4()),
+        from_agent=original["to_agent"],  # from = l'agent qui a traité
+        to_agent=original["from_agent"] or "agt_claude",  # to   = l'expéditeur original
+        correlation_id=original["id"],
+        method="task.result",
+        payload=json.dumps({"original_method": original["method"]}, ensure_ascii=False),
+        result=result_text[:4000],
+        status="unread",
+        created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
     )
-    conn.commit()
 
 
 # ─── Backends LLM ────────────────────────────────────────────────────────────
@@ -295,14 +291,7 @@ def _groq_key() -> str:
     if key:
         return key
     key = os.environ.get("GROQ_API_KEY", "")
-    if key:
-        return key
-    env_file = ROOT / "Nokido.env"
-    if env_file.exists():
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("GROQ_API_KEY="):
-                return line.split("=", 1)[1].strip()
-    return ""
+    return key
 
 
 def call_groq(prompt: str, timeout: int = 30) -> str:

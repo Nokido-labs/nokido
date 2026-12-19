@@ -1114,7 +1114,7 @@ def juge_outils(item: dict, tool_calls) -> bool:
 def tier_proxy(nom: str):
     """cost_tier du registre du proxy (0 = gratuit/local/abonnement). Illisible -> None (jamais suppose gratuit)."""
     try:
-        t = getattr(_registre_proxy()[nom], "cost_tier")
+        t = _registre_proxy()[nom].cost_tier
     except Exception:  # noqa: BLE001 - registre/hub/attribut illisible
         return None
     return t if isinstance(t, int) and not isinstance(t, bool) and t >= 0 else None

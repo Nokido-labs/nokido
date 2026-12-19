@@ -16,6 +16,13 @@ from nokido_agent.app import forge_tool_forger as F
 def _sans_dev_ni_wasm(monkeypatch):
     monkeypatch.setattr(SEC, "_mode_dev_atteste", lambda *a, **k: False)
     monkeypatch.setattr(F, "_wasm_arme", lambda *a, **k: False)
+    # SEC-COF-017 (17/12) : hermetique -- le compte du bac ne depend plus des vrais identifiants de la machine
+    # (illisibles depuis le compte de test : avant, repli muet sur LaForgeSbxOffline ; desormais refus).
+    import sys as _sys
+    for _nom in ("app.forge_sandbox_exec", "forge_sandbox_exec"):
+        _m = _sys.modules.get(_nom)
+        if _m is not None:
+            monkeypatch.setattr(_m, "_load_creds", lambda _m=_m: {_m.USER_EXEC: "x"})
 
 
 def test_bac_non_pret_dit_son_motif_et_ne_lance_rien(monkeypatch):

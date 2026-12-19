@@ -48,8 +48,9 @@ class MutationPredictor:
             self._model = None
             self._threshold = self.THRESHOLD
             return
-        with open(MODEL_PATH, "rb") as f:
-            data = pickle.load(f)
+        import joblib
+
+        data = joblib.load(MODEL_PATH)
         self._model = data["model"]
         self._threshold = data.get("threshold", self.THRESHOLD)
         self._features = data.get("features", self.FEATURES)

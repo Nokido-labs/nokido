@@ -258,6 +258,77 @@ def demarrer_pouls_service_http(nom: str, url: str, intervalle_s: float | None =
 ECHAPPEMENT_S = 45
 
 
+# --- E-003 (matrice bus) : LECTEUR UNIQUE des pouls `sandbox/*.heartbeat` ------------------------------------------
+# Etude docs/gouvernance/ETUDE_E003_LECTEUR_UNIQUE_POULS_2026-12-16.md : 13 lecteurs, chacun son parseur et ses seuils.
+# Ici les FAITS et un statut canon ; un consommateur garde sa politique (fenetre de cycle long) mais ne parse plus.
+# Ecart assume a l'etude (constitution STALE != DEAD) : l'age seul ne rend jamais DEAD, DEAD = pid PROUVE mort.
+POULS_FRESH_S = 300.0
+POULS_OK_S = 3600.0
+
+
+def _pid_vivant(pid) -> bool | None:
+    """True/False prouve par psutil ; None si illisible (pas de preuve, ni de vie ni de mort)."""
+    try:
+        import psutil
+
+        return bool(psutil.pid_exists(int(pid)))
+    except Exception:  # noqa: BLE001 - muet-ok : None EST le signal « illisible », rendu a l'appelant
+        return None
+
+
+def lire_pouls(nom: str) -> dict:
+    """Lit `sandbox/<nom>.heartbeat`. Rend {nom, present, lisible, ts, age_s, pid, pid_vivant, statut, contenu}.
+
+    statut : FRESH (< 300 s) | OK (< 3600 s) | STALE | DEAD (pid PROUVE mort) | UNKNOWN (absent ou illisible)."""
+    f = _ROOT / "sandbox" / ("%s.heartbeat" % nom)
+    r = {"nom": nom, "present": f.exists(), "lisible": False, "ts": None, "age_s": None, "pid": None,
+         "pid_vivant": None, "statut": "UNKNOWN", "contenu": None}
+    if not r["present"]:
+        return r
+    try:
+        contenu = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - muet-ok : illisible rendu explicitement (lisible=False, UNKNOWN)
+        return r
+    if not isinstance(contenu, dict):
+        return r
+    ts = None
+    for cle in ("ts", "ts_unix", "timestamp"):
+        v = contenu.get(cle)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            ts = float(v)
+            break
+        if isinstance(v, str) and v:
+            # L'ECRIVAIN canonique (beat_daemon) date en ISO LOCAL "%Y-%m-%dT%H:%M:%S" : le lecteur canonique doit
+            # le lire, sinon tout pouls du canon serait UNKNOWN (trou trouve par le NR E-002 de NEMOTRON, 16/12).
+            try:
+                from datetime import datetime as _dt
+                d = _dt.fromisoformat(v.replace("Z", "+00:00"))
+                ts = d.timestamp()  # naive = heure locale, comme l'ecrit beat_daemon
+                break
+            except ValueError:  # muet-ok : ts non ISO -> cle suivante ; aucun ts = lisible=False rendu (UNKNOWN)
+                continue
+    r["contenu"] = contenu
+    if ts is None:
+        return r
+    r.update(lisible=True, ts=ts, age_s=max(0.0, time.time() - ts), pid=contenu.get("pid"))
+    if r["pid"] is not None:
+        r["pid_vivant"] = _pid_vivant(r["pid"])
+    if r["pid_vivant"] is False:
+        r["statut"] = "DEAD"
+    elif r["age_s"] < POULS_FRESH_S:
+        r["statut"] = "FRESH"
+    elif r["age_s"] < POULS_OK_S:
+        r["statut"] = "OK"
+    else:
+        r["statut"] = "STALE"
+    return r
+
+
+def lire_tous() -> list[dict]:
+    """Tous les pouls du bac, par le lecteur unique."""
+    return [lire_pouls(f.name[: -len(".heartbeat")]) for f in sorted((_ROOT / "sandbox").glob("*.heartbeat"))]
+
+
 class Cadence:
     """Horloge d'un daemon : un TICK court porte le POULS, le travail lourd se
     declenche tous les N ticks.
@@ -346,6 +417,7 @@ class Cadence:
         except Exception:  # noqa: BLE001  # muet-ok : l'echec de lecture est traite
             # juste en dessous comme une absence de pouls, etat explicite et publie.
             pouls = None
+        avant = self.rythme
         if pouls:
             self.rythme = "sinusal"
             self.tick_coeur = pouls.get("tick")
@@ -355,6 +427,36 @@ class Cadence:
             self.rythme = "echappement"
             self.tick_coeur = None
             self.tick_s = self.echappement_s
+        if self.rythme != avant:
+            self._declarer_rythme(avant)
+
+    def _declarer_rythme(self, avant: str) -> None:
+        """E-008 (matrice bus) : un participant prive du tick le DIT au journal du corps, et alerte.
+
+        TRANSITIONS seules (jamais chaque tick). On constate qu'on ne peut pas s'accorder, jamais « coeur mort »
+        (STALE != DEAD). L'incident COEUR_INACCESSIBLE a une charge constante : N organes prives du meme coeur
+        font UN incident non traite (dedup de `persist`), pas N alertes. Un journal indisponible ne casse jamais
+        la cadence : l'organe perfuse continue de battre en echappement."""
+        if self.rythme == "echappement" and avant != "echappement":
+            kind, constat = "RYTHME_ECHAPPEMENT", "impossible de s'accorder sur le tick central ; cause : diagnostic"
+        elif self.rythme == "sinusal" and avant == "echappement":
+            kind, constat = "RYTHME_SINUSAL_RETROUVE", "tick central retrouve"
+        else:
+            return
+        try:
+            from nokido_agent.app import forge_critical_events as _fce
+
+            _fce.journaliser(kind, self.nom, {"avant": avant, "apres": self.rythme, "tick_s": self.tick_s,
+                                              "constat": constat})
+            if kind == "RYTHME_ECHAPPEMENT":
+                _fce.persist("COEUR_INACCESSIBLE", "high",
+                             {"constat": "au moins un organe ne peut pas s'accorder sur le tick central",
+                              "lire": "journal_corps kind=RYTHME_ECHAPPEMENT (producer = organe)"})
+        except Exception as e:  # noqa: BLE001
+            import logging as _logging
+
+            _logging.getLogger(__name__).warning("[E-008] rythme %s de %s NON journalise (%s)", self.rythme, self.nom,
+                                                 type(e).__name__)
 
     def tour(self) -> bool:
         """Avance d'un tour. Rend True quand le travail lourd est du.

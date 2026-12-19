@@ -117,9 +117,24 @@ def hash_lock(rapport) -> str:
 
     Hacher le fichier ferait changer l'empreinte a chaque retouche d'en-tete —
     l'empreinte cesserait de mesurer les dependances pour mesurer un commentaire.
+
+    v1 GELEE (lot C2, 17/12) : paquets + racines seulement. Les deux locks du depot portent deja des --hash= ; y
+    ajouter les hashes changerait leur empreinte, rendrait DIVERGENTES toutes les preuves existantes et invaliderait
+    toutes les cles d'env (`cle_env`). L'integrite vit dans `hash_lock_v2`. NR : test_ci_proof_manifeste_nr (LOCKH).
     """
     brut = json.dumps({"paquets": rapport.get("paquets") or {},
                        "racines": sorted(rapport.get("racines") or ())},
+                      sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(brut.encode("utf-8")).hexdigest()
+
+
+def hash_lock_v2(rapport) -> str:
+    """PROV-LOCKH-001 : empreinte VERSIONNEE du lock, qui couvre aussi les `--hash=` et les index (`extra_index`) --
+    ce qui change la distribution installee, pas seulement sa version. Marquee `v: 2` : jamais egale a la v1."""
+    brut = json.dumps({"v": 2, "paquets": rapport.get("paquets") or {},
+                       "racines": sorted(rapport.get("racines") or ()),
+                       "hashes": {n: sorted(v) for n, v in (rapport.get("hashes") or {}).items() if v},
+                       "extra_index": sorted(rapport.get("extra_index") or ())},
                       sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(brut.encode("utf-8")).hexdigest()
 

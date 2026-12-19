@@ -50,7 +50,9 @@ export async function reverifierPort(
 }
 
 export function decisionWake(status: string, pid: number | null): { demarrer: boolean; motif?: string } {
-  if (status === "sleeping" || status === "quarantine") return { demarrer: true };
+  // 18/12 : "blocked" (ressource absente) -- un wake explicite vaut rearmement ; startService le persiste avant de
+  // lever le blocage, et refuse si la persistance echoue.
+  if (status === "sleeping" || status === "quarantine" || status === "blocked") return { demarrer: true };
   if (status !== "degraded") return { demarrer: false };
   if (pid === null) return { demarrer: true };
   return { demarrer: false, motif: `degraded mais le processus PID ${pid} vit : utiliser restart` };

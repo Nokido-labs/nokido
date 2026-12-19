@@ -451,12 +451,41 @@ def avec_verrou_et_traces(sha: str, dossier: Path, derouler, chemin: Path = TEMO
         retirer_temoin(chemin)
 
 
+def generer_link_intoto(step_name: str, command, materials: dict, products: dict, signataire, *,
+                        executant_id: str | None = None, signataire_id: str = "hub-control-plane",
+                        byproducts: dict | None = None, environment: dict | None = None) -> tuple:
+    """INTOTO-SEP-001 (in-toto §1.5.3) : genere et signe un link in-toto depuis le plan de controle,
+    JAMAIS par l'executant de l'etape."""
+    if not step_name or not str(step_name).strip():
+        return None, "INTOTO-SEP-001 : nom d'etape requis"
+    if executant_id is not None and str(executant_id).strip().lower() == str(signataire_id or "").strip().lower():
+        return None, ("INTOTO-SEP-001 : l'executant (%s) ne peut pas generer ni signer son propre link in-toto"
+                      % executant_id)
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+    link = {
+        "_type": "link",
+        "name": str(step_name),
+        "command": [str(c) for c in (command or ())],
+        "materials": dict(materials or {}),
+        "products": dict(products or {}),
+        "byproducts": dict(byproducts or {}),
+        "environment": dict(environment or {}),
+    }
+    env = sh.emettre_dsse(link, signataire, payload_type=sh.DSSE_PAYLOAD_TYPE_INTOTO)
+    return env, None
+
+
 def signer_run(preuve, run_id: str, signataire, journal: Path = JOURNAL_RUNS, racine: Path = ROOT,
                executer=subprocess.run, racine_preuves=None) -> dict:
     """PRV-001 etape 4 (spec §3 bis) : appele par le PLAN DE CONTROLE (action hub `signer_preuve_ci`, identite HUB),
     jamais par le compte de la CI. Ne croit pas la CI sur parole (INTOTO-SEP-001) : TERMINAL du run relu, arbre
     T0/T_fin INCHANGE, sha du run = target_sha, arbre git RECALCULE ici = observed_tree ; puis `forge_ci_proof.signer`
-    (certifie + lien aux octets). Ecrit `<preuve>.jws` a cote. NR : tests/nr/test_ci_reference_signer_run_nr.py"""
+    (certifie + lien aux octets). Ecrit `<preuve>.jws`, `<preuve>.dsse.json` et `<preuve>.link.dsse.json` a cote.
+    NR : tests/nr/test_ci_reference_signer_run_nr.py"""
+    import hashlib
     import json
     try:
         import forge_ci_proof as cp
@@ -511,9 +540,29 @@ def signer_run(preuve, run_id: str, signataire, journal: Path = JOURNAL_RUNS, ra
     jeton, motif = cp.signer(preuve, signataire, arbre=t["arbre"], octets=octets)
     if not jeton:
         return refus(motif)
+    env_dsse, motif_dsse = cp.signer_dsse(preuve, signataire, arbre=t["arbre"], octets=octets)
+    if not env_dsse:
+        return refus(motif_dsse)
+    link_dsse, motif_link = generer_link_intoto(
+        "ci-reference",
+        ["forge_ci_reference", "--sha", sha],
+        materials={"source": {"gitCommit": sha, "gitTree": arbre_git}},
+        products={preuve.name: {"sha256": hashlib.sha256(octets).hexdigest()}},
+        signataire=signataire,
+        executant_id="ci-runner",
+        signataire_id="hub-control-plane",
+        byproducts={"run_id": run_id, "arbre": t["arbre"]},
+    )
+    if not link_dsse:
+        return refus(motif_link)
     jws = preuve.with_suffix(".jws")
     jws.write_text(jeton + "\n", encoding="utf-8")
-    return {"ok": True, "jws": str(jws), "kid": signataire.kid, "sha": sha, "run_id": run_id}
+    dsse_path = preuve.with_suffix(".dsse.json")
+    dsse_path.write_text(json.dumps(env_dsse, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    link_path = preuve.with_suffix(".link.dsse.json")
+    link_path.write_text(json.dumps(link_dsse, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"ok": True, "jws": str(jws), "dsse": str(dsse_path), "link_dsse": str(link_path),
+            "kid": signataire.kid, "sha": sha, "run_id": run_id}
 
 
 IDENTITE = "CI_REFERENCE"

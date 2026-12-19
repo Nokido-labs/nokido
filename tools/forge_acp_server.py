@@ -229,6 +229,7 @@ class _Session:
         self.id = sid
         self.cwd = cwd
         self.cancel = threading.Event()
+        self.tour = None  # thread du tour ACTIF : un seul a la fois par session (spec ACP, P1 owner 16/12)
 
 
 class ACPServer:
@@ -243,6 +244,20 @@ class ACPServer:
         self._rid_seq = 0
         self._pending = {}
         self._turns = []
+
+    def fermer(self, timeout_s=5.0):
+        """Transport ferme : annuler chaque session puis ATTENDRE ses tours (borne). Rend le nombre encore vivants.
+
+        Consultation 16/12 (introspect forge_acp_server) : aucune fermeture existante. NR
+        tests/nr/test_acp_un_tour_et_fermeture_nr.py : serve_ws ne faisait que journaliser FERMETURE, les
+        threads de tour survivaient a la deconnexion.
+        """
+        for s in list(self._sessions.values()):
+            s.cancel.set()
+        limite = time.time() + max(0.0, timeout_s)
+        for t in list(self._turns):
+            t.join(timeout=max(0.0, limite - time.time()))
+        return sum(1 for t in self._turns if t.is_alive())
 
     def _log(self, msg):
         sys.stderr.write(f"[acp_server] {msg}\n")
@@ -343,7 +358,13 @@ class ACPServer:
         params = obj.get("params") or {}
         if method == "initialize":
             client_pv = params.get("protocolVersion", PROTOCOL_VERSION)
-            negotiated = min(int(client_pv or PROTOCOL_VERSION), PROTOCOL_VERSION)
+            try:
+                negotiated = min(int(client_pv or PROTOCOL_VERSION), PROTOCOL_VERSION)
+            except (TypeError, ValueError):
+                # NR test_acp_set_mode_et_init_nr : version illisible = Invalid params, jamais une exception.
+                self._reply(rid, error={"code": -32602,
+                                        "message": "protocolVersion must be an integer"})
+                return
             self._reply(rid, {
                 "protocolVersion": negotiated,
                 "agentCapabilities": {
@@ -386,7 +407,11 @@ class ACPServer:
             self._reply(rid, error={"code": -32601,
                                     "message": "loadSession not supported"})
         elif method == "session/set_mode":
-            self._reply(rid, {})
+            # Aucun mode annonce dans `initialize` : un `{}` serait un succes sans effet (meme faute que
+            # l'ancien `authenticate`). Meme reponse que `session/load`. Le jour ou des modes sont annonces,
+            # cette branche doit les APPLIQUER. NR : tests/nr/test_acp_set_mode_et_init_nr.py
+            self._reply(rid, error={"code": -32601,
+                                    "message": "session modes not supported: none advertised"})
         elif method == "session/prompt":
             self._start_turn(rid, params)
         else:
@@ -408,38 +433,61 @@ class ACPServer:
             self._reply(rid, error={"code": -32602,
                                     "message": f"unknown session: {sid}"})
             return
+        # Un seul tour actif par session (NR test_acp_un_tour_et_fermeture_nr.py) : un 2e prompt effacait
+        # l'annulation du 1er (`cancel.clear()`) et faisait tourner deux cerveaux dans la meme session.
+        actif = getattr(s, "tour", None)
+        if actif is not None and actif.is_alive():
+            self._reply(rid, error={"code": -32600,
+                                    "message": "prompt turn already in progress for session %s" % sid})
+            return
         s.cancel.clear()
         text = "".join(_texts(params.get("prompt")))
 
         def _run():
+            # NR tests/nr/test_acp_tour_stopreason_nr.py (inventaire ACP 16/12) :
+            # - client a annule -> `cancelled`, MEME si le cerveau rend un resultat apres (spec ACP v1) ;
+            # - delai depasse -> `max_turn_requests` (il etait ecrase en `cancelled` : le delai pose le meme drapeau) ;
+            # - panne interne -> erreur JSON-RPC -32603, jamais `refusal` (un refus est une decision du modele).
             ctx = TurnContext(self, sid, text)
             stop = STOP_END_TURN
+            expire = False
             deadline = time.time() + TURN_TIMEOUT_S
             try:
                 holder = {}
 
                 def _call():
-                    holder["r"] = self.brain.respond(ctx)
+                    try:
+                        holder["r"] = self.brain.respond(ctx)
+                    except Exception as exc_cerveau:  # noqa: BLE001 - remonte au tour, dit plus bas
+                        holder["exc"] = exc_cerveau
 
                 worker = threading.Thread(target=_call, daemon=True)
                 worker.start()
                 while worker.is_alive():
                     if time.time() > deadline:
+                        expire = True
                         s.cancel.set()
-                        stop = STOP_MAX_TURN_REQUESTS
                         break
                     worker.join(timeout=0.1)
-                if "r" in holder:
-                    stop = holder["r"] or STOP_END_TURN
+                if "exc" in holder:
+                    raise holder["exc"]
+                if expire:
+                    stop = STOP_MAX_TURN_REQUESTS
                 elif s.cancel.is_set():
                     stop = STOP_CANCELLED
+                elif "r" in holder:
+                    stop = holder["r"] or STOP_END_TURN
             except Exception as exc:  # noqa: BLE001
                 self._log(f"turn error: {exc}")
-                stop = STOP_REFUSAL
+                self._reply(rid, error={"code": -32603, "message": "internal error during turn: %s"
+                                        % type(exc).__name__})
+                return
             self._reply(rid, {"stopReason": stop})
 
         t = threading.Thread(target=_run, daemon=True)
+        self._turns = [x for x in self._turns if x.is_alive()]
         self._turns.append(t)
+        s.tour = t
         t.start()
 
     def handle_obj(self, obj):
@@ -548,6 +596,11 @@ def _acp_secret_attendu():
     return None, "aucun jeton au coffre (FORGE_ACP_TOKEN)"
 
 
+# Identite PROUVEE par le jeton ACP actuel : un secret PARTAGE ne prouve qu'une chose, « detenteur du jeton ACP ».
+# Des jetons PAR AGENT (forge_auth_tokens.login_agent) permettront une identite nominative (analyse owner 16/12, P1).
+IDENTITE_JETON_ACP_PARTAGE = "acp_ws:detenteur_jeton_partage"
+
+
 def _acp_admission(request):
     """(ok, agent, motif). L'identite vient du JETON, jamais de l'en-tete seul.
 
@@ -566,8 +619,12 @@ def _acp_admission(request):
         return False, None, "aucun Bearer presente"
     if not hmac.compare_digest(presente, attendu):
         return False, None, "jeton invalide"
-    agent = (request.headers.get("X-Agent-Name") or "").strip()[:40] or "anonyme-authentifie"
-    return True, agent, "jeton %s accepte" % source
+    # Analyse owner 16/12 (P1 securite), NR tests/nr/test_acp_ws_identite_du_credential_nr.py : le nom pris dans
+    # `X-Agent-Name` APRES validation d'un jeton partage laissait tout detenteur se dire CLAUDE ou OWNER. L'identite
+    # est celle que le credential prouve ; le nom declare n'est que journalise, marque DECLARE.
+    declare = (request.headers.get("X-Agent-Name") or "").strip()[:40]
+    return True, IDENTITE_JETON_ACP_PARTAGE, "jeton %s accepte ; nom DECLARE (non prouve) : %s" % (
+        source, declare or "aucun")
 
 
 def serve_ws(host=None, port=None):
@@ -622,7 +679,9 @@ def serve_ws(host=None, port=None):
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
-            _acp_journal("FERMETURE", agent=agent, conn=conn_id, lignes=n)
+            # Deconnexion : annuler et attendre les tours hors de la boucle (join bloquant).
+            restants = await loop.run_in_executor(None, srv.fermer, 5.0)
+            _acp_journal("FERMETURE", agent=agent, conn=conn_id, lignes=n, tours_restants=restants)
         return ws
 
     app = web.Application()

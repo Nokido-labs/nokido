@@ -32,7 +32,7 @@ for _p in (str(ROOT), str(ROOT / "app")):
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", r"C:/nokido/ms-playwright")
 os.environ.setdefault("LAFORGE_JTI_PERSIST", "0")
 
-SECRET = "SECRET-NE-DOIT-PAS-SORTIR-123"
+SECRET = "SECRET-NE-DOIT-PAS-SORTIR-123"  # gitleaks:allow
 
 
 def _port_libre() -> int:
@@ -134,7 +134,7 @@ def portail(monkeypatch, sources):
     from app.web_hub import auth as wa
     from app.web_hub import service_intention as si
 
-    cfg = wa.AuthConfig(enabled=True, admin_token="g7" * 20, jwt_secret=b"g-hub-vues" * 4,
+    cfg = wa.AuthConfig(enabled=True, admin_token="g7" * 20, jwt_secret=b"g-hub-vues" * 4,  # gitleaks:allow
                         jwt_ttl_s=600, fail_closed=False)
     monkeypatch.setattr(web_app, "AUTH_CFG", cfg)
     monkeypatch.setattr(si, "list_services_status", lambda *a, **k: [])

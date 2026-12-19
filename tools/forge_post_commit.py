@@ -753,6 +753,29 @@ def update_readme_stats(dry_run: bool = False) -> dict:
 
 
 # ── MAIN ──────────────────────────────────────────────────────────────────────
+def _enregistrer_creations_intention(sha: str, added_files: list[str], message: str) -> None:
+    """Journalise l'intention des creations de modules/dossiers dans app/ et tools/."""
+    from nokido_agent.app.forge_intention_journal import extraire_creations_et_intentions, record
+
+    info = extraire_creations_et_intentions(added_files, message)
+    creations = info["creations"]
+    if not creations:
+        return
+    target = creations[0] if len(creations) == 1 else f"{len(creations)} creations"
+    record(
+        agent="post_commit",
+        intent_type="module_created",
+        target=target,
+        payload={
+            "sha": sha,
+            "intent": info["intent"],
+            "refs": info["refs"],
+            "creations": creations,
+            "n_files": len(creations),
+        },
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Nokido post-commit automation")
     parser.add_argument("--dry-run", action="store_true", help="Simulation sans écriture")
@@ -801,6 +824,20 @@ def main():
                 print("[gate][red][warn] %s : correctif sans RED vu cite (non bloquant)" % sha)
         except Exception as _e:  # noqa: BLE001 - non bloquant, mais DIT
             log.warning("garde RED : echec (%s: %s)", type(_e).__name__, _e)
+
+    if not args.dry_run:
+        try:
+            _added = subprocess.run(
+                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "--diff-filter=A", sha],
+                capture_output=True, text=True, errors="replace", encoding="utf-8", cwd=str(ROOT),
+            ).stdout.splitlines()
+            _corps_ic = subprocess.run(
+                ["git", "log", "-1", "--pretty=%b"],
+                capture_output=True, text=True, errors="replace", encoding="utf-8", cwd=str(ROOT),
+            ).stdout
+            _enregistrer_creations_intention(sha, _added, f"{msg}\n{_corps_ic}")
+        except Exception as _e:  # noqa: BLE001 - non bloquant, mais DIT
+            log.warning("intention creation : echec (%s: %s)", type(_e).__name__, _e)
 
     # 1. Fichiers modifiés
     changed = get_changed_files(args.commit)

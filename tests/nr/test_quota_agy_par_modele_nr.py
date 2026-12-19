@@ -61,7 +61,12 @@ def test_point1_source_unique_table_et_tache_M_ne_part_jamais_sur_opus():
 
     # Hydrogen epuise -> repli declare : claude-sonnet-5-5-low, jamais Opus. 02/12 (797137820) : gemini-3.8-flash-low,
     # plus servi par AGY, n'est plus le 1er repli.
+    # 16/12 (owner « sur neon, argon et carbon il doit repondre ») : Gemini neon puis carbon AVANT le groupe Claude.
     te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-hydrogen-low")
+    assert te._modele_agy("taille: M", maintenant=maintenant) == "gemini-4-neon-low"
+    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-neon-low")
+    assert te._modele_agy("taille: M", maintenant=maintenant) == "gemini-4-carbon-low"
+    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-carbon-low")
     m_repli = te._modele_agy("taille: M", maintenant=maintenant)
     assert m_repli == "claude-sonnet-5-5-low"
     assert "opus" not in (m_repli or "").lower()
@@ -75,6 +80,8 @@ def test_point1_repli_epuise_rend_none_ou_modelehorsquota():
     maintenant = time.time()
     te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-hydrogen-low")
     te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-3.8-flash-low")
+    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-neon-low")
+    te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="gemini-4-carbon-low")
     te._noter_indisponibilite("AGY", "RIEN PRODUIT", MSG_QUOTA_REEL, modele="claude-sonnet-5-5-low")
     assert te._modele_agy("taille: M", maintenant=maintenant) is None
 

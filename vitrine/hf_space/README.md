@@ -17,11 +17,11 @@ The source of truth is the public repository:
 **[github.com/Nokido-labs/nokido](https://github.com/Nokido-labs/nokido)** — published at commit
 `{{SHA_PUBLIC}}` when this page was last updated.
 
-Read-only mirrors of the same public repository: [Codeberg](https://codeberg.org/user/nokido-public) ·
+Read-only mirrors of the same public repository: [Codeberg](https://codeberg.org/Naarob/nokido-public) ·
 [GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) —
 issues and contributions on GitHub.
 
-Install: `pip install nokido-agent` ([PyPI](https://pypi.org/project/nokido-agent/)) — see the
-repository README for requirements, the Docker / native paths and what Nokido does not claim.
+For installation instructions, requirements, Docker / native paths and what Nokido does not claim,
+see the [repository README](https://github.com/Nokido-labs/nokido).
 
 Licensing is defined by the repository (see its `LICENSE` and licensing section), not by this Space.

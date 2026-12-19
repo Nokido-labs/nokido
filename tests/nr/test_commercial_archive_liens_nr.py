@@ -39,7 +39,10 @@ def test_chaque_lien_vers_commercial_resout():
             vus += 1
             if not (src.parent / cible).resolve().is_file():
                 casses.append("%s -> %s" % (src.relative_to(ROOT).as_posix(), cible))
-    assert vus >= 10, "le test ne voit plus les liens (%d) : il ne prouverait rien" % vus
+    # Seuil 10 -> 5 (17/12) : depuis 52c817aa0 (15/12, liste blanche des docs publiques) les README et leurs
+    # traductions ne pointent plus vers docs/archive/COMMERCIAL*.md, que le depot public ne porte pas (lien casse
+    # sinon). Restent COMMERCIAL_LICENSE, CONTRIBUTING, CLA et l'archive elle-meme : 6 liens mesures le 17/12.
+    assert vus >= 5, "le test ne voit plus les liens (%d) : il ne prouverait rien" % vus
     assert not casses, casses
 
 

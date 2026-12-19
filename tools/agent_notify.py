@@ -84,22 +84,19 @@ def send(to_agent: str, payload: dict, from_agent: str = "claude") -> None:
         db = Path(m2m_path())
         conn = sqlite3.connect(str(db), timeout=10)
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            "INSERT OR IGNORE INTO agent_messages"
-            "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?)",
-            (
-                frame_id,
-                from_agent,
-                to_agent,
-                frame_id,
-                "agent_notify.tool",
-                msg_text,
-                "unread",
-                time.strftime("%Y-%m-%d %H:%M:%S"),
-            ),
+        from nokido_agent.app import forge_m2m_protocol
+        forge_m2m_protocol.ecrire_message(
+            conn,
+            id=frame_id,
+            from_agent=from_agent,
+            to_agent=to_agent,
+            correlation_id=frame_id,
+            method="agent_notify.tool",
+            payload=msg_text,
+            status="unread",
+            created_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+            doublon="ignorer",
         )
-        conn.commit()
         conn.close()
     except Exception as e:
         print(f"[agent_notify] warn agent_messages: {e}", file=sys.stderr)

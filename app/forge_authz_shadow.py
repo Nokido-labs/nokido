@@ -250,11 +250,18 @@ def exposition_de(route: str) -> Tuple[str, str]:
 def authentification_de(route: str) -> Tuple[str, str]:
     """Une identite est-elle exigee ? SEUL axe que la decision consulte.
 
-    `NONE` doit rester EXCEPTIONNEL et motive : c'est le seul etat qui autorise
-    sans identite. `UNKNOWN` est la valeur par defaut, volontairement majoritaire
-    tant que la matrice n'est pas construite -- une route dont personne n'a
-    tranche l'authentification ne se traite ni comme ouverte ni comme protegee.
+    `NONE` est EXCEPTIONNEL et motive : seules `/health` et le prefixe
+    `/.well-known/` sont publics sans identite.
+    Depuis la decision owner du 2026-12-16 (temps 2, observation), le defaut
+    pour toute route absente de la matrice est `REQUIRED` (et non plus
+    `UNKNOWN`), afin de comptabiliser en `SHADOW_DENY` les appels anonymes
+    avant le passage au blocage effectif. `INTERNE_OBSERVE` reste `UNKNOWN`.
     """
+    if route == "/health" or route.startswith("/.well-known/"):
+        d = DECLARE.get(route)
+        if d:
+            return d["authentication"], d["motif"]
+        return "NONE", "route publique par liste blanche (decision owner 2026-12-16 : /health et /.well-known/*)"
     d = DECLARE.get(route)
     if d:
         return d["authentication"], d["motif"]
@@ -264,7 +271,10 @@ def authentification_de(route: str) -> Tuple[str, str]:
         return "UNKNOWN", (
             "appelant interne OBSERVE, identite NON delivree : la provenance "
             "n'authentifie pas. " + INTERNE_OBSERVE[route])
-    return "UNKNOWN", "route absente de la matrice : a instruire, pas a autoriser"
+    return "REQUIRED", (
+        "route absente de la matrice : identite REQUISE par defaut "
+        "(decision owner 2026-12-16, temps 2 observation)"
+    )
 
 
 def classer_route(route: str) -> Tuple[str, str]:
@@ -725,11 +735,31 @@ def matrice(limite: int = 50000) -> Dict[str, Any]:
                            # dans NON_MESURABLE perdrait la distinction entre
                            # « l'instrument a regarde et n'a pas pu trancher »
                            # et « l'instrument ne regardait pas encore ».
-                           "tpm": {}, "sans_axe_tpm": 0}
-    if not JOURNAL.exists():
+                           "tpm": {}, "sans_axe_tpm": 0,
+                           # ABSENT / ILLISIBLE / LU. `Path.exists()` avale
+                           # TOUTE OSError (acces refuse compris) : depuis le
+                           # bac il disait « aucun journal » sur un journal
+                           # present (2026-12-16). UNKNOWN != NO.
+                           "etat_journal": "LU"}
+    try:
+        os.stat(JOURNAL)
+    except (FileNotFoundError, NotADirectoryError):
+        out["etat_journal"] = "ABSENT"
         out["raison"] = "aucun journal : l'observation n'a pas encore tourne"
         return out
-    with JOURNAL.open(encoding="utf-8", errors="replace") as fh:
+    except OSError as e:
+        out["etat_journal"] = "ILLISIBLE"
+        out["raison"] = ("journal ILLISIBLE depuis ce compte (%s) : rien ne dit "
+                         "qu'il est vide, lire depuis le hub" % type(e).__name__)
+        return out
+    try:
+        fh = JOURNAL.open(encoding="utf-8", errors="replace")
+    except OSError as e:
+        out["etat_journal"] = "ILLISIBLE"
+        out["raison"] = ("journal ILLISIBLE depuis ce compte (%s) : rien ne dit "
+                         "qu'il est vide, lire depuis le hub" % type(e).__name__)
+        return out
+    with fh:
         for i, ligne in enumerate(fh):
             if i >= limite:
                 break

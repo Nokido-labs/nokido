@@ -148,11 +148,10 @@ def parse_vulns(vulns: list[dict]) -> list[dict]:
 
 
 def ingest_to_rag(entries: list[dict], db_path: Path = RAG_DB) -> int:
+    from nokido_agent.app.forge_rag_index_app import DDL_RAG_CHUNKS
+
     con = sqlite3.connect(str(db_path))
-    con.execute(
-        "CREATE TABLE IF NOT EXISTS rag_chunks "
-        "(id TEXT PRIMARY KEY, source TEXT, text TEXT, embedding BLOB)"
-    )
+    con.executescript(DDL_RAG_CHUNKS)
     inserted = 0
     for e in tqdm(entries, desc="Ingest RAG", unit="chunk"):
         source = f"cve/nvd/{e['year']}"

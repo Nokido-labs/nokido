@@ -23,9 +23,9 @@ from app import forge_hub_client as HC  # noqa: E402
 from app import forge_oauth_route as OAR  # noqa: E402
 from app import forge_secrets as FS  # noqa: E402
 
-FAKE_HMAC_SECRET = b"hmac-factice-lot2b-repli-observe-0123456789"
-FAKE_STATIC_TOKEN = "tok-statique-factice-lot2b"
-FAKE_MASTER_TOKEN = "tok-maitre-factice-lot2b"
+FAKE_HMAC_SECRET = b"hmac-factice-lot2b-repli-observe-0123456789"  # gitleaks:allow
+FAKE_STATIC_TOKEN = "tok-statique-factice-lot2b"  # gitleaks:allow
+FAKE_MASTER_TOKEN = "tok-maitre-factice-lot2b"  # gitleaks:allow
 
 
 def _both_modules(mod_app, nom_complet: str) -> list:

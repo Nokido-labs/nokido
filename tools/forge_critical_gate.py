@@ -34,14 +34,17 @@ def liste_critique() -> frozenset:
 
 def fichiers_critiques(chemins) -> list:
     """Sous-ensemble de `chemins` (relatifs au depot) qui est critique : egalite ou suffixe a frontiere de
-    dossier (`x/app/forge_rbac.py` oui, `monapp/forge_rbac.py` non)."""
+    dossier (`x/app/forge_rbac.py` oui, `monapp/forge_rbac.py` non). Une entree qui finit par `/` est un DOSSIER
+    (SEC-CMP-004, banc B5 18/12) : tout chemin dessous est critique, a frontiere de dossier
+    (`.github/workflows/ci.yml` oui, `.github/workflowsX/a.yml` non)."""
     crit = {c.replace("\\", "/") for c in liste_critique()}
     out = []
     for p in chemins or ():
         n = str(p).replace("\\", "/")
         if n.startswith("./"):
             n = n[2:]
-        if any(n == c or n.endswith("/" + c) for c in crit):
+        if any((n.startswith(c) or ("/" + c) in n) if c.endswith("/") else (n == c or n.endswith("/" + c))
+               for c in crit):
             out.append(str(p))
     return out
 

@@ -278,7 +278,7 @@ def est_autolance(chemin: str, contenu: str = "") -> tuple[bool, str]:
 # Depots REFUSES a l'ingestion, par NOM (decision owner 2026-11-17 « ecarte bien les keepass ») : dechiffrement de
 # bases KeePass = offensif, jamais au RAG. Nom normalise (casse, tirets, owner/, .git, URL) : la meme regle tient
 # pour un slug GitHub, une URL ou un nom de registre de veille (`scubajorgen_keepassdecrypt`).
-DEPOTS_REFUSES = ("lawless-m/Keepass-access-libs", "scubajorgen/KeepassDecrypt")
+DEPOTS_REFUSES = ("lawless-m/Keepass-access-libs", "scubajorgen/KeepassDecrypt")  # gitleaks:allow
 _NOMS_REFUSES = tuple(re.sub(r"[^a-z0-9]", "", d.split("/")[-1].lower()) for d in DEPOTS_REFUSES)
 
 

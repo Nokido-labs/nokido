@@ -102,14 +102,10 @@ def load_token() -> str:
         return env_propre
     if TOKEN:
         return TOKEN
-    env = ROOT / "Nokido.env"
-    if env.exists():
-        for line in env.read_text(errors="ignore").splitlines():
-            if line.startswith("FORGE_TOKEN_OPENAI_PROXY="):
-                return line.split("=", 1)[1].strip()
-            if line.startswith("FORGE_MCP_TOKEN="):
-                return line.split("=", 1)[1].strip()
-    return ""
+    try:
+        return get_secret("FORGE_MCP_TOKEN") or ""
+    except Exception:
+        return ""
 
 
 _TOKEN = load_token()
@@ -747,8 +743,10 @@ def _preparer_voie(voie: dict, messages: list,
                 etype="upstream_error", status=503, code="membrane_illisible")
     motif = _pare_feu_entree(messages, voie)
     if motif:
+        # 400, jamais 403 (18/12, NR test_proxy_refus_pare_feu_pas_auth_nr) : un refus de CONTENU n'est pas une
+        # identite rejetee ; OpenCode lisait le 403 « Authentication required » et le modele etait marque mort 30 j.
         return None, _openai_error(f"blocked by semantic firewall: {motif}",
-                                   etype="invalid_request_error", status=403, code="firewall_blocked")
+                                   etype="invalid_request_error", status=400, code="firewall_blocked")
     return dict(voie, messages=messages, tools=tools, membrane=membrane), None
 
 
@@ -1189,7 +1187,7 @@ async def chat_completions(request: Request) -> JSONResponse | StreamingResponse
             return _openai_error(
                 f"blocked by semantic firewall: {pf.reason}",
                 etype="invalid_request_error",
-                status=403,
+                status=400,
                 code="firewall_blocked",
             )
         prompt = pf.safe_task  # PII rédigées avant envoi upstream
@@ -1515,7 +1513,7 @@ async def responses(request: Request) -> JSONResponse:
         pf = fw.pre_flight(prompt, ring=3, provider=provider)
         if not pf.ok:
             return _openai_error(f"blocked by semantic firewall: {pf.reason}",
-                                 etype="invalid_request_error", status=403, code="firewall_blocked")
+                                 etype="invalid_request_error", status=400, code="firewall_blocked")
         prompt = pf.safe_task
         ask_args: dict[str, Any] = {"provider": provider, "message": prompt,
                                     "max_tokens": max_tokens, "thread_id": body.get("user", "codex_anon")}
@@ -1634,7 +1632,9 @@ def main() -> int:
     _ssl = {}
     if _cert or _key:
         if _cert and _key and Path(_cert).exists() and Path(_key).exists():
-            _ssl = {"ssl_certfile": _cert, "ssl_keyfile": _key}
+            # 19/12 (crypto_pfs) : le defaut d'uvicorn (`ssl_ciphers="TLSv1"`) admettait 27 suites sans PFS.
+            from forge_gen_tls_cert import CHIFFRES_PFS
+            _ssl = {"ssl_certfile": _cert, "ssl_keyfile": _key, "ssl_ciphers": CHIFFRES_PFS}
             print("[+] TLS local ACTIF (cert=%s)" % _cert)
         else:
             # Ne PAS demarrer en clair en silence quand on a demande du TLS :

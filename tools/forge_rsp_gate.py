@@ -110,6 +110,38 @@ def gate(task_type: str, sandbox: str = "local", network: bool = False,
     }
 
 
+# IDN-RSP-002 (17/12) : RSP juge l'APPEL (outil + action), au point ou les args sont visibles
+# (forge_mcp_registry, controle de ring). Liste BLANCHE fermee : seules les lectures PROUVEES de `run`
+# echappent au jugement d'execution ; action inconnue ou absente = execution. Mesure : STATE_ENCODER n'appelle
+# que run/worker_status (enquete e3c48660f, relecture 7934ddfd2). NR tests/nr/test_rsp_decision_par_action_nr.py
+OUTILS_EXECUTION = frozenset({"run", "run_job", "execute", "oracle_python_repl"})
+RUN_ACTIONS_LECTURE = frozenset({"worker_status", "job_status"})
+
+
+def mode_rsp() -> str:
+    """Interrupteur global NOKIDO_RSP_MODE, lu A CHAQUE APPEL : 'enforce' arme le refus, tout le reste = 'observe'."""
+    import os
+
+    return "enforce" if os.environ.get("NOKIDO_RSP_MODE", "").strip().lower() == "enforce" else "observe"
+
+
+def decider_appel(tool: str, args: dict | None, ring: int) -> dict:
+    """Verdict RSP d'un appel d'outil. {execution, verdict, mode, refuser, reason}.
+    verdict : 'hors_execution' | 'conforme' | 'non_conforme'. refuser = non_conforme ET mode enforce."""
+    args = args if isinstance(args, dict) else {}
+    mode = mode_rsp()
+    execution = tool in OUTILS_EXECUTION and not (
+        tool == "run" and str(args.get("action") or "") in RUN_ACTIONS_LECTURE)
+    if not execution:
+        return {"execution": False, "verdict": "hors_execution", "mode": mode, "refuser": False,
+                "reason": "pas une execution"}
+    v = gate("execute_code", sandbox="local", network=False, ring=int(ring),
+             trust="trusted" if int(ring) < 4 else "untrusted")
+    verdict = "conforme" if v.get("ok") else "non_conforme"
+    return {"execution": True, "verdict": verdict, "mode": mode,
+            "refuser": verdict == "non_conforme" and mode == "enforce", "reason": v.get("reason", "")}
+
+
 def selftest() -> bool:
     # (task, sandbox, network, ring, owner, attendu_ok)
     cases = [

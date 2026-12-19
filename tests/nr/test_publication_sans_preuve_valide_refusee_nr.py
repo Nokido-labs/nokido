@@ -221,23 +221,52 @@ def test_pousser_dist_manifeste_d_un_autre_dist_refuse(rc, tmp_path):
     assert r["ok"] is False and "autre dist" in r["error"] and not _pousses(git)
 
 
-def _verdict_signe(tmp_path):
-    """15/12 FERMETURE_167 lot 1 : verdict tel que forge_dist_publish l'ecrit (chemin + empreintes des octets)."""
+def _verdict_signe(tmp_path, rc=None, monkeypatch=None):
+    """15/12 FERMETURE_167 lot 1 : verdict tel que forge_dist_publish l'ecrit (nom RELATIF + empreintes des octets).
+    Le chemin se reconstruit au push depuis la racine des preuves du workflow (doublee ici)."""
     import hashlib
     art = _preuve(tmp_path)
     (art / "ci_proof.jws").write_text("jeton.factice.signe", encoding="utf-8")
     emp = {f: hashlib.sha256((art / f).read_bytes()).hexdigest() for f in ("ci_proof.json", "ci_proof.jws")}
+    if monkeypatch is not None:
+        monkeypatch.setattr(rc, "_racine_preuves", lambda: str(tmp_path / "nokido_proof"))
     return art, {"ok": True, "motif": "", "sha_preuve": SHA, "preuve": "ci-reference-essai/artefacts",
-                 "chemin": str(art.resolve()), "empreintes": emp}
+                 "empreintes": emp}
+
+
+def test_verdict_preuve_sans_chemin_local(fdp, tmp_path):
+    """Fuite 15/12 : le manifeste (piece PUBLIQUE de la release) portait le chemin absolu local de la preuve, nom
+    d'utilisateur compris. Le verdict ne porte plus que le nom relatif ; aucune valeur n'est un chemin absolu."""
+    art = _preuve(tmp_path)
+    (art / "ci_proof.jws").write_text("jeton.factice.signe", encoding="utf-8")
+    v = fdp.verdict_preuve_promotion(str(art.parent), SHA, certifications=lambda sha, racine: [art])
+    assert v["ok"] is True and v["preuve"] == "ci-reference-essai/artefacts"
+    assert "chemin" not in v
+    assert str(tmp_path) not in json.dumps(v) and str(tmp_path).replace("\\", "/") not in json.dumps(v)
+
+
+@pytest.mark.parametrize("preuve", ["C:/ailleurs/artefacts", "../evasion/artefacts", "/abs/artefacts"])
+def test_pousser_dist_nom_de_preuve_non_relatif_refuse(rc, tmp_path, monkeypatch, preuve):
+    git = _FauxGit()
+    _art, verdict = _verdict_signe(tmp_path, rc, monkeypatch)
+    monkeypatch.setattr(rc, "_certifications_promotion", lambda sha, racine: [_art])
+    lot = _lot(tmp_path, git.tete[:12], dict(verdict, preuve=preuve))
+    r = rc.pousser_dist("v0.23.0", lancer=git, jeton="JETON-FACTICE", lot=lot)
+    assert r["ok"] is False and "relatif" in r["error"] and _pousses(git) == []
 
 
 def test_pousser_dist_preuve_certifiee_pousse(rc, tmp_path, monkeypatch):
     git = _FauxGit()
-    art, verdict = _verdict_signe(tmp_path)
+    art, verdict = _verdict_signe(tmp_path, rc, monkeypatch)
     monkeypatch.setattr(rc, "_certifications_promotion", lambda sha, racine: [art] if sha == SHA else [])
     lot = _lot(tmp_path, git.tete[:12], verdict)
+    monkeypatch.setattr(rc, "_refus_brouillon", lambda version, jeton, lot, api=None: "")  # NR brouillon : dedie
+    publies = []
+    monkeypatch.setattr(rc, "_bot_publieur", lambda: (
+        lambda *a, **kw: publies.append(a) or {"verdict": True, "oid_final": "b" * 40}, lambda *a, **kw: {}))
     r = rc.pousser_dist("v0.23.0", lancer=git, jeton="JETON-FACTICE", lot=lot)
-    assert r["ok"] is True and len(_pousses(git)) == 1
+    # REL-SIGN-001 : la preuve certifiee laisse publier, par nokido-agent[bot] seulement
+    assert r["ok"] is True and len(publies) == 1 and not _pousses(git)
 
 
 def test_pousser_dist_booleen_seul_refuse(rc, tmp_path):
@@ -250,7 +279,7 @@ def test_pousser_dist_booleen_seul_refuse(rc, tmp_path):
 
 def test_pousser_dist_preuve_modifiee_depuis_le_lot_refuse(rc, tmp_path, monkeypatch):
     git = _FauxGit()
-    art, verdict = _verdict_signe(tmp_path)
+    art, verdict = _verdict_signe(tmp_path, rc, monkeypatch)
     monkeypatch.setattr(rc, "_certifications_promotion", lambda sha, racine: [art])
     (art / "ci_proof.json").write_text(json.dumps({"observed_head": SHA, "trafique": True}), encoding="utf-8")
     lot = _lot(tmp_path, git.tete[:12], verdict)
@@ -261,7 +290,7 @@ def test_pousser_dist_preuve_modifiee_depuis_le_lot_refuse(rc, tmp_path, monkeyp
 def test_pousser_dist_juge_refuse_au_push(rc, tmp_path, monkeypatch):
     """La signature a disparu ou n'est plus valide au moment du push : le juge re-execute refuse."""
     git = _FauxGit()
-    _art, verdict = _verdict_signe(tmp_path)
+    _art, verdict = _verdict_signe(tmp_path, rc, monkeypatch)
     monkeypatch.setattr(rc, "_certifications_promotion", lambda sha, racine: [])
     lot = _lot(tmp_path, git.tete[:12], verdict)
     r = rc.pousser_dist("v0.23.0", lancer=git, jeton="JETON-FACTICE", lot=lot)

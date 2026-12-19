@@ -54,8 +54,9 @@ import forge_videur as V  # noqa: E402
 @pytest.fixture(autouse=True)
 def _interrupteur_neutre(monkeypatch):
     """Les tests d'OBSERVATION ne dependent pas de l'environnement de la machine :
-    l'interrupteur owner LAFORGE_MASTER_BORNE est retire, sauf la ou un test le pose."""
-    monkeypatch.delenv("LAFORGE_MASTER_BORNE", raising=False)
+    l'interrupteur owner LAFORGE_MASTER_BORNE est mis a "0" (seule valeur qui desarme depuis IDN-RBAC-005,
+    la borne etant armee par defaut), sauf la ou un test le pose."""
+    monkeypatch.setenv("LAFORGE_MASTER_BORNE", "0")
 
 
 _MAITRE = "porteur-maitre-de-test-2026"
@@ -182,10 +183,15 @@ def test_armee_la_borne_ne_touche_pas_un_jeton_propre(monkeypatch):
     assert ident["ring"] == 1
 
 
-def test_toute_autre_valeur_que_1_laisse_l_observation(monkeypatch):
-    for v in ("0", "true", "", "oui"):
+def test_seul_0_laisse_l_observation(monkeypatch):
+    """IDN-RBAC-005 : armee par defaut ; seule la valeur explicite "0" laisse l'observation."""
+    monkeypatch.setenv("LAFORGE_MASTER_BORNE", "0")
+    assert _resoudre("SUPERVISOR")["ring"] == 1
+    for v in ("true", "", "oui", "1"):
         monkeypatch.setenv("LAFORGE_MASTER_BORNE", v)
-        assert _resoudre("SUPERVISOR")["ring"] == 1, v
+        assert _resoudre("SUPERVISOR")["ring"] == V._HEADER_FLOOR_RING, v
+    monkeypatch.delenv("LAFORGE_MASTER_BORNE")
+    assert _resoudre("SUPERVISOR")["ring"] == V._HEADER_FLOOR_RING, "variable absente"
 
 
 if __name__ == "__main__":  # pragma: no cover

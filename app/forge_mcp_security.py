@@ -136,6 +136,14 @@ CRITICAL_FILES = {
     "app/web_hub/app.py",
     ".env",
     "Nokido.env",
+    # SEC-CMP-004 (18/12, banc B5) : protections de la CI et de la publication, et les gardes qui
+    # les appliquent ; une entree finissant par "/" est un DOSSIER.
+    ".github/workflows/",
+    ".github/actions/",
+    "config/release_par_pr.json",
+    "config/nokido_bot.json",
+    "tools/forge_merge_gate.py",
+    "tools/forge_critical_gate.py",
 }
 
 
@@ -148,6 +156,10 @@ def _is_critical(path: str | Path) -> bool:
     p_norm = p_str.replace("\\", "/").replace("\\\\", "/")
     for critical in CRITICAL_FILES:
         c_norm = critical.replace("\\", "/")
+        if c_norm.endswith("/"):
+            if p_norm.startswith(c_norm) or ("/" + c_norm) in p_norm:
+                return True
+            continue
         if p_norm.endswith(c_norm) or p_norm.endswith(c_norm.replace("/", "\\")):
             return True
     return False

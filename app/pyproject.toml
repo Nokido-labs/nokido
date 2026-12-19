@@ -7,7 +7,7 @@
 # Bloc supprime pour eviter double source de verite (precedence imprevisible).
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.12"   # = requires-python minimale du paquet (NR test_mypy_cible_version_minimale_nr, 18/12)
 ignore_missing_imports = true
 follow_imports = "silent"
 # Désactiver les checks trop stricts pour un fichier monolithique de 11000 lignes

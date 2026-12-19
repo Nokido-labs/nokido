@@ -1,0 +1,11 @@
+# Tri des alertes SAST par flux de donnees (CodeQL, SAST-FLUX-002).
+# Chaque alerte ouverte doit etre corrigee, ou ecartee individuellement avec justification
+# et pointeur de preuve (jamais ignoree en bloc par wildcard).
+#
+# Format :
+# [alerts."py/command-line-injection@app/module.py:123"]
+# status = "false_positive" # | "fixed" | "won't_fix" | "used_in_tests" | "mitigated" | "dismissed"
+# justification = "Entree validee par liste blanche avant appel."
+# proof = "app/module.py:118" # pointeur obligatoire (fichier:ligne ou NR)
+
+[alerts]

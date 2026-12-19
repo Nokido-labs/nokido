@@ -846,6 +846,17 @@ def _purge_watch_chains(dry: bool) -> dict:
 # taille est bornee par construction. Chaque entree dit POURQUOI ; une table qui grossit avec le temps ou le trafic
 # n'a rien a faire ici, elle demande une fonction _purge_*.
 TABLES_BORNEES_PAR_CONSTRUCTION = {
+    # 19/12 (gate firehose sur le commit 7556dd88f, horodatage de l'audit RBAC) : deux tables anterieures au garde
+    "forge_entities": "registre RBAC (app/forge_rbac_mapping.py::_ensure_schema) : PRIMARY KEY entity_id, une ligne par "
+                      "entite, creee seulement par create_mapping (refus si l'entite existe) ; un REGISTRE, pas un journal",
+    "rbac_mapping_audit": "journal d'AUDIT de securite (app/forge_rbac_mapping.py::_ensure_schema) : une ligne par geste "
+                          "RBAC d'un administrateur (create_mapping, set_mapping, octroi forge_rbac), debit humain ; "
+                          "conserve volontairement, une purge effacerait la trace d'une elevation de privilege",
+    # 15/12 (gate firehose sur le commit B90-3 6cccf057d) : agregat de Welford, PAS un journal d'evenements
+    "active_inference_signals": "DEFAULT_DB (app/forge_active_inference.py::_SIGNAL_SCHEMA) : PRIMARY KEY (signal, context) "
+                                "+ mise a jour incrementale (n, mean, m2) ; une ligne par couple, 3 au consommateur "
+                                "connu (tools/forge_epistemic_daemon.py, contexte 'global') ; une purge effacerait "
+                                "l'attendu appris (surprise FEP) ; croit avec les couples suivis, pas avec le temps",
     "depots": "H:/nokido_veille_index.db (tools/forge_veille_index_e.py) : UNE ligne par depot de veille, "
               "INSERT OR REPLACE par nom (351 le 17/11) ; croit avec le nombre de depots suivis, pas avec le temps",
     # 06/12 (decision owner « fiches + vecteurs sur H: », gate firehose sur le commit du chantier)
@@ -1434,6 +1445,30 @@ def _purge_safety_organs(dry: bool) -> dict:
         if not dry:
             con.commit()
         return out
+    finally:
+        con.close()
+
+
+IMMUNE_DAYS = float(os.environ.get("LOG_RETENTION_IMMUNE_DAYS", "365"))  # memoire immunitaire LONGUE
+
+
+def _purge_immune_antibodies(dry: bool) -> dict:
+    """immune_antibodies (RAG/embeddings.db, forge_immune_adaptive.learn_from_audit) : le declin interne ne retire que
+    les anticorps vus < 3 fois ; les autres s'accumulaient sans borne (flag firehose au commit 1eb264cd9, 17/12).
+    Borne par le TEMPS, pas par le compte : un anticorps non revu depuis IMMUNE_DAYS (ISO last_seen) est retire."""
+    DB = ROOT / "RAG" / "embeddings.db"
+    if not DB.exists():
+        return {"skipped": "no embeddings db"}
+    cut = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - IMMUNE_DAYS * 86400))
+    con = sqlite3.connect(str(DB), timeout=30)
+    try:
+        n = con.execute("SELECT COUNT(*) FROM immune_antibodies WHERE last_seen < ?", (cut,)).fetchone()[0]
+        if not dry and n:
+            con.execute("DELETE FROM immune_antibodies WHERE last_seen < ?", (cut,))
+            con.commit()
+        return {"immune_antibodies_purged": n, "dry_run": dry}
+    except sqlite3.OperationalError as e:
+        return {"skipped": str(e)[:80]}
     finally:
         con.close()
 
@@ -2369,7 +2404,291 @@ PURGEES_AILLEURS = {
     "alertes_owner": ("app/forge_glymphatic_gc.py", "purger_alertes(jours=30)"),
     "alertes_etat": ("app/forge_glymphatic_gc.py", "purger_alertes(jours=30)"),
     "alertes_flaps": ("app/forge_critical_events.py", "DELETE FROM alertes_flaps WHERE jour = ?"),
+    "journal_corps": ("app/forge_glymphatic_gc.py", "purger_journal(jours=90)"),
+    "etat_corps": ("app/forge_glymphatic_gc.py", "purger_etats(jours=90)"),
+    "porte_montes": ("app/forge_critical_events.py", "DELETE FROM porte_montes WHERE ts_unix < ?"),
+    "curseurs": ("app/forge_critical_events.py", "ON CONFLICT(nom) DO UPDATE SET seq = excluded.seq"),
+    "m2m_jti": ("app/forge_m2m_protocol.py", "DELETE FROM m2m_jti WHERE exp < ?"),
+    "m2m_origine_taux": ("app/forge_m2m_protocol.py", "ON CONFLICT(iss, code) DO UPDATE SET n = n + 1"),
+    "task_transitions": ("tools/forge_task_executor.py", "DELETE FROM task_transitions WHERE seq <= ? AND ts < ?"),
+    # CLM-004 (19/12) : une ligne par mission, detruite a la cloture ; JAMAIS de purge par anciennete (une cle
+    # effacee d'une mission vivante rend ses originaux illisibles).
+    "mission_keys": ("app/forge_sovereign_membrane.py", "for table in (\"mission_keys\", \"alias_map\"):"),
 }
+
+
+TMP_ALERTE_SEUIL_GO = 20.0
+TMP_SCAN_MAX_FICHIERS = 200_000
+NATURES_PURGEABLES = frozenset({"TEMPORAIRE", "CACHE"})
+NON_PURGEABLE = None
+
+# Table declarative des familles sous la racine tmp (issue de AUDIT_TMP_SANDBOX_ACL_RETENTION_2026-12-18.md).
+# Seules les natures TEMPORAIRE et CACHE ont un TTL (en jours) ; PREUVE, SAUVEGARDE, SECRET, INCONNU = NON_PURGEABLE.
+TMP_FAMILLES: tuple[dict[str, object], ...] = (
+    # CACHE
+    # drafts = matiere des veilles (27 ingere_non_digere au 18/12) : politique owner 18/12 « prouver la sortie de
+    # zone avant purge ». NON purgeable tant que le lot TMP 1 n'a pas prouve la digestion (revue 18/12).
+    {"motif": "drafts", "nature": "MATIERE_VEILLE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "kaggle_embed", "nature": "CACHE", "ttl_jours": 14},
+    {"motif": "kaggle_embed_chaud", "nature": "CACHE", "ttl_jours": 14},
+    {"motif": "veille_mirrors", "nature": "CACHE", "ttl_jours": 14},
+    {"motif": "spin", "nature": "CACHE", "ttl_jours": 30},
+    {"motif": "npmcache", "nature": "CACHE", "ttl_jours": 30},
+    {"motif": "npu_static", "nature": "CACHE", "ttl_jours": 30},
+    {"motif": "gemini_home", "nature": "CACHE", "ttl_jours": 30},
+    {"motif": "claude_clean", "nature": "CACHE", "ttl_jours": 14},
+    # TEMPORAIRE
+    {"motif": "p0s", "nature": "TEMPORAIRE", "ttl_jours": 7},
+    {"motif": "rejeu", "nature": "TEMPORAIRE", "ttl_jours": 7},
+    {"motif": "lockhash_mesure", "nature": "TEMPORAIRE", "ttl_jours": 7},
+    {"motif": "netcfg_fusion", "nature": "TEMPORAIRE", "ttl_jours": 14},
+    {"motif": "openab", "nature": "TEMPORAIRE", "ttl_jours": 14},
+    {"motif": "juge_p1a3_*", "nature": "TEMPORAIRE", "ttl_jours": 7},
+    {"motif": "diag_p1a2_*", "nature": "TEMPORAIRE", "ttl_jours": 7},
+    {"motif": "juge_p1a2_*", "nature": "TEMPORAIRE", "ttl_jours": 7},
+    # PREUVE / SAUVEGARDE / SECRET / BUILD / WORKTREE -> NON_PURGEABLE
+    {"motif": "laforge_jobs", "nature": "PREUVE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "cor", "nature": "PREUVE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "banc_voisinage_traces", "nature": "PREUVE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido-dist-SAUVEGARDE", "nature": "SAUVEGARDE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "kaggle_cfg", "nature": "SECRET", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido-release", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "ci_env_suite_mesure", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "wheel_mesure*", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "build_lock", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido-dist", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido_build_src", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "qdrant_bin", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "tunnel-client", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "outils_archeo_venv", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido_f*", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "xbox_env", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "XboxLLM.*", "nature": "BUILD", "ttl_jours": NON_PURGEABLE},
+    {"motif": "arbre*", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido_essai_re", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "miroirs", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "r4b_*", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "wt_*", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "alpha_head_contrat", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "rev_lot2_wt", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido_deep_wt", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido_src_019", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "lf-beta-sync", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "hermes-agent", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido_pub_src", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "verif_*", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "jprime-dist-0202", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "nokido-dist-re", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+    {"motif": "laforge-dist", "nature": "WORKTREE", "ttl_jours": NON_PURGEABLE},
+)
+
+
+def _resoudre_famille_tmp(nom: str) -> tuple[str, int | None]:
+    """Retourne (nature, ttl_jours) pour un dossier sous la racine tmp."""
+    import fnmatch
+
+    for entree in TMP_FAMILLES:
+        motif = str(entree["motif"])
+        if fnmatch.fnmatchcase(nom, motif):
+            nature = str(entree["nature"])
+            ttl = entree["ttl_jours"]
+            if nature not in NATURES_PURGEABLES:
+                return nature, NON_PURGEABLE
+            return nature, int(ttl) if ttl is not None else NON_PURGEABLE
+    return "INCONNU", NON_PURGEABLE
+
+
+def _scanner_arbre_scandir(racine: Path, max_fichiers: int, budget_restant: list[int]) -> tuple[int, int, float | None, int, bool]:
+    """Mesure taille_octets, nb_fichiers, plus_vieux_mtime, illisibles, borne_atteinte via os.scandir."""
+    taille = 0
+    fichiers = 0
+    plus_vieux: float | None = None
+    illisibles = 0
+    borne_atteinte = False
+    pile = [racine]
+    while pile:
+        courant = pile.pop()
+        try:
+            with os.scandir(courant) as it:
+                for entree in it:
+                    if budget_restant[0] <= 0:
+                        borne_atteinte = True
+                        return taille, fichiers, plus_vieux, illisibles, borne_atteinte
+                    try:
+                        if entree.is_dir(follow_symlinks=False):
+                            pile.append(Path(entree.path))
+                        elif entree.is_file(follow_symlinks=False):
+                            budget_restant[0] -= 1
+                            st = entree.stat(follow_symlinks=False)
+                            taille += st.st_size
+                            fichiers += 1
+                            if plus_vieux is None or st.st_mtime < plus_vieux:
+                                plus_vieux = st.st_mtime
+                    except OSError:
+                        illisibles += 1
+        except OSError:
+            illisibles += 1
+    return taille, fichiers, plus_vieux, illisibles, borne_atteinte
+
+
+def _purger_fichiers_expires_famille(racine: Path, limite_mtime: float, agir: bool) -> tuple[int, int]:
+    """Retourne (eligibles_ou_purges, octets_eligibles_ou_liberes) pour une famille purgeable."""
+    nb = 0
+    octets = 0
+    pile = [racine]
+    while pile:
+        courant = pile.pop()
+        try:
+            with os.scandir(courant) as it:
+                for entree in it:
+                    try:
+                        if entree.is_dir(follow_symlinks=False):
+                            pile.append(Path(entree.path))
+                        elif entree.is_file(follow_symlinks=False):
+                            st = entree.stat(follow_symlinks=False)
+                            if st.st_mtime < limite_mtime:
+                                if agir:
+                                    os.unlink(entree.path)
+                                # compte APRES le retrait : un unlink refuse ne doit pas compter pour purge
+                                nb += 1
+                                octets += st.st_size
+                    except OSError as e:
+                        __import__("logging").getLogger("log_retention").debug(
+                                  "[tmp_familles] entree ignoree %s (%s) | consequence: ni comptee ni retiree",
+                                  entree.path, type(e).__name__)
+                        continue
+        except OSError as e:
+            __import__("logging").getLogger("log_retention").debug(
+                      "[tmp_familles] dossier illisible %s (%s) | consequence: sous-arbre non mesure",
+                      courant, type(e).__name__)
+            continue
+    return nb, octets
+
+
+def _surveiller_et_purger_tmp_familles(
+    dry: bool = False,
+    racine: Path | None = None,
+    seuil_go: float | None = None,
+    max_fichiers: int = TMP_SCAN_MAX_FICHIERS,
+) -> dict:
+    """Passe de retention sur les familles sous la racine tmp + alerte de taille.
+
+    Mode OBSERVATION par defaut ; interrupteur `LAFORGE_TMP_PURGE=actif` lu a chaque appel.
+    Seules les natures TEMPORAIRE et CACHE peuvent etre purgees ; PREUVE, SAUVEGARDE, SECRET,
+    INCONNU ne sont jamais retirees meme en mode actif.
+    """
+    if racine is None:
+        racine_env = os.environ.get("LAFORGE_TMP_RACINE", "").strip()
+        racine = Path(racine_env) if racine_env else Path("C:/tmp" if os.name == "nt" else "/tmp")
+
+    if seuil_go is None:
+        try:
+            seuil_go = float(os.environ.get("LAFORGE_TMP_ALERTE_GO", TMP_ALERTE_SEUIL_GO))
+        except ValueError:
+            seuil_go = TMP_ALERTE_SEUIL_GO
+
+    actif_env = os.environ.get("LAFORGE_TMP_PURGE", "").strip().lower() == "actif"
+    agir = actif_env and not dry
+    mode = "actif" if agir else "observation"
+
+    if not racine.is_dir():
+        return {"racine": str(racine), "zone": "absente", "mode": mode}
+
+    maintenant = time.time()
+    budget = [max_fichiers]
+    total_octets = 0
+    total_fichiers = 0
+    total_illisibles = 0
+    borne_atteinte = False
+    familles_rapport: dict[str, dict[str, object]] = {}
+
+    try:
+        with os.scandir(racine) as it:
+            entrees = list(it)
+    except OSError as e:
+        return {"racine": str(racine), "error": str(e)[:120], "mode": mode}
+
+    for entree in entrees:
+        if budget[0] <= 0:
+            borne_atteinte = True
+            break
+        try:
+            if entree.is_file(follow_symlinks=False):
+                budget[0] -= 1
+                st = entree.stat(follow_symlinks=False)
+                total_octets += st.st_size
+                total_fichiers += 1
+                continue
+            if not entree.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            total_illisibles += 1
+            continue
+
+        nom = entree.name
+        nature, ttl_jours = _resoudre_famille_tmp(nom)
+        taille, fichiers, plus_vieux, illisibles, borne_dir = _scanner_arbre_scandir(
+            Path(entree.path), max_fichiers, budget
+        )
+        total_octets += taille
+        total_fichiers += fichiers
+        total_illisibles += illisibles
+        if borne_dir:
+            borne_atteinte = True
+
+        eligibles = 0
+        octets_eligibles = 0
+        if nature in NATURES_PURGEABLES and ttl_jours is not None:
+            limite = maintenant - ttl_jours * 86400
+            eligibles, octets_eligibles = _purger_fichiers_expires_famille(
+                Path(entree.path), limite, agir=agir
+            )
+
+        age_max_j = round((maintenant - plus_vieux) / 86400, 1) if plus_vieux is not None else None
+        familles_rapport[nom] = {
+            "nature": nature,
+            "ttl_jours": ttl_jours,
+            "taille_mo": round(taille / 1048576.0, 2),
+            "fichiers": fichiers,
+            "plus_vieux_jours": age_max_j,
+            "eligibles": eligibles,
+            "octets_eligibles": octets_eligibles,
+            "purges": eligibles if agir else 0,
+        }
+        log.info(
+            "tmp_famille[%s] nom=%s nature=%s taille_mo=%.2f plus_vieux_j=%s eligibles=%d",
+            mode,
+            nom,
+            nature,
+            familles_rapport[nom]["taille_mo"],
+            age_max_j,
+            eligibles,
+        )
+
+    total_go = total_octets / (1024 ** 3)
+    alerte_emise = total_go > seuil_go
+    if alerte_emise:
+        log.warning(
+            "tmp_racine %s: %.2f Go > seuil %.2f Go (mode=%s, borne_atteinte=%s)",
+            racine,
+            total_go,
+            seuil_go,
+            mode,
+            borne_atteinte,
+        )
+
+    return {
+        "racine": str(racine),
+        "mode": mode,
+        "total_octets": total_octets,
+        "total_go": round(total_go, 3),
+        "seuil_go": seuil_go,
+        "alerte_emise": alerte_emise,
+        "total_fichiers": total_fichiers,
+        "illisibles": total_illisibles,
+        "borne_atteinte": borne_atteinte,
+        "familles": familles_rapport,
+    }
 
 
 def run_retention(dry: bool = False) -> dict:
@@ -2413,6 +2732,7 @@ def run_retention(dry: bool = False) -> dict:
         "veille_lsh": _purge_veille_lsh(dry),
         "safety_organs": _purge_safety_organs(dry),
         "goap_plans": _purge_goap_plans(dry),
+        "immune_antibodies": _purge_immune_antibodies(dry),
         "motivation": _purge_motivation(dry),
         "active_inference": _purge_active_inference(dry),
         "membrane_aliases": _purge_membrane_aliases(dry),
@@ -2420,6 +2740,7 @@ def run_retention(dry: bool = False) -> dict:
         "inspector_log": _purge_inspector_log(dry),
         "workspace_tmp": _purge_workspace_tmp(dry),
         "laforge_jobs": _purge_laforge_jobs(dry),
+        "tmp_familles": _surveiller_et_purger_tmp_familles(dry),
         "jobs_registre": _couper_journaux_registre(dry),
         "vacuum": _vacuum(dry),
         "elapsed_s": None,

@@ -59,7 +59,9 @@ def effets(hub, monkeypatch):
 
 def _post(app, route, headers=None, json=None, content=None):
     from starlette.testclient import TestClient  # noqa: PLC0415
-    with TestClient(app, client=("127.0.0.1", 12345)) as c:
+    # Hote REEL du hub (16/12) : la garde navigateur globale refuse un hote de navigateur nomme hors loopback
+    # (DNS rebinding) ; le « testserver » par defaut de TestClient en est un. Voir test_hub_garde_navigateur_globale_nr.
+    with TestClient(app, client=("127.0.0.1", 12345), base_url="http://127.0.0.1:8766") as c:
         return c.post(route, headers=headers or {}, json=json, content=content)
 
 
@@ -90,7 +92,7 @@ def test_corps_illisible_400_et_jamais_la_demo(app, effets):
 
 
 def test_meme_origine_page_du_hub_inchangee(app, effets):
-    r = _post(app, "/api/swarm/run", headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+    r = _post(app, "/api/swarm/run", headers={"Origin": "http://127.0.0.1:8766", "Sec-Fetch-Site": "same-origin"},
               json={"task": "x", "roles": []})
     assert r.status_code not in (400, 401), (r.status_code, r.text[:200])
 

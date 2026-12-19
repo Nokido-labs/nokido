@@ -873,6 +873,8 @@ class IntegrityManager:
         """
         try:
             token = CapabilityToken.decode(token_str, self._secret)
+            if self._raison_revocation(token):
+                return False
             return token.ring == IntegrityRing.MASTER and token.exp > time.time()
         except Exception:
             return False
@@ -902,12 +904,17 @@ class IntegrityManager:
         if token.exp <= time.time():
             return False, "Token MASTER expiré (TTL 5min) — relancer @sudo"
 
+        _raison = self._raison_revocation(token)
+        if _raison:
+            return False, _raison
+
         required_ring = IntegrityRing.SYSTEM if sentinel_ok else IntegrityRing.MASTER
         if not is_at_least(token.ring, required_ring):
             return False, (f"Action '{action}' réservée au MASTER — ring={token.ring.label()} insuffisant")
 
-        # Vérifier le scope 'master' si l'action l'exige
-        if action in (IntegrityRing.MASTER.default_scopes().get("master") or set()):
+        # Vérifier le scope 'master' pour un token de ring MASTER
+        # (ne pas exiger pour ring=SYSTEM admis via sentinel_ok=True)
+        if token.ring == IntegrityRing.MASTER:
             master_scopes = token.scopes.get("master", [])
             if "*" not in master_scopes and action not in master_scopes:
                 return False, f"Scope 'master:{action}' absent du token"

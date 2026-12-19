@@ -104,19 +104,10 @@ down further below.
 
 ## 🚀 Quick start
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**From PyPI** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), published after the
-install proof on Linux, Windows and macOS. The complete organism, its pinned components
-(checksums verified), then the hub:
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno, llama.cpp, models, knowledge pack, local token
-nokido-doctor                     # what this machine has, lacks, or cannot read
-nokido-hub                        # then: curl http://localhost:8766/health
-```
-
-Client only (talks to an existing hub): `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **not on PyPI yet.** PyPI is the only index this README
+trusts: a version reaches it only after the install proof on Linux, Windows
+and macOS. Until then, install from a clone.
 <!-- PIP:END -->
 
 **From a clone** — the path CI itself uses ([why](#-distribution-and-extras)):
@@ -607,7 +598,7 @@ the capability that switches off, so an absence is actionable rather than alarmi
 | --------- | ------- |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
 | **git** | versioning, egress gate, publication path |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** (MCP hub + shared memory, no supervisor fleet, no local models) measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** (`tools/bench/mesure_profil_client.py`, [protocol](enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** (MCP hub + shared memory, no supervisor fleet, no local models) measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** (`tools/bench/mesure_profil_client.py`) |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 ### Required by the default topology
@@ -1132,8 +1123,6 @@ A separate commercial license is available for use cases that cannot comply with
 * white-label distributions;
 * proprietary embedded deployments.
 
-See [`COMMERCIAL.md`](../docs/archive/COMMERCIAL.md).
-
 You do **not** need a commercial license merely to use Nokido privately or internally under the AGPL.
 
 ## Third-party software and models
@@ -1286,7 +1275,6 @@ The hardware roadmap explicitly follows this progression.
 * [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../SECURITY.md)
 * [`docs/CLA.md`](../docs/CLA.md)
-* [`COMMERCIAL.md`](../docs/archive/COMMERCIAL.md)
 
 ---
 
@@ -1308,7 +1296,7 @@ That organism does not completely exist yet. But several organs are already real
 
 **AGPLv3-or-later** · Commercial licensing available
 
-See [`LICENSE`](../LICENSE) and [`COMMERCIAL.md`](../docs/archive/COMMERCIAL.md).
+See [`LICENSE`](../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

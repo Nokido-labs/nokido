@@ -12,6 +12,7 @@ Pour mount dans FastAPI principal (app/web_hub/app.py) :
 """
 
 from __future__ import annotations
+import html
 import json
 import re
 import sqlite3
@@ -256,6 +257,11 @@ def _vega_heatmap_spec(data: list[dict]) -> dict:
     }
 
 
+def _safe_json_for_script(obj: Any) -> str:
+    """Serialise en JSON sur pour bloc <script> HTML (neutralise < et >)."""
+    return json.dumps(obj).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 # --- HTML dashboard ---
 
 HTML_TEMPLATE = """<!DOCTYPE html>
@@ -332,7 +338,7 @@ function recalc() {{
   fetch('./api/recalc', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ alpha, beta, gamma, delta, epsilon, topic: '{topic}' }})
+    body: JSON.stringify({{ alpha, beta, gamma, delta, epsilon, topic: {topic_js} }})
   }})
   .then(r => r.json())
   .then(res => {{
@@ -365,10 +371,13 @@ def _render_html(topic: str) -> str:
             if topic.lower() in (c.get("text") or "").lower()][:5]
     except SchemaAbsent as exc:
         return _INDISPO.format(
-            raison="Schema epistemique absent de cette base : %s. La base existe, "
-                   "ces tables n'y ont jamais ete creees." % ", ".join(exc.tables))
+            raison=html.escape(
+                "Schema epistemique absent de cette base : %s. La base existe, "
+                "ces tables n'y ont jamais ete creees." % ", ".join(exc.tables),
+                quote=True,
+            ))
     except BaseIllisible as exc:
-        return _INDISPO.format(raison="Base RAG illisible : %s" % exc)
+        return _INDISPO.format(raison=html.escape("Base RAG illisible : %s" % exc, quote=True))
 
     trajectory_data = [
         {
@@ -393,8 +402,8 @@ def _render_html(topic: str) -> str:
 
     conflicts_html = (
         "".join(
-            f'<div class="conflict"><strong>{c.get("text", "")[:160]}</strong>'
-            f"<br><small>Source: {c.get('source', '?')} - Refutations: {c.get('n_refutations', 0)}"
+            f'<div class="conflict"><strong>{html.escape((c.get("text") or "")[:160], quote=True)}</strong>'
+            f"<br><small>Source: {html.escape(str(c.get('source') or '?'), quote=True)} - Refutations: {int(c.get('n_refutations') or 0)}"
             f" - Poids: {(c.get('epistemic_weight') or 0):.3f}</small></div>"
             for c in conflicts
         )
@@ -402,12 +411,13 @@ def _render_html(topic: str) -> str:
     )
 
     return HTML_TEMPLATE.format(
-        topic=topic,
+        topic=html.escape(topic, quote=True),
+        topic_js=_safe_json_for_script(topic),
         n_chunks=n_chunks,
         avg_weight=avg_w,
         n_conflicts=n_conflicts,
-        traj_spec=json.dumps(_vega_trajectory_spec(trajectory_data)),
-        heat_spec=json.dumps(_vega_heatmap_spec(heatmap_data)),
+        traj_spec=_safe_json_for_script(_vega_trajectory_spec(trajectory_data)),
+        heat_spec=_safe_json_for_script(_vega_heatmap_spec(heatmap_data)),
         conflicts_html=conflicts_html,
     )
 

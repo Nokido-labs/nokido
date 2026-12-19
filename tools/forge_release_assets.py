@@ -34,16 +34,21 @@ from __future__ import annotations
 __FORGE_COLOR__ = "infra/deploy : construit les assets telechargeables de la release"  # organe declare le 2026-09-06 (audit de raccordement)
 
 import argparse
+import base64
 import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+_RE_SHA256 = re.compile(r"[0-9a-f]{64}")  # VEX-SUJET-001 : empreinte d'artefact, 64 hex minuscules
 for _p in (ROOT, ROOT / "app", ROOT / "tools"):
     sp = str(_p)
     if sp not in sys.path:
@@ -418,16 +423,32 @@ def sceller_manifeste(dossier=None, racine=None) -> dict:
     return {"changes": changes}
 
 
-def verifier_lot(out_dir: Path, version: str, manifeste: dict | None = None, racine=None,
-                 packs_sources: bool = True) -> dict:
+def verifier_lot(
+    out_dir: Path,
+    version: str,
+    manifeste: dict | None = None,
+    racine=None,
+    packs_sources: bool = True,
+    *,
+    exiger_vex: bool = False,
+    expected_vex_sha256: str | None = None,
+    lock_paths: list[Path] | None = None,
+    provenance: dict | Path | None = None,
+    sast_alerts: dict | list | Path | None = None,
+    sast_tri_path: Path | None = None,
+    public_jwks: dict | None = None,
+) -> dict:
     """Le LOT construit tient-il le manifeste ? Fail-closed.
 
     * chaque composant `construit` obligatoire est present ET liste dans SHA256SUMS avec sa
       somme reelle (la somme « au_build » doit exister au build) ;
+    * si un document OpenVEX est present (ou `exiger_vex=True`), il est valide par
+      `verifier_document_openvex`, frais par rapport aux locks (VEX-FRAIS-001), lie au sujet de
+      provenance (VEX-SUJET-001), et sa signature DSSE est verifiee (VEX-SIGN-001) ;
+    * si `sast_alerts` est fourni, le tri SAST est verifie (SAST-FLUX-002) ;
     * aucun fichier texte du lot, ni aucun nom de membre d'archive, ne porte le chemin du
       CHECKOUT (le poste qui construit ne fuit pas dans ce qu'il livre).
     """
-    import tarfile
     out_dir = Path(out_dir)
     racine = Path(racine) if racine is not None else ROOT
     man = manifeste if manifeste is not None else valider_manifeste()
@@ -464,6 +485,88 @@ def verifier_lot(out_dir: Path, version: str, manifeste: dict | None = None, rac
                 erreurs.append("%s : %s absent du lot" % (c.get("id"), nom))
             elif sommes.get(nom) != sha256_file(f):
                 erreurs.append("%s : somme de %s absente ou fausse dans SHA256SUMS" % (c.get("id"), nom))
+
+    vex_path = out_dir / f"nokido-{version}.vex.json"
+    if exiger_vex and not vex_path.is_file():
+        erreurs.append("VEX-GEN-001 : %s absent du lot" % vex_path.name)
+    elif vex_path.is_file():
+        try:
+            vex_doc = json.loads(vex_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            erreurs.append("VEX illisible (%s)" % type(exc).__name__)
+            vex_doc = None
+        if isinstance(vex_doc, dict):
+            attendu_sha = expected_vex_sha256
+            if attendu_sha is None:
+                code_nom = BUILDERS["code"].format(version=version)
+                if code_nom in sommes:
+                    attendu_sha = sommes[code_nom]
+            erreurs.extend(
+                verifier_document_openvex(
+                    vex_doc,
+                    expected_sha256=attendu_sha,
+                    require_scanner=exiger_vex,
+                )
+            )
+            if provenance is not None:
+                erreurs.extend(verifier_egalite_sujet_vex_provenance(vex_doc, provenance))
+            if lock_paths is not None or exiger_vex or isinstance(vex_doc.get("scanner"), dict):
+                erreurs.extend(
+                    verifier_fraicheur_vex(
+                        vex_doc,
+                        racine,
+                        lock_paths=lock_paths,
+                        vex_path=vex_path,
+                    )
+                )
+            dsse_path = out_dir / f"nokido-{version}.vex.dsse.json"
+            if dsse_path.is_file() or public_jwks is not None:
+                if not dsse_path.is_file():
+                    erreurs.append("VEX-SIGN-001 : enveloppe DSSE absente (%s)" % dsse_path.name)
+                else:
+                    try:
+                        dsse_doc = json.loads(dsse_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError) as exc:
+                        erreurs.append("VEX-SIGN-001 : enveloppe DSSE illisible (%s)" % type(exc).__name__)
+                        dsse_doc = None
+                    if dsse_doc is not None:
+                        jwks_effectifs = public_jwks
+                        if jwks_effectifs is None:
+                            pub_jwk_path = out_dir / f"nokido-{version}.vex.pub.jwk.json"
+                            if pub_jwk_path.is_file():
+                                try:
+                                    jwks_effectifs = json.loads(pub_jwk_path.read_text(encoding="utf-8"))
+                                except (OSError, ValueError):
+                                    jwks_effectifs = None
+                        if jwks_effectifs is None:
+                            erreurs.append("VEX-SIGN-001 : cle publique absente pour verifier la signature VEX")
+                        else:
+                            signed_doc, motif_sig = verifier_signature_vex(dsse_doc, jwks_effectifs)
+                            if motif_sig:
+                                erreurs.append("VEX-SIGN-001 : %s" % motif_sig)
+                            elif signed_doc != vex_doc:
+                                erreurs.append("VEX-SIGN-001 : document VEX incoherent avec l'enveloppe DSSE signee")
+
+    if sast_alerts is not None:
+        try:
+            erreurs.extend(verifier_tri_sast(sast_alerts, tri_path=sast_tri_path))
+        except ValueError as exc:
+            erreurs.append(str(exc))
+
+    erreurs.extend(chemins_du_checkout(out_dir, racine))
+    return {"ok": not erreurs, "erreurs": erreurs}
+
+
+def chemins_du_checkout(out_dir, racine=None) -> list:
+    """Fichiers du lot (texte, ou noms de membres d'archive) portant le chemin du CHECKOUT.
+
+    Extrait de `verifier_lot` le 15/12 : `forge_dist_publish` le rejoue sur le lot FINAL, apres
+    `write_dist_manifest` -- verifier_lot tourne avant le manifeste et ne pouvait pas le voir.
+    """
+    import tarfile
+    out_dir = Path(out_dir)
+    racine = Path(racine) if racine is not None else ROOT
+    erreurs: list = []
     # Le chemin tel quel, en / et en \\, et SANS sa racine de volume : un membre d'archive
     # ne porte jamais de « / » initial ni de lecteur (tar les retire) -- « home/u/nokido/x ».
     posix = racine.as_posix()
@@ -493,7 +596,7 @@ def verifier_lot(out_dir: Path, version: str, manifeste: dict | None = None, rac
             if m in texte:
                 erreurs.append("%s : porte le chemin du checkout (%s)" % (f.name, m))
                 break
-    return {"ok": not erreurs, "erreurs": erreurs}
+    return erreurs
 
 
 def build_code_tarball(out_dir: Path, version: str, branch: str, repo: Path | None = None) -> Path:
@@ -723,6 +826,16 @@ def write_sha256sums(out_dir: Path, assets: list) -> Path:
     return dest
 
 
+CHAINE_LOCALE = "LOCAL_SHA256SUMS_SANS_PROVENANCE_SLSA"
+
+
+def revendications_l3_illegitimes(manifeste: dict) -> list:
+    """Noms des artefacts sans chaine de preuve nommee, ou locaux revendiquant un niveau SLSA."""
+    return [a.get("name", "?") for a in manifeste.get("assets", [])
+            if not a.get("chaine_de_preuve")
+            or (a.get("chaine_de_preuve") == CHAINE_LOCALE and a.get("slsa_level"))]
+
+
 def write_manifest(out_dir: Path, version: str, branch: str, assets: list) -> Path:
     dest = out_dir / "RELEASE_MANIFEST.json"
     manifest = {
@@ -730,7 +843,8 @@ def write_manifest(out_dir: Path, version: str, branch: str, assets: list) -> Pa
         "branch": branch,
         "built_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "assets": [
-            {"name": a.name, "bytes": a.stat().st_size, "sha256": sha256_file(a)}
+            {"name": a.name, "bytes": a.stat().st_size, "sha256": sha256_file(a),
+             "chaine_de_preuve": CHAINE_LOCALE}
             for a in assets if a and a.exists()
         ],
     }
@@ -754,6 +868,1089 @@ def print_upload_help(out_dir: Path, version: str) -> None:
     print("=" * 68)
 
 
+OPENVEX_CONTEXT = "https://openvex.dev/ns/v0.2.0"
+RELEASE_AUTHOR_VEX = "nokido-agent[bot]"
+VEX_DSSE_PAYLOAD_TYPE = "application/vnd.openvex+json"
+LOCK_FILES_VEX = (
+    "requirements.txt",
+    "requirements-organisme.txt",
+    "requirements-ci.lock",
+    "requirements.nokido_py314.lock",
+)
+OPENVEX_STATUSES = frozenset({
+    "not_affected",
+    "affected",
+    "fixed",
+    "under_investigation",
+})
+OPENVEX_JUSTIFICATIONS = frozenset({
+    "component_not_present",
+    "vulnerable_code_not_present",
+    "vulnerable_code_not_in_execute_path",
+    "vulnerable_code_cannot_be_controlled_by_adversary",
+    "inline_mitigations_already_exist",
+})
+SAST_TRI_STATUSES = frozenset({
+    "fixed",
+    "false_positive",
+    "won't_fix",
+    "used_in_tests",
+    "mitigated",
+    "dismissed",
+})
+SAST_SEVERITES_BLOQUANTES = frozenset({"critical", "high", "error"})
+
+
+def _signature_hub():
+    """Importe forge_signature_hub depuis app/ quel que soit le point d'entree."""
+    try:
+        from nokido_agent.app import forge_signature_hub as mod
+        return mod
+    except ImportError:
+        import forge_signature_hub as mod
+        return mod
+
+
+def _parse_iso_utc(texte: str) -> datetime.datetime:
+    """Parse un horodatage ISO-8601 avec fuseau horaire et le normalise en UTC."""
+    if not isinstance(texte, str) or not texte.strip():
+        raise ValueError("horodatage vide ou non texte")
+    dt = datetime.datetime.fromisoformat(texte.strip().replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        raise ValueError("horodatage sans fuseau horaire UTC (%r)" % texte)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def charger_justifications_vex(chemin: Path | None = None) -> dict[str, dict]:
+    """Charge et valide les justifications humaines OpenVEX depuis TOML."""
+    cible = chemin or (Path(__file__).resolve().parent.parent / "config" / "vex_justifications.toml")
+    if not cible.exists():
+        return {}
+    data = tomllib.loads(cible.read_text(encoding="utf-8"))
+    vulns = data.get("vulnerabilities", {})
+    if not isinstance(vulns, dict):
+        raise ValueError("Section [vulnerabilities] invalide dans vex_justifications.toml")
+    for vid, entry in vulns.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"Entree VEX invalide pour {vid}")
+        status = entry.get("status")
+        if status not in OPENVEX_STATUSES:
+            raise ValueError(f"Statut VEX invalide pour {vid}: {status!r}")
+        if status == "not_affected":
+            justif = entry.get("justification")
+            if justif not in OPENVEX_JUSTIFICATIONS:
+                raise ValueError(
+                    f"Justification OpenVEX obligatoire et normalisee pour {vid} (not_affected), recu: {justif!r}"
+                )
+            if not str(entry.get("proof") or "").strip():
+                raise ValueError(f"Pointeur de preuve (proof) obligatoire pour {vid} (not_affected, VEX-JUSTIF-001)")
+    return vulns
+
+
+def extraire_vulnerabilites_pip_audit(rapports: dict[str, dict | None]) -> list[dict]:
+    """Extrait et dedoublonne par identifiant les vulnerabilites depuis des rapports JSON pip-audit.
+
+    Fail-closed (VEX-GEN-001, UNKNOWN != NO) : un rapport absent, illisible, ou contenant un paquet
+    saute (`skip_reason` sans resolution `audite_comme`) leve ValueError.
+    """
+    if not isinstance(rapports, dict) or not rapports:
+        raise ValueError("VEX-GEN-001 : aucun rapport pip-audit fourni")
+
+    par_id: dict[str, dict] = {}
+    for nom_lock, rapport in sorted(rapports.items()):
+        if not isinstance(rapport, dict) or not isinstance(rapport.get("dependencies"), list):
+            raise ValueError(f"VEX-GEN-001 : rapport pip-audit illisible ou invalide pour {nom_lock}")
+        for dep in rapport["dependencies"]:
+            if not isinstance(dep, dict):
+                raise ValueError(f"VEX-GEN-001 : entree dependance invalide dans {nom_lock}")
+            pkg = str(dep.get("name") or "").strip()
+            if not pkg:
+                raise ValueError(f"VEX-GEN-001 : nom de dependance absent dans {nom_lock}")
+            if "skip_reason" in dep and not dep.get("audite_comme"):
+                raise ValueError(
+                    f"VEX-GEN-001 : paquet {pkg} non audite ({dep.get('skip_reason')}) dans {nom_lock}"
+                )
+            ver = str(dep.get("version") or "").strip()
+            for v in (dep.get("vulns") or []):
+                if not isinstance(v, dict):
+                    raise ValueError(f"VEX-GEN-001 : entree vuln invalide pour {pkg} dans {nom_lock}")
+                vid = str(v.get("id") or "").strip()
+                if not vid:
+                    raise ValueError(f"VEX-GEN-001 : identifiant de vulnerabilite absent pour {pkg} dans {nom_lock}")
+                cible = par_id.get(vid)
+                paire = (pkg.lower(), ver)
+                if cible is None:
+                    par_id[vid] = {
+                        "id": vid,
+                        "package": pkg,
+                        "version": ver,
+                        "packages": [paire],
+                        "fix_versions": list(v.get("fix_versions") or []),
+                        "aliases": list(v.get("aliases") or []),
+                    }
+                else:
+                    if paire not in cible["packages"]:
+                        cible["packages"].append(paire)
+                    for fv in (v.get("fix_versions") or []):
+                        if fv not in cible["fix_versions"]:
+                            cible["fix_versions"].append(fv)
+                    for al in (v.get("aliases") or []):
+                        if al not in cible["aliases"]:
+                            cible["aliases"].append(al)
+    return [par_id[k] for k in sorted(par_id)]
+
+
+def executer_scan_pip_audit(
+    racine: Path,
+    locks: tuple[str, ...] | list[str] = LOCK_FILES_VEX,
+    *,
+    executer=subprocess.run,
+    rapports_dir: Path | None = None,
+    timestamp: str | None = None,
+) -> tuple[list[dict], dict]:
+    """Execute pip-audit (ou lit des rapports JSON pre-calcules) sur les locks de la release.
+
+    Retourne `(vulnerabilites, scanner_meta)` ou `scanner_meta` date et cite le scanner et les
+    empreintes sha256 des locks scannes (chemins relatifs, jamais de chemin de poste).
+    """
+    racine = Path(racine)
+    ts = timestamp or datetime.datetime.now(datetime.timezone.utc).isoformat()
+    _parse_iso_utc(ts)
+
+    presents: list[tuple[str, Path]] = []
+    for rel in locks:
+        p = Path(rel)
+        cible = p if p.is_absolute() else (racine / p)
+        if cible.is_file():
+            cle = p.as_posix() if not p.is_absolute() else cible.name
+            presents.append((cle, cible))
+    if not presents:
+        raise ValueError("VEX-GEN-001 : aucun fichier lock trouve sous la racine pour le scan VEX")
+
+    rapports: dict[str, dict | None] = {}
+    lock_hashes: dict[str, str] = {}
+
+    with tempfile.TemporaryDirectory() as td:
+        for cle, lock_path in presents:
+            lock_hashes[cle] = sha256_file(lock_path)
+            if rapports_dir is not None:
+                rapport_path = Path(rapports_dir) / f"{cle}.json"
+                if not rapport_path.is_file():
+                    rapport_path = Path(rapports_dir) / f"{lock_path.name}.json"
+                try:
+                    rapports[cle] = json.loads(rapport_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"VEX-GEN-001 : rapport pip-audit illisible pour {cle} ({type(exc).__name__})") from exc
+                continue
+
+            sortie_json = Path(td) / f"{lock_path.name}.json"
+            cmd = [
+                sys.executable,
+                "-m",
+                "pip_audit",
+                "--no-deps",
+                "--disable-pip",
+                "--cache-dir",
+                str(Path(td) / "cache"),
+                "--progress-spinner",
+                "off",
+                "-r",
+                str(lock_path),
+                "-f",
+                "json",
+                "-o",
+                str(sortie_json),
+            ]
+            try:
+                res = executer(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=600,
+                )
+            except Exception as exc:
+                raise ValueError(f"VEX-GEN-001 : echec lancement pip-audit sur {cle} ({type(exc).__name__})") from exc
+            if not sortie_json.is_file():
+                rc = getattr(res, "returncode", "?")
+                raise ValueError(f"VEX-GEN-001 : pip-audit n'a produit aucun rapport pour {cle} (rc={rc})")
+            try:
+                rapports[cle] = json.loads(sortie_json.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"VEX-GEN-001 : JSON pip-audit invalide pour {cle} ({type(exc).__name__})") from exc
+
+    vulns = extraire_vulnerabilites_pip_audit(rapports)
+    scanner_meta = {
+        "tool": "pip-audit",
+        "executed_at": ts,
+        "locks": lock_hashes,
+    }
+    return vulns, scanner_meta
+
+
+def generer_document_openvex(
+    version: str,
+    vulnerabilites: list[dict],
+    justifications: dict[str, dict] | None = None,
+    *,
+    product_sha256: str | None = None,
+    author: str = RELEASE_AUTHOR_VEX,
+    timestamp: str | None = None,
+    scanner: dict | None = None,
+) -> dict:
+    """Genere un document OpenVEX 0.2 pour les vulnerabilites connues du dist."""
+    # VEX-SUJET-001 (17/12) : le produit est identifie par purl ET empreinte sha-256 de l'artefact (64 hex minuscules) ;
+    # sans elle, le document ne dit pas DE QUEL artefact il parle. Refus, jamais de sujet flou.
+    if not isinstance(product_sha256, str) or not _RE_SHA256.fullmatch(product_sha256):
+        raise ValueError(f"VEX-SUJET-001 : empreinte sha-256 du produit absente ou mal formee ({product_sha256!r})")
+    ts = timestamp or datetime.datetime.now(datetime.timezone.utc).isoformat()
+    justifs = justifications or {}
+    product_purl = f"pkg:pypi/nokido@{version}"
+    product_obj: dict = {
+        "@id": product_purl,
+        "identifiers": {"purl": product_purl},
+        "hashes": {"sha-256": product_sha256},
+    }
+
+    statements: list[dict] = []
+    for vuln in vulnerabilites:
+        vid = vuln.get("id") or vuln.get("vuln_id") or ""
+        paires = vuln.get("packages")
+        if paires:
+            subcomponents = []
+            for p_nom, p_ver in paires:
+                p_low = str(p_nom or "").lower()
+                if not p_low:
+                    raise ValueError(f"Vulnerabilite incomplete (package requis): {vuln!r}")
+                dep_purl = f"pkg:pypi/{p_low}@{p_ver}" if p_ver else f"pkg:pypi/{p_low}"
+                subcomponents.append({"@id": dep_purl, "identifiers": {"purl": dep_purl}})
+        else:
+            pkg = (vuln.get("package") or vuln.get("name") or "").lower()
+            dep_ver = vuln.get("version") or vuln.get("dep_version") or ""
+            if not vid or not pkg:
+                raise ValueError(f"Vulnerabilite incomplete (id/package requis): {vuln!r}")
+            dep_purl = f"pkg:pypi/{pkg}@{dep_ver}" if dep_ver else f"pkg:pypi/{pkg}"
+            subcomponents = [{"@id": dep_purl, "identifiers": {"purl": dep_purl}}]
+        if not vid:
+            raise ValueError(f"Vulnerabilite incomplete (id requis): {vuln!r}")
+
+        entry = justifs.get(vid)
+
+        if entry is not None:
+            status = entry.get("status", "under_investigation")
+        elif vuln.get("status") == "fixed" or vuln.get("fixed_in"):
+            status = "fixed"
+        else:
+            # Jamais not_affected par defaut.
+            status = "under_investigation"
+
+        if status not in OPENVEX_STATUSES:
+            raise ValueError(f"Statut VEX invalide pour {vid}: {status!r}")
+
+        stmt: dict = {
+            "vulnerability": {"name": vid},
+            "products": [dict(product_obj)],
+            "subcomponents": subcomponents,
+            "status": status,
+        }
+
+        if status == "not_affected":
+            justif = entry.get("justification") if entry else None
+            if justif not in OPENVEX_JUSTIFICATIONS:
+                raise ValueError(
+                    f"Justification OpenVEX obligatoire pour {vid} (not_affected), recu: {justif!r}"
+                )
+            if not str((entry or {}).get("proof") or "").strip():
+                raise ValueError(f"Pointeur de preuve obligatoire pour {vid} (not_affected, VEX-JUSTIF-001)")
+            stmt["justification"] = justif
+
+        if entry:
+            if entry.get("impact_statement"):
+                stmt["impact_statement"] = entry["impact_statement"]
+            if entry.get("action_statement"):
+                stmt["action_statement"] = entry["action_statement"]
+            if entry.get("proof"):
+                stmt["impact_statement"] = (
+                    f"{stmt['impact_statement']} (preuve: {entry['proof']})"
+                    if "impact_statement" in stmt
+                    else f"preuve: {entry['proof']}"
+                )
+
+        statements.append(stmt)
+
+    doc: dict = {
+        "@context": OPENVEX_CONTEXT,
+        # IRI sans domaine revendique : aucun domaine du projet n'est etabli (revue 17/12).
+        "@id": f"urn:nokido:vex:nokido-{version}",
+        "author": author,
+        "timestamp": ts,
+        "version": 1,
+        "subject": dict(product_obj),
+        "statements": statements,
+    }
+    if scanner is not None:
+        doc["scanner"] = dict(scanner)
+    return doc
+
+
+def _extraire_sha256_produit_vex(doc: dict) -> list[str]:
+    """Retourne les empreintes sha-256 trouvees sur les sujets/produits d'un document OpenVEX."""
+    shas: list[str] = []
+    subj = doc.get("subject")
+    if isinstance(subj, dict):
+        h = (subj.get("hashes") or {}).get("sha-256")
+        if isinstance(h, str) and _RE_SHA256.fullmatch(h):
+            shas.append(h)
+    for stmt in (doc.get("statements") or []):
+        if not isinstance(stmt, dict):
+            continue
+        for prod in (stmt.get("products") or []):
+            if isinstance(prod, dict):
+                h = (prod.get("hashes") or {}).get("sha-256")
+                if isinstance(h, str) and _RE_SHA256.fullmatch(h) and h not in shas:
+                    shas.append(h)
+    return shas
+
+
+def verifier_document_openvex(
+    doc: dict,
+    *,
+    expected_sha256: str | None = None,
+    require_scanner: bool = False,
+) -> list[str]:
+    """Verifie la conformite d'un document OpenVEX 0.2 (retourne la liste des erreurs)."""
+    erreurs: list[str] = []
+    if doc.get("@context") != OPENVEX_CONTEXT:
+        erreurs.append(f"@context attendu {OPENVEX_CONTEXT!r}, recu {doc.get('@context')!r}")
+    if not isinstance(doc.get("statements"), list):
+        erreurs.append("statements doit etre une liste")
+        return erreurs
+    if require_scanner:
+        sc = doc.get("scanner")
+        if not isinstance(sc, dict) or not str(sc.get("tool") or "").strip():
+            erreurs.append("VEX-GEN-001 : champ scanner.tool absent ou invalide")
+        else:
+            try:
+                _parse_iso_utc(sc.get("executed_at"))
+            except ValueError as exc:
+                erreurs.append(f"VEX-GEN-001 : scanner.executed_at invalide ({exc})")
+            if not isinstance(sc.get("locks"), dict) or not sc["locks"]:
+                erreurs.append("VEX-GEN-001 : scanner.locks vide ou absent")
+    if expected_sha256 and not doc["statements"]:
+        subj = doc.get("subject") if isinstance(doc.get("subject"), dict) else {}
+        subj_sha = (subj.get("hashes") or {}).get("sha-256")
+        if subj_sha != expected_sha256:
+            erreurs.append(f"subject sha-256 produit absent ou different de {expected_sha256}")
+    for idx, stmt in enumerate(doc["statements"]):
+        status = stmt.get("status")
+        if status not in OPENVEX_STATUSES:
+            erreurs.append(f"statement[{idx}] statut invalide: {status!r}")
+        if status == "not_affected":
+            if stmt.get("justification") not in OPENVEX_JUSTIFICATIONS:
+                erreurs.append(f"statement[{idx}] not_affected sans justification OpenVEX valide")
+            if "preuve:" not in str(stmt.get("impact_statement") or ""):
+                erreurs.append(f"statement[{idx}] not_affected sans pointeur de preuve (VEX-JUSTIF-001)")
+        if status == "affected" and not stmt.get("action_statement"):
+            erreurs.append(f"statement[{idx}] affected sans action_statement")
+        prods = stmt.get("products") or []
+        if not prods or not all(_RE_SHA256.fullmatch(str((p.get("hashes") or {}).get("sha-256") or "")) for p in prods):
+            erreurs.append(f"statement[{idx}] produit sans empreinte sha-256 valide (VEX-SUJET-001)")
+        if expected_sha256:
+            if not any((p.get("hashes") or {}).get("sha-256") == expected_sha256 for p in prods):
+                erreurs.append(f"statement[{idx}] sha-256 produit absent ou different de {expected_sha256}")
+    return erreurs
+
+
+def verifier_egalite_sujet_vex_provenance(
+    doc: dict,
+    provenance: dict | Path,
+    *,
+    artefact_name: str | None = None,
+) -> list[str]:
+    """VEX-SUJET-001 : verifie l'egalite entre le sha-256 du VEX et celui de la provenance / manifeste."""
+    if isinstance(provenance, (str, Path)):
+        try:
+            prov = json.loads(Path(provenance).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return [f"VEX-SUJET-001 : provenance illisible ({type(exc).__name__})"]
+    elif isinstance(provenance, dict):
+        prov = provenance
+    else:
+        return ["VEX-SUJET-001 : format de provenance invalide"]
+
+    prov_shas: list[str] = []
+    if isinstance(prov.get("subject"), list):
+        for s in prov["subject"]:
+            if not isinstance(s, dict):
+                continue
+            if artefact_name and s.get("name") and s.get("name") != artefact_name:
+                continue
+            dig = (s.get("digest") or {}).get("sha256")
+            if isinstance(dig, str) and _RE_SHA256.fullmatch(dig):
+                prov_shas.append(dig)
+    elif isinstance(prov.get("assets"), list):
+        for a in prov["assets"]:
+            if not isinstance(a, dict):
+                continue
+            if artefact_name and a.get("name") and a.get("name") != artefact_name:
+                continue
+            dig = a.get("sha256")
+            if isinstance(dig, str) and _RE_SHA256.fullmatch(dig):
+                prov_shas.append(dig)
+
+    if not prov_shas:
+        return ["VEX-SUJET-001 : aucun digest sha256 exploitable dans la provenance"]
+    vex_shas = _extraire_sha256_produit_vex(doc)
+    if not vex_shas:
+        return ["VEX-SUJET-001 : aucune empreinte sha-256 produit dans le VEX"]
+    mismatch = [vs for vs in vex_shas if vs not in prov_shas]
+    if mismatch:
+        return [
+            f"VEX-SUJET-001 : sujet VEX ({mismatch[0]}) different du sujet de provenance ({prov_shas[0]})"
+        ]
+    return []
+
+
+def verifier_fraicheur_vex(
+    doc: dict,
+    racine: Path | None = None,
+    *,
+    lock_paths: list[Path] | None = None,
+    vex_path: Path | None = None,
+) -> list[str]:
+    """VEX-FRAIS-001 : VEX plus ancien qu'un lock ou desynchronise = NON CERTIFIANT."""
+    erreurs: list[str] = []
+    sc = doc.get("scanner")
+    if not isinstance(sc, dict):
+        return ["NON CERTIFIANT : VEX sans section scanner (VEX-FRAIS-001)"]
+    sc_locks = sc.get("locks")
+    if not isinstance(sc_locks, dict) or not sc_locks:
+        return ["NON CERTIFIANT : VEX sans empreintes de locks (VEX-FRAIS-001)"]
+    try:
+        vex_dt = _parse_iso_utc(sc.get("executed_at") or doc.get("timestamp") or "")
+    except ValueError as exc:
+        return [f"NON CERTIFIANT : horodatage VEX invalide ({exc}) (VEX-FRAIS-001)"]
+
+    cibles: list[tuple[str, Path]] = []
+    base = Path(racine) if racine is not None else ROOT
+    if lock_paths is not None:
+        for lp in lock_paths:
+            p = Path(lp)
+            if not p.is_file():
+                erreurs.append(f"NON CERTIFIANT : lock introuvable ({p.name}) (VEX-FRAIS-001)")
+                continue
+            try:
+                cle = p.relative_to(base).as_posix()
+            except ValueError:
+                cle = p.name
+            cibles.append((cle, p))
+    else:
+        for rel in LOCK_FILES_VEX:
+            p = base / rel
+            if p.is_file():
+                cibles.append((rel, p))
+
+    if not cibles and not erreurs:
+        return ["NON CERTIFIANT : aucun lock trouve pour verifier la fraicheur du VEX (VEX-FRAIS-001)"]
+
+    vex_file_mtime = None
+    if vex_path is not None and Path(vex_path).is_file():
+        vex_file_mtime = datetime.datetime.fromtimestamp(
+            Path(vex_path).stat().st_mtime, tz=datetime.timezone.utc
+        )
+
+    for cle, p in cibles:
+        attendu = sc_locks.get(cle)
+        if attendu is None:
+            attendu = sc_locks.get(p.name)
+        if not attendu:
+            erreurs.append(f"NON CERTIFIANT : lock {cle} absent du scan VEX (VEX-FRAIS-001)")
+            continue
+        actuel = sha256_file(p)
+        if actuel != attendu:
+            erreurs.append(f"NON CERTIFIANT : lock {cle} modifie apres generation du VEX (VEX-FRAIS-001)")
+            continue
+        lock_mtime = datetime.datetime.fromtimestamp(p.stat().st_mtime, tz=datetime.timezone.utc)
+        if lock_mtime > vex_dt or (vex_file_mtime is not None and lock_mtime > vex_file_mtime):
+            erreurs.append(f"NON CERTIFIANT : VEX plus ancien que le lock {cle} (VEX-FRAIS-001)")
+    return erreurs
+
+
+def _dsse_pae(payload_type: str, payload: bytes) -> bytes:
+    """Encodage DSSEv1 Pre-Authentication Encoding."""
+    return f"DSSEv1 {len(payload_type)} {payload_type} {len(payload)} ".encode("ascii") + payload
+
+
+def signataire_vex_depuis_pem(pem_bytes: bytes | str, origine: str = "logiciel"):
+    """Construit un SignataireHub ECDSA P-256 depuis une cle privee PEM (pour CI/tests)."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+    sh = _signature_hub()
+    raw = pem_bytes.encode("ascii") if isinstance(pem_bytes, str) else pem_bytes
+    cle = serialization.load_pem_private_key(raw, password=None)
+    pub = cle.public_key().public_numbers()
+    jwk = {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": sh._b64u(pub.x.to_bytes(32, "big")),
+        "y": sh._b64u(pub.y.to_bytes(32, "big")),
+    }
+
+    def _signer(octets: bytes) -> bytes:
+        r, s = decode_dss_signature(cle.sign(octets, ec.ECDSA(hashes.SHA256())))
+        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+    return sh.SignataireHub(origine, jwk, _signer)
+
+
+def signer_document_vex(
+    doc: dict,
+    signataire=None,
+    *,
+    identite: str = RELEASE_AUTHOR_VEX,
+) -> dict:
+    """VEX-SIGN-001 : signe un document OpenVEX en enveloppe DSSE ES256 sous l'identite de release."""
+    if doc.get("author") != identite:
+        raise ValueError(f"VEX-SIGN-001 : author VEX attendu {identite!r}, recu {doc.get('author')!r}")
+    if signataire is None:
+        pem_env = os.environ.get("NOKIDO_VEX_SIGNING_KEY")
+        if pem_env:
+            signataire = signataire_vex_depuis_pem(pem_env, origine="env")
+        else:
+            sh = _signature_hub()
+            signataire = sh.obtenir_signataire(identite="RELEASE")
+
+    payload = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    pae = _dsse_pae(VEX_DSSE_PAYLOAD_TYPE, payload)
+    sig = signataire.signer(pae)
+    return {
+        "payloadType": VEX_DSSE_PAYLOAD_TYPE,
+        "payload": base64.b64encode(payload).decode("ascii"),
+        "signatures": [
+            {
+                "keyid": signataire.kid,
+                "sig": base64.b64encode(sig).decode("ascii"),
+                "alg": "ES256",
+                "identity": identite,
+            }
+        ],
+    }
+
+
+def verifier_signature_vex(
+    enveloppe: dict,
+    public_jwks: dict,
+    *,
+    identite_attendue: str = RELEASE_AUTHOR_VEX,
+) -> tuple[dict | None, str | None]:
+    """VEX-SIGN-001 : verifie une enveloppe DSSE VEX avec la SEULE cle publique."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+    sh = _signature_hub()
+    if not isinstance(enveloppe, dict):
+        return None, "enveloppe DSSE invalide"
+    if enveloppe.get("payloadType") != VEX_DSSE_PAYLOAD_TYPE:
+        return None, f"payloadType inattendu ({enveloppe.get('payloadType')!r})"
+    b64_payload = enveloppe.get("payload")
+    if not isinstance(b64_payload, str) or not b64_payload:
+        return None, "payload DSSE absent"
+    try:
+        payload = base64.b64decode(b64_payload, validate=True)
+    except Exception:  # noqa: BLE001
+        return None, "payload base64 illisible"
+
+    if isinstance(public_jwks, dict) and {"kty", "crv", "x", "y"} <= set(public_jwks):
+        jwks_map = {sh.empreinte_jwk(public_jwks): public_jwks}
+    elif isinstance(public_jwks, dict):
+        jwks_map = public_jwks
+    else:
+        return None, "jwks publics invalides"
+
+    sigs = enveloppe.get("signatures")
+    if not isinstance(sigs, list) or not sigs:
+        return None, "aucune signature DSSE"
+
+    pae = _dsse_pae(VEX_DSSE_PAYLOAD_TYPE, payload)
+    derniere_raison = "aucune signature valide"
+    verifiee = False
+    for entry in sigs:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("alg") != "ES256":
+            derniere_raison = f"alg refuse ({entry.get('alg')!r}) : ES256 exige"
+            continue
+        if entry.get("identity") not in (None, identite_attendue):
+            derniere_raison = f"identite signataire inattendue ({entry.get('identity')!r})"
+            continue
+        kid = entry.get("keyid")
+        jwk = jwks_map.get(kid)
+        if not isinstance(jwk, dict):
+            derniere_raison = "keyid inconnu"
+            continue
+        try:
+            sig_bytes = base64.b64decode(str(entry.get("sig") or ""), validate=True)
+        except Exception:  # noqa: BLE001
+            derniere_raison = "signature base64 illisible"
+            continue
+        if len(sig_bytes) != 64:
+            derniere_raison = f"signature ES256 de {len(sig_bytes)} octets (64 attendus)"
+            continue
+        try:
+            pub = ec.EllipticCurvePublicNumbers(
+                int.from_bytes(sh._b64u_dec(jwk["x"]), "big"),
+                int.from_bytes(sh._b64u_dec(jwk["y"]), "big"),
+                ec.SECP256R1(),
+            ).public_key()
+            pub.verify(
+                encode_dss_signature(
+                    int.from_bytes(sig_bytes[:32], "big"),
+                    int.from_bytes(sig_bytes[32:], "big"),
+                ),
+                pae,
+                ec.ECDSA(hashes.SHA256()),
+            )
+            verifiee = True
+            break
+        except InvalidSignature:
+            derniere_raison = "signature invalide"
+        except Exception as exc:  # noqa: BLE001
+            derniere_raison = f"verification impossible ({type(exc).__name__})"
+
+    if not verifiee:
+        return None, derniere_raison
+
+    try:
+        doc = json.loads(payload.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None, "document OpenVEX JSON illisible"
+    if not isinstance(doc, dict):
+        return None, "document OpenVEX inattendu"
+    if doc.get("author") != identite_attendue:
+        return None, f"auteur VEX inattendu ({doc.get('author')!r}, attendu {identite_attendue!r})"
+    return doc, None
+
+
+def charger_tri_sast(chemin: Path | None = None) -> dict[str, dict]:
+    """SAST-FLUX-002 : charge et valide le tri des alertes SAST (aucune exclusion en bloc)."""
+    cible = Path(chemin) if chemin is not None else (ROOT / "config" / "sast_tri.toml")
+    if not cible.exists():
+        return {}
+    data = tomllib.loads(cible.read_text(encoding="utf-8"))
+    alerts = data.get("alerts", {})
+    if not isinstance(alerts, dict):
+        raise ValueError("SAST-FLUX-002 : section [alerts] invalide dans sast_tri.toml")
+    for cle, entry in alerts.items():
+        if not isinstance(cle, str) or not cle.strip() or "*" in cle or cle.strip().lower() in ("all", "toutes"):
+            raise ValueError(f"SAST-FLUX-002 : exclusion en bloc interdite ({cle!r})")
+        if not isinstance(entry, dict):
+            raise ValueError(f"SAST-FLUX-002 : entree invalide pour {cle!r}")
+        status = entry.get("status")
+        if status not in SAST_TRI_STATUSES:
+            raise ValueError(f"SAST-FLUX-002 : statut SAST invalide pour {cle!r}: {status!r}")
+        if status != "fixed":
+            if not str(entry.get("justification") or "").strip():
+                raise ValueError(f"SAST-FLUX-002 : justification obligatoire pour {cle!r}")
+            if not str(entry.get("proof") or "").strip():
+                raise ValueError(f"SAST-FLUX-002 : pointeur de preuve (proof) obligatoire pour {cle!r}")
+    return alerts
+
+
+def _normaliser_severite_sarif(level: str, sec_sev) -> str:
+    if sec_sev is not None:
+        try:
+            score = float(sec_sev)
+            if score >= 9.0:
+                return "critical"
+            if score >= 7.0:
+                return "high"
+            if score >= 4.0:
+                return "medium"
+            return "low"
+        except (TypeError, ValueError):  # muet-ok : score illisible -> repli sur `level` SARIF juste en dessous
+            pass
+    lvl = str(level or "").lower()
+    if lvl == "error":
+        return "high"
+    if lvl == "warning":
+        return "medium"
+    return "low"
+
+
+def extraire_alertes_sast(donnees: dict | list) -> list[dict]:
+    """Normalise un rapport SARIF 2.1.0 ou une liste d'alertes GitHub Code Scanning."""
+    if isinstance(donnees, dict) and isinstance(donnees.get("runs"), list):
+        out: list[dict] = []
+        for run in donnees["runs"]:
+            if not isinstance(run, dict):
+                raise ValueError("SAST-FLUX-002 : entree SARIF run invalide")
+            rules_meta: dict[str, dict] = {}
+            driver = (run.get("tool") or {}).get("driver") or {}
+            for r in (driver.get("rules") or []):
+                if isinstance(r, dict) and r.get("id"):
+                    rules_meta[str(r["id"])] = r
+            for idx, res in enumerate(run.get("results") or []):
+                if not isinstance(res, dict):
+                    raise ValueError("SAST-FLUX-002 : result SARIF invalide")
+                rule_id = str(res.get("ruleId") or "").strip()
+                if not rule_id:
+                    raise ValueError("SAST-FLUX-002 : result SARIF sans ruleId")
+                rm = rules_meta.get(rule_id) or {}
+                props = res.get("properties") or {}
+                rprops = rm.get("properties") or {}
+                sec_sev = props.get("security-severity", rprops.get("security-severity"))
+                level = res.get("level") or (rm.get("defaultConfiguration") or {}).get("level") or "warning"
+                sev = _normaliser_severite_sarif(level, sec_sev)
+                locs = res.get("locations") or []
+                phys = (locs[0].get("physicalLocation") or {}) if locs and isinstance(locs[0], dict) else {}
+                uri = str((phys.get("artifactLocation") or {}).get("uri") or "")
+                line = (phys.get("region") or {}).get("startLine")
+                loc_str = f"{uri}:{line}" if uri and line else uri
+                cle = f"{rule_id}@{loc_str}" if loc_str else rule_id
+                suppressions = res.get("suppressions") or []
+                state = "dismissed" if suppressions else "open"
+                out.append({
+                    "id": str((res.get("fingerprints") or {}).get("primaryLocationLineHash") or f"{cle}#{idx}"),
+                    "key": cle,
+                    "rule_id": rule_id,
+                    "severity": sev,
+                    "state": state,
+                    "location": loc_str,
+                })
+        return out
+
+    if isinstance(donnees, list):
+        out = []
+        for item in donnees:
+            if not isinstance(item, dict):
+                raise ValueError("SAST-FLUX-002 : entree d'alerte SAST invalide")
+            rule = item.get("rule") if isinstance(item.get("rule"), dict) else {}
+            rule_id = str(item.get("rule_id") or rule.get("id") or "").strip()
+            if not rule_id:
+                raise ValueError("SAST-FLUX-002 : alerte SAST sans rule_id")
+            sev = str(
+                item.get("severity")
+                or rule.get("security_severity_level")
+                or rule.get("severity")
+                or "high"
+            ).lower()
+            inst = item.get("most_recent_instance") if isinstance(item.get("most_recent_instance"), dict) else {}
+            loc = inst.get("location") if isinstance(inst.get("location"), dict) else {}
+            fpath = str(item.get("file") or loc.get("path") or "")
+            fline = item.get("line") or loc.get("start_line")
+            loc_str = f"{fpath}:{fline}" if fpath and fline else fpath
+            cle = f"{rule_id}@{loc_str}" if loc_str else rule_id
+            aid = str(item.get("id") or item.get("number") or cle)
+            state = str(item.get("state") or "open").lower()
+            out.append({
+                "id": aid,
+                "key": cle,
+                "rule_id": rule_id,
+                "severity": sev,
+                "state": state,
+                "location": loc_str,
+            })
+        return out
+
+    raise ValueError("SAST-FLUX-002 : format de rapport SAST inconnu")
+
+
+def verifier_tri_sast(
+    alertes_source: dict | list | Path,
+    tri_path: Path | None = None,
+    *,
+    bloquer_des: frozenset[str] = SAST_SEVERITES_BLOQUANTES,
+) -> list[str]:
+    """SAST-FLUX-002 : refuse toute alerte SAST haute/critique non corrigee ni triee avec preuve."""
+    tri = charger_tri_sast(tri_path)
+    if isinstance(alertes_source, (str, Path)):
+        try:
+            donnees = json.loads(Path(alertes_source).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return [f"SAST-FLUX-002 : rapport SAST illisible ({type(exc).__name__})"]
+    else:
+        donnees = alertes_source
+
+    try:
+        alertes = extraire_alertes_sast(donnees)
+    except ValueError as exc:
+        return [str(exc)]
+
+    erreurs: list[str] = []
+    for a in alertes:
+        if a["state"] in ("fixed", "closed"):
+            continue
+        candidats = [a["id"], a["key"]]
+        if a["location"]:
+            candidats.append(f"{a['rule_id']}@{a['location'].split(':', 1)[0]}")
+        candidats.append(a["rule_id"])
+        entree = next((tri[c] for c in candidats if c in tri), None)
+        if entree is not None:
+            continue
+        if a["severity"] in bloquer_des:
+            erreurs.append(
+                f"SAST-FLUX-002 : alerte {a['severity']} non triee ({a['rule_id']} {a['location'] or a['id']})"
+            )
+    return erreurs
+
+
+def ecrire_vex_lot(
+    out_dir: Path,
+    version: str,
+    vulnerabilites: list[dict],
+    justifications_path: Path | None = None,
+    *,
+    artefact: Path,
+    scanner: dict | None = None,
+    signataire=None,
+    timestamp: str | None = None,
+) -> Path:
+    """Genere et ecrit le document OpenVEX 0.2 dans le lot de release. VEX-SUJET-001 : l'empreinte du produit est
+    CALCULEE sur les octets de l'artefact publie, jamais saisie ; artefact absent -> FileNotFoundError."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    empreinte = hashlib.sha256(Path(artefact).read_bytes()).hexdigest()
+    justifs = charger_justifications_vex(justifications_path)
+    doc = generer_document_openvex(
+        version,
+        vulnerabilites,
+        justifs,
+        product_sha256=empreinte,
+        timestamp=timestamp,
+        scanner=scanner,
+    )
+    dest = out_dir / f"nokido-{version}.vex.json"
+    dest.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if signataire is not None:
+        dsse = signer_document_vex(doc, signataire)
+        dsse_dest = out_dir / f"nokido-{version}.vex.dsse.json"
+        dsse_dest.write_text(json.dumps(dsse, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        pub_dest = out_dir / f"nokido-{version}.vex.pub.jwk.json"
+        pub_dest.write_text(json.dumps(signataire.jwk_publique(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return dest
+
+
+def generer_vex_release(
+    out_dir: Path,
+    version: str,
+    racine: Path,
+    *,
+    artefact: Path,
+    locks: tuple[str, ...] | list[str] = LOCK_FILES_VEX,
+    rapports_dir: Path | None = None,
+    justifications_path: Path | None = None,
+    executer=subprocess.run,
+    provenance: dict | Path | None = None,
+    signataire=None,
+    timestamp: str | None = None,
+) -> dict:
+    """Chaine complete VEX de release : scan reel -> generation -> signature -> verification."""
+    out_dir = Path(out_dir)
+    racine = Path(racine)
+    art_path = Path(artefact)
+    vulns, scanner_meta = executer_scan_pip_audit(
+        racine,
+        locks=locks,
+        executer=executer,
+        rapports_dir=rapports_dir,
+        timestamp=timestamp,
+    )
+    dest = ecrire_vex_lot(
+        out_dir,
+        version,
+        vulns,
+        justifications_path,
+        artefact=art_path,
+        scanner=scanner_meta,
+        signataire=signataire,
+        timestamp=scanner_meta["executed_at"],
+    )
+    doc = json.loads(dest.read_text(encoding="utf-8"))
+    art_sha = hashlib.sha256(art_path.read_bytes()).hexdigest()
+    erreurs = verifier_document_openvex(doc, expected_sha256=art_sha, require_scanner=True)
+    lock_cibles = [racine / rel for rel in scanner_meta["locks"] if (racine / rel).is_file()]
+    erreurs.extend(verifier_fraicheur_vex(doc, racine, lock_paths=lock_cibles, vex_path=dest))
+    if provenance is not None:
+        erreurs.extend(verifier_egalite_sujet_vex_provenance(doc, provenance, artefact_name=art_path.name))
+    if erreurs:
+        raise ValueError("VEX release refusee : " + " ; ".join(erreurs))
+    res: dict = {"vex_path": dest, "doc": doc}
+    if signataire is not None:
+        res["dsse_path"] = out_dir / f"nokido-{version}.vex.dsse.json"
+        res["pub_jwk_path"] = out_dir / f"nokido-{version}.vex.pub.jwk.json"
+    return res
+
+
+# ── SIGN-MATRICE-001 & PROV-VERIF-001 ──────────────────────────────────────────
+
+POLITIQUE_SIGNATURE_OBJETS = {
+    "artefact_build": "sigstore_provenance",
+    "metadonnee_tuf": "tuf_role",
+    "intoto_layout_link": "intoto_dsse",
+    "sha256sums": "tuf_targets_empreintes",
+    "commit_miroir": "github_app_bot",
+}
+
+
+def verifier_mecanisme_signature_objet(
+    type_objet: str,
+    mecanisme: str,
+    *,
+    tuf_targets: dict | None = None,
+    sha256sums_bytes: bytes | None = None,
+    sha256sums_nom: str = "SHA256SUMS",
+) -> tuple[bool, str]:
+    """SIGN-MATRICE-001 : applique la matrice « quel mecanisme signe quoi ».
+    - metadonnee_tuf : JAMAIS Sigstore (roles TUF seuls).
+    - sha256sums : sans signature directe admis SI et seulement SI `tuf_targets` authentifie son empreinte.
+    """
+    attendu = POLITIQUE_SIGNATURE_OBJETS.get(type_objet)
+    if not attendu:
+        return False, f"type d'objet inconnu dans la matrice : {type_objet!r}"
+    if type_objet == "metadonnee_tuf" and "sigstore" in str(mecanisme or "").lower():
+        return False, "SIGN-MATRICE-001 : une metadonnee TUF ne doit jamais etre signee par Sigstore"
+    if mecanisme != attendu:
+        return False, f"SIGN-MATRICE-001 : {type_objet} exige {attendu!r}, recu {mecanisme!r}"
+    if type_objet == "sha256sums":
+        if sha256sums_bytes is None or not isinstance(tuf_targets, dict):
+            return False, "SIGN-MATRICE-001 : SHA256SUMS exige targets TUF + octets pour verification"
+        cibles = ((tuf_targets.get("signed") or tuf_targets).get("targets")) or {}
+        entree = cibles.get(sha256sums_nom)
+        if not isinstance(entree, dict):
+            return False, f"SIGN-MATRICE-001 : {sha256sums_nom} absent des targets TUF"
+        hashes = entree.get("hashes") or {}
+        attendu_sha = hashes.get("sha256")
+        reel_sha = hashlib.sha256(sha256sums_bytes).hexdigest()
+        if not attendu_sha or reel_sha != attendu_sha:
+            return False, (f"SIGN-MATRICE-001 : empreinte {sha256sums_nom} divergente "
+                           f"(TUF={str(attendu_sha)[:12]}, reel={reel_sha[:12]})")
+    return True, "conforme"
+
+
+_ETATS_REFUSES_CONSOMMATION = frozenset({
+    "UNKNOWN", "STALE", "BLOCKED", "INDETERMINE", "ILLISIBLE",
+    "ABSENTE", "NON_CERTIFIANT", "FAIL", "DRAFT", "HMAC",
+})
+
+
+def verifier_consommation_artefact(
+    artefact_path: Path,
+    attestations: list[dict] | dict,
+    politique: dict,
+    *,
+    maintenant: float | None = None,
+) -> dict:
+    """PROV-VERIF-001 (Pas 7) : verificateur a la consommation par politique en liste blanche.
+    Retourne {"ok": True, "verdict": "VERIFIED", "vsa": ...} ou {"ok": False, "verdict": "REFUSE", "motifs": [...]}.
+    """
+    import time as _time
+    p = Path(artefact_path)
+    if not p.is_file():
+        return {"ok": False, "verdict": "REFUSE", "motifs": [f"artefact absent : {p.name}"]}
+    reel_sha256 = sha256_file(p)
+    reel_sha512 = hashlib.sha512(p.read_bytes()).hexdigest()
+
+    pol = politique or {}
+    jwks = pol.get("jwks") or {}
+    types_requis = tuple(pol.get("types_requis") or ("https://slsa.dev/provenance/v1",))
+    algs = tuple(pol.get("algorithmes_autorises") or ("ES256",))
+    identites = set(pol["identites_attendues"]) if pol.get("identites_attendues") else None
+    max_age_s = pol.get("max_age_s")
+    now_ts = float(_time.time() if maintenant is None else maintenant)
+
+    liste = [attestations] if isinstance(attestations, dict) else list(attestations or ())
+    if not liste:
+        return {"ok": False, "verdict": "REFUSE", "motifs": ["aucune attestation fournie"]}
+
+    sh = _signature_hub()
+    verifies_par_type: dict[str, dict] = {}
+    motifs: list[str] = []
+
+    for env in liste:
+        stmt, motif = sh.verifier_dsse(
+            env,
+            jwks,
+            payload_type_attendu=sh.DSSE_PAYLOAD_TYPE_INTOTO,
+            algorithmes_autorises=algs,
+            seuil=int(pol.get("seuil", 1)),
+            verificateurs=pol.get("verificateurs"),
+            identites_attendues=identites,
+        )
+        if motif or not isinstance(stmt, dict):
+            motifs.append(f"signature refusee : {motif}")
+            continue
+        sujets = stmt.get("subject") or []
+        sujet_ok = False
+        for s in sujets:
+            if not isinstance(s, dict):
+                continue
+            dig = s.get("digest") or {}
+            if dig.get("sha256") == reel_sha256:
+                if dig.get("sha512") and dig.get("sha512") != reel_sha512:
+                    motifs.append("sha512 divergent pour le sujet")
+                    continue
+                sujet_ok = True
+                break
+        if not sujet_ok:
+            motifs.append(f"aucun sujet correspondant a sha256={reel_sha256[:12]}")
+            continue
+        pred = stmt.get("predicate") or {}
+        for champ_etat in ("etat", "verdict", "certification_state"):
+            val = pred.get(champ_etat)
+            if isinstance(val, str) and val.upper() in _ETATS_REFUSES_CONSOMMATION:
+                motifs.append(f"etat non sain dans l'attestation ({champ_etat}={val})")
+                break
+        else:
+            if max_age_s is not None:
+                iat = pred.get("iat")
+                if iat is None:
+                    ts_txt = pred.get("horodatage_utc") or pred.get("timestamp")
+                    if ts_txt:
+                        try:
+                            iat = _parse_iso_utc(str(ts_txt)).timestamp()
+                        except Exception:  # noqa: BLE001
+                            iat = None
+                if iat is None:
+                    motifs.append("attestation sans horodatage (fraicheur non prouvee)")
+                    continue
+                if now_ts - float(iat) > float(max_age_s):
+                    motifs.append(f"attestation STALE ({int(now_ts - float(iat))}s > {max_age_s}s)")
+                    continue
+            ptype = str(stmt.get("predicateType") or "")
+            verifies_par_type[ptype] = stmt
+
+    manquants = [t for t in types_requis if t not in verifies_par_type]
+    if manquants:
+        motifs.append("type(s) d'attestation requis manquant(s) ou invalide(s) : " + ", ".join(manquants))
+
+    if motifs or not verifies_par_type:
+        return {"ok": False, "verdict": "REFUSE", "sha256": reel_sha256, "motifs": motifs}
+
+    vsa = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": p.name, "digest": {"sha256": reel_sha256, "sha512": reel_sha512}}],
+        "predicateType": "https://slsa.dev/verification_summary/v1",
+        "predicate": {
+            "verifier": {"id": str(pol.get("verifier_id") or "nokido-consumer-verifier")},
+            "timeVerified": datetime.datetime.fromtimestamp(now_ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "verificationResult": "PASSED",
+            "verifiedLevels": list(verifies_par_type.keys()),
+        },
+    }
+    return {
+        "ok": True,
+        "verdict": "VERIFIED",
+        "sha256": reel_sha256,
+        "types_verifies": sorted(verifies_par_type.keys()),
+        "vsa": vsa,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default="0.1.0")
@@ -765,6 +1962,11 @@ def main() -> int:
     ap.add_argument("--skip-pack", action="store_true")
     ap.add_argument("--skip-packs-sources", action="store_true",
                     help="REPETITION : sauter les packs par source (le lot ne les exige alors pas)")
+    ap.add_argument("--vex", action="store_true",
+                    help="joindre au LOT le scan pip-audit + OpenVEX (opt-in : le VEX de reference est produit par "
+                         "--vex-release dans create-release ; par defaut une promotion locale, hors ligne, ne scanne pas)")
+    ap.add_argument("--skip-vex", action="store_true",
+                    help="compatibilite : force l'absence de VEX dans le lot (prime sur --vex)")
     ap.add_argument("--vendor-lock-only", action="store_true")
     ap.add_argument("--verifier-manifeste", action="store_true",
                     help="valider distribution/ (fail-closed) et sortir : 0 valide, 1 refuse")
@@ -776,7 +1978,48 @@ def main() -> int:
     ap.add_argument("--cache-pack", default=None,
                     help="pack PRECEDENT du meme espace (bge-m3, meme decoupage) : ses vecteurs sont repris, seuls "
                          "les fragments neufs passent par l'embedder (21/10)")
+    ap.add_argument("--vex-release", action="store_true",
+                    help="generer, verifier et eventuellement signer le VEX de release pour --artefact")
+    ap.add_argument("--verifier-justifications", action="store_true",
+                    help="valider config/vex_justifications.toml et config/sast_tri.toml (fail-closed)")
+    ap.add_argument("--verifier-sast", action="store_true",
+                    help="verifier le tri SAST (SAST-FLUX-002) contre --sast-alerts")
+    ap.add_argument("--audit-dir", default=None,
+                    help="dossier contenant les rapports JSON pip-audit par lock")
+    ap.add_argument("--artefact", default=None,
+                    help="artefact publie dont l'empreinte sha256 lie le document VEX")
+    ap.add_argument("--vex-justifications", default=None,
+                    help="chemin vers vex_justifications.toml")
+    ap.add_argument("--sast-alerts", default=None,
+                    help="rapport SARIF ou JSON d'alertes SAST a controler")
+    ap.add_argument("--sast-tri", default=None,
+                    help="chemin vers sast_tri.toml")
+    ap.add_argument("--provenance", default=None,
+                    help="attestation de provenance ou manifeste dont verifier l'egalite de sujet VEX")
     args = ap.parse_args()
+
+    if args.verifier_justifications:
+        try:
+            charger_justifications_vex(Path(args.vex_justifications) if args.vex_justifications else None)
+            charger_tri_sast(Path(args.sast_tri) if args.sast_tri else None)
+        except (OSError, ValueError) as exc:
+            print(f"[justifications] REFUSE : {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.verifier_sast:
+        tri_p = Path(args.sast_tri) if args.sast_tri else None
+        try:
+            charger_tri_sast(tri_p)
+        except (OSError, ValueError) as exc:
+            print(f"[sast] REFUSE : {exc}", file=sys.stderr)
+            return 1
+        if args.sast_alerts:
+            errs = verifier_tri_sast(Path(args.sast_alerts), tri_path=tri_p)
+            if errs:
+                print("[sast] REFUSE :\n  " + "\n  ".join(errs), file=sys.stderr)
+                return 1
+        return 0
 
     if args.vendor_lock_only:
         write_vendor_lock()
@@ -784,6 +2027,39 @@ def main() -> int:
     if args.sceller_manifeste:
         print(json.dumps(sceller_manifeste(), ensure_ascii=False, indent=2))
         return 0
+
+    if args.vex_release:
+        if not args.artefact:
+            print("[vex-release] --artefact requis", file=sys.stderr)
+            return 1
+        out_dir = Path(args.out) if args.out else Path(args.artefact).parent
+        racine_scan = Path(args.repo) if args.repo else ROOT
+        pem_env = (os.environ.get("NOKIDO_VEX_SIGNING_KEY") or "").strip()
+        try:
+            signataire = signataire_vex_depuis_pem(pem_env, origine="env") if pem_env else None
+            res = generer_vex_release(
+                out_dir,
+                args.version,
+                racine_scan,
+                artefact=Path(args.artefact),
+                rapports_dir=Path(args.audit_dir) if args.audit_dir else None,
+                justifications_path=Path(args.vex_justifications) if args.vex_justifications else None,
+                provenance=Path(args.provenance) if args.provenance else None,
+                signataire=signataire,
+            )
+            if args.sast_alerts:
+                sast_errs = verifier_tri_sast(
+                    Path(args.sast_alerts),
+                    tri_path=Path(args.sast_tri) if args.sast_tri else None,
+                )
+                if sast_errs:
+                    raise ValueError(" ; ".join(sast_errs))
+        except (OSError, ValueError) as exc:
+            print(f"[vex-release] REFUSE : {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"vex": str(res["vex_path"]), "statements": len(res["doc"]["statements"])}))
+        return 0
+
     man = valider_manifeste()
     if args.verifier_manifeste or not man["ok"]:
         print(json.dumps({k: man[k] for k in ("ok", "erreurs", "avertissements")},
@@ -818,11 +2094,37 @@ def main() -> int:
         return 0
 
     assets = []
-    assets.append(build_code_tarball(out_dir, args.version, args.branch, args.repo))
+    code_asset = build_code_tarball(out_dir, args.version, args.branch, args.repo)
+    assets.append(code_asset)
     # Dans le LOT, jamais dans le depot : une construction ne mute pas sa
     # source. Et l'ajouter aux assets lui donne une empreinte au manifeste,
     # alors qu'un fichier ecrit a cote n'en aurait aucune.
     assets.append(write_vendor_lock(out_dir / "vendor.lock"))
+    pem_env = (os.environ.get("NOKIDO_VEX_SIGNING_KEY") or "").strip()
+    signataire = None
+    racine_scan = Path(args.repo) if args.repo else ROOT
+    # Revue C4 (17/12) : VEX du lot en OPT-IN. Actif par defaut, il imposait pip-audit (egress PyPI/OSV) a toute
+    # promotion locale et masquait le refus du pack par un `return 1` anterieur.
+    vex_actif = bool(args.vex) and not args.skip_vex
+    if vex_actif:
+        try:
+            signataire = signataire_vex_depuis_pem(pem_env, origine="env") if pem_env else None
+            vex_res = generer_vex_release(
+                out_dir,
+                args.version,
+                racine_scan,
+                artefact=Path(args.artefact) if args.artefact else code_asset,
+                rapports_dir=Path(args.audit_dir) if args.audit_dir else None,
+                justifications_path=Path(args.vex_justifications) if args.vex_justifications else None,
+                signataire=signataire,
+            )
+            assets.append(vex_res["vex_path"])
+            if "dsse_path" in vex_res:
+                assets.append(vex_res["dsse_path"])
+                assets.append(vex_res["pub_jwk_path"])
+        except (OSError, ValueError) as exc:
+            print(f"[vex] REFUSE : {exc}", file=sys.stderr)
+            return 1
     if not args.skip_pack:
         # 1/11 (owner) : la voie de la promotion ne transmettait pas --cache-pack -> 44 797 fragments revectorises
         assets.append(build_rag_pack(out_dir, args.version, args.repo, cache_pack=args.cache_pack))
@@ -830,8 +2132,20 @@ def main() -> int:
     if avec_sources:
         assets.extend(build_rag_packs_sources(out_dir, args.version, man))
     write_sha256sums(out_dir, assets)
-    write_manifest(out_dir, args.version, args.branch, assets)
-    lot = verifier_lot(out_dir, args.version, man, packs_sources=avec_sources)
+    manifest_path = write_manifest(out_dir, args.version, args.branch, assets)
+    lot = verifier_lot(
+        out_dir,
+        args.version,
+        man,
+        racine=racine_scan,
+        packs_sources=avec_sources,
+        exiger_vex=vex_actif,
+        expected_vex_sha256=sha256_file(Path(args.artefact) if args.artefact else code_asset),
+        provenance=manifest_path if vex_actif else None,
+        sast_alerts=Path(args.sast_alerts) if args.sast_alerts else None,
+        sast_tri_path=Path(args.sast_tri) if args.sast_tri else None,
+        public_jwks=signataire.jwk_publique() if signataire is not None else None,
+    )
     if not lot["ok"]:
         print("[lot] REFUSE :\n  " + "\n  ".join(lot["erreurs"]), file=sys.stderr)
         return 1

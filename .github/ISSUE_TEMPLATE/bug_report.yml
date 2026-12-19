@@ -1,0 +1,64 @@
+name: Bug report
+description: Something does not work as documented. Steps, expected vs actual, environment.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Security vulnerabilities do not go here**: follow `SECURITY.md`
+        (private disclosure first). Issues and PRs live on this repository only; mirrors carry `main` alone.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands or calls, in order. Minimal is best.
+      placeholder: |
+        1. nokido hub start
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Paste the error or the output as text. Remove any secret, token or private path first.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Other (say below)
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: "3.12.x"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Nokido version, or branch and commit SHA
+      placeholder: "nokido-agent 0.23.1, or alpha @ abc1234"
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware and anything else relevant
+      description: RAM, GPU/NPU, local models in use, which coding agent (Claude Code, Codex CLI, Cline...).

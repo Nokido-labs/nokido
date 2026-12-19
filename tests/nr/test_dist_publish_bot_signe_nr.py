@@ -201,7 +201,7 @@ def test_push_remotes_ordre_github_puis_codeberg_meme_sha(tmp_path, monkeypatch)
             ordre.append("github:get_commit")
             sha = url.rsplit("/", 1)[-1]
             tree = _git(gh_bare, "rev-parse", f"{sha}^{{tree}}")
-            return 200, {"sha": sha, "tree": {"sha": tree}}
+            return 200, {"sha": sha, "tree": {"sha": tree}, "verification": {"verified": True, "reason": "valid"}}
         raise AssertionError(f"GET inattendu: {url}")
 
     def fake_post(url: str, headers: dict[str, str], json_body: dict | None = None, timeout: float = 30.0):
@@ -273,7 +273,8 @@ def test_push_remotes_ordre_github_puis_codeberg_meme_sha(tmp_path, monkeypatch)
                     http_post=fake_post,
                     github_url=args.get("github_url"),
                 )
-                payload = {"oid": res["oid_final"], "url": "https://github.com/...", "verdict": res["verdict"]}
+                # Forme du VRAI _handle_github_bot : {"ok", "action", **res} (oid_final, verdict, verified).
+                payload = {"ok": True, "action": "bot_publier_arbre", **res}
             elif act == "bot_ref":
                 res = gha.creer_ref(
                     args["depot"],

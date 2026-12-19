@@ -188,11 +188,13 @@ def miroirs_publics(cibles: list, agir: bool = False) -> dict:
     """Miroite le depot PUBLIC vers les cibles. A blanc par defaut ; agir=True cree les depots
     manquants EN PUBLIC puis pousse. Le verdict se lit sur le DISTANT apres coup, jamais sur un rc."""
     import os
-    import tempfile
+    from app.forge_sandbox_exec import chemin_tmp_sandbox, dossier_travail_execution
+    from tools.forge_release_chaine import purger_dossiers_release
     rapport: dict = {"source": SOURCE_PUBLIQUE, "agir": agir, "cibles": {}}
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-    with tempfile.TemporaryDirectory(prefix="nokido_miroir_") as d:
-        tmp = Path(d)
+    tmp = dossier_travail_execution("nokido_miroir_")
+    succes = False
+    try:
         nu = tmp / "public.git"
         r = _git(["clone", "--bare", "--quiet", SOURCE_PUBLIQUE, str(nu)], env)
         if r.returncode:
@@ -210,6 +212,9 @@ def miroirs_publics(cibles: list, agir: bool = False) -> dict:
                 rapport["cibles"][nom] = _miroiter(nom, m, nu, branche, sha, tmp, agir)
             except Exception as e:  # noqa: BLE001 - une cible qui casse ne tait pas les autres : elle le DIT
                 rapport["cibles"][nom] = {"verdict": "ILLISIBLE", "raison": "%s: %s" % (type(e).__name__, str(e)[:240])}
+        succes = True
+    finally:
+        purger_dossiers_release(Path(chemin_tmp_sandbox()), "nokido_miroir_", succes=succes)
     return rapport
 
 
@@ -221,7 +226,7 @@ VITRINE_HF = {"repo_id": "user/nokido", "secret": "HF_TOKEN", "source": ROOT / "
               "fichiers": ("README.md", "index.html"), "rendu": "https://user-nokido.static.hf.space"}
 _LIENS_PERMIS = ("https://github.com/Nokido-labs/nokido", "https://pypi.org/project/nokido-agent",
                  # miroirs du depot public (13/10) : la vitrine les liste, comme les forges renvoient a GitHub
-                 "https://codeberg.org/user/nokido-public", "https://gitlab.com/naarobb/nokido",
+                 "https://codeberg.org/Naarob/nokido-public", "https://gitlab.com/naarobb/nokido",
                  "https://sourceforge.net/projects/nokido", "https://sourceforge.net/p/nokido")
 _FUITES = re.compile(r"(?<!\w)[A-Za-z]:[\\/]|/(?:Users|home)/|\b(?:10|127)\.\d+\.\d+\.\d+|\b192\.168\."
                      r"|\b172\.(?:1[6-9]|2\d|3[01])\.|[\w.+-]+@[\w-]+\.[a-z]{2,}|nokido-private|sandbox[\\/]",

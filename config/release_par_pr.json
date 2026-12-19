@@ -1,0 +1,6 @@
+{
+  "actif": false,
+  "controles_requis": ["Suite pure windows-latest"],
+  "merge_method": "merge",
+  "note": "REL-PR-001..005 (docs/ci/MATRICE_CONFORMITE_CICD_2026-12-09.md). INACTIVE : la Suite pure publique est rouge tant que le correctif REL-DIST-IMPORT-001 (3948e1e91) n'est pas publie, et REL-PR-005 (rulesets) est un geste owner. Activer = passer actif a true, decision owner."
+}

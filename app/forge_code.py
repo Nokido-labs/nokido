@@ -575,12 +575,45 @@ class SafeRunner:
         self.timeout = timeout
         self.max_output = max_output
 
+    def _run_sync_bac(self, code: str) -> Tuple[bool, str, str]:
+        """Code non fiable sous le compte SANS secrets (USER_EXEC), hors ligne. Compte indisponible = REFUS."""
+        import uuid as _u
+        try:
+            from nokido_agent.app.forge_sandbox_exec import (compte_code_non_fiable, dossier_scripts_bac,
+                                                             spawn_as_sandbox)
+            user = compte_code_non_fiable(False)
+        except Exception as e:  # noqa: BLE001 - fail-closed : jamais de repli sous le compte du hub
+            return False, "", f"compte du code non fiable indisponible ({type(e).__name__}) : execution refusee"
+        script = dossier_scripts_bac() / f"_code_{_u.uuid4().hex[:12]}.py"
+        script.write_text(code, encoding="utf-8")
+        try:
+            r = spawn_as_sandbox(f'"{sys.executable}" "{script}"', online=False,
+                                 timeout=max(5, int(getattr(self, "timeout", 30))), user=user)
+            out = (r.get("stdout") or "")[: self.max_output]
+            err = (r.get("stderr") or "")[: self.max_output]
+            if r.get("timed_out"):
+                err += "\n[code genere : delai depasse]"
+            return (r.get("exit_code") == 0 and not r.get("timed_out")), out, err
+        finally:
+            try:
+                script.unlink()
+            except OSError:  # muet-ok : script temporaire du bac, suppression au mieux
+                pass
+
     async def run(self, code: str) -> Tuple[bool, str, str]:
         """
         Retourne (success, stdout, stderr).
         success = True si returncode == 0.
         """
         logger.debug(f"[CodeSandbox.run] code={str(code)[:60]!r}")
+        if (os.environ.get("LAFORGE_CODE_SANDBOX_HUB") or "").strip() != "1":
+            # Audit Cloudflare 18/12 (F-b17410f496, second controle Mammouth) : le code GENERE par le LLM -- dont le
+            # prompt porte du contexte RAG (pages de veille web, injection de prompt possible) -- tournait sous le
+            # compte du hub (fichiers, coffre, reseau). Il tourne desormais sous le compte du code non fiable, hors
+            # ligne, par la meme voie que `run action=python` (forge_mcp_registry._run_sandboxed_python).
+            # LAFORGE_CODE_SANDBOX_HUB=1 (lu a chaque appel) = ancien chemin, pour diagnostic seulement.
+            loop = asyncio.get_event_loop()
+            return await loop.run_in_executor(None, self._run_sync_bac, code)
         with tempfile.NamedTemporaryFile(
             mode="w",
             suffix=".py",

@@ -525,6 +525,25 @@ def alerte_anti_oubli() -> str:
         return "[anti-oubli] sonde ILLISIBLE (%s)" % type(e).__name__
 
 
+def alerte_identifiants_profil() -> str:
+    """MEM-EGRESS-004 (18/12) : une ligne si un fichier d'identifiants du profil redevient lisible par un autre compte
+    (un CLI qui le reecrit par renommage lui rend l'heritage) ; vide si tout est ferme. Le hook tourne sous l'owner."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import forge_identifiants_profil_garde as _g
+        res = _g.verifier()
+        ouverts = [f"{k} ({v[1]})" for k, v in res.items() if v[0] == "OUVERT"]
+        illisibles = [k for k, v in res.items() if v[0] == "ILLISIBLE"]
+        if ouverts:
+            return ("[identifiants] OUVERT : " + " ; ".join(ouverts)
+                    + " -- refermer : C:/tmp/fermer_identifiants_profil_18.ps1 (MEM-EGRESS-004)")
+        if illisibles:
+            return "[identifiants] DACL ILLISIBLE : " + ", ".join(illisibles)
+        return ""
+    except Exception as e:  # noqa: BLE001 - hook de demarrage : jamais bloquant, mais DIT
+        return "[identifiants] garde ILLISIBLE (%s)" % type(e).__name__
+
+
 def recent_lessons(max_chars: int = 1200) -> str:
     """Dernières leçons depuis lessons_learned.md — dédupliquées."""
     path = ROOT / "logs" / "lessons_learned.md"
@@ -789,6 +808,9 @@ def main() -> int:
     texte_anti_oubli = alerte_anti_oubli()
     if texte_anti_oubli:
         print("\n" + texte_anti_oubli)
+    texte_identifiants = alerte_identifiants_profil()
+    if texte_identifiants:
+        print("\n" + texte_identifiants)
     texte_dette_veille = alerte_dette_digestion()
     if texte_dette_veille:
         alerte = True

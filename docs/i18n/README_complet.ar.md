@@ -84,17 +84,8 @@ Nokido هو **بيئة تشغيل محلية أولًا لكائن اصطناع�
 
 ## 🚀 بدء سريع
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**من PyPI** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), نُشر بعد إثبات التثبيت على Linux وWindows وmacOS. الكائن الكامل ومكوّناته المثبّتة (مع التحقق من المجاميع الاختبارية)، ثم الـ hub:
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno، llama.cpp، النماذج، حزمة المعرفة، الرمز المحلي
-nokido-doctor                     # ما لدى هذا الجهاز وما ينقصه وما لا يستطيع قراءته
-nokido-hub                        # ثم: curl http://localhost:8766/health
-```
-
-عميل فقط (يتصل بـ hub موجود): `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **ليس على PyPI بعد.** PyPI هو الفهرس الوحيد الذي يثق به هذا الملف: لا تصل إليه نسخة إلا بعد إثبات التثبيت على Linux وWindows وmacOS. حتى ذلك الحين، ثبّت من نسخة مستنسخة.
 <!-- PIP:END -->
 
 **من نسخة مستنسخة** — المسار الذي تستخدمه CI نفسها ([التفاصيل](#-التثبيت)):
@@ -1099,8 +1090,6 @@ pytest -m unit
 * توزيعات العلامة البيضاء (white-label)؛
 * عمليات النشر المضمنة الاحتكارية.
 
-انظر [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
-
 أنت **لا** تحتاج إلى ترخيص تجاري لمجرد استخدام Nokido بشكل خاص أو داخلي بموجب AGPL.
 
 ## البرمجيات والنماذج التابعة لأطراف ثالثة
@@ -1253,7 +1242,6 @@ continuous neural substrate
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1275,7 +1263,7 @@ continuous neural substrate
 
 **AGPLv3-or-later** · يتوفر ترخيص تجاري
 
-انظر [`LICENSE`](../../LICENSE) و [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
+انظر [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

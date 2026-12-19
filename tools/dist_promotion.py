@@ -476,6 +476,9 @@ def repetition(version: str, source: str, essai: str = ESSAI) -> int:
             print("GARDE : audit des manifestes livres ROUGE (regle du tag) : %d bloquant(s), %d sans correctif, %d illisible(s)"
                   % (len(a["bloquants"]), len(a["avertis"]), len(a["illisibles"])), flush=True)
             return 3
+    from app.forge_sandbox_exec import chemin_tmp_sandbox
+    from tools.forge_release_chaine import purger_dossiers_release
+    purger_dossiers_release(Path(chemin_tmp_sandbox()), "dist_promo_", succes=(r.returncode == 0))
     return r.returncode
 
 

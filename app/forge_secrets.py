@@ -553,6 +553,22 @@ def _coffre_test(key: str):
     temporaire du systeme ou porte un segment « pytest » (basetemp de ci_local). Hors de ces conditions : None, et
     un dossier refuse est DIT. Un service lance sans pytest ne peut donc pas etre redirige vers un faux coffre."""
     import json as _json
+
+    p = _dossier_coffre_test_actif()
+    if p is None:
+        return None
+    try:
+        data = _json.loads((p / "coffre_test.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    v = data.get(key) if isinstance(data, dict) else None
+    return v if isinstance(v, str) and v else None
+
+
+def _dossier_coffre_test_actif():
+    """Dossier du coffre de test s'il est ACTIF (pytest + dossier sous le temporaire ou segment « pytest »), sinon None.
+    Un dossier refuse est DIT. Source unique de la condition, partagee par la lecture (`_coffre_test`), le blocage des
+    couches reelles (`_sonder`) et l'ecriture (`set_secret`) -- SEC-COF-021."""
     import logging as _logging
     import tempfile as _tempfile
     from pathlib import Path as _Path
@@ -565,12 +581,12 @@ def _coffre_test(key: str):
     if not (sous_tmp or any(part.lower().startswith("pytest") for part in p.parts)):
         _logging.getLogger("forge.secrets").warning("coffre de test IGNORE : dossier hors temporaire/pytest")
         return None
-    try:
-        data = _json.loads((p / "coffre_test.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    v = data.get(key) if isinstance(data, dict) else None
-    return v if isinstance(v, str) and v else None
+    return p
+
+
+# SEC-COF-021 : couches qui sont des stockages REELS de la machine. Coffre de test actif -> jamais consultees : une cle
+# absente du coffre de test est ABSENTE (mesure 15/12 : un pytest lisait le vrai coffre pour une cle de fixture).
+_COUCHES_REELLES = frozenset({"coffre_reserve", "coffre", "wcm"})
 
 
 def _sonder(nom: str, key: str):
@@ -582,6 +598,11 @@ def _sonder(nom: str, key: str):
     """
     fn = {"coffre_reserve": _coffre_reserve, "coffre": _machine_vault, "wcm": _wcm,
           "dotenv": _dotenv}[nom]
+    # SEC-COF-021 : seule la fonction ORIGINALE (stockage reel) est bloquee sous coffre de test ; une couche SUBSTITUEE
+    # par un test (monkeypatch) reste consultee -- mesure job_2fa57a86790f : bloquer par nom cassait 25 NR qui simulent
+    # une couche (revocation, quarantaine, illisible != absent).
+    if nom in _COUCHES_REELLES and fn is _ORIGINAUX_REELS.get(nom) and _dossier_coffre_test_actif() is not None:
+        return None, False
     try:
         return fn(key), False
     except Exception:          # noqa: BLE001 -- l'echec est une DONNEE, pas un plantage
@@ -660,6 +681,11 @@ def _coffre_reserve(key: str) -> Optional[str]:
     if etat in RESERVE_ETATS_ILLISIBLES:
         raise PermissionError(f"coffre reserve {etat}")
     return val
+
+
+# SEC-COF-021 : les fonctions de stockage REEL, figees A L'IMPORT (apres leurs trois definitions). `_sonder` ne bloque
+# sous coffre de test que celles-ci ; un substitut pose par un test (monkeypatch) n'est pas `is` l'original.
+_ORIGINAUX_REELS = {"coffre_reserve": _coffre_reserve, "coffre": _machine_vault, "wcm": _wcm}
 
 
 def _dotenv(key: str) -> Optional[str]:
@@ -1368,6 +1394,25 @@ def set_secret(key: str, value: str) -> bool:
     """Stocke un secret dans le coffre machine (DPAPI) + invalide le cache.
     Backend canonique : lisible par tous les comptes service, contrairement
     au WCM per-user."""
+    _dossier_test = _dossier_coffre_test_actif()
+    if _dossier_test is not None:
+        # SEC-COF-021 : sous pytest, le secret va au coffre de TEST, jamais au vrai coffre machine.
+        import json as _json
+        _f = _dossier_test / "coffre_test.json"
+        try:
+            try:
+                _data = _json.loads(_f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _data = {}
+            if not isinstance(_data, dict):
+                _data = {}
+            _data[key] = value
+            _f.write_text(_json.dumps(_data), encoding="utf-8")
+        except OSError as e:
+            print(f"[forge_secrets] Erreur stockage (coffre de test) {key}: {type(e).__name__}")
+            return False
+        invalidate_cache(key)
+        return True
     try:
         from nokido_agent.app.forge_machine_vault import vault_set
         if not vault_set(key, value):
@@ -1631,9 +1676,16 @@ def main() -> int:
               f"ce n'est pas un certificat de sante, seulement l'absence de demande.")
         print(f"  {d['portee']}")
     elif args.command == "set" and args.key:
-        val = input(f"Valeur pour {args.key}: ").strip()
+        # Saisie MASQUEE (NR test_secrets_set_saisie_masquee_nr) : input() affichait le secret en clair dans le
+        # terminal et son historique. Une saisie vide n'ecrase jamais un secret existant.
+        import getpass
+        val = getpass.getpass(f"Valeur pour {args.key} (saisie masquee) : ").strip()
+        if not val:
+            print("REFUS : valeur vide -- rien ecrit")
+            return 2
         ok = set_secret(args.key, val)
         print("OK" if ok else "ERREUR")
+        return 0 if ok else 1
     elif args.command == "get" and args.key:
         # Une VALEUR ne sort jamais d'ici, meme tronquee : `val[-4:]` rendait
         # quatre caracteres reels du secret sur la sortie standard, donc dans

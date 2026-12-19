@@ -382,6 +382,42 @@ def test_d_tache_reservee_jamais_reaffectee_ni_brulee(banc):
     assert len(banc["alertes"]) == 1
 
 
+def _espionner_attente_mandant(monkeypatch):
+    # le banc n'a pas la colonne `motif_attente` : l'UPDATE de l'attente echouerait en silence et la tache resterait
+    # pending de toute facon. On observe donc l'APPEL, seul discriminant.
+    appels = []
+    monkeypatch.setattr(E, "_attendre_decision_mandant", lambda t, m: appels.append(m))
+    if hasattr(E, "_refile_attente_mandant"):  # lot C6 : voie du refile, statut inchange + alerte
+        monkeypatch.setattr(E, "_refile_attente_mandant", lambda r, a, m: appels.append(m))
+    return appels
+
+
+def test_d_owner_directed_boucle_vivante_occupee_reste_pending(banc, monkeypatch):
+    appels = _espionner_attente_mandant(monkeypatch)
+    """17/12 (job_d9e856dd, job_21988dcb) : une tache OWNER_DIRECTED non reclamee parce que la boucle VIVANTE de son
+    agent est pleine passait en `failed` (attente mandant) au bout de 15 min. Une boucle qui bat et refuse faute de
+    place n'est pas une panne : la destination choisie par le mandant attend son tour, pending, chez le meme agent."""
+    _tache(banc["db"], desc="travail confie\nhors_essai: demande owner explicite")
+    _pouls("OPENCODE_GLM", ts=iso(NOW), pouls_version=2, boucle_ts=iso(NOW - 5), reclamation="refusee",
+           motif="delegations saturees")
+    _receveur_frais()
+    E.reclaim_expired()
+    row = _row(banc["db"])
+    assert row["agent"] == "OPENCODE_GLM" and row["status"] == "pending"
+    assert appels == [], "boucle vivante occupee : aucune attente de decision du mandant"
+
+
+def test_d_owner_directed_boucle_perimee_n_est_jamais_reaffectee_ailleurs(banc, monkeypatch):
+    """Temoin : boucle MORTE (pouls perime) -> la decision revient au mandant (lot 4), jamais un autre agent."""
+    appels = _espionner_attente_mandant(monkeypatch)
+    _tache(banc["db"], desc="travail confie\nhors_essai: demande owner explicite")
+    _pouls("OPENCODE_GLM", ts=iso(NOW), pouls_version=2, boucle_ts=iso(NOW - 5400))
+    _receveur_frais()
+    E.reclaim_expired()
+    assert _row(banc["db"])["agent"] == "OPENCODE_GLM"
+    assert len(appels) == 1, "boucle perimee : la decision remonte au mandant"
+
+
 def test_d_delai_de_refile_est_une_constante_nommee_reglable(banc):
     assert E._REFILE_NON_RECLAMEE_S == float(os.environ.get("LAFORGE_REFILE_NON_RECLAMEE_S", "900"))
 

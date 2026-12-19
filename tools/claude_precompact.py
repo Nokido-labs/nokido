@@ -72,14 +72,6 @@ def _load_env() -> None:
     if GROQ_KEY:
         return
     GROQ_KEY = os.environ.get("GROQ_API_KEY", "")
-    if GROQ_KEY:
-        return
-    env = ROOT / "Nokido.env"
-    if env.exists():
-        for line in env.read_text(errors="ignore").splitlines():
-            if line.startswith("GROQ_API_KEY=") and not line.startswith("#"):
-                GROQ_KEY = line.split("=", 1)[1].strip()
-                return
 
 
 def _purge_turn(text: str) -> str:

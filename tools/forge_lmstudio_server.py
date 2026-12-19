@@ -42,9 +42,9 @@ def _up() -> bool:
 
 
 def _start() -> None:
-    for cmd in ("lms daemon up", "lms server start"):
+    for cmd in (["lms", "daemon", "up"], ["lms", "server", "start"]):
         try:
-            subprocess.run(cmd, shell=True, timeout=60)
+            subprocess.run(cmd, timeout=60)
         except Exception as e:  # noqa: BLE001
             print(f"[lmstudio-server] '{cmd}' err: {e}", flush=True)
 

@@ -39,7 +39,9 @@ USERLIST = (
     r"\SpecialAccounts\UserList"
 )
 CADDY_TASK = "LaForge-TLS-Caddy"
-SERVICE_ACCOUNTS = ["LaForgeTrusted", "LaForgeSbxOffline", "LaForgeSbxOnline"]
+#: Tous les comptes crees par forge_sandbox_setup (USERS + TRUSTED_USER) ; LaForgeSbxExec manquait (owner 17/12 : visible
+#: a l'ecran de connexion). Cliquet : tests/nr/test_comptes_bac_masques_ecran_connexion_nr.py.
+SERVICE_ACCOUNTS = ["LaForgeTrusted", "LaForgeSbxOffline", "LaForgeSbxOnline", "LaForgeSbxExec"]
 
 
 def _is_admin() -> bool:

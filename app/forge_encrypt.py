@@ -256,13 +256,17 @@ def init_vault(vault_path: str, vault_passphrase: Optional[str] = None) -> sqlit
     Si pysqlcipher3 disponible : DB chiffrée SQLCipher (Option C full).
     Sinon : SQLite standard + chiffrement Fernet par champ (Option C lite).
     """
+    if vault_passphrase and "\x00" in str(vault_passphrase):
+        raise ValueError("vault_passphrase invalide")
     # Essai SQLCipher (Option C full)
     try:
         from sqlcipher3 import dbapi2 as sqlcipher
 
         conn = sqlcipher.connect(vault_path)
         if vault_passphrase:
-            conn.execute(f"PRAGMA key='{vault_passphrase}'")
+            # PRAGMA key n'accepte pas '?' en SQLite/SQLCipher : echapper les quotes simples.
+            safe_pass = str(vault_passphrase).replace("'", "''")
+            conn.execute(f"PRAGMA key='{safe_pass}'")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(VAULT_SCHEMA)
         conn.execute("INSERT OR REPLACE INTO vault_meta VALUES ('engine','sqlcipher',datetime('now'))")
@@ -416,28 +420,41 @@ def rotate_encryption_key(db_path: str, old_key: str, new_key: str, tables: dict
             "rag_chunks": ["text"],
         }
 
+    import re as _re
+
     conn = sqlite3.connect(db_path)
     results = {}
-
-    for table, columns in tables.items():
-        rotated = 0
-        for col in columns:
-            rows = conn.execute(f'SELECT rowid, {col} FROM "{table}"').fetchall()
-            for rowid, val in rows:
-                if not val:
-                    continue
-                v = val.encode() if isinstance(val, str) else val
-                if not v.startswith(ENCRYPTED_MARKER):
-                    continue
-                token = v[len(ENCRYPTED_MARKER) :]
-                plaintext = f_old.decrypt(token)
-                new_cipher = ENCRYPTED_MARKER + f_new.encrypt(plaintext)
-                conn.execute(f'UPDATE "{table}" SET {col}=? WHERE rowid=?', (new_cipher, rowid))
-                rotated += 1
-            conn.commit()
-        results[table] = rotated
-
-    conn.close()
+    try:
+        tables_existantes = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        for table, columns in tables.items():
+            if not _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table or "") or table not in tables_existantes:
+                raise ValueError(f"table non autorisee pour rotation: {table!r}")
+            cols_existantes = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
+            rotated = 0
+            for col in columns:
+                if not _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", col or "") or col not in cols_existantes:
+                    raise ValueError(f"colonne non autorisee pour rotation: {table}.{col!r}")
+                rows = conn.execute(f'SELECT rowid, "{col}" FROM "{table}"').fetchall()
+                for rowid, val in rows:
+                    if not val:
+                        continue
+                    v = val.encode() if isinstance(val, str) else val
+                    if not v.startswith(ENCRYPTED_MARKER):
+                        continue
+                    token = v[len(ENCRYPTED_MARKER) :]
+                    plaintext = f_old.decrypt(token)
+                    new_cipher = ENCRYPTED_MARKER + f_new.encrypt(plaintext)
+                    conn.execute(f'UPDATE "{table}" SET "{col}"=? WHERE rowid=?', (new_cipher, rowid))
+                    rotated += 1
+                conn.commit()
+            results[table] = rotated
+    finally:
+        conn.close()
     return results
 
 

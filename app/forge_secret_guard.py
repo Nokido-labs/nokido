@@ -710,6 +710,8 @@ class SecretLeakBlocked(RuntimeError):
 # DoS bound (regex-DoS via payload forge) : on borne la taille scannee.
 # Un secret legitime tient largement dans 256KB ; au-dela = anomalie, on tronque pour scanner.
 _MAX_SCAN_LEN = int(os.environ.get("LAFORGE_MAX_SCAN_LEN", "262144"))
+# Chevauchement des fenetres de scan_outbound : > plus long secret attendu (cles, JWT, blocs PEM courts).
+_CHEVAUCHEMENT = 4096
 
 
 def scan_outbound(prompt: str, provider: str = "unknown", local_only: bool = False) -> None:
@@ -722,14 +724,22 @@ def scan_outbound(prompt: str, provider: str = "unknown", local_only: bool = Fal
     if local_only:
         return  # local — rien ne quitte la machine
 
-    prompt = prompt[:_MAX_SCAN_LEN]  # DoS bound : borne la taille scannee
-    for pattern, label in _OUTBOUND_PATTERNS:
-        m = pattern.search(prompt)
-        if m:
-            snippet = m.group(0)[:12] + "***"
-            logger.critical(
-                "[SecretGuard.outbound] SECRET detecte avant envoi %s — %s — snippet: %s", provider, label, snippet
-            )
-            raise SecretLeakBlocked(label, snippet)
+    # 16/12 : avant, `prompt[:_MAX_SCAN_LEN]` -> tout ce qui suivait la borne partait au cloud SANS examen
+    # (contextes Gemini >> 256 Ko). Fenetres bornees (la borne anti-DoS reste par fenetre, cout lineaire) qui se
+    # chevauchent de _CHEVAUCHEMENT : un secret a cheval sur deux fenetres est vu entier.
+    # NR test_secret_guard_outbound_au_dela_borne_nr.py.
+    pas = max(1, _MAX_SCAN_LEN - min(_CHEVAUCHEMENT, _MAX_SCAN_LEN // 2))
+    for debut in range(0, max(1, len(prompt)), pas):
+        fenetre = prompt[debut:debut + _MAX_SCAN_LEN]
+        for pattern, label in _OUTBOUND_PATTERNS:
+            m = pattern.search(fenetre)
+            if m:
+                snippet = m.group(0)[:12] + "***"
+                logger.critical(
+                    "[SecretGuard.outbound] SECRET detecte avant envoi %s — %s — snippet: %s", provider, label, snippet
+                )
+                raise SecretLeakBlocked(label, snippet)
+        if debut + _MAX_SCAN_LEN >= len(prompt):
+            break
 
     logger.debug("[SecretGuard.outbound] OK prompt propre vers %s (%d chars)", provider, len(prompt))

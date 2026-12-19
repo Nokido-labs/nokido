@@ -66,23 +66,14 @@ Jedes Modul deklariert sein Organ (`__FORGE_COLOR__`), und die Zählung `forge_m
 
 <!-- DIST:nokido-agent -->
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**Von PyPI** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), veröffentlicht nach dem Installationsnachweis unter Linux, Windows und macOS. Der vollständige Organismus, seine fixierten Komponenten (Prüfsummen verifiziert), dann der Hub:
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno, llama.cpp, Modelle, Knowledge Pack, lokales Token
-nokido-doctor                     # was dieser Rechner hat, was fehlt oder was er nicht lesen kann
-nokido-hub                        # dann: curl http://localhost:8766/health
-```
-
-Nur Client (spricht mit einem bestehenden Hub): `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **noch nicht auf PyPI.** PyPI ist der einzige Index, dem dieses README vertraut: Eine Version gelangt erst nach dem Installationsnachweis unter Linux, Windows und macOS dorthin. Bis dahin aus einem Klon installieren.
 <!-- PIP:END -->
 
 | Voraussetzung | Gemessen |
 | ------------- | -------- |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** ([protocol](../../docs/enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 **Aus einem Klon** — der Pfad, den CI selbst verwendet:
@@ -175,7 +166,7 @@ Geheimnisse leben in einem Maschinen-Tresor (DPAPI · Keychain · libsecret), ni
 
 ## Lizenz
 
-**AGPLv3-or-later** · kommerzielle Lizenzierung verfügbar — siehe [`LICENSE`](../../LICENSE) und [`COMMERCIAL.md`](../../docs/archive/COMMERCIAL.md).
+**AGPLv3-or-later** · kommerzielle Lizenzierung verfügbar — siehe [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

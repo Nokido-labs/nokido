@@ -739,9 +739,20 @@ def dispatch_request(prompt: str, use_case: str = "general", max_tokens: int = 6
             import sys
 
             sys.path.insert(0, str(ROOT))
-            from nokido_agent.app.forge_frugal_cascade import cascade
+            from nokido_agent.app.forge_swarm_router import route_subtask
 
-            return cascade(prompt, use_case=use_case, max_tokens=max_tokens)
+            res = route_subtask(
+                agent_cible="EDGE_FLEET",
+                task_prompt=prompt,
+                use_case=use_case,
+                max_tokens=max_tokens,
+            )
+            return {
+                "response": res.get("result") or "",
+                "model_used": res.get("provider_used"),
+                "attempts": [],
+                "ok": res.get("status") == "ok",
+            }
         except Exception as e:
             return {"error": f"no edge available + fallback fail: {e}"}
 

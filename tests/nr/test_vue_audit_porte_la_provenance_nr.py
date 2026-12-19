@@ -124,7 +124,7 @@ def test_aucun_porteur_ne_transite_par_la_vue(vue_isolee):
     """Invariant de securite : `token_h` est ECARTE, le porteur JAMAIS lu."""
     vue_isolee.noter(
         {"via": "token", "agent": "CLAUDE", "ring": 1,
-         "token_h": "abcdef0123456789", "acteur": "agent:CLAUDE"},
+         "token_h": "abcdef0123456789", "acteur": "agent:CLAUDE"},  # gitleaks:allow
         "_resolve_ring", {"decision": "ALLOW"})
     serialise = json.dumps(vue_isolee.vue(), ensure_ascii=False)
     assert "abcdef0123456789" not in serialise, "le hash de porteur a fuit"

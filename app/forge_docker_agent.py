@@ -85,9 +85,8 @@ _IMAGE_PREFIXES = (
 _BLOCK_RUN_FLAGS = (
     "--privileged", "--pid=host", "--pid", "--ipc=host", "--uts=host",
     "--cap-add", "--device", "--network=host", "--net=host",
-    "--security-opt", "--userns=host", "--cgroupns", "--runtime",
+    "--userns=host", "--cgroupns", "--runtime",
     "--device-cgroup-rule", "--volumes-from", "--group-add", "--sysctl",
-    "--cap-drop=ALL",  # piege : souvent accompagne d'un --cap-add cible
 )
 
 # LISTE BLANCHE DES OPTIONS (audit securite 2026-09-18, finding #1).
@@ -119,6 +118,7 @@ _ALLOW_RUN_FLAGS = (
     "--entrypoint", "--restart", "--memory", "-m", "--cpus", "--pull",
     "--network", "--net",          # la valeur `host` est refusee par la liste noire
     "--platform", "--hostname", "-h", "--add-host", "--dns",
+    "--cap-drop", "--read-only",
 )
 # 4. compose : seulement up/down/ps/logs (pas de build arbitraire ici).
 _COMPOSE_VERBS = {"up", "down", "ps", "logs", "stop", "start", "restart"}
@@ -131,6 +131,7 @@ _FLAGS_A_VALEUR = {
     "-p", "--publish", "-l", "--label", "--entrypoint", "--restart", "--memory",
     "-m", "--cpus", "--network", "--net", "--platform", "--hostname", "-h",
     "--add-host", "--dns", "--mount", "--pull", "--user", "-u",
+    "--cap-drop", "--security-opt",
 }
 
 
@@ -324,10 +325,25 @@ def decide(argv: list) -> tuple:
     if verb in ("run", "create"):
         if _bad_volume(argv):
             return ("DENY", "bind-mount hote interdit (evasion)")
-        for f in rest:
+        i = 0
+        while i < len(rest):
+            f = rest[i]
             if not f.startswith("-"):
+                i += 1
                 continue
             fl = f.split("=", 1)[0]
+            if fl == "--security-opt":
+                if "=" in f:
+                    val = f.split("=", 1)[1]
+                elif i + 1 < len(rest):
+                    val = rest[i + 1]
+                    i += 1
+                else:
+                    return ("DENY", "security-opt sans valeur")
+                if val not in ("no-new-privileges", "no-new-privileges:true"):
+                    return ("DENY", f"security-opt value '{val}' non autorisee")
+                i += 1
+                continue
             if f in _BLOCK_RUN_FLAGS or fl in _BLOCK_RUN_FLAGS:
                 return ("DENY", f"flag d'evasion interdit: {f}")
             # Liste BLANCHE : ce qui n'y figure pas est NON INSTRUIT, donc retenu.
@@ -336,6 +352,7 @@ def decide(argv: list) -> tuple:
                      or any(f.startswith(a) for a in _ALLOW_RUN_FLAGS if len(a) == 2))
             if not connu:
                 return ("PARK", f"option hors liste blanche, non instruite: {f}")
+            i += 1
         image = _image_de_run(rest)
         if not any(image.startswith(p) for p in _IMAGE_PREFIXES):
             return ("PARK", f"image hors whitelist: {image!r}")

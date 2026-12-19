@@ -69,6 +69,7 @@ class ServiceStatus(Enum):
     HEALTHY = "healthy"
     DEGRADED = "degraded"
     UNREACHABLE = "unreachable"
+    REFUSE_NON_LOOPBACK = "refuse_non_loopback"
 
 
 @dataclass
@@ -374,6 +375,12 @@ class ServiceRegistry:
         Args:
             ep: Description.
         """
+        host = ep.host.strip().lower() if isinstance(ep.host, str) else ""
+        if host not in {"127.0.0.1", "::1", "localhost"}:
+            return ServiceStatus.REFUSE_NON_LOOPBACK
+        if isinstance(ep.port, bool) or not isinstance(ep.port, int) or not (1 <= ep.port <= 65535):
+            return ServiceStatus.REFUSE_NON_LOOPBACK
+
         try:
             import zmq
 
@@ -493,7 +500,8 @@ def get_llm_endpoint(preferred: str = "") -> Optional[ServiceEndpoint]:
     reg = get_registry()
     if preferred:
         ep = reg.get(preferred)
-        if ep and ep.status != ServiceStatus.UNREACHABLE:
+        # Liste BLANCHE (constitution) : un statut neuf (REFUSE_NON_LOOPBACK, d44c970c0) ne passe jamais par defaut.
+        if ep and ep.status in (ServiceStatus.HEALTHY, ServiceStatus.DEGRADED, ServiceStatus.UNKNOWN):
             return ep
     return reg.find_best(ServiceType.LLM)
 

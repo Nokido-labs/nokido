@@ -29,6 +29,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPO = "Nokido-labs/nokido-private"   # atelier source (renomme le 2026-09-30)
+# Depots qu'un ordre tray ci-lancer peut viser (15/12, NR test_ci_lancer_depot_nr) : l'atelier et le public.
+DEPOTS_CI_AUTORISES = frozenset((DEFAULT_REPO, "Nokido-labs/nokido"))
 API = "https://api.github.com"
 
 # Console Windows = cp1252 : sans ca, tiret cadratin et accents sortent en mojibake
@@ -563,6 +565,14 @@ def decideur_ci(cible: str, oui: bool, declencher_fn=None, repo: str = DEFAULT_R
     if not oui:
         return "lancement CI refuse par l'owner"
     c = str(cible or "").strip()
+    # 15/12 (ordre-b2e0c5f4d31b, 422 « pas de workflow_dispatch » : installation-complete vit sur le depot PUBLIC) :
+    # cible = [<depot>:]<workflow>.yml@<ref> ; depot en LISTE BLANCHE, tout autre refuse sans appel GitHub.
+    if ":" in c.split("@", 1)[0]:
+        depot, _, c = c.partition(":")
+        if depot not in DEPOTS_CI_AUTORISES:
+            return {"ok": False, "error": "depot %r hors liste blanche %s : rien lance" % (
+                depot, sorted(DEPOTS_CI_AUTORISES))}
+        repo = depot
     wf, _, ref = c.partition("@")
     _fn = declencher_fn or declencher
     res = _fn(repo, wf, ref=ref or "alpha")

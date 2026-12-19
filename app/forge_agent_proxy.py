@@ -76,6 +76,23 @@ _THREADS: Dict[str, List[Dict[str, str]]] = {}
 MAX_THREAD_MESSAGES = 20
 _MARGE_ROGNAGE_FIL = 10  # le fil ne se rogne qu'au-dela de MAX + MARGE (frontiere de compaction, cache stable)
 MAX_RESPONSE_CHARS = 4000
+# DLG-020/023 (17/12, owner) : l'identite porte la provenance. CLAUDE_HEADLESS nu = ALIAS HERITE de la surface par
+# cle API ; l'abonnement est CLAUDE_HEADLESS_OAUTH, jamais confondu (DLG-022). Table unique, aucun second registre.
+ALIAS_AGENT = {"CLAUDE_HEADLESS": "CLAUDE_HEADLESS_API"}
+
+
+def canonique_agent(nom) -> str:
+    """Nom canonique (majuscules) d'un agent ; un alias herite est resolu AVANT toute decision."""
+    n = str(nom or "").strip().upper()
+    return ALIAS_AGENT.get(n, n)
+
+
+def agents_equivalents(nom) -> list:
+    """Noms sous lesquels les lignes historiques du canonique peuvent exister (lues sous le canonique)."""
+    c = canonique_agent(nom)
+    return [c] + sorted(a for a, v in ALIAS_AGENT.items() if v == c)
+
+
 def _delai_par_defaut() -> int:
     """Delai des appels RPC aux agents, REGLABLE sans editer ce module.
 
@@ -647,7 +664,7 @@ def _record_provider_call(provider, prompt: str, response: str, system_prompt: s
 def _firewall_pre(provider, message, system_prompt):
     """Gate Golden Rule #4 AVANT tout envoi provider. Retourne
     (blocked_msg|None, message[redacté], fw_map). Cloud only (cost_tier>0) +
-    gate FORGE_AGENTPROXY_FIREWALL. Fail-open si firewall absent."""
+    gate FORGE_AGENTPROXY_FIREWALL. Fail-CLOSED (B90-1, 16/12) : firewall absent ou en panne = envoi cloud refuse."""
     fw_map = None
     if getattr(provider, "cost_tier", 1) > 0 and \
             os.environ.get("FORGE_AGENTPROXY_FIREWALL", "1") not in ("0", "false", ""):
@@ -667,11 +684,43 @@ def _firewall_pre(provider, message, system_prompt):
             if getattr(pf, "dlp_triggered", False) and getattr(pf, "safe_task", None):
                 message = pf.safe_task
                 fw_map = getattr(pf, "mapping", None)
-        except ImportError:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_agent_proxy.py', 547, exc_info=True)
-        except Exception as _fwe:  # noqa: BLE001
-            logger.debug(f"agentproxy firewall skipped: {_fwe}")
+        # B90-1 arme 16/12 : un garde qui plante n'autorise RIEN (owner 15/12 : jamais en mode degrade de securite).
+        # Mesure avant armement : 0 FIREWALL_FAIL_OPEN dans sandbox/hub.log* du 14/12 19 h 43 au 16/12 22 h
+        # (job_2f5643d4b70c). Le refus est trace FIREWALL_FAIL_CLOSED ; le local (cost_tier 0) n'est pas concerne.
+        # NR test_firewall_pre_fail_open_visible_nr.py.
+        except Exception as _fwe:  # noqa: BLE001 -- ImportError comprise
+            _nom = getattr(provider, "name", "?")
+            logger.warning("FIREWALL_FAIL_CLOSED provider=%s cause=%s:%s", _nom, type(_fwe).__name__, _fwe)
+            return (
+                f"[FIREWALL] envoi cloud refuse ({_nom}) : garde pre_flight indisponible "
+                f"({type(_fwe).__name__}). Router en local ou reparer le firewall.",
+                message, None,
+            )
     return (None, message, fw_map)
+
+
+def _secret_guard_pre(provider, message):
+    """SecretGuard.scan_outbound sur le message REELLEMENT envoye (16/12, revue B90-1 d012eb75a, ecart 2).
+
+    Parite avec call_cascade (forge_llm_router, scan avant chaque slot cloud). Cloud seul (cost_tier > 0).
+    Retourne le message de refus si un secret est detecte, sinon None. Panne du scanner = envoi maintenu
+    mais WARNING SECRETGUARD_FAIL_OPEN (mesurer avant d'armer, comme FIREWALL_FAIL_OPEN).
+    NR test_provider_ask_secret_guard_nr.py."""
+    if getattr(provider, "cost_tier", 1) <= 0:
+        return None
+    nom = getattr(provider, "name", "?")
+    try:
+        from nokido_agent.app import forge_secret_guard as _sg
+
+        _sg.scan_outbound(message or "", provider=nom, local_only=False)
+    except ImportError as _sgi:
+        logger.warning("SECRETGUARD_FAIL_OPEN provider=%s cause=ImportError:%s", nom, _sgi)
+    except Exception as _sge:  # noqa: BLE001
+        if type(_sge).__name__ == "SecretLeakBlocked":
+            return (f"[SECRETGUARD] envoi cloud bloque ({nom}) : secret detecte dans le message. "
+                    "Retirer le secret ou router en local.")
+        logger.warning("SECRETGUARD_FAIL_OPEN provider=%s cause=%s:%s", nom, type(_sge).__name__, _sge)
+    return None
 
 
 def _firewall_post(response, fw_map):
@@ -1063,6 +1112,10 @@ class Provider(ABC):
             # (DLP applique), jamais l'inverse — sinon on enverrait a un modele
             # local des donnees que le firewall aurait masquees.
             message = await Provider._symbiose_pre(self, message)
+            # SecretGuard sur ce qui part VRAIMENT (apres DLP et symbiose) ; refus = rien n'est envoye.
+            _refus_sg = _secret_guard_pre(self, message)
+            if _refus_sg is not None:
+                return _refus_sg
             _ENVOYE.set(message)
             # Span observabilité : chaque appel provider -> span imbriqué (audit.db)
             # => call-flow/DAG LLM dans forge_trace_viz + Phoenix. Fail-open total.

@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -84,12 +85,110 @@ CATALOGUE.update({
         (URI_CORPS, "corps", "Etat du corps : hormones actives et score de sante"),
     )
 })
+# 16/12 lot 2 (DLG-010..012, pas de module neuf : meme doctrine « une source muette est dite ») : FICHE DE DECISION de
+# delegation, projection assemblee A LA LECTURE depuis les autorites (previol de l'executeur, protocole RSI). Aucune
+# base, aucune copie : rien n'est ecrit. URI parametree : nokido://body/delegation-context?agent=X&mode=Y&classe=Z.
+URI_DELEGATION = "nokido://body/delegation-context"
+CATALOGUE[URI_DELEGATION] = {"name": "delegation-context",
+                             "title": "Fiche de decision de delegation (mode, executants, essai RSI, decision admissible)",
+                             "mimeType": "application/json", "ring_max": 1}
+_ORGANE_PREVIOL = "tools/forge_task_executor._previol_agent"
+_ORGANE_ESSAI = "tools/forge_rsi_adaptateur_routage.ESSAI_PROSPECTIF"
+
+
+def _previol_de(agent: str) -> dict:
+    """Autorite : previol de l'executeur. Source muette -> ILLISIBLE, jamais DISPONIBLE."""
+    try:
+        try:
+            from nokido_agent.tools import forge_task_executor as te
+        except ImportError:
+            import forge_task_executor as te  # type: ignore[no-redef]
+        return dict(te._previol_agent(agent))
+    except Exception as ex:  # noqa: BLE001 - muet-ok : dit dans le champ, pas avale
+        return {"etat": "ILLISIBLE", "motif": "previol muet (%s)" % type(ex).__name__}
+
+
+def _essai_de() -> dict | None:
+    """Autorite : protocole d'essai RSI charge. None = illisible."""
+    try:
+        try:
+            from nokido_agent.tools import forge_rsi_adaptateur_routage as rsi
+        except ImportError:
+            import forge_rsi_adaptateur_routage as rsi  # type: ignore[no-redef]
+        return dict(rsi.ESSAI_PROSPECTIF)
+    except Exception:  # noqa: BLE001 - muet-ok : rendu ILLISIBLE par l'appelant
+        return None
+
+
+def _candidat(agent: str, role: str, mesure) -> dict:
+    t0 = time.time()
+    pv = mesure(agent)
+    etat = pv.get("etat") if isinstance(pv, dict) else None
+    if etat not in ("DISPONIBLE", "INDISPONIBLE", "ILLISIBLE"):
+        pv, etat = {"motif": "etat non reconnu : %r" % (etat,)}, "ILLISIBLE"
+    return {"agent": agent, "role": role, "etat": etat, "motif": pv.get("motif"),
+            "provenance": _ORGANE_PREVIOL, "age_mesure_s": round(max(0.0, time.time() - t0), 3)}
+
+
+def fiche_delegation(agent: str, mode: str = "OPTIMIZE", classe: str | None = None) -> dict:
+    """DLG-010/011/012 : la decision admissible pour (agent demande, classe de tache). Lecture pure."""
+    agent = str(agent or "").upper()
+    mode = "OWNER_DIRECTED" if str(mode or "").upper() == "OWNER_DIRECTED" else "OPTIMIZE"
+    cands = [_candidat(agent, "demande", _previol_de)] if agent and agent != "AUTO" else []
+    essai = _essai_de()
+    if mode == "OWNER_DIRECTED":
+        rsi = {"applicable": False, "pourquoi": "mode OWNER_DIRECTED : la destination demandee n'est jamais remplacee "
+               "par un tirage", "provenance": "app/forge_mcp_registry.handle_task_assign", "age_mesure_s": 0.0}
+    elif essai is None:
+        rsi = {"applicable": False, "etat": "ILLISIBLE", "pourquoi": "protocole d'essai illisible",
+               "provenance": _ORGANE_ESSAI, "age_mesure_s": None}
+    else:
+        bras = [_candidat(b, "bras_essai", _previol_de) for b in essai.get("bras", ())]
+        cands += [b for b in bras if b["agent"] not in {c["agent"] for c in cands}]
+        hors = [b["agent"] for b in bras if b["etat"] == "INDISPONIBLE"]
+        if classe and classe != essai.get("classe"):
+            ok, pq = False, "classe %s != classe %s de l'essai" % (classe, essai.get("classe"))
+        elif not classe:
+            ok, pq = False, "classe de tache non fournie : applicabilite non jugee"
+        elif hors:
+            ok, pq = False, "bras indisponible(s) %s : tirage refuse" % hors
+        else:
+            ok, pq = True, "classe %s, bras sans indisponibilite connue (budget et date juges au tirage)" % classe
+        rsi = {"applicable": ok, "pourquoi": pq, "essai": essai.get("id"), "essai_version": essai.get("id"),
+               "bras": list(essai.get("bras", ())), "provenance": _ORGANE_ESSAI, "age_mesure_s": 0.0}
+    cible = cands[0] if cands and cands[0]["role"] == "demande" else None
+    if mode == "OWNER_DIRECTED":
+        if cible is None:
+            d = "REFUS : aucune destination demandee"
+        elif cible["etat"] == "INDISPONIBLE":
+            d = "REFUS de %s (%s) : passer en OPTIMIZE ou rejouer avec accepter_indisponible" % (agent, cible["motif"])
+        elif cible["etat"] == "ILLISIBLE":
+            d = "ASSIGNER %s avec reserve : etat illisible (%s)" % (agent, cible["motif"])
+        else:
+            d = "ASSIGNER %s" % agent
+    else:
+        d = ("TIRAGE essai RSI parmi les bras DISPONIBLES" if rsi.get("applicable")
+             else "ROUTAGE nominal (essai non applicable : %s)" % rsi.get("pourquoi"))
+    return {"mode": mode, "agent_demande": agent, "classe": classe, "candidats": cands, "essai_rsi": rsi,
+            "decision_admissible": {"decision": d, "provenance": "assemblage fiche_delegation", "age_mesure_s": 0.0},
+            "epistemique": "projection a la lecture, rien de persiste"}
+
+
+def _fiche_depuis_uri(uri: str) -> str:
+    from urllib.parse import parse_qs, urlsplit
+    q = {k: v[0] for k, v in parse_qs(urlsplit(uri).query).items() if v}
+    return json.dumps(fiche_delegation(q.get("agent", ""), q.get("mode", "OPTIMIZE"), q.get("classe")),
+                      ensure_ascii=False)
+
+
 _RACINE = Path(__file__).resolve().parent.parent
 try:  # 10/12 : cliquet racine des donnees (test_cliquet_racine_donnees_nr) -- donnees via racine_donnees()
     from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
 except ImportError:
     from app.forge_db_path import racine_donnees as _racine_donnees
 SOURCE_TACHES = _racine_donnees() / "sandbox" / "tasks.db"
+# SB-3 statebus : producteur tools/forge_task_executor.py::_executer_agy_flux (agy_<tache>.etat.json, remplace)
+DOSSIER_ETAT_AGY = _racine_donnees() / "sandbox" / "jobs"
 SOURCE_SURFACES = _racine_donnees() / "sandbox" / "surfaces_indisponibles.json"
 # `done` = hub, `completed` = executeur (_mark_done) ; le reste = forge_task_executor._STATUTS_SONDE_OK/KO.
 # needs_human et a_revoir restent listes : ils attendent un geste.
@@ -102,8 +201,28 @@ def _empreinte(cle) -> str:
     return hashlib.sha256(json.dumps(cle, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
 
 
-def projeter_taches(db: Path | None = None, transitions: bool = True) -> dict:
-    """`transitions=False` (calcul de version) : evite le tri sur updated_at, qui balaie toute la table."""
+def _etat_agy(id_tache, dossier: Path) -> dict | None:
+    """SB-3 (docs/gouvernance/CONTRAT_STATEBUS_AGY_STREAM_2026-12-15.md) : etat publie par l'executeur PENDANT une
+    session agy, lu tel quel, au nom que lui donne le producteur. Absent = None (pas de session agy : rien d'invente) ;
+    corrompu = ILLISIBLE, jamais avale. `age_s` dit l'age du dernier signe sans conclure : ancien = STALE, pas mort."""
+    nom = "agy_%s.etat.json" % re.sub(r"[^A-Za-z0-9_-]", "_", str(id_tache))[:80]
+    try:
+        etat = json.loads((Path(dossier) / nom).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        return {"etat": "ILLISIBLE", "motif": type(e).__name__}
+    if not isinstance(etat, dict):
+        return {"etat": "ILLISIBLE", "motif": "pas un objet"}
+    signe = etat.get("dernier_signe")
+    nombre = isinstance(signe, (int, float)) and not isinstance(signe, bool)
+    etat["age_s"] = round(time.time() - signe, 1) if nombre else "UNKNOWN"
+    return etat
+
+
+def projeter_taches(db: Path | None = None, transitions: bool = True, dossier_agy: Path | None = None) -> dict:
+    """`transitions=False` (calcul de version) : evite le tri sur updated_at, qui balaie toute la table.
+    Une tache vivante qu'une session agy sert porte `statebus` (SB-3), lu dans `dossier_agy`."""
     p = Path(db or SOURCE_TACHES)
     base = {"source": "sandbox/tasks.db"}
     if not p.exists():
@@ -118,10 +237,17 @@ def projeter_taches(db: Path | None = None, transitions: bool = True) -> dict:
             vivants = [s for (s,) in c.execute("SELECT DISTINCT status FROM tasks")
                        if s is not None and s not in _STATUTS_TERMINAUX]
             lignes = c.execute(
-                "SELECT %s, agent, status, %s FROM tasks WHERE status IN (%s) OR status IS NULL"
+                "SELECT %s, agent, status, %s, id FROM tasks WHERE status IN (%s) OR status IS NULL"
                 % (job, depend, ",".join("?" * len(vivants))), vivants).fetchall()
-            out = dict(base, etat="FRAIS", taches=[
-                {"job_id": j, "agent": a, "status": s, "depend_de": d} for j, a, s, d in lignes])
+            d_agy = Path(dossier_agy or DOSSIER_ETAT_AGY)
+            taches = []
+            for j, a, s, d, ident in lignes:
+                t = {"job_id": j, "agent": a, "status": s, "depend_de": d}
+                sb = _etat_agy(ident, d_agy)  # l'executeur nomme l'etat par tasks.id, pas par job_id
+                if sb is not None:
+                    t["statebus"] = sb
+                taches.append(t)
+            out = dict(base, etat="FRAIS", taches=taches)
             if transitions:
                 out["transitions"] = [
                     {"job_id": j, "status": s, "updated_at": u} for j, s, u in c.execute(
@@ -134,9 +260,15 @@ def projeter_taches(db: Path | None = None, transitions: bool = True) -> dict:
 
 
 def version_taches(projection: dict) -> str:
-    """(job_id, status) des taches non terminales, triees : ni updated_at ni l'ordre ne comptent."""
+    """(job_id, status, progression agy) des taches non terminales, triees : ni updated_at ni l'ordre ne comptent.
+    La progression statebus (etat, n_outils, etape, statut) compte ; `dernier_signe`/`age_s` non (bruit a chaque tick)."""
+    def _progression(sb):
+        if not isinstance(sb, dict):
+            return ""
+        return "|".join(str(sb.get(k)) for k in ("etat", "n_outils", "etape_courante", "statut"))
     return _empreinte([projection.get("etat")] + sorted(
-        (str(t["job_id"]), str(t["status"])) for t in projection.get("taches") or []))
+        (str(t["job_id"]), str(t["status"]), _progression(t.get("statebus")))
+        for t in projection.get("taches") or []))
 
 
 def _pid_disparu(pid) -> bool:
@@ -485,6 +617,10 @@ def lire(uri: str, ring: int, agent: str | None = None) -> dict | None:
             return None
         mime = "text/markdown" if uri.endswith(".md") else "text/plain"
         return {"contents": [{"uri": uri, "mimeType": mime, "text": lue[1][uri]}]}
+    if uri.split("?", 1)[0] == URI_DELEGATION:
+        if not _autorisee(URI_DELEGATION, ring):
+            return None
+        return {"contents": [{"uri": uri, "mimeType": "application/json", "text": _fiche_depuis_uri(uri)}]}
     if not _autorisee(uri, ring):
         return None
     if uri in PROJECTIONS:

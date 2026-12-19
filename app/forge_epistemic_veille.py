@@ -120,7 +120,8 @@ def _load_or_compute_pca():
     pca_path = Path(__file__).resolve().parent.parent / "config" / "pca_64.npz"
     if pca_path.exists():
         try:
-            data = np.load(pca_path, allow_pickle=True)
+            # Jamais de pickle sur un binaire suivi : un .npz altere executerait du code (OSPS-QA-05.02, 19/12).
+            data = np.load(pca_path, allow_pickle=False)
             if "components" in data and "mean" in data:
                 _PCA_DATA = {
                     "components": data["components"],

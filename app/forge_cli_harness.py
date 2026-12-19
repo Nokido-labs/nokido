@@ -48,6 +48,34 @@ def kill_tree(pid):
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_cli_harness.py', 46, exc_info=True)
 
 
+def _charger_primitive_env():
+    """Primitive unique d'environnement delegue (tools/forge_acp_client.py), meme import que le registre MCP."""
+    try:
+        from nokido_agent.tools import forge_acp_client as _acp  # pylint: disable=import-outside-toplevel
+    except ImportError:
+        import forge_acp_client as _acp  # pylint: disable=import-outside-toplevel  # tools/ sur sys.path (worker)
+    return _acp.environnement_delegue, _acp.mode_env_delegue
+
+
+def _env_enfant(env_assigne):
+    """SEC-COF-010 (17/12, NR test_cli_harness_env_liste_blanche_nr) : env du CLI delegue en liste BLANCHE. Les deux
+    backends passaient {**os.environ, **env} ; le harness worker tourne sous le compte OWNER : tout son environnement
+    atteignait Copilot, Claude, Codex, Vibe. Defaut = enforce (SEC-CMP-001, 18/12) ; observation seulement sur
+    NOKIDO_ENV_DELEGUE_MODE=observe. Primitive introuvable : REFUS dans TOUS les modes (revue externe 18/12, P0-1 :
+    le repli rendait l'environnement entier de l'owner), jamais l'environnement entier."""
+    _log = __import__("logging").getLogger(__name__)
+    try:
+        environnement_delegue, mode_env_delegue = _charger_primitive_env()
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError("SEC-CMP-001 : primitive d'environnement delegue indisponible (fail-closed, "
+                           "aucun repli sur l'environnement du parent)") from e
+    env, hors = environnement_delegue(dict(env_assigne or {}))
+    if hors:
+        _log.info("[ENV_DELEGUE][%s] harness CLI : %d variable(s) hors liste blanche %s", mode_env_delegue(),
+                  len(hors), hors[:60])
+    return env
+
+
 class _PipeBackend:
     """subprocess pipes — line-oriented CLIs (no full TUI). stderr merged in."""
 
@@ -63,7 +91,7 @@ class _PipeBackend:
         _stdin = subprocess.DEVNULL if self.devnull else subprocess.PIPE
         self.proc = subprocess.Popen(
             self.cmd, cwd=self.cwd,
-            env={**os.environ, **(self.env or {})},
+            env=_env_enfant(self.env),
             stdin=_stdin, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, bufsize=0)
         threading.Thread(target=self._read_loop, daemon=True).start()
@@ -81,10 +109,30 @@ class _PipeBackend:
             self._q.put(None)
 
     def write(self, data):
-        if not self.proc.stdin:
+        if not self.proc.stdin or getattr(self, "_stdin_rompu", False):
             return
-        self.proc.stdin.write(data.encode("utf-8", "replace"))
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(data.encode("utf-8", "replace"))
+            self.proc.stdin.flush()
+        except OSError as exc:
+            # 17/12 (1er essai Copilot, job_83c68ec3) : le CLI a ferme stdin avant la consigne ; l'exception remontait
+            # au worker qui rendait {"ok": false, "error": "BrokenPipeError"} SANS la sortie du CLI ni son rc -> cause
+            # ILLISIBLE. Pipe rompu = EPIPE (BrokenPipeError), ou EINVAL sous Windows : DIT une fois dans la sortie,
+            # avec le rc, et la lecture continue. Toute autre OSError remonte.
+            import errno as _errno
+            if not isinstance(exc, BrokenPipeError) and exc.errno not in (_errno.EPIPE, _errno.EINVAL):
+                raise
+            self._stdin_rompu = True
+            try:
+                self.proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                __import__("logging").getLogger(__name__).debug("rc non disponible apres stdin rompu", exc_info=True)
+            rc = self.proc.poll()
+            ligne = "\n[harness] stdin ferme par le CLI avant la fin de la consigne (%s) rc=%s\n" % (
+                type(exc).__name__, "INCONNU" if rc is None else rc)
+            __import__("logging").getLogger(__name__).warning(ligne.strip())
+            for b in ligne.encode("utf-8"):
+                self._q.put(bytes([b]))
 
     def close_stdin(self):
         try:
@@ -131,7 +179,7 @@ class _WinPtyBackend:
 
     def start(self):
         self.proc = _winpty.PtyProcess.spawn(
-            self.cmdline, cwd=self.cwd, env={**os.environ, **(self.env or {})})
+            self.cmdline, cwd=self.cwd, env=_env_enfant(self.env))
         threading.Thread(target=self._read_loop, daemon=True).start()
 
     def _read_loop(self):

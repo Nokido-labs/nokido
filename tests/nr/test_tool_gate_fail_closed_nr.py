@@ -23,7 +23,10 @@ def _main_avec(monkeypatch, capsys, entree, decide_leve=True):
         monkeypatch.setattr(gate, "decide", panne)
     monkeypatch.setattr(sys, "stdin", io.StringIO(entree))
     assert gate.main() == 0
-    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    # 19/12 (test_hooks_muets_sans_perte_nr) : une decision sans information n'emet plus rien -- sortie vide = aucune
+    # decision (PreToolUse en 0 sans contenu laisse passer), exactement ce que portait le JSON vide d'avant.
+    lignes = capsys.readouterr().out.strip().splitlines()
+    return json.loads(lignes[-1]) if lignes else {"hookSpecificOutput": {}}
 
 
 @pytest.mark.parametrize("outil", ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell"])

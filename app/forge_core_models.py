@@ -445,6 +445,8 @@ class OrchestratorManager:
 
         return await _fh(
             self,
+            user_input,
+            raw_input,
             _push_context=self._push_context,
             _execute_routing_plan=self._execute_routing_plan,
             _enrich_rag=self._enrich_rag,

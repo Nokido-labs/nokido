@@ -66,7 +66,7 @@ except Exception:
 # de faire, donc aucune course avec un commit suivant.
 try:
     sys.path.insert(0, os.path.join(root, "tools"))
-    from forge_git_gate import _CHANNEL, _agent
+    from forge_git_gate import _CHANNEL, _agent, session_du_commit
 
     _ag = (_agent() or "UNKNOWN").strip()
     # Le canal est une propriete de l'APPEL, pas de l'agent : le meme CLAUDE commit
@@ -75,8 +75,13 @@ try:
     # redeviendrait STDIO_CLAUDE et la note perdrait la moitie de son information.
     _ch = (os.environ.get("LAFORGE_AGENT_CHANNEL", "").strip()
            or _CHANNEL.get(_ag.upper(), "UNKNOWN") or "UNKNOWN").strip()
+    # GRC-004 : la session qui a lance le commit (vide = UNKNOWN, rien d'invente ; INCERTAIN a,b si ambigu).
+    _note = "%s|%s" % (_ag, _ch)
+    _sess = session_du_commit()
+    if _sess:
+        _note += "|session=%s" % _sess
     subprocess.run(["git", "notes", "--ref", "laforge-agent", "add", "-f",
-                    "-m", "%s|%s" % (_ag, _ch), "HEAD"],
+                    "-m", _note, "HEAD"],
                    cwd=root, capture_output=True)
 except Exception as _e:  # noqa: BLE001 - jamais bloquer un commit, mais jamais muet
     sys.stderr.write("[post-commit] note d'identite NON posee (%s: %s)\n"
@@ -107,13 +112,25 @@ if _est_worktree_lie(root):
                      "principal (entonnoir) -- le travail y entrera a son integration\n")
     sys.exit(0)
 
+def _resolve_python() -> str:
+    env_py = os.environ.get("LAFORGE_PYTHON")
+    if env_py:
+        return env_py
+    home_py = os.path.join(os.path.expanduser("~"), "miniforge3", "python.exe")
+    if os.path.exists(home_py):
+        return home_py
+    return "python"
+
+
+_python_bin = _resolve_python()
+
 # indexation RAG en background
 script = os.path.join(root, "tools", "forge_post_commit.py")
 if os.path.exists(script):
     try:
         log = _ouvrir_journal(root, "post_commit.log")
         subprocess.Popen(
-            ["%USERPROFILE%/miniforge3/python.exe", script],
+            [_python_bin, script],
             cwd=root, stdout=log, stderr=log,
         )
     except Exception as _e:  # noqa: BLE001 - jamais bloquer un commit, jamais muet
@@ -126,7 +143,7 @@ if os.path.exists(ssot):
     try:
         slog = _ouvrir_journal(root, "ssot_maintainer.log")
         subprocess.Popen(
-            ["%USERPROFILE%/miniforge3/python.exe", ssot],
+            [_python_bin, ssot],
             cwd=root, stdout=slog, stderr=slog,
         )
     except Exception as _e:  # noqa: BLE001 - jamais bloquer un commit, jamais muet

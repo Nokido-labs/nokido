@@ -177,10 +177,13 @@ _LEAK_RX = re.compile(
 
 
 def _glob_to_re(pat: str) -> re.Pattern:
-    """** -> .* ; * -> [^/]* ; pour matcher des chemins POSIX."""
+    """** -> .* (**/ = zero ou plusieurs dossiers) ; * -> [^/]* ; pour matcher des chemins POSIX."""
     out, i = [], 0
     while i < len(pat):
-        if pat[i:i + 2] == "**":
+        if pat[i:i + 3] == "**/":
+            out.append("(?:.*/)?")
+            i += 3
+        elif pat[i:i + 2] == "**":
             out.append(".*")
             i += 2
         elif pat[i] == "*":
@@ -409,9 +412,12 @@ _DEFAULT_MANIFEST = {
         "public": {
             "secret_scan": True, "scrub": True, "max_file_bytes": 5_000_000,
             "blocked_paths": [
-                "**/secrets/**", "sandbox/secrets/**", "**/.env", "**/.env.*",
-                "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/vault*.db",
-                "RAG_plain_bak/**", "**/LaForge.env",
+                "secrets/**", "**/secrets/**", "sandbox/secrets/**",
+                ".env", "**/.env", ".env.*", "**/.env.*",
+                "*.pem", "**/*.pem", "*.key", "**/*.key",
+                "*.p12", "**/*.p12", "*.pfx", "**/*.pfx",
+                "vault*.db", "**/vault*.db",
+                "RAG_plain_bak/**", "LaForge.env", "**/LaForge.env",
             ],
         },
         "private": {"secret_scan": True, "scrub": False, "max_file_bytes": 0, "blocked_paths": []},

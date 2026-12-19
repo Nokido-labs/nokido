@@ -154,8 +154,15 @@ jobs:
           V=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           python3 tools/forge_readme_pip.py --ecrire --version "$V"
           python3 tools/forge_readme_conformite.py --version "$V"
-      - name: Build
-        run: uv build
+      # L4R-HERM-001 (17/12) : build HERMETIQUE. Les entrees du build (setuptools, wheel, packaging) sont preparees AVANT,
+      # verifiees par empreinte (requirements-build.lock), hors de l'arbre empaquete ; le build ne touche plus l'index.
+      # Exception dite : `uvx twine check` (etape suivante) resout encore twine sur l'index -- controle, pas build.
+      - name: Entrees du build preparees et verifiees par empreinte
+        run: python3 -m pip download --require-hashes --no-deps -r requirements-build.lock -d "$RUNNER_TEMP/entrees_build"
+      - name: Build hors reseau
+        env:
+          UV_OFFLINE: "1"
+        run: uv build --no-index --find-links "$RUNNER_TEMP/entrees_build"
       - name: Vérifier les métadonnées
         run: uvx twine check dist/*
       # INVARIANT DE VERSION, deuxieme moitie. La garde precedente compare le tag
@@ -648,6 +655,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      security-events: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -695,6 +703,26 @@ jobs:
                 % (len(bloquants), len(avertis), len(illisibles)))
           sys.exit(1 if bloquants or illisibles else 0)
           PY
+      - name: Verifier justifications VEX et tri SAST (VEX-JUSTIF-001, SAST-FLUX-002)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOKIDO_EDITEUR: ${{ vars.NOKIDO_EDITEUR }}
+        run: |
+          python3 tools/forge_release_assets.py --verifier-justifications
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${NOKIDO_EDITEUR:-}" = "true" ]; then
+            if gh api "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&per_page=100" > _audit/codeql_alerts.json 2>_audit/codeql_err.txt; then
+              python3 tools/forge_release_assets.py --verifier-sast --sast-alerts _audit/codeql_alerts.json
+            else
+              # SAST-FLUX-002 : alertes ILLISIBLES = tri NON fait, jamais un tri reussi (UNKNOWN != sain).
+              echo "::error::CodeQL alerts illisibles sur $GITHUB_REPOSITORY : tri SAST impossible, release refusee : $(cat _audit/codeql_err.txt)"
+              exit 1
+            fi
+          fi
+      - name: Publier les rapports d'audit pour la generation OpenVEX
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: audit-rapports
+          path: _audit/
 
   # Publication reelle : UNIQUEMENT sur un tag v* (jamais sur declenchement manuel).
   publish:
@@ -736,10 +764,20 @@ jobs:
       # On REPREND l'artefact construit par `build` et publie par `publish` :
       # reconstruire donnerait les MEMES versions avec d'AUTRES octets, et la
       # tracabilite serait fausse. Aucun `uv build` dans ce job, volontairement.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: dist
           path: dist/
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: audit-rapports
+          path: _audit/
       - name: La version, depuis le tag (build a garanti tag == pyproject == artefacts)
         id: v
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -770,6 +808,23 @@ jobs:
             echo "::error::la wheel que PyPI sert n'est pas celle qui serait jointe a la Release — la Release et PyPI ne decriraient pas le meme objet"
             exit 1
           }
+      - name: Generer, verifier et signer OpenVEX (VEX-GEN-001, VEX-FRAIS-001, VEX-CONSO-001)
+        env:
+          STEPS_V_OUTPUTS_VERSION: ${{ steps.v.outputs.version }}
+          NOKIDO_VEX_SIGNING_KEY: ${{ secrets.NOKIDO_VEX_SIGNING_KEY }}
+        run: |
+          W=$(ls dist/*.whl)
+          if [ -n "${NOKIDO_VEX_SIGNING_KEY:-}" ]; then
+            python3 -m pip install --quiet cryptography
+          else
+            # VEX-SIGN-001 PARTIEL tant que le secret n'est pas pose : le dire, jamais publier en silence.
+            echo "::warning::VEX NON SIGNE : secret NOKIDO_VEX_SIGNING_KEY absent, aucune enveloppe DSSE jointe (VEX-SIGN-001)"
+          fi
+          python3 tools/forge_release_assets.py --vex-release \
+            --version "${STEPS_V_OUTPUTS_VERSION}" \
+            --audit-dir _audit \
+            --artefact "$W" \
+            --out dist
       - name: Empreintes des artefacts publies
         run: |
           cd dist && sha256sum * | tee SHA256SUMS.txt
@@ -797,7 +852,7 @@ jobs:
             echo
             echo "Wheel et sdist joints ici sont les **memes octets** que ceux publies sur PyPI"
             echo "(verifie par empreinte dans ce run) et n'ont ete reconstruits a aucun moment."
-            echo "Empreintes : \`SHA256SUMS.txt\`."
+            echo "Empreintes : \`SHA256SUMS.txt\`. Document OpenVEX 0.2 : \`nokido-${STEPS_V_OUTPUTS_VERSION}.vex.json\`."
             echo
             cat /tmp/notes_auto.md
           } > /tmp/notes.md

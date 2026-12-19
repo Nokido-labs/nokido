@@ -64,22 +64,32 @@ _CHUNK_OVERLAP = 200
 # ── DB ────────────────────────────────────────────────────────────────────────
 
 
+DDL_RAG_CHUNKS = """
+CREATE TABLE IF NOT EXISTS rag_chunks (
+    id         TEXT PRIMARY KEY,
+    source     TEXT,
+    text       TEXT NOT NULL,
+    domain     TEXT DEFAULT 'code',
+    hash       TEXT,
+    indexed_at TEXT,
+    embedding  BLOB
+);
+"""
+
+
 def _get_conn() -> sqlite3.Connection:
     """Get conn."""
     _RAG_DB.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(_RAG_DB), timeout=10)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS rag_chunks (
-            source  TEXT PRIMARY KEY,
-            text    TEXT NOT NULL,
-            domain  TEXT DEFAULT 'code',
-            hash    TEXT,
-            indexed_at TEXT
-        )
-    """)
+    # B90-2 (16/12, recensement 97a07cc49) : ce CREATE declarait `source TEXT PRIMARY KEY` sans `id` ni `embedding`
+    # alors que _index_file ECRIT (id sha256 explicite, ..., embedding) : schema VIVANT. Sans effet sur la base
+    # existante (IF NOT EXISTS) ; une base neuve naissait inutilisable. NR test_rag_index_app_schema_neuf_nr.py.
+    conn.executescript(DDL_RAG_CHUNKS)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_domain ON rag_chunks(domain)")
+    # 16/12 : _index_file cherche par PLAGE de source ; sans cet index la plage balaierait aussi (base neuve).
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rag_source ON rag_chunks(source)")
     conn.commit()
     return conn
 
@@ -242,18 +252,22 @@ def index_file(
     # Skip si fichier inchange. Les sources des chunks sont suffixees
     # (rel_path#chunkN) -> compare via LIKE, pas '= rel_path' (qui ne matchait
     # jamais : bug qui faisait re-indexer tout le code a chaque boot).
+    # 16/12 (EXPLAIN job_e5d33edfc34e) : `source LIKE ?` = SCAN rag_chunks (LIKE insensible a la casse : l'index
+    # sur source ne sert pas) -> un balayage complet de la base PAR FICHIER. Plage [rel_path, rel_path+U+FFFF[ :
+    # SEARCH USING INDEX idx_rag_source. NR test_rag_index_app_sans_balayage_nr.py.
+    _plage = (rel_path, rel_path + "￿")
     if not force:
-        row = conn.execute("SELECT hash FROM rag_chunks WHERE source LIKE ? LIMIT 1", (rel_path + "%",)).fetchone()
+        row = conn.execute("SELECT hash FROM rag_chunks WHERE source >= ? AND source < ? LIMIT 1", _plage).fetchone()
         if row and row[0] == file_hash:
             return 0  # inchange
 
     # Preserver les embeddings deja calcules (cle = texte du chunk). Un restart
     # ne doit JAMAIS perdre un embedding : re-indexer ne re-vectorise pas.
     old_emb = {}
-    for _t, _e in conn.execute("SELECT text, embedding FROM rag_chunks WHERE source LIKE ?", (rel_path + "%",)):
+    for _t, _e in conn.execute("SELECT text, embedding FROM rag_chunks WHERE source >= ? AND source < ?", _plage):
         if _e is not None:
             old_emb[_t] = _e
-    conn.execute("DELETE FROM rag_chunks WHERE source LIKE ?", (rel_path + "%",))
+    conn.execute("DELETE FROM rag_chunks WHERE source >= ? AND source < ?", _plage)
 
     # Generer les chunks : id deterministe sha256, embedding repris si le texte
     # est inchange (sinon NULL -> sera re-vectorise par l'embedder).

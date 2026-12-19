@@ -89,17 +89,8 @@ continua dependendo de como você o implanta — e o que o Nokido **não** afirm
 
 ## 🚀 Início rápido
 
-<!-- PIP:BEGIN nokido-agent version=0.22.0 -->
-**Pelo PyPI** — [`nokido-agent 0.22.0`](https://pypi.org/project/nokido-agent/0.22.0/), publicado após a prova de instalação em Linux, Windows e macOS. O organismo completo, seus componentes fixados (somas de verificação conferidas) e depois o hub:
-
-```bash
-pip install "nokido-agent[organisme]==0.22.0"
-nokido-composants --tout          # deno, llama.cpp, modelos, knowledge pack, token local
-nokido-doctor                     # o que esta máquina tem, não tem ou não consegue ler
-nokido-hub                        # depois: curl http://localhost:8766/health
-```
-
-Somente cliente (fala com um hub existente): `pip install nokido-agent==0.22.0`.
+<!-- PIP:BEGIN nokido-agent version=none -->
+`pip install nokido-agent` — **ainda não está no PyPI.** O PyPI é o único índice em que este README confia: uma versão só chega lá após a prova de instalação em Linux, Windows e macOS. Até lá, instale a partir de um clone.
 <!-- PIP:END -->
 
 **A partir de um clone** — o caminho que a própria CI usa ([detalhes](#-instalação)):
@@ -1115,8 +1106,6 @@ Uma licença comercial separada está disponível para casos de uso que não pos
 * distribuições white-label;
 * implantações embarcadas proprietárias.
 
-Consulte [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
-
 Você **não** precisa de uma licença comercial apenas para usar o Nokido de forma privada ou internamente sob a AGPL.
 
 ## Softwares e modelos de terceiros
@@ -1269,7 +1258,6 @@ O roadmap de hardware segue explicitamente essa progressão.
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1291,7 +1279,7 @@ Esse organismo ainda não existe completamente. Mas vários órgãos já são re
 
 **AGPLv3-or-later** · Licenciamento comercial disponível
 
-Consulte [`LICENSE`](../../LICENSE) e [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
+Consulte [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 
