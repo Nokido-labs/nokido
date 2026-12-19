@@ -1021,7 +1021,8 @@ _FRAICHEUR_SESSION_S = 120.0
 
 def _est_git_commit(cmd: str) -> bool:
     import re as _re
-    motif = _re.compile(r"^\s*git(?:\s+(?:-c\s+\S+|-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)))*\s+commit\b")
+    # ReDoS (CodeQL py/redos, 19/12) : `\S+` recouvrait les formes citees ; premiere lettre hors guillemet = disjoint.
+    motif = _re.compile(r"^\s*git(?:\s+(?:-c\s+\S+|-C\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"']\S*)))*\s+commit\b")
     return any(motif.match(seg) for seg in _re.split(r"&&|\|\||;", cmd or ""))
 
 

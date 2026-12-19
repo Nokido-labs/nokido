@@ -1049,7 +1049,10 @@ def ui_auto_veille_summary(generer: int = 0):
         c.close()
         data = {"recent_veilles": [{"theme": r[0], "chunks": r[1], "statut": r[2]} for r in rows]}
     except Exception as e:
-        return HTMLResponse(f'<div class="text-red-600 p-2">DB err: {e}</div>')
+        # CodeQL py/stack-trace-exposure (public, 19/12, derogation owner 07 h 05) : type seul, ni fuite ni injection.
+        import logging as _lg
+        _lg.getLogger(__name__).warning("veilles recentes : lecture en echec", exc_info=True)
+        return HTMLResponse(f'<div class="text-red-600 p-2">DB err: {type(e).__name__}</div>')
 
     from app.web_hub.ui_generate import (enveloppe_progressive, generate_ui,
                                          table_repli)
@@ -1101,7 +1104,9 @@ def ui_auto_critical_events(generer: int = 0):
 
         events = unprocessed(limit=20)
     except Exception as e:
-        return HTMLResponse(f'<div class="text-red-600 p-2">events fetch err: {e}</div>')
+        import logging as _lg
+        _lg.getLogger(__name__).warning("evenements critiques : lecture en echec", exc_info=True)
+        return HTMLResponse(f'<div class="text-red-600 p-2">events fetch err: {type(e).__name__}</div>')
 
     from app.web_hub.ui_generate import (enveloppe_progressive, generate_ui,
                                          table_repli)
@@ -1149,7 +1154,9 @@ def ui_auto_services_status(generer: int = 0):
             "total": d.get("total", 0),
         }
     except Exception as e:
-        return HTMLResponse(f'<div class="text-red-600 p-2">diag err: {e}</div>')
+        import logging as _lg
+        _lg.getLogger(__name__).warning("diagnostic : lecture en echec", exc_info=True)
+        return HTMLResponse(f'<div class="text-red-600 p-2">diag err: {type(e).__name__}</div>')
 
     from app.web_hub.ui_generate import (enveloppe_progressive, generate_ui,
                                          table_repli)

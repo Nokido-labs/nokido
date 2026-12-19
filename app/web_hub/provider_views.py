@@ -92,10 +92,24 @@ def _sujet_de(request: Request) -> str:
     return sujet_owner(entetes.get(_EN_TETE_SESSION, ""), _auth_portail_active())
 
 
+def chemin_hub_sur(chemin: str) -> bool:
+    """Le chemin relaye au hub (avec le JETON DU COFFRE) ne peut viser qu'une route /api/... faite de segments
+    simples. CodeQL py/partial-ssrf (critique, 19/12) : `provider` / `cle` viennent de l'URL du portail ; un
+    segment `..`, `?x=`, `#`, `%2F` ou `\\` ferait relayer au hub, sous l'identite du portail, une requete que
+    l'appelant n'a pas le droit d'emettre (adjoint confus). Liste BLANCHE, jamais noire."""
+    import re
+    if not isinstance(chemin, str) or not chemin.startswith("/api/"):
+        return False
+    segments = chemin[1:].split("/")
+    return all(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", s) and s not in (".", "..") for s in segments)
+
+
 async def _vers_hub(methode: str, chemin: str, *, json_corps: Any = None,
                     delai: float = _DELAI_LECTURE, sujet: str = "") -> tuple[int, dict]:
     """Relaie vers le hub avec le jeton du coffre. Ne journalise jamais le corps.
     `sujet` : identite declaree POUR le compte de laquelle WEBHUB agit (delegation, voir SUJET_OWNER)."""
+    if not chemin_hub_sur(chemin):
+        return 400, {"ok": False, "error": "chemin refuse : segment non admis (lettres, chiffres, . _ - seulement)"}
     jeton = _hub_token()
     if not jeton:
         # Coffre illisible = INCONNU, pas « autorise » : on refuse en le nommant.

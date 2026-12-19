@@ -287,7 +287,7 @@ async def rag_stats():
         return JSONResponse(
             {"total": None, "no_embedding": None, "domains": [], "tiktoken_ok": False,
              "motif": "non mesure (erreur de lecture)",
-             "error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=200)
+             "error": type(e).__name__}, status_code=200)  # CodeQL py/stack-trace-exposure : type seul
 
 
 @router.post("/api/rag/tokenize")

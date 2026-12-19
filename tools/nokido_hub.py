@@ -2915,7 +2915,8 @@ async def watch_jobs_api(request):
 
         return JSONResponse({"jobs": _ljobs(50)})
     except Exception as e:
-        return JSONResponse({"error": str(e), "jobs": []})
+        # CodeQL py/stack-trace-exposure (public, 19/12, derogation owner 07 h 05) : type seul.
+        return JSONResponse({"error": type(e).__name__, "jobs": []})
 
 
 async def watch_create_api(request):
@@ -3213,7 +3214,7 @@ async def inbox_status(request):
 
         return JSONResponse({"queues": _INBOX.all_sizes()})
     except Exception as e:
-        return JSONResponse({"error": str(e)})
+        return JSONResponse({"error": type(e).__name__})
 
 
 async def inbox_push(request):
@@ -6889,7 +6890,7 @@ Retourne exactement ce JSON:
                 {
                     "ok": True,
                     "should_spawn": True,
-                    "reason": f"gate error fail-open: {str(exc)[:120]}",
+                    "reason": f"gate error fail-open: {type(exc).__name__}",
                 }
             )
 

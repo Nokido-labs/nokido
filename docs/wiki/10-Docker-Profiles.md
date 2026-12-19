@@ -3,7 +3,7 @@ type: guide
 title: 10 — Docker profiles
 status: deprecated
 resource: repo://docs/wiki/10-Docker-Profiles.md
-generated: {by: forge_wiki_modules@0436508af76912bb40b58e434bd35d6a5045be8e, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@30ac9dd351cede2b61773ef4e97fd9923d5b4566, at: 2026-09-22T13:02:47+00:00}
 empreinte: b92861e0db45d469
 ---
 

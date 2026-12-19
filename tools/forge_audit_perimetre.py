@@ -171,7 +171,7 @@ def main() -> int:
                 print("     NON SUIVIS (absents du sha) : %d %s" % (
                     len(d["non_suivis_absents_du_sha"]), d["non_suivis_absents_du_sha"][:4]))
             continue
-        print("  %-22s %s" % (cle, val if not isinstance(val, list) else (val[:4] or "aucun")))
+        print("  %-22s %s" % (cle, val if not isinstance(val, list) else (val[:4] or "aucun")))  # fragment-ok: 4 premiers elements d'une liste de perimetre, pas un secret
     return 0
 
 

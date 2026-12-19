@@ -23,7 +23,7 @@ def store(token: str) -> None:
     cred = win32cred.CredRead("GITHUB_TOKEN", win32cred.CRED_TYPE_GENERIC)
     val = cred["CredentialBlob"].decode("utf-16")
     assert val == token
-    print(f"OK — token stocké: {token[:12]}...{token[-4:]}")
+    print("OK — token stocké au coffre (aucun fragment affiché, owner 16/10)")
 
 
 if __name__ == "__main__":

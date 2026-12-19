@@ -2593,7 +2593,9 @@ def _fin_bloc_texte(lignes: list, s: int) -> int:
     commentaires // retires) ; sans accolade, l'instruction s'arrete a la ligne qui la termine."""
     prof, vu = 0, False
     for j in range(s, min(len(lignes), s + 2000)):
-        l = re.sub(r"//.*$", "", re.sub(r"(['\"`])(?:\\.|(?!\1).)*\1", "''", lignes[j]))
+        # ReDoS (CodeQL py/redos, 19/12) : `\\.` et `.` se recouvraient sur l'antislash -> retour arriere
+        # exponentiel sur une ligne JS hostile ; `[^\\]` rend les deux branches disjointes.
+        l = re.sub(r"//.*$", "", re.sub(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", "''", lignes[j]))
         for c in l:
             if c == "{":
                 prof, vu = prof + 1, True

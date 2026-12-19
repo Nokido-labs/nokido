@@ -623,6 +623,17 @@ PURE_TESTS = [
     # ecarts « poste » nommes, observation). Pur : tmp_path, aucun reseau, aucun service.
     "tests/nr/test_suite_pure_portable_nr.py",
     "tests/nr/test_suite_pure_retraits_publication_nr.py",
+    # 19/12 : cliquets de la premiere analyse CodeQL publique (docs/ci/TRIAGE_CODEQL_PUBLIC_2026-12-19.md)
+    "tests/nr/test_web_hub_relais_hub_ssrf_nr.py",
+    "tests/nr/test_extraction_archives_filtree_nr.py",
+    "tests/nr/test_regex_sans_redos_nr.py",
+    "tests/nr/test_logboot_journal_prive_nr.py",
+    "tests/nr/test_provision_clients_emission_explicite_nr.py",
+    "tests/nr/test_aucun_fragment_de_secret_affiche_nr.py",
+    "tests/nr/test_ordre_ci_lancer_depot_prefixe_nr.py",
+    "tests/nr/test_deno_reponses_sans_trace_nr.py",
+    "tests/nr/test_reponse_ok_sans_message_exception_nr.py",
+    "tests/nr/test_journal_sans_injection_nr.py",
     # Verse le 2026-10-17 : l'outillage du reseau de l'owner (forge_vm_dns, forge_swarm_team,
     # nokido_netmap) lit ses adresses depuis la config, jamais en dur (P1 dist sans IP). Pur : AST.
     "tests/nr/test_reseau_owner_lu_depuis_config_nr.py",

@@ -400,7 +400,7 @@ def phase_prepare(beta_branch: str = "beta") -> Path:
     )
 
     # Unzip into staging
-    shutil.unpack_archive(str(archive_tmp), str(STAGING))
+    shutil.unpack_archive(str(archive_tmp), str(STAGING), filter="data")  # tarslip (famille CodeQL py/tarslip)
     archive_tmp.unlink()
 
     # Verify no leftover .git directory

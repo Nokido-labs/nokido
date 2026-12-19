@@ -140,7 +140,7 @@ def sonder(avec_deps: bool = False, garder: bool = False) -> dict:
             return rapport
         import tarfile
         with tarfile.open(tar) as t:
-            t.extractall(src)
+            t.extractall(src, filter="data")  # tarslip : jamais hors de src (CodeQL py/tarslip, 19/12)
         rc, sha, _ = _run(["git", "-c", "safe.directory=*", "-C", str(ROOT),
                            "rev-parse", "--short", "HEAD"])
         etape("copie source", "OK",

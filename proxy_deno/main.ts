@@ -110,7 +110,7 @@ Deno.serve({ port: BIND_PORT, hostname: BIND_HOST }, async (req) => {
       // "undefined" et l'incident devient illisible.
       const errMsg = err instanceof Error ? err.message : String(err);
       console.error(`[Gatekeeper] /intent ERROR agent=${agent} trace=${traceId} dt=${dt}ms err=${errMsg}`);
-      return new Response(JSON.stringify({ isError: true, error: errMsg, traceId }), {
+      return new Response(JSON.stringify(erreurPublique(err, traceId)), {
         status: 500,
         headers: {
           "Content-Type": "application/json",
@@ -185,11 +185,19 @@ print(json.dumps(trigger_kill_switch(${JSON.stringify(reason)}), ensure_ascii=Fa
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
     }
+  }
+
+  // CodeQL js/stack-trace-exposure (public, 19/12) : le message d'une exception (chemins, extraits de requete,
+  // details internes) ne part plus chez l'appelant ; il reste dans le journal serveur, relie par un identifiant.
+  function erreurPublique(err: unknown, trace?: string): Record<string, unknown> {
+    const id = trace ?? crypto.randomUUID().slice(0, 12);
+    console.error(`[erreur] trace=${id} ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    return { ok: false, isError: true, error: err instanceof Error ? err.name : "Error", trace: id };
   }
 
   if (url.pathname === "/api/persist/kill_switch" && req.method === "DELETE") {
@@ -210,7 +218,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -230,7 +238,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -258,7 +266,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
       }
       return new Response(JSON.stringify({ ok: false, error: "unknown op" }), { status: 400 });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), { status: 500 });
+      return new Response(JSON.stringify(erreurPublique(err)), { status: 500 });
     }
   }
 
@@ -268,7 +276,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
       const snap = await brainSnapshot();
       return new Response(JSON.stringify({ ok: true, brain_snapshot: snap, vault_size: vaultSize() }));
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), { status: 500 });
+      return new Response(JSON.stringify(erreurPublique(err)), { status: 500 });
     }
   }
 
@@ -289,7 +297,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -308,7 +316,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -332,7 +340,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });

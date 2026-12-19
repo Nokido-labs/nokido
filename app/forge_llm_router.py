@@ -2407,25 +2407,22 @@ class LLMRouter:
     def add_key(self, provider_name: str, api_key: str, persist: bool = True) -> bool:
         """
         Ajoute une clé API à chaud — sans redémarrage.
-        persist=True : écrit dans Nokido.env.
+        persist=True : la VALEUR va au coffre DPAPI (forge_secrets.set_secret), jamais dans Nokido.env
+        (decision owner 2026-10-01 : NOMS dans Nokido.env, VALEURS au coffre). CodeQL
+        py/clear-text-storage-sensitive-data (public, 19/12) : la cle etait ecrite EN CLAIR dans Nokido.env.
+        Coffre indisponible = False, sans repli en clair (echec ferme).
         """
         slot = self._slots.get(provider_name)
         if not slot or not slot.env_key_name:
             return False
-        os.environ[slot.env_key_name] = api_key
         if persist:
-            env_path = ROOT / "Nokido.env"
-            src = env_path.read_text()
-            key_line = slot.env_key_name + "="
-            if key_line in src:
-                lines = src.splitlines()
-                new_lines = []
-                for line in lines:
-                    if line.startswith(key_line) and "=" in line and not line.split("=", 1)[1].strip():
-                        new_lines.append(f"{slot.env_key_name}={api_key}")
-                    else:
-                        new_lines.append(line)
-                env_path.write_text("\n".join(new_lines))
+            try:
+                from nokido_agent.app.forge_secrets import set_secret
+            except ImportError:
+                from forge_secrets import set_secret  # type: ignore[no-redef]
+            if not set_secret(slot.env_key_name, api_key):
+                return False
+        os.environ[slot.env_key_name] = api_key
         return True
 
 

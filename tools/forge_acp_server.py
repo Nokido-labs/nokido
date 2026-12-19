@@ -567,7 +567,8 @@ def _acp_journal(evenement: str, **champs) -> None:
             print("[acp] journal indisponible", file=sys.stderr, flush=True)
     detail = " ".join("%s=%s" % (k, v) for k, v in champs.items())
     try:
-        _lg.info("%s %s", evenement, detail)
+        _lg.info("%s %s", str(evenement).replace("\r", "\\r").replace("\n", "\\n"),  # py/log-injection
+                 str(detail).replace("\r", "\\r").replace("\n", "\\n"))
     except Exception:  # noqa: BLE001  # muet-ok : journaliser ne doit rien casser
         pass
     print("[acp] %s %s" % (evenement, detail), file=sys.stderr, flush=True)

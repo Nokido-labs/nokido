@@ -3,7 +3,7 @@ type: guide
 title: Wiki Nokido
 status: stable
 resource: repo://docs/wiki/Home.fr.md
-generated: {by: forge_wiki_modules@0436508af76912bb40b58e434bd35d6a5045be8e, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@30ac9dd351cede2b61773ef4e97fd9923d5b4566, at: 2026-09-22T13:02:47+00:00}
 empreinte: f8786ef2fbf9bb0d
 ---
 

@@ -119,7 +119,8 @@ def _journal(evenement: str, **champs) -> None:
                   file=sys.stderr, flush=True)
     detail = " ".join("%s=%s" % (k, v) for k, v in champs.items())
     try:
-        lg.info("%s %s", evenement, detail)
+        lg.info("%s %s", str(evenement).replace("\r", "\\r").replace("\n", "\\n"),  # py/log-injection
+                str(detail).replace("\r", "\\r").replace("\n", "\\n"))
     except Exception:  # noqa: BLE001  # muet-ok : journaliser ne casse rien
         pass
     print("[a2a] %s %s" % (evenement, detail), file=sys.stderr, flush=True)

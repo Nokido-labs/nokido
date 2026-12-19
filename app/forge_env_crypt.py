@@ -547,7 +547,9 @@ if __name__ == "__main__":
         secrets = load_secrets()
         val = secrets.get(key)
         if val:
-            print(f"{key} = {val[:4]}...{val[-4:]} ({len(val)} chars)")
+            # Aucun morceau de secret, meme 4+4 caracteres (owner 16/10 « booleens seulement » ; CodeQL
+            # py/clear-text-logging-sensitive-data, public 19/12) : la sortie atterrit en terminal et en transcript.
+            print(f"{key} = present" if val else f"{key} = (vide)")
         else:
             print(f"{key} : non trouvé")
 

@@ -1297,6 +1297,20 @@ def _surface_de(agent: str):
 ORDRES_COMMANDES = ("commande-deposer", "commandes-en-attente", "commande-faite")
 
 
+_RE_CIBLE_CI = None
+
+
+def cible_ci_valide(cible: str) -> bool:
+    """Forme de la cible de l'ordre ci-lancer : `[<owner>/<depot>:]<workflow>.yml@<ref>`. Le prefixe de depot est
+    celui que `decideur_ci` sait servir depuis le 15/12 (liste blanche prive/public appliquee LA, sans appel hors
+    liste) ; la validation amont le refusait encore (19/12, suite pure publique sur next impossible a lancer)."""
+    import re
+    global _RE_CIBLE_CI
+    if _RE_CIBLE_CI is None:
+        _RE_CIBLE_CI = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:)?[A-Za-z0-9_.-]+\.ya?ml@[A-Za-z0-9_./-]+")
+    return bool(cible) and _RE_CIBLE_CI.fullmatch(cible) is not None
+
+
 async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: str = "", texte: str = "",
                          pointeur: str = "", confirmer=None, demandeur_prouve: bool = False) -> dict:
     """Porte generique `hub action=demander_ordre ordre=<nom>`.
@@ -1376,8 +1390,9 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
         # Validation stricte par regex, puis decision owner a la fenetre du tray ; rien n'est lance sans le Oui.
         import re
         c = str(cible or "").strip()
-        if not c or not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml@[A-Za-z0-9_./-]+", c):
-            return {"etat": REFUSE, "raison": "ci-lancer exige `cible` de forme <workflow>.yml@<ref>"}
+        if not cible_ci_valide(c):
+            return {"etat": REFUSE, "raison": "ci-lancer exige `cible` de forme <workflow>.yml@<ref> "
+                                              "(ou <owner>/<depot>:<workflow>.yml@<ref>, depot en liste blanche)"}
         o = deposer("ci-lancement", demandeur, "Lancer le workflow CI %s%s" % (
             c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,

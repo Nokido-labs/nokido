@@ -351,7 +351,7 @@ async def start(mod: str, subject: str = "admin") -> dict:
         if st["status"] == "stale":
             # Clean le pidfile obsolete
             _clear_pidfile(mod)
-            log.info("cleared stale pidfile for %s", mod)
+            log.info("cleared stale pidfile for %s", str(mod).replace("\r", "\\r").replace("\n", "\\n"))
 
         _ensure_dirs()
         script_abs = ROOT / spec.script
@@ -367,7 +367,7 @@ async def start(mod: str, subject: str = "admin") -> dict:
                 _py = spec.python
             else:
                 log.warning("module %s : interpreteur declare INTROUVABLE (%s) — "
-                            "repli sur %s", mod, spec.python, sys.executable)
+                            "repli sur %s", str(mod).replace("\r", "\\r").replace("\n", "\\n"), spec.python, sys.executable)
         cmd = [_py, str(script_abs), *spec.extra_args]
         env = _build_env(spec)
 
@@ -409,7 +409,8 @@ async def start(mod: str, subject: str = "admin") -> dict:
 
         _write_pidfile(mod, proc.pid, start_time, cmd, spec.default_port)
         _audit("start", mod, subject, {"pid": proc.pid, "port": spec.default_port})
-        log.info("started %s pid=%s port=%s", mod, proc.pid, spec.default_port)
+        log.info("started %s pid=%s port=%s", str(mod).replace("\r", "\\r").replace("\n", "\\n"), proc.pid,
+                 spec.default_port)
 
         # Laisse 1.5s au process pour mourir si crash apres import.
         # Certains modules crashent APRES l import (ex: UnicodeEncodeError
@@ -473,7 +474,7 @@ async def stop(mod: str, subject: str = "admin") -> dict:
         force_used = _is_alive(pid, pf["start_time"])
         _clear_pidfile(mod)
         _audit("stop", mod, subject, {"pid": pid, "forced": force_used})
-        log.info("stopped %s pid=%s forced=%s", mod, pid, force_used)
+        log.info("stopped %s pid=%s forced=%s", str(mod).replace("\r", "\\r").replace("\n", "\\n"), pid, force_used)
         return {**status(mod), "action": "stopped", "forced": force_used, "pid": pid}
 
 

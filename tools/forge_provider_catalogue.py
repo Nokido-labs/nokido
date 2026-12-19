@@ -119,7 +119,8 @@ HORS_PERIMETRE = {
 
 
 def _suffixe(cle: str) -> str:
-    return f"...{cle[-4:]}" if cle else "(absente)"
+    # Plus de 4 derniers caracteres (owner 16/10 « booleens seulement » ; CodeQL py/clear-text-logging, 19/12).
+    return "presente" if cle else "(absente)"
 
 
 def interroger(url: str, cle: str) -> tuple[int, list[str], str]:

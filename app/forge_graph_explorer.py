@@ -1611,7 +1611,10 @@ def get_orchestration_graph():
                 edges.append({"source": exec_a, "target": task_id, "label": tstatus, "status": tstatus, "ts": ""})
         conn.close()
     except Exception as e:
-        return JSONResponse({"error": str(e), "nodes": [], "edges": []})
+        # CodeQL py/stack-trace-exposure (public, 19/12) : statut 200, hors RedactionMiddleware -> type seul.
+        import logging as _lg
+        _lg.getLogger(__name__).warning("graph: lecture des taches en echec", exc_info=True)
+        return JSONResponse({"error": type(e).__name__, "nodes": [], "edges": []})
 
     # Format Cytoscape.js
     cyto_nodes = [

@@ -423,8 +423,10 @@ def main() -> int:
     # 2026-09-28 a trouve lisible par des comptes de bac a sable -- a chaque reparation d'UN
     # client (2026-10-15 : reparer le jeton perime de codex passait par --patch-codex, donc
     # par cette ecriture). L'emission reste le defaut sans mode cible, ou sur --emettre.
-    cible = any(f in sys.argv for f in ("--apply", "--patch-codex", "--check"))
-    emettre = not dry and ("--emettre" in sys.argv or not cible)
+    # 19/12 (CodeQL py/clear-text-storage-sensitive-data, public) : l'emission par DEFAUT deposait encore les jetons
+    # de tous les agents en clair dans OUT a chaque lancement sans mode cible. Elle exige desormais --emettre, geste
+    # explicite ; les modes cibles et le seed au coffre n'en ont pas besoin.
+    emettre = not dry and "--emettre" in sys.argv
     if emettre:
         Path(OUT).write_text(_cfg_blocks(tok), encoding="utf-8")
     print("=== provisioning tokens par-agent ===")

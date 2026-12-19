@@ -123,7 +123,7 @@ def _lire_queue(path, n: int) -> list:
         try:
             out.append(json.loads(brut.decode("utf-8", "replace")))
         except ValueError:
-            log.warning("ligne de journal illisible ignoree dans %s", path)
+            log.warning("ligne de journal illisible ignoree dans %s", str(path).replace("\r", "\\r").replace("\n", "\\n"))
     return out[-n:]
 
 
