@@ -178,7 +178,9 @@ for rx, why in SECRET_PATTERNS:
         print(
             f"[bash_guard] BLOCKED - fuite de secret.\n"
             f"  Raison : {why}\n"
-            f"  Cmd : {command[:200]}\n"
+            # La commande n'est PAS reaffichee : elle porte le secret que ce blocage protege, et stderr
+            # remonte au transcript de l'agent (CodeQL py/clear-text-logging, NR test_bash_guard_blocage_secret_sans_echo).
+            f"  Cmd : (masquee, {len(command)} car.)\n"
             f"  Regle absolue : aucun passthrough ne contourne cette couche.",
             file=sys.stderr,
         )

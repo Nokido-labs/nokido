@@ -37,3 +37,23 @@ def test_vers_hub_refuse_avant_jeton_et_avant_reseau(monkeypatch):
     code, corps = asyncio.run(pv._vers_hub("POST", "/api/providers/../admin/key", json_corps={"api_key": "v"}))
     assert code == 400 and corps["ok"] is False
     assert appels == []          # le jeton du coffre n'est meme pas lu
+
+
+def test_chemin_reconstruit_identique_sur_chemin_admis():
+    """Seconde barriere (owner 19/12) : neutre sur tout chemin que la liste blanche admet."""
+    for c in ("/api/providers/groq/key", "/api/x.y/a_b-c"):
+        assert pv.chemin_hub_sur(c)
+        assert pv.chemin_hub_reconstruit(c) == c
+
+
+def test_chemin_reconstruit_neutralise_les_separateurs():
+    r = pv.chemin_hub_reconstruit("/api/a?x=1#f%2Fb\\c")
+    assert "?" not in r and "#" not in r and "\\" not in r and r.count("/") == 2
+
+
+def test_vers_hub_relaie_le_chemin_reconstruit():
+    import inspect
+
+    src = inspect.getsource(pv._vers_hub)
+    assert "chemin = chemin_hub_reconstruit(chemin)" in src
+    assert src.index("chemin = chemin_hub_reconstruit(chemin)") < src.index("c.request(")

@@ -262,9 +262,14 @@ def cmd_cred_out(out: str) -> Any:
     secret = _vault_get()
     if not secret:
         raise FreeboxError("aucun jeton au coffre -- lancer `pair` d'abord")
+    # 20/12 (tri CodeQL clear-text-storage) : le jeton etait ecrit avec l'ACL heritee du dossier cible.
+    # Lecteurs : SYSTEM, Administrateurs et le compte qui lance `cred-out` (celui qui demande la copie).
+    from tools.forge_sandbox_setup import ecrire_fichier_prive
+
     dest = Path(out)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(secret, encoding="utf-8", newline="\n")
+    ok, motif = ecrire_fichier_prive(dest, secret)
+    if not ok:
+        raise FreeboxError(f"ecriture privee refusee sur {dest} : {motif}")
     return {"ok": True, "written": str(dest), "bytes": len(secret)}
 
 

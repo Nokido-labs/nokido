@@ -667,8 +667,8 @@ def run_watch(since_days: int = SINCE_DAYS) -> dict:
                 logger.debug(f"  [watch_url] {label}: hash inchange, skip")
                 continue
             # Strip HTML grossier pour ingerer du texte
-            text = re.sub(r"<script[^>]*>.*?</script>", " ", html, flags=re.S | re.I)
-            text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
+            text = re.sub(r"<script[^>]*>.*?</script[^>]*>", " ", html, flags=re.S | re.I)
+            text = re.sub(r"<style[^>]*>.*?</style[^>]*>", " ", text, flags=re.S | re.I)
             text = re.sub(r"<[^>]+>", " ", text)
             text = re.sub(r"\s+", " ", text).strip()[:50000]
             v = _ingest(

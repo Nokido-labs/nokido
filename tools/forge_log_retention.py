@@ -864,6 +864,21 @@ TABLES_BORNEES_PAR_CONSTRUCTION = {
                        "PROMUES (~100 fiches x <= 5 morceaux) ; une re-publication garde l'ancienne version active=0 "
                        "(regle owner : rien n'est supprime) ; croit avec les fiches et leurs revisions, pas avec le "
                        "temps ni le trafic",
+    # 20/12 (gate firehose sur le commit 92d25d1e2, comparaison d'hote dans _classify_source) : identite par contenu
+    "rag_contenu": "RAG/embeddings.db (app/forge_ingest_pipeline.py::assurer_tables_contenu) : PRIMARY KEY empreinte, "
+                   "une ligne par texte DISTINCT du corpus (<= |rag_chunks|) ; une re-ingestion ne l'agrandit pas ; "
+                   "connaissance, pas journal (regle owner : rien n'est supprime en base RAG)",
+    "rag_alias_source": "RAG/embeddings.db (app/forge_ingest_pipeline.py::assurer_tables_contenu) : PRIMARY KEY "
+                        "(empreinte, source), une ligne par source ayant presente un meme texte ; croit avec le "
+                        "corpus et ses sources, pas avec le temps ni le trafic ; une purge effacerait la provenance",
+    "provider_scores": "tools/forge_ping_monitor.py::_ensure_table / _update_score : PRIMARY KEY provider, ecriture en "
+                       "INSERT ... ON CONFLICT(provider) DO UPDATE ; une ligne par fournisseur sonde, ecrasee a chaque "
+                       "mesure ; croit avec la liste des fournisseurs, jamais avec le temps",
+    "tenants": "app/forge_user_layer.py::create_tenant : registre d'identite, PRIMARY KEY tenant_id, une ligne par "
+               "locataire cree explicitement ; croit avec les comptes, pas avec le trafic ; une purge supprimerait des "
+               "locataires",
+    "users": "app/forge_user_layer.py::create_user : registre d'identite, PRIMARY KEY user_id, une ligne par compte "
+             "cree explicitement ; croit avec les comptes, pas avec le trafic ; une purge supprimerait des comptes",
 }
 
 

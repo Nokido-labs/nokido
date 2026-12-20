@@ -90,11 +90,11 @@ RÈGLES STRICTES (tout manquement provoque un refus du plan) :
 - Indique "taille" parmi "S" (petit/lecture), "M" (moyen) ou "L" (complexe/refactor/audit) sur chaque sous-objectif.
 
 CONTRAINTES RING — tu ne peux inclure une méthode que si son ring <= ring_max :
-  ring 0 : result, error, set_opsec_level
+  ring 0 : result, error
   ring 1 : run_python, run_shell, rag_ingest, sanitize_text, detect_lab, opsec_status
   ring 2 : embed, rag_search, swarm_vectorize, web_search, crawl, llm_call, llm_route, notify, event_publish, get_file_skeleton, get_function_dependencies, blackboard_read_zone, blackboard_propose_fact
   ring 3 : nmap, exegol_scan
-  ring 4 : bruteforce_ssh
+  ring 4 : bruteforce_ssh, set_opsec_level
 
 ring_max actuel : {ring_max}
 
@@ -1270,6 +1270,7 @@ async def execute_plan(
     dispatch_fn=None,
     rollback: bool = True,
     use_reconstruction_loss: bool = False,
+    capacite: int = 0,
 ) -> Trajectory:
     """Exécute un PlanTree, track dans Trajectory, rollback si échec.
 
@@ -1277,13 +1278,21 @@ async def execute_plan(
         plan: PlanTree issu de decompose_goal
         dispatch_fn: async fn(intent) -> dict
         rollback: si True, tente d'annuler les étapes réussies en cas d'échec
+        capacite: capacite explicite de l'appelant (0 par defaut)
 
     Returns: Trajectory complète.
     """
     import asyncio
     from nokido_agent.app.forge_trajectory import dispatch_intent
 
-    fn = dispatch_fn or dispatch_intent
+    if dispatch_fn is not None:
+        fn = dispatch_fn
+    elif capacite > 0:
+        async def _dispatch_with_cap(intent):
+            return await dispatch_intent(intent, capacite=capacite)
+        fn = _dispatch_with_cap
+    else:
+        fn = dispatch_intent
     if use_reconstruction_loss:
         fn = make_reconstruction_aware_dispatch(fn)
     traj = Trajectory(metadata={"goal": plan.goal, "plan_id": plan.plan_id})
@@ -1445,7 +1454,7 @@ async def run_queue(
     except Exception:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_goap.py', 875, exc_info=True)
 
-    traj = await execute_plan(plan, dispatch_fn=dispatch_fn, rollback=False)
+    traj = await execute_plan(plan, dispatch_fn=dispatch_fn, rollback=False, capacite=ring_max)
     done = sum(1 for s in traj.steps if s.status == "completed")
     failed = sum(1 for s in traj.steps if s.status == "failed")
 

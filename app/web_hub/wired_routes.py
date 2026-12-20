@@ -16,6 +16,7 @@ fichier, pas de gate ring.
 """
 from __future__ import annotations
 
+from app.web_hub import erreur_publique
 import asyncio
 import ipaddress
 import json
@@ -218,7 +219,7 @@ async def _safe(tool: str, args: dict | None = None):
     try:
         return JSONResponse({"ok": True, "data": _content(await _call(tool, args))})
     except Exception as e:
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=502)
+        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {erreur_publique(e)}"}, status_code=502)
 
 
 def _rag_db_stats() -> dict:
@@ -337,7 +338,7 @@ async def rag_search(request: Request):
         # Le hub injoignable est une INDISPONIBILITE, pas « zero resultat » : un
         # tableau de bord qui affiche une liste vide dans ce cas ment a son lecteur.
         return JSONResponse(
-            {"ok": False, "raison": "hub_injoignable", "erreur": f"{type(e).__name__}: {str(e)[:160]}"},
+            {"ok": False, "raison": "hub_injoignable", "erreur": f"{type(e).__name__}: {erreur_publique(e)}"},
             status_code=503)
     texte = ""
     try:
@@ -381,7 +382,7 @@ def roadmap_arbre():
                              "total": doc.get("total"), "par_etat": doc.get("par_etat"), **g})
     except Exception as e:
         return JSONResponse({"ok": False, "source": "roadmap_keeper.arbre",
-                             "error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=502)
+                             "error": f"{type(e).__name__}: {erreur_publique(e)}"}, status_code=502)
 
 
 @router.get("/roadmap/arbre")
@@ -482,7 +483,7 @@ def graph_proprio(request: Request):
             return JSONResponse({"ok": True, "source": "graph_search", "data": _gstats()})
         except Exception as e:
             return JSONResponse({"ok": False, "source": "graph_search",
-                                 "error": f"{type(e).__name__}: {str(e)[:200]}"},
+                                 "error": f"{type(e).__name__}: {erreur_publique(e)}"},
                                 status_code=502)
     try:
         from nokido_agent.app import forge_ast_index as _ast_idx
@@ -499,7 +500,7 @@ def graph_proprio(request: Request):
         return JSONResponse({"ok": True, "source": "ast_index", "data": data})
     except Exception as e:
         return JSONResponse({"ok": False, "source": "ast_index",
-                             "error": f"{type(e).__name__}: {str(e)[:200]}"},
+                             "error": f"{type(e).__name__}: {erreur_publique(e)}"},
                             status_code=502)
 
 
@@ -574,7 +575,7 @@ async def swarm_run(request: Request):
         try:
             resp = await _hub_post("/api/swarm/run", relais)
         except Exception as e:
-            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"},
+            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {erreur_publique(e)}"},
                                 status_code=502)
         return Response(content=resp.content, status_code=resp.status_code,
                         media_type=resp.headers.get("content-type") or "application/json")
@@ -745,7 +746,7 @@ async def agents():
             {"ok": False, "agents": {},
              "error": ("le hub n'a pas repondu en 10 s — list_providers sonde les "
                        "backends LLM, l'un d'eux est probablement fige"
-                       if _lent else str(e)[:200]),
+                       if _lent else erreur_publique(e)),
              "cause": "backend_lent" if _lent else "appel_refuse"},
             status_code=503 if _lent else 502)
     agents_map: dict[str, dict] = {}
@@ -802,7 +803,7 @@ async def ingest(request: Request):
             r = await c.post("http://127.0.0.1:8766/ingest/url", json=payload, headers=headers)
         d = r.json()
     except Exception as e:
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:160]}"}, status_code=502)
+        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {erreur_publique(e)}"}, status_code=502)
     if d.get("ok"):
         return JSONResponse({"ok": True, "queued": True, "id": d.get("id"),
                              "note": "en file de veille (biblio_raw, unverified)"})
@@ -1038,7 +1039,7 @@ async def _lire_json_borne(request: Request, max_octets: int) -> tuple[dict | No
             if len(json.dumps(body, ensure_ascii=False).encode("utf-8")) > max_octets:
                 return None, JSONResponse({"error": "payload trop volumineux"}, status_code=413)
     except Exception as e:
-        return None, JSONResponse({"error": str(e)}, status_code=400)
+        return None, JSONResponse({"error": erreur_publique(e)}, status_code=400)
     if not isinstance(body, dict):
         return None, JSONResponse({"error": "objet JSON attendu"}, status_code=400)
     return body, None
@@ -1063,7 +1064,7 @@ async def edge_heartbeat_api(request: Request):
         eid = await asyncio.to_thread(heartbeat_from_http, body)
         return JSONResponse({"ok": True, "edge_id": eid})
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=400)
 
 
 @router.post("/api/edge/scan")
@@ -1074,7 +1075,7 @@ async def edge_scan_api():
         found = await asyncio.to_thread(scan_adb_into_fleet)
         return JSONResponse({"ok": True, "found": found, "count": len(found)})
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @router.post("/api/edge/adb")
@@ -1213,7 +1214,7 @@ async def debate_run_api(request: Request):
             except subprocess.TimeoutExpired:
                 return JSONResponse({"ok": False, "error": f"debat timeout >{timeout_s}s"}, status_code=504)
             except Exception as e:  # noqa: BLE001
-                return JSONResponse({"ok": False, "error": repr(e)}, status_code=500)
+                return JSONResponse({"ok": False, "error": erreur_publique(e)}, status_code=500)
 
             if r.returncode != 0:
                 return JSONResponse(
@@ -1222,7 +1223,7 @@ async def debate_run_api(request: Request):
             try:
                 res = json.loads(out_f.read_text(encoding="utf-8"))
             except Exception as e:  # noqa: BLE001
-                return JSONResponse({"ok": False, "error": f"resultat illisible: {e!r}"}, status_code=500)
+                return JSONResponse({"ok": False, "error": f"resultat illisible: {erreur_publique(e)}"}, status_code=500)
             res["ok"] = True
             return JSONResponse(res)
         finally:

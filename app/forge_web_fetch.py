@@ -22,10 +22,10 @@ DB = ROOT / "RAG" / "embeddings.db"
 
 
 def extract_text(html: str) -> str:
-    html = re.sub(r"<script[^>]*>.*?</script>", " ", html, flags=re.DOTALL | re.IGNORECASE)
-    html = re.sub(r"<style[^>]*>.*?</style>", " ", html, flags=re.DOTALL | re.IGNORECASE)
-    html = re.sub(r"<nav[^>]*>.*?</nav>", " ", html, flags=re.DOTALL | re.IGNORECASE)
-    html = re.sub(r"<header[^>]*>.*?</header>", " ", html, flags=re.DOTALL | re.IGNORECASE)
+    html = re.sub(r"<script[^>]*>.*?</script[^>]*>", " ", html, flags=re.DOTALL | re.IGNORECASE)
+    html = re.sub(r"<style[^>]*>.*?</style[^>]*>", " ", html, flags=re.DOTALL | re.IGNORECASE)
+    html = re.sub(r"<nav[^>]*>.*?</nav[^>]*>", " ", html, flags=re.DOTALL | re.IGNORECASE)
+    html = re.sub(r"<header[^>]*>.*?</header[^>]*>", " ", html, flags=re.DOTALL | re.IGNORECASE)
     html = re.sub(r"<footer[^>]*>.*?</footer>", " ", html, flags=re.DOTALL | re.IGNORECASE)
     html = re.sub(r"<[^>]+>", " ", html)
     html = re.sub(r"&[a-z]+;", " ", html)
@@ -41,19 +41,29 @@ def extract_title(html: str) -> str:
 def classify_url(url: str) -> tuple:
     """Retourne (domain, role_hint) qualifies selon l URL"""
     u = url.lower()
-    if "modelcontextprotocol.io/specification" in u:
+    # Domaine RAG sur l'HOTE, jamais sur une sous-chaine (CodeQL incomplete-url-substring).
+    try:
+        _p = urllib.parse.urlsplit(u if "://" in u else "//" + u)
+        hote, chemin = (_p.hostname or ""), _p.path
+    except ValueError:
+        hote, chemin = "", ""
+
+    def _dans(d):
+        return hote == d or hote.endswith("." + d)
+
+    if _dans("modelcontextprotocol.io") and chemin.startswith("/specification"):
         ver = re.search(r"(\d{4}-\d{2}-\d{2})", u)
         section = u.split("/")[-1] or u.split("/")[-2]
         return "knowledge_mcp", f"mcp:spec:{ver.group(1) if ver else 'latest'}:{section}"
-    if "modelcontextprotocol.io" in u:
+    if _dans("modelcontextprotocol.io"):
         return "knowledge_mcp", "mcp:docs:" + u.split("/")[-1]
-    if "searxng.org" in u:
+    if _dans("searxng.org"):
         section = u.split("/")[-1] or "general"
         return "knowledge_searxng", f"searxng:docs:{section}"
-    if "arxiv.org" in u:
+    if _dans("arxiv.org"):
         arxiv_id = re.search(r"(\d{4}\.\d+)", u)
         return "knowledge_papers", f"arxiv:{arxiv_id.group(1) if arxiv_id else 'unknown'}"
-    if "github.com" in u:
+    if _dans("github.com"):
         parts = u.replace("https://github.com/", "").split("/")
         return "knowledge_github", f"github:{'/'.join(parts[:3])}"
     if "docs." in u or "/docs/" in u or "/documentation" in u:

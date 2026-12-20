@@ -75,7 +75,8 @@ def test_epistemic_erreur_base_echappee(monkeypatch):
     monkeypatch.setattr(epistemic, "_topic_chunks", _boom)
     html_out = epistemic._render_html("rag")
     assert "<img onerror=" not in html_out
-    assert "&quot;&gt;&lt;img onerror=alert(1)&gt;" in html_out
+    # 20/12 (stack-trace) : le message de l'exception ne part plus au client, meme echappe ; la charge est absente.
+    assert "onerror" not in html_out
 
 
 def test_epistemic_chunks_et_predicats_positif_intact(monkeypatch):

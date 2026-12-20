@@ -106,8 +106,9 @@ async def _demander(cle: str, etat: str) -> JSONResponse:
         # SYNCHRONE et parle au superviseur : hors de la boucle, sinon le portail gele.
         detail = await asyncio.to_thread(_agir)
     except Exception as exc:  # noqa: BLE001 — on NOMME ce qui a empeche d'agir
+        from app.web_hub import erreur_publique
         log.warning("service %s -> %s : %s", str(cle).replace("\r", "\\r").replace("\n", "\\n"), etat, type(exc).__name__)
-        return JSONResponse({"ok": False, "error": "%s : %s" % (type(exc).__name__, exc)},
+        return JSONResponse({"ok": False, "error": erreur_publique(exc, "Erreur service")},
                             status_code=502)
 
     # REQUESTED != ACHIEVED. On ne dit pas « demarre » : le superviseur peut expirer en

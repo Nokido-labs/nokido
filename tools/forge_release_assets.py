@@ -836,15 +836,42 @@ def revendications_l3_illegitimes(manifeste: dict) -> list:
             or (a.get("chaine_de_preuve") == CHAINE_LOCALE and a.get("slsa_level"))]
 
 
-def write_manifest(out_dir: Path, version: str, branch: str, assets: list) -> Path:
+LICENCE_PROJET = {"licence": "AGPL-3.0-or-later", "preuve": "LICENSE"}
+LICENCE_NON_AFFIRMEE = "NOASSERTION"
+
+
+def licences_des_artefacts(version: str, man: dict | None, projet=()) -> dict:
+    """OSPS-LE-02.02 : nom d'artefact -> {licence, preuve}. Liste BLANCHE : les packs d'apres le manifeste
+    knowledge (distribution/packs/knowledge.toml), les artefacts du projet nommes par l'appelant ; tout autre
+    artefact sort NOASSERTION au manifeste, jamais une licence supposee. NR test_release_manifeste_licence_par_artefact_nr."""
+    table = {Path(p).name: dict(LICENCE_PROJET) for p in projet if p}
+    for c in (man or {}).get("packs", {}).get("knowledge", {}).get("composants") or []:
+        licence = str(c.get("licence") or "").strip()
+        if not licence or licence.upper() == LICENCE_NON_AFFIRMEE:
+            continue
+        if c.get("construit") == "rag_pack":
+            nom = BUILDERS["rag_pack"].format(version=version)
+        elif c.get("construit") == "rag_pack_source" and str(c.get("famille") or "").strip():
+            nom = nom_pack_source(c["famille"], version)
+        else:
+            continue
+        table[nom] = {"licence": licence, "preuve": str(c.get("preuve") or LICENCE_PROJET["preuve"])}
+    return table
+
+
+def write_manifest(out_dir: Path, version: str, branch: str, assets: list, licences: dict | None = None) -> Path:
     dest = out_dir / "RELEASE_MANIFEST.json"
+    licences = licences or {}
+    inconnue = {"licence": LICENCE_NON_AFFIRMEE, "preuve": ""}
     manifest = {
         "version": version,
         "branch": branch,
         "built_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "assets": [
             {"name": a.name, "bytes": a.stat().st_size, "sha256": sha256_file(a),
-             "chaine_de_preuve": CHAINE_LOCALE}
+             "chaine_de_preuve": CHAINE_LOCALE,
+             "licence": licences.get(a.name, inconnue)["licence"],
+             "preuve_licence": licences.get(a.name, inconnue)["preuve"]}
             for a in assets if a and a.exists()
         ],
     }
@@ -2125,6 +2152,7 @@ def main() -> int:
         except (OSError, ValueError) as exc:
             print(f"[vex] REFUSE : {exc}", file=sys.stderr)
             return 1
+    projet = list(assets)  # code, vendor.lock, VEX : produits par le projet, sous sa licence (OSPS-LE-02.02)
     if not args.skip_pack:
         # 1/11 (owner) : la voie de la promotion ne transmettait pas --cache-pack -> 44 797 fragments revectorises
         assets.append(build_rag_pack(out_dir, args.version, args.repo, cache_pack=args.cache_pack))
@@ -2132,7 +2160,8 @@ def main() -> int:
     if avec_sources:
         assets.extend(build_rag_packs_sources(out_dir, args.version, man))
     write_sha256sums(out_dir, assets)
-    manifest_path = write_manifest(out_dir, args.version, args.branch, assets)
+    manifest_path = write_manifest(out_dir, args.version, args.branch, assets,
+                                   licences_des_artefacts(args.version, man, projet=projet))
     lot = verifier_lot(
         out_dir,
         args.version,

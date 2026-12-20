@@ -377,7 +377,8 @@ def _render_html(topic: str) -> str:
                 quote=True,
             ))
     except BaseIllisible as exc:
-        return _INDISPO.format(raison=html.escape("Base RAG illisible : %s" % exc, quote=True))
+        from app.web_hub import erreur_publique
+        return _INDISPO.format(raison=html.escape(erreur_publique(exc, "Base RAG illisible"), quote=True))
 
     trajectory_data = [
         {
@@ -442,9 +443,10 @@ if APIRouter is not None:
                         "tables_manquantes": exc.tables,
                         "note": "indisponible, PAS un resultat vide"}) from exc
         except BaseIllisible as exc:
+            from app.web_hub import erreur_publique
             raise HTTPException(
                 status_code=503,
-                detail={"raison": "base_rag_illisible", "erreur": str(exc)}) from exc
+                detail={"raison": "base_rag_illisible", "erreur": erreur_publique(exc, "Base RAG illisible")}) from exc
 
     @router.get("/api/trajectory")
     def api_trajectory(topic: str = Query(...), limit: int = 100):
@@ -509,11 +511,13 @@ if APIRouter is not None:
                 {"ok": False, "raison": "schema_epistemique_absent",
                  "tables_manquantes": exc.tables}, status_code=503)
         except BaseIllisible as exc:
+            from app.web_hub import erreur_publique
             return JSONResponse(
-                {"ok": False, "raison": "base_rag_illisible", "erreur": str(exc)},
+                {"ok": False, "raison": "base_rag_illisible", "erreur": erreur_publique(exc, "Base RAG illisible")},
                 status_code=503)
         except Exception as e:
-            return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+            from app.web_hub import erreur_publique
+            return JSONResponse({"ok": False, "error": erreur_publique(e, "Erreur recalcul")}, status_code=500)
 
 
 # --- CLI test (no FastAPI required) ---

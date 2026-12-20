@@ -62,7 +62,7 @@ async def _relais(chemin: str) -> tuple[str, Any, str]:
     try:
         statut, corps = await _hub_get(chemin)
     except Exception as exc:  # noqa: BLE001 - hub muet : etat affiche, pas avale
-        return "illisible", None, "hub :8766 injoignable (%s : %s)" % (type(exc).__name__, str(exc)[:120])
+        return "illisible", None, "hub :8766 injoignable (%s : %s)" % (type(exc).__name__, erreur_publique(exc))
     return "ok", (statut, corps), ""
 
 
@@ -286,7 +286,8 @@ def api_doc_organe(nom: str = ""):
     try:
         d = doc_organe(nom, statuts)
     except Exception as e:  # noqa: BLE001
-        return _etat("illisible", "doc de l'organe illisible : %s: %s" % (type(e).__name__, e), SOURCES["doc"])
+        from app.web_hub import erreur_publique
+        return _etat("illisible", erreur_publique(e, "doc de l'organe illisible"), SOURCES["doc"])
     etat = d.pop("etat")
     return _etat(etat, d.pop("raison", ""), SOURCES["doc"], **d)
 
@@ -296,7 +297,8 @@ def api_doc_fraicheur():
     try:
         return _etat("ok", "", SOURCES["doc"], **_memo("fraicheur", 600, _fraicheur_reference))
     except Exception as e:  # noqa: BLE001
-        return _etat("illisible", "fraicheur illisible : %s: %s" % (type(e).__name__, e), SOURCES["doc"])
+        from app.web_hub import erreur_publique
+        return _etat("illisible", erreur_publique(e, "fraicheur illisible"), SOURCES["doc"])
 
 
 # ----------------------------------------------------------------------------- exposition par perimetre RBAC (owner 08/12)
@@ -487,7 +489,8 @@ def api_doc_exposition(ring: str = "1"):
     try:
         d = exposition(ring, statuts)
     except Exception as e:  # noqa: BLE001
-        return _etat("illisible", "exposition illisible : %s: %s" % (type(e).__name__, e), SOURCES["doc"])
+        from app.web_hub import erreur_publique
+        return _etat("illisible", erreur_publique(e, "exposition illisible"), SOURCES["doc"])
     etat = d.pop("etat")
     return _etat(etat, d.pop("raison", ""), SOURCES["doc"], **d)
 
@@ -578,7 +581,8 @@ def api_doc_resume():
     try:
         d = resume_organes(statuts)
     except Exception as e:  # noqa: BLE001
-        return _etat("illisible", "resume illisible : %s: %s" % (type(e).__name__, e), SOURCES["doc"])
+        from app.web_hub import erreur_publique
+        return _etat("illisible", erreur_publique(e, "resume illisible"), SOURCES["doc"])
     etat = d.pop("etat")
     return _etat(etat, d.pop("raison", ""), SOURCES["doc"], **d)
 
@@ -604,7 +608,7 @@ async def api_dialogue(request: Request):
     try:
         r = await _hub_ask(fournisseur, message)
     except Exception as exc:  # noqa: BLE001
-        return _etat("illisible", "hub :8766 injoignable (%s : %s)" % (type(exc).__name__, str(exc)[:120]),
+        return _etat("illisible", "hub :8766 injoignable (%s : %s)" % (type(exc).__name__, erreur_publique(exc)),
                      SOURCES["dialogue"])
     if isinstance(r, dict) and (r.get("text") or r.get("response")):
         return _etat("ok", "", SOURCES["dialogue"], text=str(r.get("text") or r.get("response")),

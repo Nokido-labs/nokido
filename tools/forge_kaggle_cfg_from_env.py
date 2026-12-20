@@ -27,10 +27,17 @@ if not username:
     sys.exit(2)
 
 cfg = Path(r"C:\tmp\kaggle_cfg")
-cfg.mkdir(parents=True, exist_ok=True)
-(cfg / "kaggle.json").write_text(
-    json.dumps({"username": username, "key": key}), encoding="utf-8")
+# 20/12 (tri CodeQL clear-text-storage) : C:\tmp herite d'une ACL ouverte aux utilisateurs authentifies ;
+# la cle y etait lisible par tout compte de la machine. Lecteurs : SYSTEM, Administrateurs, compte qui ecrit
+# (le puller tourne sous le meme compte ; sinon l'echec est BRUYANT, jamais une cle exposee).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.forge_sandbox_setup import ecrire_fichier_prive  # noqa: E402
+
 # Nouveau format token (KGAT, len!=32) : s'utilise via env KAGGLE_API_TOKEN.
 # On depose les DEUX formats ; le puller essaie token d'abord, json en repli.
-(cfg / "token.txt").write_text(key, encoding="utf-8")
+for _nom, _contenu in (("kaggle.json", json.dumps({"username": username, "key": key})), ("token.txt", key)):
+    _ok, _motif = ecrire_fichier_prive(cfg / _nom, _contenu)
+    if not _ok:
+        print(f"ABORT: ecriture privee de {_nom} refusee ({_motif})")
+        sys.exit(3)
 print(f"OK: kaggle.json + token.txt ecrits (len_key={len(key)}, valeur non affichee)")

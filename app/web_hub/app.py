@@ -11,6 +11,7 @@ Lancement :
 
 from __future__ import annotations
 
+from app.web_hub import erreur_publique
 import json
 import threading
 import httpx
@@ -1200,7 +1201,7 @@ def opsec_status_api():
 
         return status()
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": erreur_publique(e)}
 
 
 def _resoudre_identite_opsec(request: Request) -> tuple[bool, str]:
@@ -1265,7 +1266,7 @@ async def opsec_set_api(request: Request):
     except HTTPException:
         raise
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.post("/api/opsec/lock")
@@ -1286,7 +1287,7 @@ async def opsec_lock_api(request: Request):
     except HTTPException:
         raise
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/opsec/audit")
@@ -1299,7 +1300,7 @@ def opsec_audit_api(limit: int = 20):
 
         return {"log": audit_log(limit)}
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 # ============================================================
@@ -1315,7 +1316,7 @@ def anatomy_state_api(window: int = 60):
 
         return get_anatomy_state(window_seconds=window)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 # ============================================================
@@ -1333,7 +1334,7 @@ def vital_api(name: str):
             return JSONResponse({"error": f"unknown vital '{name}'"}, status_code=404)
         return fn()
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/vitals")
@@ -1344,7 +1345,7 @@ def vitals_api():
         from nokido_agent.app.forge_vitals_tools import all_vitals
         return all_vitals()
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/vitals/sse")
@@ -1418,7 +1419,7 @@ async def vitals_sse(request: Request):
                 }
                 yield f"data: {_json.dumps(tokens)}\n\n"
             except Exception as e:  # noqa: BLE001
-                yield f"data: {_json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+                yield f"data: {_json.dumps({'type': 'error', 'error': erreur_publique(e)})}\n\n"
             await asyncio.sleep(5)
             # Demande APRES l'attente et AVANT le tour suivant : c'est pendant ces cinq
             # secondes qu'un onglet se ferme. Sans ce test, le tour suivant recalcule les
@@ -1446,7 +1447,7 @@ async def world_vector_receive(request: Request):
                                    "norm": round(float(_np.linalg.norm(v)), 4), "bytes": len(blob)})
         return {"ok": True, "received": _LAST_WORLD_VECTOR}
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=400)
 
 
 @app.get("/api/world_vector/last")
@@ -1514,7 +1515,7 @@ def loops_status_api():
 
         return status()
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/anatomy")
@@ -1575,7 +1576,7 @@ def host_capabilities_json():
         info["runnable_models"] = list_runnable_models(info)
         return JSONResponse(info)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/llm-recommendations")
@@ -1595,7 +1596,7 @@ def llm_recommendations():
     try:
         from nokido_agent.app.forge_host_capabilities import get_host_info, list_runnable_models
     except Exception as e:
-        return JSONResponse({"error": f"host_capabilities import: {e}"}, status_code=500)
+        return JSONResponse({"error": f"host_capabilities import: {erreur_publique(e)}"}, status_code=500)
     try:
         from nokido_agent.app.forge_artificialanalysis import best_for_use_case
 
@@ -1692,7 +1693,7 @@ async def status():
         except httpx.TimeoutException:
             return name, {"ok": False, "error": "timeout", "target": target}
         except Exception as e:
-            return name, {"ok": False, "error": str(e)[:80], "target": target}
+            return name, {"ok": False, "error": erreur_publique(e), "target": target}
 
     result = {"hub": {"ok": True, "version": __version__, "port": HUB_PORT}}
     async with httpx.AsyncClient(timeout=2.0) as client:
@@ -2191,7 +2192,7 @@ async def api_config_patch(request: Request):
     try:
         updated = await cfg_patch(body, subject=subject)
     except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
+        raise HTTPException(status_code=422, detail=erreur_publique(e))
     return {"ok": True, "settings": updated}
 
 
@@ -2258,7 +2259,7 @@ async def api_launcher_start(mod: str, request: Request):
     try:
         return await start(mod, subject=subject)
     except (ValueError, RuntimeError) as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, erreur_publique(e))
 
 
 @app.post("/api/launcher/{mod}/stop")
@@ -2277,7 +2278,7 @@ async def api_launcher_stop(mod: str, request: Request):
     try:
         return await stop(mod, subject=subject)
     except (ValueError, RuntimeError) as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, erreur_publique(e))
 
 
 @app.get("/api/launcher/{mod}/log")
@@ -2327,7 +2328,7 @@ async def api_launcher_stream(mod: str, request: Request):
                         yield ("data: " + safe + "\n\n").encode("utf-8")
         except RuntimeError as e:
             # Cap atteint
-            yield (f"event: error\ndata: {e}\n\n").encode("utf-8")
+            yield (f"event: error\ndata: {erreur_publique(e)}\n\n").encode("utf-8")
         except (ValueError, Exception) as e:  # noqa: BLE001
             yield (f"event: error\ndata: {type(e).__name__}\n\n").encode("utf-8")
 
@@ -2595,7 +2596,7 @@ async def api_events_publish(request: Request):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(500, f"Erreur publication event: {e}")
+        raise HTTPException(500, f"Erreur publication event: {erreur_publique(e)}")
 
 
 @app.get("/api/events/stats")

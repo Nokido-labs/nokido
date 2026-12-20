@@ -91,7 +91,8 @@ def _validate_args(tool: str, args: Any) -> None:
     try:
         encoded = json.dumps(args).encode("utf-8")
     except (TypeError, ValueError) as e:
-        raise HTTPException(400, f"args not JSON-serializable: {e}")
+        from app.web_hub import erreur_publique
+        raise HTTPException(400, erreur_publique(e, "args not JSON-serializable"))
     if len(encoded) > _MAX_ARGS_BYTES:
         raise HTTPException(400, f"args too large: {len(encoded)}b > {_MAX_ARGS_BYTES}b")
     if not _check_depth(args, _MAX_ARGS_DEPTH):
@@ -156,7 +157,8 @@ class _StdioClient:
                     "response_payload": json.loads(line.decode("utf-8")),
                 }
             except json.JSONDecodeError as e:
-                raise HTTPException(502, f"stdio bridge invalid JSON: {e}")
+                from app.web_hub import erreur_publique
+                raise HTTPException(502, erreur_publique(e, "stdio bridge invalid JSON"))
         finally:
             if proc and proc.returncode is None:
                 try:

@@ -21,3 +21,14 @@ RECON_PORT = int(os.environ.get("LAFORGE_RECON_PORT", "7410"))
 GRAPH_PORT = int(os.environ.get("LAFORGE_GRAPH_PORT", "7420"))
 CTF_PORT = int(os.environ.get("LAFORGE_CTF_PORT", "7430"))
 TUI_PORT = int(os.environ.get("LAFORGE_TUI_PORT", "7440"))
+
+import logging as _logging
+import uuid as _uuid
+
+_logger_erreur = _logging.getLogger("app.web_hub")
+
+
+def erreur_publique(exc, message="Erreur interne") -> str:
+    eid = _uuid.uuid4().hex[:8]
+    _logger_erreur.warning("%s [ref=%s]: %s", message, eid, exc, exc_info=True)
+    return f"{message} (ref {eid})"

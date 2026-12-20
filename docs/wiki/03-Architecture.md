@@ -3,7 +3,7 @@ type: guide
 title: 03 — Architecture overview
 status: deprecated
 resource: repo://docs/wiki/03-Architecture.md
-generated: {by: forge_wiki_modules@30ac9dd351cede2b61773ef4e97fd9923d5b4566, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@79dde622a88e1e0955d02902a5d1dcc9f4253a43, at: 2026-09-22T13:02:47+00:00}
 empreinte: 7a114730c47e9b2d
 ---
 

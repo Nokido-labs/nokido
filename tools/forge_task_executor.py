@@ -8847,6 +8847,11 @@ def _args_codex(wt: Path, taille: str | None = None, tache: str | None = None) -
         # (ring de l'identite, videur, firewall, compte de bac). Les AUTRES serveurs MCP gardent l'approbation.
         # NR : test_codex_mcp_run_approuve_nr.py
         args += ["-c", 'mcp_servers.nokido-oauth.default_tools_approval_mode="approve"']
+        # 20/12 (job_ba1d07c6, diag de Codex lui-meme) : la tache appelait `codex_apps/nokido.chercher_code`, serveur
+        # MCP INTEGRE a Codex (codex-rs features : Feature::Apps, key "apps", default_enabled true) -> approbation
+        # `never` -> refus, ERR_INTERNAL sans livrable. Ce serveur ne porte pas LaForge-Tache (worktree impose) :
+        # on le COUPE pour la tache deleguee, on ne l'approuve pas. NR : test_codex_mcp_run_approuve_nr.py
+        args += ["-c", "features.apps=false"]
     return args + ["-"]
 
 

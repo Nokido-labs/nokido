@@ -18,6 +18,7 @@ Securite : llm_output passe sanitize_html avant retour. Pas de script tag
 """
 
 from __future__ import annotations
+from app.web_hub import erreur_publique
 import json, logging, re
 import html as _html_lib
 from html.parser import HTMLParser
@@ -810,7 +811,7 @@ def generate_ui(
     try:
         from nokido_agent.app.forge_llm_router import router_call
     except Exception as e:
-        return {"error": f"router_call unavailable: {e}"}
+        return {"error": f"router_call unavailable: {erreur_publique(e)}"}
 
     data_ctx = ""
     if data_source:
@@ -882,6 +883,13 @@ def generate_ui(
         return {"error": "timeout apres %.1f s" % timeout_s, "html": "",
                 "timeout": True, "data_source_used": bool(data_source)}
     raw_html = result.get("text") or ""
+    # Forme REELLE du routeur souverain (router_call, depuis 8923e22f0 le 16/12) : text / provider / model /
+    # elapsed_ms / attempts. Les branches ci-dessous lisaient encore les noms de l'ancienne cascade (model_used,
+    # latency_ms, tiers_tried) : en production, model_used=None et latence absente sur TOUT succes, et « modele non
+    # nomme » dans les pannes hors format. Mesure 20/12 (NR test_ui_generate_panne_nommee_nr, rouge puis vert).
+    modele = result.get("model") or result.get("provider")
+    latence = result.get("elapsed_ms")
+    tiers_essayes = [s for s, _ in (result.get("attempts") or [])]
 
     # Strip markdown fences if LLM wrapped
     raw_html = re.sub(r"^```(?:html)?\n", "", raw_html.strip())
@@ -940,11 +948,11 @@ def generate_ui(
     # HTML d'une phrase reste accepte.
     if not re.search(r"<[a-zA-Z!/]", raw_html):
         return {"error": "le modele %s a repondu HORS FORMAT (aucune balise) : %r"
-                         % (result.get("model_used") or "modele non nomme",
+                         % (modele or "modele non nomme",
                             raw_html[:120]),
-                "html": "", "model_used": result.get("model_used"),
-                "tiers_tried": result.get("tiers_tried") or [],
-                "latency_ms": result.get("latency_ms"),
+                "html": "", "model_used": modele,
+                "tiers_tried": tiers_essayes,
+                "latency_ms": latence,
                 "data_source_used": bool(data_source)}
 
     # Enforce length cap
@@ -962,10 +970,10 @@ def generate_ui(
     if not sanitized.strip():
         return {"error": "sortie de %s entierement neutralisee au nettoyage "
                          "(%d caracteres produits, 0 conserve)"
-                         % (result.get("model_used") or "modele non nomme",
+                         % (modele or "modele non nomme",
                             len(raw_html)),
-                "html": "", "model_used": result.get("model_used"),
-                "latency_ms": result.get("latency_ms"),
+                "html": "", "model_used": modele,
+                "latency_ms": latence,
                 "cibles_refusees": refusees,
                 "data_source_used": bool(data_source)}
     if refusees:
@@ -978,9 +986,9 @@ def generate_ui(
 
     return {
         "html": sanitized,
-        "model_used": result.get("model_used"),
+        "model_used": modele,
         "confidence": result.get("confidence"),
-        "latency_ms": result.get("latency_ms"),
+        "latency_ms": latence,
         "sanitized": True,
         # Trois etats : liste (verifie), [] (verifie, rien a redire), None (l'app
         # n'etait pas chargee -- non verifie, ce qui n'est pas « rien trouve »).

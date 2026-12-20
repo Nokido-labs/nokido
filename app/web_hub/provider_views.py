@@ -104,12 +104,23 @@ def chemin_hub_sur(chemin: str) -> bool:
     return all(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", s) and s not in (".", "..") for s in segments)
 
 
+def chemin_hub_reconstruit(chemin: str) -> str:
+    """Seconde barriere (owner 19/12, CodeQL py/partial-ssrf restee ouverte malgre la liste blanche) : l'URL relayee
+    n'est plus la chaine recue mais un chemin RECONSTRUIT segment par segment, chacun re-echappe (quote, safe="").
+    Sur un chemin deja admis par chemin_hub_sur, le resultat est identique ; sur tout autre, aucun separateur
+    (/ ? # % \\) ne peut survivre a l'interieur d'un segment."""
+    from urllib.parse import quote
+
+    return "/" + "/".join(quote(s, safe="") for s in chemin[1:].split("/"))
+
+
 async def _vers_hub(methode: str, chemin: str, *, json_corps: Any = None,
                     delai: float = _DELAI_LECTURE, sujet: str = "") -> tuple[int, dict]:
     """Relaie vers le hub avec le jeton du coffre. Ne journalise jamais le corps.
     `sujet` : identite declaree POUR le compte de laquelle WEBHUB agit (delegation, voir SUJET_OWNER)."""
     if not chemin_hub_sur(chemin):
         return 400, {"ok": False, "error": "chemin refuse : segment non admis (lettres, chiffres, . _ - seulement)"}
+    chemin = chemin_hub_reconstruit(chemin)
     jeton = _hub_token()
     if not jeton:
         # Coffre illisible = INCONNU, pas « autorise » : on refuse en le nommant.

@@ -285,7 +285,10 @@ if __name__ == "__main__":
     import tempfile
 
     print("=== forge_user_layer self-test ===")
-    USERS_DB = tempfile.mktemp(suffix="_users.db")
+    import os as _os_tmp
+
+    _fd_tmp, USERS_DB = tempfile.mkstemp(suffix="_users.db")  # CodeQL insecure-temporary-file : creation atomique
+    _os_tmp.close(_fd_tmp)
 
     # TOTP roundtrip
     s = generate_totp_secret()

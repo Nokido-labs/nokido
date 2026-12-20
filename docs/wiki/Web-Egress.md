@@ -3,7 +3,7 @@ type: guide
 title: Web Egress Gateway — `:7779`
 status: deprecated
 resource: repo://docs/wiki/Web-Egress.md
-generated: {by: forge_wiki_modules@30ac9dd351cede2b61773ef4e97fd9923d5b4566, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@79dde622a88e1e0955d02902a5d1dcc9f4253a43, at: 2026-09-22T13:02:47+00:00}
 empreinte: 2312ad580cfa2e7e
 ---
 

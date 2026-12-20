@@ -421,8 +421,8 @@ def call_gemini_api_rest(prompt: str, api_key: str, model: str, timeout: int = 1
     # Format Gemini REST API v1beta : endpoint generateContent
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent?key={api_key}"
-    )
+        f"{model}:generateContent"
+    )  # cle en en-tete x-goog-api-key, jamais dans l'URL (journaux, exceptions) -- NR test_cle_api_hors_url_nr
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -434,7 +434,7 @@ def call_gemini_api_rest(prompt: str, api_key: str, model: str, timeout: int = 1
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
     try:

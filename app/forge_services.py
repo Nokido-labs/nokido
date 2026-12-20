@@ -406,12 +406,14 @@ class ServiceRegistry:
         try:
             import asyncssh
 
+            from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
             async with asyncssh.connect(
                 ep.host,
                 port=ep.port or 22,
                 username=ep.ssh_user,
                 client_keys=[ep.ssh_key] if ep.ssh_key else None,
-                known_hosts=None,
+                known_hosts=await _ssh_epingle(ep.host, ep.port or 22),
                 login_timeout=3,
             ) as conn:
                 result = await conn.run("echo ok", timeout=2)

@@ -464,7 +464,13 @@ def _modele_nu(modele: str, base: str | None = None) -> str:
     ailleurs seulement pour l'ecriture `x:tag` (`openai/gpt-oss-20b` est un VRAI identifiant Groq)."""
     if modele.startswith(("groq/", "mistral/")):
         return modele.split("/", 1)[1]
-    if modele.startswith("openai/") and (":" in modele or "ollama.com" in (base or "")):
+    from urllib.parse import urlsplit
+    try:
+        hote = urlsplit(base or "").hostname or ""
+    except ValueError:
+        hote = ""
+    ollama_cloud = hote == "ollama.com" or hote.endswith(".ollama.com")  # hote, pas sous-chaine
+    if modele.startswith("openai/") and (":" in modele or ollama_cloud):
         return modele.split("/", 1)[1]
     return modele
 

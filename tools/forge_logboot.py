@@ -123,7 +123,7 @@ def installer(journal: str) -> Relais:
     drapeaux = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
     # 0o600 (CodeQL py/overly-permissive-file, 19/12) : un journal de demarrage peut porter chemins, jetons
     # tronques, traces ; lisible par le seul compte du service (POSIX ; Windows ignore ce masque).
-    journal_fd = os.open(journal, drapeaux, 0o600)
+    journal_fd = os.open(journal, drapeaux, 0o600)  # ecriture-privee-ok : journal en AJOUT (pas un secret), helper inadapte
     lecture, ecriture = os.pipe()
     for flux in (sys.stdout, sys.stderr):
         try:

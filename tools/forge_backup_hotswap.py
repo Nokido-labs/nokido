@@ -1073,7 +1073,7 @@ def cmd_export_key(out_path: Optional[str] = None) -> int:
         return 1
     dest = Path(out_path) if out_path else (Path.home() / "Desktop" / "LAFORGE_BACKUP_KEY_ESCROW.txt")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(
+    dest.write_text(  # ecriture-privee-ok : sequestre owner
         "Nokido — cle de dechiffrement des backups hot-swap (F:/Grodata)\n"
         f"Nom (coffre DPAPI) : {BACKUP_ENC_KEY_NAME}\n"
         f"Cle                : {key}\n\n"

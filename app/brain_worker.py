@@ -1034,13 +1034,16 @@ class SshManager:
             import asyncssh as _assh
 
             s = self._settings
-            kh = str(Path.home() / ".ssh" / "known_hosts")
+            # owner 19/12 : plus de repli sur known_hosts=None quand ~/.ssh/known_hosts manque -- epinglage TOFU.
+            from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
+            kh = await _ssh_epingle(s["host"], s.get("port") or 22)
             self._conn = await _assh.connect(
                 s["host"],
                 port=s["port"],
                 username=s["user"],
                 client_keys=[s["key_path"]],
-                known_hosts=kh if Path(kh).exists() else None,
+                known_hosts=kh,
             )
             self._connected = True
             logger.info(f"[SSH] connecté → {s['host']}")

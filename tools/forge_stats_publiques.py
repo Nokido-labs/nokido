@@ -75,7 +75,10 @@ def _jeton(nom: str):
 
 
 def _get_json(url: str, jeton: str | None = None):
-    accept = "application/json" if "codeberg.org" in url else "application/vnd.github+json"
+    from urllib.parse import urlsplit
+    hote = urlsplit(url).hostname or ""
+    codeberg = hote == "codeberg.org" or hote.endswith(".codeberg.org")  # hote, pas sous-chaine
+    accept = "application/json" if codeberg else "application/vnd.github+json"
     req = urllib.request.Request(url, headers={"Accept": accept,
                                                "User-Agent": "nokido-stats-publiques"})
     if jeton:

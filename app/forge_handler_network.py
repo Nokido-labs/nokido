@@ -37,12 +37,14 @@ async def _handle_proxy(app: object, args: str) -> None:
             chat.write("[yellow]⚠ Proxy deja actif — @proxy stop d'abord[/]")
             return
         try:
+            from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
             proxy_conn = await asyncssh.connect(
                 _settings_px.ssh_host,
                 port=_settings_px.ssh_port,
                 username=_settings_px.ssh_user,
                 client_keys=[str(_settings_px.private_key_path)],
-                known_hosts=None,
+                known_hosts=await _ssh_epingle(_settings_px.ssh_host, _settings_px.ssh_port),
             )
             await proxy_conn.forward_socks("127.0.0.1", 8080)
             chat.write(f"[green]✅ Proxy SOCKS5 actif → {_settings_px.ssh_host}:8080[/]")

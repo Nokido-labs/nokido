@@ -819,6 +819,100 @@ def verrouiller_creds() -> None:
     icacls(CREDS_FILE, "/grant:r", "*S-1-5-32-544:(F)", "/C")  # Administrateurs par SID : independant de la langue
 
 
+def sid_processus_courant() -> str | None:
+    """SID du compte qui execute CE processus (son jeton), pas celui de la session console (`os.getlogin`).
+
+    `whoami /user /fo csv /nh` rend `"domaine\\compte","S-1-5-..."` : le SID ne depend pas de la langue.
+    None si illisible : l'appelant garde alors SYSTEM + Administrateurs seuls, jamais un compte devine.
+    """
+    try:
+        r = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                           errors="replace", timeout=15)
+    except Exception:  # noqa: BLE001  # muet-ok : None = ILLISIBLE, l'appelant le traite
+        return None
+    champs = [c.strip().strip('"') for c in (r.stdout or "").strip().split(",")]
+    sid = champs[-1] if champs else ""
+    return sid if r.returncode == 0 and sid.upper().startswith("S-1-") else None
+
+
+# SYSTEM, Administrateurs : par SID, independants de la langue du systeme.
+LECTEURS_PRIVES_BASE = ("*S-1-5-18", "*S-1-5-32-544")
+
+
+def ecrire_fichier_prive(
+    chemin: str | Path,
+    contenu: bytes | str,
+    lecteurs: tuple[str, ...] | None = None,
+) -> tuple[bool, str]:
+    """Ecrit un fichier prive sans fenetre d'exposition :
+    1. Cree le fichier VIDE.
+    2. Restreint l'ACL via icacls (/inheritance:r + /grant:r (F) par SID) et verifie rc == 0.
+    3. Relit l'ACL : aucune ACE heritee `(I)` et exactement une ACE par principal accorde (20/12 : on COMPTE,
+       car icacls traduit les noms -- « AUTORITE NT\\Systeme » -- et une liste de noms en dur rejetait le
+       systeme francais en ignorant les `lecteurs` passes).
+    `lecteurs` : principaux (`*SID` ou nom) en `(F)`, ou droit explicite `principal:(R)`. None = SYSTEM +
+    Administrateurs + le compte de CE processus : sans lui, un processus non eleve (jeton Administrateurs
+    filtre par l'UAC) se fermerait l'acces au fichier qu'il vient de creer.
+    4. Ouvre ensuite en 'r+b' et ecrit les octets.
+    En cas d'echec a toute etape, supprime le fichier et renvoie (False, motif).
+    """
+    p = Path(chemin)
+    data = contenu.encode("utf-8") if isinstance(contenu, str) else bytes(contenu)
+    if lecteurs is None:
+        sid = sid_processus_courant()
+        propre = f"*{sid}" if sid else None
+        lecteurs = LECTEURS_PRIVES_BASE + ((propre,) if propre and propre not in LECTEURS_PRIVES_BASE else ())
+    grants = [l if ":(" in l else f"{l}:(F)" for l in lecteurs]
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "wb"):
+            pass
+
+        r = subprocess.run(
+            ["icacls", str(p), "/inheritance:r", "/grant:r", *grants],
+            timeout=20,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        if r.returncode != 0:
+            if p.exists():
+                os.remove(p)
+            return (False, "icacls_failed")
+
+        r_check = subprocess.run(
+            ["icacls", str(p)],
+            timeout=20,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        if r_check.returncode != 0:
+            if p.exists():
+                os.remove(p)
+            return (False, "icacls_read_failed")
+
+        sortie = (r_check.stdout or "").replace(str(p), "", 1)
+        aces = [l.strip() for l in sortie.splitlines() if ":(" in l]
+        heritees = [a for a in aces if "(I)" in a]
+        if heritees or len(aces) != len(grants):
+            if p.exists():
+                os.remove(p)
+            return (False, "acl_unexpected_ace : %d lue(s), %d accordee(s) : %s"
+                    % (len(aces), len(grants), "; ".join(aces)[:200]))
+
+        with open(p, "r+b") as f:
+            f.write(data)
+        return (True, "ok")
+    except Exception as exc:
+        try:
+            if p.exists():
+                os.remove(p)
+        except OSError:  # muet-ok : le motif d'origine est rendu juste apres, le nettoyage est au mieux
+            pass
+        return (False, f"{type(exc).__name__}:{exc}")
+
+
 def status() -> None:
     print("=== Nokido sandbox status ===")
     for name in USERS:

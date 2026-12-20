@@ -777,12 +777,14 @@ def main() -> int:
     cli = (data.get("cli") or "claude").lower()
     session = data.get("session_id") or data.get("transcript_path") or data.get("agent")
     outil = data.get("tool_name") or data.get("tool", "")
+    panne = False
     try:
         d = decide(cli, data.get("agent", "UNKNOWN"), outil,
                    data.get("tool_input") or data.get("args") or {},
                    data.get("ring"), session)
     except Exception as e:  # noqa: BLE001 — panne du garde : fail-closed pour ecriture/execution
         d = _decision_sur_panne(outil, "%s: %s" % (type(e).__name__, str(e)[:80]))
+        panne = True
     # L'observation vient APRES `decide` et AVANT l'emission : elle voit tout ce
     # qu'il faut (surface, methode, charge, session) et ne peut rien changer.
     _observer_transient(data)
@@ -794,6 +796,13 @@ def main() -> int:
             hso["additionalContext"] = reste
         else:
             del hso["additionalContext"]
+    # 20/12 (NR test_dev_mode_attestation_nr) : une PANNE du garde se dit TOUJOURS, meme quand l'action est admise
+    # (lecture, ou ecriture sous mode dev atteste). Le motif existait mais `_emit_claude` ne le porte pas pour une
+    # decision native, et le filtre des sorties muettes ci-dessous l'effacait : le garde de securite tombait en silence.
+    if panne and cli != "gemini" and isinstance(out, dict):
+        hso = out.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})
+        if isinstance(hso, dict) and not hso.get("additionalContext"):
+            hso["additionalContext"] = "[forge_tool_gate] " + str(d.get("reason") or "garde indisponible")
     # 19/12 (owner, enquete contexte ; NR test_hooks_muets_sans_perte_nr) : une sortie Claude qui ne porte QUE
     # hookEventName ne dit rien -- ni decision ni conseil -- et coutait ~308 injections par session. Rien n'est emis :
     # PreToolUse sorti en 0 sans contenu laisse passer, comme le JSON vide. Deny, conseil, entree illisible et voie

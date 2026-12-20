@@ -463,35 +463,11 @@ async def handle_meta_tool(
         except Exception as _sge:
             logger.debug(f"SandboxGuard skip: {_sge}")
 
-    # 2c. CERBERUSGUARD — scoring RF (cerberus_predictor.pkl, threshold=0.45)
-    if name == "execute_action":
-        try:
-            import pickle as _pk
-
-            _pkl = str(DB_PATH.parent.parent / "shadow_mutation" / "ml_models" / "cerberus_predictor.pkl")
-            with open(_pkl, "rb") as _f:
-                _c = _pk.load(_f)
-            _at = args.get("type", "")
-            _pl = args.get("payload", "")
-            _vec = [
-                [
-                    1.0 if _at in ("python", "ps1", "query_mutate") else 0.3,
-                    _pl.count("def "),
-                    _pl.count("class "),
-                    0.7,
-                    1,
-                    1 if "local" in entity_id else 0,
-                    1 if "groq" in entity_id else 0,
-                ]
-            ]
-            _score = _c["model"].predict_proba(_vec)[0][1]
-            if _score > _c.get("threshold", 0.45):
-                logger.warning(f"CerberusGuard BLOCK score={_score:.3f} entity={entity_id}")
-                return await _queue_for_approval(
-                    name, args, entity_id, f"CerberusGuard RF score={_score:.3f} > {_c.get('threshold', 0.45)}"
-                )
-        except Exception as _ce:
-            logger.debug(f"CerberusGuard skip: {_ce}")
+    # 2c. CERBERUSGUARD RETIRE (decision owner 19/12, Semgrep nokido-pickle-load) : il depicklait un chemin FAUX
+    # (%NOKIDO_DATA%\shadow_mutation, absent) et laissait passer en silence (fail-open) ; surtout, son modele
+    # (tools/forge_mutation_predictor.py) predit la REUSSITE d'une mutation, pas un danger : bloquer sur P(succes) > 0,45
+    # n'avait aucun sens securitaire. Controle d'execute_action : videur, firewall, exec_tier.
+    # Cliquet : tests/nr/test_modeles_pickle_verifies_nr.py (aucun pickle/joblib.load ici).
 
     # 3. Dispatcher vers les handlers Hub existants
     try:

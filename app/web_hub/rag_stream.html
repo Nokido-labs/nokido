@@ -66,7 +66,14 @@ function startStream() {
   const q = document.getElementById("q").value.trim();
   if (!q) return;
   const status = document.getElementById("status");
-  status.innerHTML = `<span class="live">streaming...</span> query=<code>${q}</code>`;
+  // CodeQL js/xss-through-dom (19/12) : la saisie n'entre plus dans innerHTML, seulement en textContent.
+  status.replaceChildren();
+  const live = document.createElement("span");
+  live.className = "live";
+  live.textContent = "streaming...";
+  const code = document.createElement("code");
+  code.textContent = q;
+  status.append(live, " query=", code);
 
   const t0 = performance.now();
   let n = 0;
@@ -82,7 +89,7 @@ function startStream() {
         return;
       }
       if (data.error) {
-        status.innerHTML = `<span style="color:#da3633">ERR: ${data.error}</span>`;
+        status.innerHTML = `<span style="color:#da3633">ERR: ${escapeHtml(String(data.error))}</span>`;
         evtSrc.close(); evtSrc = null;
         return;
       }

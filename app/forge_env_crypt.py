@@ -391,7 +391,7 @@ def load_secrets() -> dict[str, str]:
             try:
                 result[key] = decrypt_value(b64, backend)
             except Exception as e:
-                logger.warning(f"[env_crypt] déchiffrement {key} échoué: {e}")
+                logger.warning("[env_crypt] déchiffrement %s échoué: %s", key, type(e).__name__)
 
     return result
 

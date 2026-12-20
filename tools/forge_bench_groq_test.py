@@ -23,7 +23,7 @@ try:
         print("backend detect err :", type(e).__name__, str(e)[:120])
     s = ec.load_secrets()
     key = s.get("GROQ_API_KEY", "") or ""
-    print(f"load_secrets : {len(s)} secrets | GROQ len={len(key)} prefix={key[:4]!r}")
+    print(f"load_secrets : {len(s)} secrets | GROQ len={len(key)}")  # aucun fragment de cle a l'ecran
 except Exception as e:
     print("forge_env_crypt ERREUR :", type(e).__name__, "|", str(e)[:300])
 

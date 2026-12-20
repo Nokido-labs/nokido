@@ -179,7 +179,8 @@ def _pouls_worker() -> dict:
     except FileNotFoundError:
         return {"lisible": False, "raison": "pouls absent (%s) : worker jamais lance ici" % WORKER_HEARTBEAT.name}
     except (OSError, ValueError, TypeError) as e:
-        return {"lisible": False, "raison": "pouls illisible : %s" % type(e).__name__}
+        from app.web_hub import erreur_publique
+        return {"lisible": False, "raison": erreur_publique(e, "pouls illisible")}
     return {"lisible": True, "source": str(WORKER_HEARTBEAT.name), "ts": j.get("ts"), "age_s": round(age, 1),
             "vivant": age <= WORKER_VIVANT_S, "sessions": j.get("sessions"), "jobs_en_vol": j.get("jobs_en_vol"),
             "pid": j.get("pid")}
@@ -307,9 +308,11 @@ async def api_decider(pid: str, request: Request):
         decision = R.decider(pid, option=None if refuser else option, refuser=refuser,
                              dossier=PERMISSIONS_DIR, signer=signer)
     except ValueError as e:
-        return JSONResponse({"erreur": str(e)}, status_code=409)
+        from app.web_hub import erreur_publique
+        return JSONResponse({"erreur": erreur_publique(e, "Requête invalide")}, status_code=409)
     except RuntimeError as e:  # cle privee du hub illisible depuis ce compte : decision NON ecrite
-        return JSONResponse({"erreur": f"signature impossible : {e}"}, status_code=503)
+        from app.web_hub import erreur_publique
+        return JSONResponse({"erreur": erreur_publique(e, "Signature impossible")}, status_code=503)
     return JSONResponse({"ok": True, "decision": decision})
 
 
