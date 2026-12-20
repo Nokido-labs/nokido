@@ -377,7 +377,7 @@ def status():
             result["avg_degree"] = None
         # diameter : non calcule (requiert graphe connexe + non-multigraph)
         result["diameter"] = None
-        result["stats_warning"] = str(e)[:200]
+        result["stats_warning"] = type(e).__name__  # CodeQL 264 : jamais le texte de l'exception vers le client
 
     return result
 

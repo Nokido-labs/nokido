@@ -79,7 +79,8 @@ JOURNAL_GARDIEN_OLLAMA = ROOT / "logs" / "gardien_maj_ollama.jsonl"
 #: `demander_ordre decision-oui|decision-non` -- jamais une action du panneau. Miroir de forge_ordres_bureau.DECISIONS.
 DECISIONS_TRAY = ("oauth-consentement", "oauth-revocation", "ci-lancement", "release-chaine-execution",
                   "go-accord", "integrer-critique", "pair-ordre", "moltbook-publier",
-                  "gordon-consulter", "oauth-client-admin", "negociation-pare-feu", "chantier-ouverture")
+                  "gordon-consulter", "oauth-client-admin", "negociation-pare-feu", "chantier-ouverture",
+                  "promo-next")
 # 13/12 : le miroir ecrit a la main avait derive (gordon-consulter, oauth-client-admin, negociation-pare-feu absents :
 # le Oui de l'owner n'etait jamais renvoye au hub, ordre `pris` sans decision -- logs/ordres_bureau.jsonl,
 # ordre-474d3cac03cb). La SOURCE fait foi ; le miroir reste le repli si elle est illisible.
@@ -869,6 +870,9 @@ def _prendre_ordre():
         # panneau. Fenetre Oui/Non ; la reponse revient au hub, qui n'admet que le tray qui a pris l'ordre.
         # Fenetre impossible = NON : rien n'est accorde sans le Oui.
         oui = _valider_par_fenetre(ordre)
+        if oui and action == "promo-next":
+            # PUB-INTERIM-003 (owner 20/12) : publication PUBLIQUE = deux Oui distincts ; le 2e Non annule tout.
+            oui = _confirmer_publication_par_fenetre(ordre)
         # 3/11 (decision owner « ring choisi au tray + inscrit au registre ») : apres le Oui SEULEMENT, 2e fenetre ;
         # Oui = droits eleves (ring 1, inscrits au registre pour CE client), Non = ring 3 standard.
         # la 2e fenetre (droits eleves) n'existe QUE pour le consentement, jamais pour une revocation
@@ -882,6 +886,16 @@ def _prendre_ordre():
         if ordre.get("_expire"):
             _notify(f"Décision {action} EXPIRÉE après {ordre['_expire']} s sans réponse : NON, rien n'est fait "
                     f"({ordre.get('cible') or ordre.get('id')}) — hub : {etat2}")
+            return
+        if action == "promo-next":
+            retour = r2.get("retour") if isinstance(r2, dict) else None
+            if not oui:
+                _notify(f"Promotion next refusée ({ordre.get('cible')}) : rien n'est publié — hub : {etat2}")
+            elif isinstance(retour, dict) and retour.get("ok") is True and retour.get("sha") == ordre.get("cible"):
+                threading.Thread(target=_lancer_promo_next, args=(retour["sha"], str(ordre.get("id"))),
+                                 daemon=True).start()
+            else:
+                _notify(f"Promotion next NON lancée : le hub n'a pas autorisé ({str(retour or etat2)[:120]})")
             return
         if action == "oauth-revocation":
             _notify(f"Révocation OAuth {'ACCORDÉE' if oui else 'refusée'} ({ordre.get('id')}) — hub : {etat2}")
@@ -934,6 +948,59 @@ def _prendre_ordre():
         lancer_panneau(action, origine=f"ordre {ordre.get('id')} de {ordre.get('demandeur')}, validé par fenêtre")
         return
     lancer_panneau(action, origine=f"ordre {ordre.get('id')} de {ordre.get('demandeur')}, confirmé par l'owner")
+
+
+def _confirmer_publication_par_fenetre(ordre: dict) -> bool:
+    """PUB-INTERIM-003 : 2e fenetre, distincte de la 1re (bouton par defaut = Non). Seul Oui rend True ; fenetre
+    impossible = NON, et le dire."""
+    try:
+        import ctypes
+
+        texte = ("CONFIRMATION 2/2 — publication PUBLIQUE\n\nPousser sur la branche next de Nokido-labs/nokido la "
+                 "révision :\n%s\n\nOui : l'envoi part maintenant (gardes fail-closed du dist).\nNon : rien n'est publié."
+                 % (ordre.get("cible") or "?"))
+        rep = ctypes.windll.user32.MessageBoxW(None, texte, "Nokido — promotion publique next (2/2)",
+                                               0x4 | 0x30 | 0x100 | 0x10000 | 0x40000)  # YESNO|WARN|DEFBUTTON2(Non)|fg|top
+        return rep == 6
+    except Exception as exc:  # noqa: BLE001 - fenetre impossible = rien n'est publie, et le dire
+        _notify(f"Fenêtre de confirmation impossible ({type(exc).__name__}) : promotion annulée")
+        return False
+
+
+def _lancer_promo_next(sha: str, ordre_id: str) -> None:
+    """Envoi apres les deux Oui et l'autorisation du hub. GO_PUBLIC sur une COPIE de l'environnement (enfant seul) ;
+    sortie complete dans logs/ (non inscriptible par les comptes du bac) ; verdict = rc ET ligne du dist, dits."""
+    import re as _re
+    racine = Path(__file__).resolve().parent.parent
+    try:
+        try:
+            from nokido_agent.app.forge_ordres_bureau import preparer_promo_next
+        except ImportError:
+            from app.forge_ordres_bureau import preparer_promo_next
+        argv, env = preparer_promo_next(sha, os.environ)
+    except Exception as exc:  # noqa: BLE001 - preparation impossible = rien n'est publie, et le dire
+        _notify(f"Promotion next NON lancée : {type(exc).__name__}: {str(exc)[:100]}")
+        return
+    if not _re.fullmatch(r"ordre-[0-9a-f]{12}", ordre_id or ""):
+        ordre_id = "ordre-inconnu"
+    journal = racine / "logs" / ("promo_next_%s.log" % ordre_id)
+    _notify(f"Promotion next lancée ({sha[:12]}) : journal {journal.name}")
+    try:
+        with open(journal, "w", encoding="utf-8", errors="replace") as f:
+            p = subprocess.run(argv, cwd=str(racine), env=env, stdout=f, stderr=subprocess.STDOUT, timeout=1800,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        rc = p.returncode
+    except subprocess.TimeoutExpired:
+        _notify(f"Promotion next : délai dépassé (30 min), état INCERTAIN — lire {journal.name}")
+        return
+    except Exception as exc:  # noqa: BLE001
+        _notify(f"Promotion next en échec de lancement : {type(exc).__name__} — lire {journal.name}")
+        return
+    try:
+        fin = [l for l in journal.read_text(encoding="utf-8", errors="replace").splitlines() if "done (interim)" in l]
+    except OSError:
+        fin = []
+    _notify(f"Promotion next rc={rc} : {(fin[-1].strip() if fin else 'ligne de fin absente')[:120]} — {journal.name}")
 
 
 def _droits_eleves_par_fenetre(ordre: dict) -> bool:

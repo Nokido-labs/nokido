@@ -349,7 +349,7 @@ async def health() -> dict:
             out["ok"] = False
     except Exception as e:
         out["checks"]["hub"] = {"ok": False, "latency_ms": None,
-                                "error": f"{type(e).__name__}: {e}"[:120]}
+                                "error": type(e).__name__}  # CodeQL 271 : type seul, jamais le texte
         out["ok"] = False
 
     # Logs frais

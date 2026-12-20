@@ -996,14 +996,17 @@ def _derniere_generation_verifiee(racine: Path, nom: str) -> Optional[datetime]:
         manifest = gen / "manifest.json"
         try:
             data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            # ILLISIBLE : la generation n'est pas prouvee (jamais saine), et cela se DIT -- un manifeste corrompu
+            # sur F: est un signal, pas un detail.
+            logger.warning(f"[preuve] manifeste illisible {manifest} ({type(exc).__name__}) : generation ecartee")
             continue
         item = (data.get("items") or {}).get(nom)
         if not isinstance(item, dict) or item.get("skipped") or not item.get("ok"):
             continue
         try:
             ts = datetime.strptime(gen.name, "gen_%Y%m%d_%H%M%S")
-        except ValueError:
+        except ValueError:  # muet-ok : dossier gen_* hors convention de nom, ce n'est pas une generation datee
             continue
         if meilleure is None or ts > meilleure:
             meilleure = ts
@@ -1073,7 +1076,11 @@ def cmd_export_key(out_path: Optional[str] = None) -> int:
         return 1
     dest = Path(out_path) if out_path else (Path.home() / "Desktop" / "LAFORGE_BACKUP_KEY_ESCROW.txt")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(  # ecriture-privee-ok : sequestre owner
+    # CodeQL 208 (20/12) : le sequestre heritait l'ACL du Bureau (lisible par tout compte qui lit le profil).
+    # ACL restreinte AVANT les octets : SYSTEM + Administrateurs + le compte owner qui lance l'export.
+    from tools.forge_sandbox_setup import ecrire_fichier_prive
+    ok, motif = ecrire_fichier_prive(
+        dest,
         "Nokido — cle de dechiffrement des backups hot-swap (F:/Grodata)\n"
         f"Nom (coffre DPAPI) : {BACKUP_ENC_KEY_NAME}\n"
         f"Cle                : {key}\n\n"
@@ -1082,8 +1089,10 @@ def cmd_export_key(out_path: Optional[str] = None) -> int:
         "!!! DPAPI est liee a CETTE machine. DEPLACE ce fichier hors-machine (USB / coffre /\n"
         "!!! impression) PUIS SUPPRIME-le de ce disque. Sans cette cle, les .7z sur F: sont\n"
         "!!! irrecuperables si la machine est perdue.\n",
-        encoding="utf-8",
     )
+    if not ok:
+        logger.error(f"[export-key] sequestre NON ecrit ({motif}) : aucune cle laissee sur le disque.")
+        return 1
     logger.info(f"[export-key] cle ecrite dans : {dest}")
     logger.info("[export-key] >>> DEPLACE ce fichier hors-machine PUIS SUPPRIME-le de C:. Ne le garde pas ici.")
     return 0

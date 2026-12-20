@@ -8570,6 +8570,33 @@ def _config_profil_codex(slot: str = "1") -> str:
             'callback_url = "http://127.0.0.1:%d/callback"\n' % (port, _URL_HUB_OAUTH, slot, port))
 
 
+def _binaire_codex() -> str:
+    try:
+        from nokido_agent.app.forge_cli_harness import agent_bin
+    except ImportError:
+        from app.forge_cli_harness import agent_bin
+    return agent_bin("codex")
+
+
+def _mcp_codex_connecte(profil: Path) -> bool | None:
+    """20/12 (job_80bdb3ab) : `.credentials.json` PRESENT mais `codex mcp list` -> nokido-oauth « Not logged in » ;
+    Codex demarrait sans aucun outil du hub. True = connecte ; False = Not logged in PROUVE ; None = ILLISIBLE
+    (binaire, delai, serveur absent de la liste) : jamais lu comme NON. NR : test_codex_mcp_connecte_nr.py"""
+    import subprocess
+    try:
+        r = subprocess.run([_binaire_codex(), "mcp", "list"], env=dict(os.environ, CODEX_HOME=str(profil)),
+                           capture_output=True, text=True, errors="replace", timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:  # noqa: BLE001 -- illisible, pas une absence
+        log.warning("connexion MCP du profil %s ILLISIBLE (%s)", profil.name, type(e).__name__)
+        return None
+    for ligne in (r.stdout or "").splitlines():
+        if ligne.split()[:1] == ["nokido-oauth"]:
+            return "not logged in" not in ligne.lower()
+    log.warning("connexion MCP du profil %s ILLISIBLE (nokido-oauth absent de `codex mcp list`)", profil.name)
+    return None
+
+
 def _env_codex(slot: str | None = None) -> dict:
     """Env du SEUL enfant codex d'un slot : CODEX_HOME = profil dedie. Ecrit la config du slot (jamais un magasin),
     teste l'EXISTENCE des magasins sans les lire ; absents -> SlotHeadlessNonAutorise."""
@@ -8816,6 +8843,11 @@ def _args_codex(wt: Path, taille: str | None = None, tache: str | None = None) -
     (« index.lock : Permission denied »), alors que la session owner sans bac a sable le peut. Le bac a sable reste ;
     c'est l'EXECUTEUR qui committe (`_committer_pour_codex`). L'effort suit la taille ; le prompt `-` reste dernier."""
     args = ["exec", "--skip-git-repo-check", "-C", str(wt), "-s", "workspace-write"]
+    # 20/12 (job_1c3ed37f, turn_context `sandbox_policy: read-only`) : sous Windows, codex-rs rabat workspace-write en
+    # LECTURE SEULE si le bac Windows n'est pas actif (cli/src/debug_sandbox.rs) -> apply_patch refuse, livrable perdu.
+    # Meme reglage que le profil owner interactif (`[windows] sandbox = 'unelevated'`, sans elevation).
+    # NR : test_codex_bac_windows_nr.py
+    args += ["-c", 'windows.sandbox="unelevated"']
     # 30/10 : UNE table modele+effort (forge_palier_effort, surface "codex", cle verifiee config-reference.md) ;
     # l'ancienne table locale reste le repli si le module est illisible.
     # Taille inconnue : AUCUN drapeau, Codex garde son defaut (contrat de test_codex_effort_selon_taille_nr).
@@ -9561,6 +9593,18 @@ def _committer_pour_agent(wt: str, task_id, detail: str, agent: str, exclus=froz
 
 
 def _delegate_to_codex(task, token: str) -> None:
+    """Sonde le harness worker AVANT tout depot de job (comme Vibe) : pouls non prouve frais -> tache laissee pending
+    + reveil NokidoHarnessWorker (_attendre_harness_dependance), jamais 1800 s d'attente rendues « harness OCCUPE ».
+    Vecu 20/12 : worker absent apres le restart de pile de 03 h 12, job Codex 17 min en file sans reveil.
+    NR tests/nr/test_codex_harness_vivant_nr.py"""
+    _vivant, _motif_hw = _harness_vivant()
+    if _vivant is not True:
+        _attendre_harness_dependance(task, token, _motif_hw, "Codex")
+        return
+    _delegate_to_codex_corps(task, token)
+
+
+def _delegate_to_codex_corps(task, token: str) -> None:
     """Codex execute dans SON worktree via le harness ; le verdict porte sur ce qui est LIVRE (commits, artefact
     verifie), jamais sur sa prose : le harness rend la sortie de codex, pas un statut de reussite."""
     task_id = task["id"]
@@ -9589,6 +9633,11 @@ def _delegate_to_codex(task, token: str) -> None:
             log.info(f"  DELEGATE {str(task_id)[:24]} -> quota Codex atteint, bascule slot gratuit ({prov_free}/{mod_free})")
         else:
             env_slot = _env_codex()     # consigne P : profil DEDIE du slot ; absent -> echec dit, jamais le profil owner
+            _p = Path(env_slot["CODEX_HOME"])
+            if _mcp_codex_connecte(_p) is False:
+                raise SlotHeadlessNonAutorise(
+                    "slot non autorise : MCP nokido-oauth « Not logged in » pour le profil %s (fichiers presents, "
+                    "session absente) ; consentement owner : CODEX_HOME=%s codex mcp login nokido-oauth" % (_p.name, _p))
     except (SlotHeadlessNonAutorise, ValueError, OSError) as e:
         msg = str(e) if isinstance(e, SlotHeadlessNonAutorise) else (
             "slot non autorise : consentement owner requis (profil illisible : %s)" % type(e).__name__)

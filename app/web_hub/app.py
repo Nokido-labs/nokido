@@ -1468,7 +1468,8 @@ def vitals_page():
         from vitals_panels import render_dashboard as _rv
         panels = _rv()
     except Exception as e:  # noqa: BLE001
-        panels = f'<div class="lf-panel-err">vitals_panels indispo: {e}</div>'
+        # CodeQL 255 : le type seul atteint la page, jamais le texte de l'exception (NR test_stack_trace_next_nr)
+        panels = f'<div class="lf-panel-err">vitals_panels indispo: {type(e).__name__}</div>'
     try:
         css = (base / "static" / "nokido_vitals.css").read_text(encoding="utf-8")
     except Exception:
@@ -1704,7 +1705,7 @@ async def status():
             result["mcphub"] = {"ok": rh.status_code < 500, "status": rh.status_code,
                                 "target": "http://127.0.0.1:8766/"}
         except Exception as e:
-            result["mcphub"] = {"ok": False, "error": str(e)[:60], "target": "http://127.0.0.1:8766/"}
+            result["mcphub"] = {"ok": False, "error": type(e).__name__, "target": "http://127.0.0.1:8766/"}  # CodeQL 259
     for name, data in pairs:
         result[name] = data
     _m, _w = _status_cache_now()

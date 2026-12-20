@@ -490,7 +490,7 @@ class ACPRouter:
         except Exception:
             try:
                 self._fermer_reel(sid, "echec")
-            except KeyError:  # session deja fermee par un autre fil : benin, mais trace
+            except KeyError:  # muet-ok : session deja fermee par un autre fil, trace en debug
                 logging.getLogger(__name__).debug("acp: session %s deja fermee (echec d'ouverture)", sid)
             raise
         return {"session": sid, "reponse": reponse, "reutilisee": False}
@@ -539,7 +539,7 @@ class ACPRouter:
             try:
                 self._fermer_reel(sid, "purge")
                 out.append(sid)
-            except KeyError:  # fermee entre le releve et la purge : benin, mais trace
+            except KeyError:  # muet-ok : session deja fermee entre le releve et la purge, trace en debug
                 logging.getLogger(__name__).debug("acp: session %s deja fermee (purge)", sid)
         return out
 

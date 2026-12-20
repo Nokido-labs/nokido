@@ -63,7 +63,7 @@
         {
           "id": "script_maison_veille_url",
           "cible": "all",
-          "regex": "(?:^|[/\\\\\"'\\s])(?:c:[/\\\\]tmp|[/\\\\]tmp)[/\\\\][^\\s\"']*(?<![a-z])(?:veille|ingest|crawl|watch_?agent)[^\\s\"']*\\.py\\b",
+          "regex": "(?:^|[/\\\\\"'\\s])(?:c:[/\\\\]tmp|[/\\\\]tmp)[/\\\\][^\\s\"']*(?<![a-z])(?:veille(?!ur|use)|ingest|crawl|watch_?agent)[^\\s\"']*\\.py\\b",
           "description": "script maison hors depot pour ingerer/crawler une veille a URL au lieu de create_job(urls=) ; mot-cle non colle a une lettre (14/12 : « reveille » refuse a tort)"
         },
         {
