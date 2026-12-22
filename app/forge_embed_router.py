@@ -1474,20 +1474,7 @@ def embed(text: str, prefer: str | None = None) -> list[float] | None:
     return None
 
 
-def embed_etat(text: str) -> dict:
-    """Retourne un etat explicite distinguant politique et indisponibilite."""
-    try:
-        from nokido_agent.app.forge_pillar_arbiter import backends_autorises
-
-        autorises = backends_autorises("embed")
-    except Exception:  # noqa: BLE001 - arbitre illisible : on delegue a embed()
-        autorises = None
-    if autorises is not None and not autorises:
-        return {"etat": "desactive_par_politique", "vecteur": None}
-    v = embed(text)
-    if v:
-        return {"etat": "ok", "vecteur": v}
-    return {"etat": "indisponible", "vecteur": None}
+# `embed_etat` : definition UNIQUE plus haut (doublon retire le 20/12, test_tous_modules_nr : redefinition silencieuse).
 
 
 def _politique_embed() -> list[str] | None:

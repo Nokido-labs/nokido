@@ -130,9 +130,23 @@ def test_nom_ota_refuse(brut):
 
 
 def test_do_post_ota_passe_par_nom_ota_admis():
-    src = (RACINE / "app" / "forge_edge_node.py").read_text(encoding="utf-8")
-    assert "nom_ota_admis(" in src.split("def do_POST", 1)[-1] or "nom_ota_admis(self.headers" in src
-    assert "os.path.basename((self.headers" not in src
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    import ast
+
+    arbre = ast.parse((RACINE / "app" / "forge_edge_node.py").read_text(encoding="utf-8"))
+
+    def _nom(f):
+        return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+
+    posts = [n.lineno for n in ast.walk(arbre) if isinstance(n, ast.FunctionDef) and n.name == "do_POST"]
+    admis = [c for c in ast.walk(arbre) if isinstance(c, ast.Call) and _nom(c.func) == "nom_ota_admis"]
+    # meme semantique que l'ancien test : un appel apres `def do_POST`, ou un appel nourri des en-tetes
+    assert posts and any(c.lineno > min(posts) or any(isinstance(a, ast.Attribute) and a.attr == "headers"
+                                                      for x in c.args for a in ast.walk(x)) for c in admis)
+    # le nom de fichier OTA venu des en-tetes ne passe JAMAIS par un simple basename
+    for c in ast.walk(arbre):
+        if isinstance(c, ast.Call) and _nom(c.func) == "basename":
+            assert not any(isinstance(a, ast.Attribute) and a.attr == "headers" for x in c.args for a in ast.walk(x))
 
 
 # ---------------------------------------------------------------- acp_router

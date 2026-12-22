@@ -180,7 +180,8 @@ def test_point6_taille_L_illisible_ne_prend_pas_la_grosse_tache():
     maintenant = time.time()
     _ecrire_registre("{corrupt_json")
     assert te._modele_agy("taille: L", maintenant=maintenant) is None
-    assert te.surface_est_indisponible("AGY", maintenant) is None
+    # 20/12 (owner, invariant 3) : registre illisible -> AGY INCERTAIN, jamais lu disponible (avant : None).
+    assert str(te.surface_est_indisponible("AGY", maintenant) or "").startswith("INCERTAIN")
 
 
 def test_point6_taille_L_ok_prouve_prend_la_grosse_tache():

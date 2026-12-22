@@ -36,12 +36,14 @@ __FORGE_COLOR__ = "infra/deploy : construit les assets telechargeables de la rel
 import argparse
 import base64
 import datetime
+import email
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import zipfile
@@ -928,6 +930,19 @@ SAST_TRI_STATUSES = frozenset({
 SAST_SEVERITES_BLOQUANTES = frozenset({"critical", "high", "error"})
 
 
+def _cle_vex_pem() -> str:
+    """VEX-SIGN-001 : cle PEM de signature VEX, lue par le COFFRE (forge_secrets.get_secret).
+
+    Jamais os.environ directement (cliquet « secrets hors coffre » + golden laforge-cloud-secret-from-env,
+    CI b2c7efa81 du 20/12) : get_secret sert l'environnement en DERNIER recours, ce qui couvre le
+    runner GitHub (secret injecte en env) sans contourner une rotation faite au coffre."""
+    try:
+        from nokido_agent.app.forge_secrets import get_secret
+    except ImportError:
+        from forge_secrets import get_secret
+    return (get_secret("NOKIDO_VEX_SIGNING_KEY") or "").strip()
+
+
 def _signature_hub():
     """Importe forge_signature_hub depuis app/ quel que soit le point d'entree."""
     try:
@@ -1405,32 +1420,18 @@ def verifier_fraicheur_vex(
 
 
 def _dsse_pae(payload_type: str, payload: bytes) -> bytes:
-    """Encodage DSSEv1 Pre-Authentication Encoding."""
-    return f"DSSEv1 {len(payload_type)} {payload_type} {len(payload)} ".encode("ascii") + payload
+    """Encodage DSSEv1 PAE : delegue a forge_signature_hub.dsse_pae (source unique, cliquet clones 20/12)."""
+    return _signature_hub().dsse_pae(payload_type, payload)
 
 
 def signataire_vex_depuis_pem(pem_bytes: bytes | str, origine: str = "logiciel"):
     """Construit un SignataireHub ECDSA P-256 depuis une cle privee PEM (pour CI/tests)."""
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    from cryptography.hazmat.primitives import serialization
 
     sh = _signature_hub()
     raw = pem_bytes.encode("ascii") if isinstance(pem_bytes, str) else pem_bytes
     cle = serialization.load_pem_private_key(raw, password=None)
-    pub = cle.public_key().public_numbers()
-    jwk = {
-        "kty": "EC",
-        "crv": "P-256",
-        "x": sh._b64u(pub.x.to_bytes(32, "big")),
-        "y": sh._b64u(pub.y.to_bytes(32, "big")),
-    }
-
-    def _signer(octets: bytes) -> bytes:
-        r, s = decode_dss_signature(cle.sign(octets, ec.ECDSA(hashes.SHA256())))
-        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
-
-    return sh.SignataireHub(origine, jwk, _signer)
+    return sh.signataire_depuis_cle_ec(cle, origine)
 
 
 def signer_document_vex(
@@ -1443,7 +1444,7 @@ def signer_document_vex(
     if doc.get("author") != identite:
         raise ValueError(f"VEX-SIGN-001 : author VEX attendu {identite!r}, recu {doc.get('author')!r}")
     if signataire is None:
-        pem_env = os.environ.get("NOKIDO_VEX_SIGNING_KEY")
+        pem_env = _cle_vex_pem()
         if pem_env:
             signataire = signataire_vex_depuis_pem(pem_env, origine="env")
         else:
@@ -1978,6 +1979,186 @@ def verifier_consommation_artefact(
     }
 
 
+# --- SBOM-INV-001 : inventaire SPDX 2.3 de la wheel ET de la sdist, joint a la Release -------------------------------
+# Lu dans les OCTETS des artefacts, pas dans l'arbre source : l'inventaire decrit ce qui est livre.
+
+def _id_spdx(*morceaux: str) -> str:
+    return "SPDXRef-" + "-".join(re.sub(r"[^A-Za-z0-9.]+", "-", m).strip("-") for m in morceaux)
+
+
+def _contenu_artefact(artefact: Path) -> dict[str, bytes]:
+    """{chemin: octets} d'une wheel ou d'une sdist. Doublon ou lien = refus : l'inventaire serait ambigu."""
+    contenu: dict[str, bytes] = {}
+
+    def ajouter(nom: str, octets: bytes) -> None:
+        if nom in contenu:
+            raise ValueError(f"{artefact.name} : chemin en double {nom}")
+        contenu[nom] = octets
+
+    if artefact.suffix == ".whl":
+        with zipfile.ZipFile(artefact) as z:
+            for info in z.infolist():
+                if not info.is_dir():
+                    ajouter(info.filename, z.read(info))
+    else:
+        with tarfile.open(artefact, "r:gz") as t:
+            for membre in t.getmembers():
+                if membre.isdir():
+                    continue
+                flux = t.extractfile(membre) if membre.isreg() else None
+                if flux is None:
+                    raise ValueError(f"{artefact.name} : entree non reguliere {membre.name}")
+                ajouter(membre.name, flux.read())
+    if not contenu:
+        raise ValueError(f"{artefact.name} : artefact vide")
+    return contenu
+
+
+def _metadonnees_artefact(artefact: Path, contenu: dict[str, bytes]):
+    motif = r"[^/]+\.dist-info/METADATA" if artefact.suffix == ".whl" else r"[^/]+/PKG-INFO"
+    noms = [n for n in contenu if re.fullmatch(motif, n)]
+    if len(noms) != 1:
+        raise ValueError(f"{artefact.name} : {len(noms)} fichier(s) de metadonnees, 1 attendu")
+    return email.message_from_bytes(contenu[noms[0]])
+
+
+def _document_sbom(dist: Path, version: str, cree: str) -> dict:
+    """Document SPDX deduit des artefacts de `dist`. Fonction pure : memes octets, meme document."""
+    paquets: list[dict] = []
+    fichiers: list[dict] = []
+    relations: list[dict] = []
+    exigences: dict[str, dict] = {}
+    empreintes: list[str] = []
+
+    def relier(source: str, type_: str, cible: str) -> None:
+        relations.append({"spdxElementId": source, "relationshipType": type_, "relatedSpdxElement": cible})
+
+    for genre, motif in (("wheel", "*.whl"), ("sdist", "*.tar.gz")):
+        trouves = sorted(dist.glob(motif))
+        if len(trouves) != 1:
+            raise ValueError(f"{genre} : {len(trouves)} artefact(s) dans {dist}, 1 attendu")
+        artefact = trouves[0]
+        contenu = _contenu_artefact(artefact)
+        meta = _metadonnees_artefact(artefact, contenu)
+        if meta["Version"] != version:
+            raise ValueError(f"{artefact.name} : version {meta['Version']}, {version} attendue")
+        empreinte = sha256_file(artefact)
+        empreintes.append(empreinte)
+        id_paquet = _id_spdx("Package", genre)
+        sha1s = []
+        relier("SPDXRef-DOCUMENT", "DESCRIBES", id_paquet)
+        for nom in sorted(contenu):
+            # SHA1 : exige par SPDX 2.3 pour chaque fichier ; la garantie d'integrite est portee par le SHA256.
+            sha1 = hashlib.sha1(contenu[nom], usedforsecurity=False).hexdigest()
+            sha1s.append(sha1)
+            id_fichier = _id_spdx("File", genre, hashlib.sha256(nom.encode("utf-8")).hexdigest()[:24])
+            fichiers.append({
+                "SPDXID": id_fichier,
+                "fileName": f"./{nom}",
+                "checksums": [
+                    {"algorithm": "SHA1", "checksumValue": sha1},
+                    {"algorithm": "SHA256", "checksumValue": hashlib.sha256(contenu[nom]).hexdigest()},
+                ],
+                "licenseConcluded": "NOASSERTION",
+                "licenseInfoInFiles": ["NOASSERTION"],
+                "copyrightText": "NOASSERTION",
+            })
+            relier(id_paquet, "CONTAINS", id_fichier)
+        code = hashlib.sha1("".join(sorted(sha1s)).encode("ascii"), usedforsecurity=False).hexdigest()
+        paquets.append({
+            "SPDXID": id_paquet,
+            "name": meta["Name"],
+            "versionInfo": version,
+            "packageFileName": artefact.name,
+            "downloadLocation": f"https://pypi.org/project/{meta['Name']}/{version}/",
+            "filesAnalyzed": True,
+            "packageVerificationCode": {"packageVerificationCodeValue": code},
+            "checksums": [{"algorithm": "SHA256", "checksumValue": empreinte}],
+            "licenseConcluded": "NOASSERTION",
+            "licenseDeclared": "NOASSERTION",
+            "licenseInfoFromFiles": ["NOASSERTION"],
+            "copyrightText": "NOASSERTION",
+            "externalRefs": [{
+                "referenceCategory": "PACKAGE-MANAGER",
+                "referenceType": "purl",
+                "referenceLocator": f"pkg:pypi/{meta['Name']}@{version}",
+            }],
+        })
+        par_nom: dict[str, list[str]] = {}
+        for ligne in meta.get_all("Requires-Dist") or []:
+            trouve = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", ligne.strip())
+            if not trouve:
+                raise ValueError(f"{artefact.name} : Requires-Dist illisible : {ligne!r}")
+            nom_dep = re.sub(r"[-_.]+", "-", trouve.group(0)).lower()
+            par_nom.setdefault(nom_dep, []).append(" ".join(ligne.split()))
+        for nom_dep, lignes in par_nom.items():
+            exigences.setdefault(nom_dep, {})[id_paquet] = lignes
+
+    for nom_dep in sorted(exigences):
+        id_dep = _id_spdx("Dep", nom_dep)
+        lignes = sorted({ligne for ls in exigences[nom_dep].values() for ligne in ls})
+        paquets.append({
+            "SPDXID": id_dep,
+            "name": nom_dep,
+            "downloadLocation": "NOASSERTION",
+            "filesAnalyzed": False,
+            "licenseConcluded": "NOASSERTION",
+            "licenseDeclared": "NOASSERTION",
+            "copyrightText": "NOASSERTION",
+            # Pas de versionInfo : l'artefact declare une contrainte, la version est resolue a l'installation.
+            "comment": "Requires-Dist : " + " | ".join(lignes),
+            "externalRefs": [{
+                "referenceCategory": "PACKAGE-MANAGER",
+                "referenceType": "purl",
+                "referenceLocator": f"pkg:pypi/{nom_dep}",
+            }],
+        })
+        for id_paquet, declarees in exigences[nom_dep].items():
+            optionnelle = all(re.search(r"\bextra\s*==", ligne) for ligne in declarees)
+            relier(id_dep, "OPTIONAL_DEPENDENCY_OF" if optionnelle else "DEPENDENCY_OF", id_paquet)
+
+    jeton = hashlib.sha256("".join(empreintes).encode("ascii")).hexdigest()
+    return {
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": f"nokido-{version}",
+        "documentNamespace": f"https://spdx.org/spdxdocs/nokido-{version}-{jeton}",
+        "creationInfo": {"created": cree, "creators": ["Tool: forge_release_assets"]},
+        "packages": paquets,
+        "files": fichiers,
+        "relationships": relations,
+    }
+
+
+def verifier_sbom_release(sbom: Path, dist: Path) -> list[str]:
+    """Relit les artefacts et compare : [] si l'inventaire decrit EXACTEMENT ces octets."""
+    try:
+        doc = json.loads(Path(sbom).read_text(encoding="utf-8"))
+        version = doc["name"].removeprefix("nokido-")
+        attendu = _document_sbom(Path(dist), version, doc["creationInfo"]["created"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        return [f"SBOM ou artefacts illisibles : {exc}"]
+    return [f"SBOM : `{cle}` ne decrit pas les artefacts" for cle in sorted({*attendu, *doc})
+            if attendu.get(cle) != doc.get(cle)]
+
+
+def generer_sbom_release(dist: Path, version: str) -> Path:
+    """Ecrit `nokido-<version>.spdx.json` dans `dist`, puis le relit contre les artefacts. ValueError = refus."""
+    dist = Path(dist)
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    quand = (datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc) if epoch
+             else datetime.datetime.now(datetime.timezone.utc))
+    doc = _document_sbom(dist, version, quand.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    dest = dist / f"nokido-{version}.spdx.json"
+    dest.write_bytes((json.dumps(doc, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    erreurs = verifier_sbom_release(dest, dist)
+    if erreurs:
+        dest.unlink()
+        raise ValueError(" ; ".join(erreurs))
+    return dest
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default="0.1.0")
@@ -2007,6 +2188,8 @@ def main() -> int:
                          "les fragments neufs passent par l'embedder (21/10)")
     ap.add_argument("--vex-release", action="store_true",
                     help="generer, verifier et eventuellement signer le VEX de release pour --artefact")
+    ap.add_argument("--sbom-release", action="store_true",
+                    help="inventorier en SPDX 2.3 la wheel et la sdist du dossier --out (SBOM-INV-001, fail-closed)")
     ap.add_argument("--verifier-justifications", action="store_true",
                     help="valider config/vex_justifications.toml et config/sast_tri.toml (fail-closed)")
     ap.add_argument("--verifier-sast", action="store_true",
@@ -2055,13 +2238,25 @@ def main() -> int:
         print(json.dumps(sceller_manifeste(), ensure_ascii=False, indent=2))
         return 0
 
+    if args.sbom_release:
+        if not args.out:
+            print("[sbom-release] --out requis (dossier des artefacts)", file=sys.stderr)
+            return 1
+        try:
+            dest = generer_sbom_release(Path(args.out), args.version)
+        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as exc:
+            print(f"[sbom-release] REFUSE : {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"sbom": str(dest), "sha256": sha256_file(dest)}))
+        return 0
+
     if args.vex_release:
         if not args.artefact:
             print("[vex-release] --artefact requis", file=sys.stderr)
             return 1
         out_dir = Path(args.out) if args.out else Path(args.artefact).parent
         racine_scan = Path(args.repo) if args.repo else ROOT
-        pem_env = (os.environ.get("NOKIDO_VEX_SIGNING_KEY") or "").strip()
+        pem_env = _cle_vex_pem()
         try:
             signataire = signataire_vex_depuis_pem(pem_env, origine="env") if pem_env else None
             res = generer_vex_release(
@@ -2127,7 +2322,7 @@ def main() -> int:
     # source. Et l'ajouter aux assets lui donne une empreinte au manifeste,
     # alors qu'un fichier ecrit a cote n'en aurait aucune.
     assets.append(write_vendor_lock(out_dir / "vendor.lock"))
-    pem_env = (os.environ.get("NOKIDO_VEX_SIGNING_KEY") or "").strip()
+    pem_env = _cle_vex_pem()
     signataire = None
     racine_scan = Path(args.repo) if args.repo else ROOT
     # Revue C4 (17/12) : VEX du lot en OPT-IN. Actif par defaut, il imposait pip-audit (egress PyPI/OSV) a toute

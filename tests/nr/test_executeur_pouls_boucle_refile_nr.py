@@ -159,7 +159,10 @@ def boucle(banc, monkeypatch):
     wt.reconcilier_orphelins_boucle = lambda: None
     monkeypatch.setitem(sys.modules, "tools.forge_worktree", wt)
     membrane = types.ModuleType("nokido_agent.app.forge_sovereign_membrane")
-    membrane.refus_sujet_prive = lambda desc, agent: None
+    membrane.refus_sujet_prive = lambda desc, agent, ring=None: None   # 68403662f : argument ring ajoute
+    # 20/12 : 68403662f (18/12) importe aussi _ring_registre dans la boucle ; sans lui le faux module levait ImportError
+    # et le test lisait « erreur de boucle » au lieu du refus par delegations saturees. Ring illisible = None (le vrai).
+    membrane._ring_registre = lambda nom: None
     monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_sovereign_membrane", membrane)
     palier = {"v": "CALME"}
     monkeypatch.setattr(E, "_palier_pression", lambda: palier["v"])

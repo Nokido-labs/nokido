@@ -84,6 +84,15 @@ def test_cles_du_slot_jamais_retirees(monkeypatch):
 
 
 def test_cablage_delegate_to_agy():
-    src = inspect.getsource(fte._delegate_to_agy)
-    assert "environnement_delegue(" in src
-    assert "{**_os.environ, **env_slot}" not in src
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    import ast
+    from pathlib import Path
+    f = fte._delegate_to_agy
+    arbre = ast.parse(Path(inspect.getsourcefile(f)).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(arbre) if isinstance(n, ast.FunctionDef) and n.name == f.__name__)
+    appels = {c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", None)
+              for c in ast.walk(fn) if isinstance(c, ast.Call)}
+    assert "environnement_delegue" in appels
+    assert not any(isinstance(d, ast.Dict) and any(k is None and isinstance(v, ast.Attribute) and v.attr == "environ"
+                                                   for k, v in zip(d.keys, d.values)) for d in ast.walk(fn)), (
+        "_delegate_to_agy passe encore {**os.environ, ...} a l'enfant")

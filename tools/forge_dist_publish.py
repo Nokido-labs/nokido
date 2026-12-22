@@ -1105,8 +1105,11 @@ def _declarer_retraits_suite_pure(dist: Path, orphelins: list, *, motifs=None, d
     est DIT, avec sa raison. Un absent dont la raison n'est pas prouvee n'y figure PAS : la suite pure publique le
     dira « ABSENT SANS RAISON » et restera incomplete (on ne cache pas un test sous la publication)."""
     import importlib.util
+    # Le lecteur de listes est un OUTIL, pris a cote de ce module : `ROOT` designe le depot SOURCE de la promotion
+    # (redirige vers un depot factice par les NR, qui ne porte pas forcement tools/forge_suite_pure_portable.py ;
+    # CI 681179b23 du 20/12, 7 NR de promotion rouges).
     spec = importlib.util.spec_from_file_location("forge_suite_pure_portable",
-                                                  ROOT / "tools" / "forge_suite_pure_portable.py")
+                                                  Path(__file__).resolve().parent / "forge_suite_pure_portable.py")
     portable = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(portable)
     ci_local = dist / "tools" / "ci_local.py"

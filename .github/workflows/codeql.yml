@@ -22,6 +22,9 @@ concurrency:
 jobs:
   analyse:
     name: analyse (${{ matrix.language }})
+    # 22/12 (decision owner) : SAUTE sur un depot prive -- sans GitHub Advanced Security l'envoi est refuse et chaque
+    # push sortait rouge sans rien dire du code. « skipped » = NON ANALYSE, jamais « 0 alerte » ; le public analyse.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

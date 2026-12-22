@@ -60,7 +60,10 @@ DRAPEAUX_LUS = {
 TABLE = {
     # modele None : celui du profil Codex de l'owner (aucun modele Codex mesure au census) ; seul l'effort est regle.
     # aligne sur _EFFORT_CODEX_PAR_TAILLE (decision deja en place, NR test_codex_effort_selon_taille_nr)
-    "codex": {"S": (None, "low"), "M": (None, "medium"), "L": (None, "high")},
+    # 20/12 (owner : « y a pas d'effort sur codex, que deux modeles joignables » ; quota mensuel Free tres petit) :
+    # plus d'effort ; la taille choisit le modele parmi les deux VISIBLES au compte (models_cache.json 20/12).
+    # NR : test_palier_codex_effort_nr, test_codex_effort_selon_taille_nr
+    "codex": {"S": ("gpt-5.6-luna", None), "M": ("gpt-6-luna", None), "L": ("gpt-6-luna", None)},
     "claude": {"S": ("claude-haiku-5-5", "low"), "M": ("claude-sonnet-5-5", "low"), "L": ("claude-opus-5-5", "medium")},
     # agy (owner 30/10 « Gemini 4 Argon tres puissant mais vide les tokens ») : modele LEGER pose par taille, jamais le
     # /model de l'owner par defaut ; `agy models` (30/10) : gemini-3.8-flash-{low,medium,high}, gemini-4-argon-* --

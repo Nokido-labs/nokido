@@ -97,6 +97,14 @@ docker compose -f docker/nokido/docker-compose.yml --profile core up -d
 
 Em seguida, `curl http://localhost:8766/health` deve responder. O `pyproject.toml` declara **17 extras** (além dos pacotes `all` e `full`). Requisitos, caminhos Docker / nativos e verificação: [instalação](../../docs/README_complet.md#-installation) · [verificação](../../docs/README_complet.md#-verify-the-installation) · [primeiro uso](../../docs/README_complet.md#-first-use).
 
+## 📊 Estatísticas públicas
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Estatísticas públicas" width="1200"></p>
+
+Espelhos somente leitura deste repositório: [Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) —
+issues e contribuições no GitHub. Cada plataforma é medida em sua própria unidade; os números nunca são somados.
+
 ## 🔌 Conectar um cliente
 
 O hub serve MCP em `http://localhost:8766/mcp`. Clientes e transportes suportados:

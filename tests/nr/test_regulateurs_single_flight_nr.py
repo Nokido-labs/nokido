@@ -40,10 +40,27 @@ def test_noms_differents_independants():
 
 
 def test_cliquet_sampler_sans_thread_nu_pour_les_regulateurs():
-    src = inspect.getsource(RM._sampler_loop)
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    import ast
+    from pathlib import Path
+    f = RM._sampler_loop
+    arbre = ast.parse(Path(inspect.getsourcefile(f)).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(arbre) if isinstance(n, ast.FunctionDef) and n.name == f.__name__)
+
+    def _nom(x):
+        return x.attr if isinstance(x, ast.Attribute) else getattr(x, "id", None)
+
+    def _vise(v):
+        """Nom de la cible d'un target= : `cible` ou `lambda: cible(...)`."""
+        if isinstance(v, ast.Lambda) and isinstance(v.body, ast.Call):
+            return _nom(v.body.func)
+        return _nom(v)
+
+    appels = [c for c in ast.walk(fn) if isinstance(c, ast.Call)]
+    nus = {_vise(k.value) for c in appels if _nom(c.func) == "Thread" for k in c.keywords if k.arg == "target"}
+    noms = {_nom(n) for n in ast.walk(fn) if isinstance(n, (ast.Name, ast.Attribute))}
     for cible in ("lmstudio_arret_si_inactif", "_arbitrage_consolidation_tick", "tick_llama_non_justifies",
                   "expirer_baux", "_regulation_disque_tick", "_regulation_hamilton_tick", "_alerter_organe_gonfle"):
-        assert f"threading.Thread(target={cible}" not in src
-        assert f"threading.Thread(target=lambda: {cible}" not in src
-        assert cible in src, f"{cible} n'est plus lance par le sampler : mettre a jour ce cliquet"
-    assert src.count("_ThreadUnique(") >= 7
+        assert cible not in nus, f"{cible} relance par un threading.Thread nu"
+        assert cible in noms, f"{cible} n'est plus lance par le sampler : mettre a jour ce cliquet"
+    assert sum(1 for c in appels if _nom(c.func) == "_ThreadUnique") >= 7

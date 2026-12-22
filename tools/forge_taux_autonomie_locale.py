@@ -50,7 +50,15 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_JOURNAL_DB = ROOT / "sandbox" / "token_usage.db"
+try:  # racine des DONNEES canonique (paquet installe : jamais site-packages) ; repli checkout
+    from nokido_agent.app.forge_db_path import racine_donnees as _racine_donnees
+except ImportError:
+    try:
+        from forge_db_path import racine_donnees as _racine_donnees
+    except ImportError:
+        _racine_donnees = None
+_DONNEES = _racine_donnees() if _racine_donnees else ROOT
+DEFAULT_JOURNAL_DB = _DONNEES / "sandbox" / "token_usage.db"
 
 PERIMETRE = "forge_llm_router"
 HORS_PERIMETRE = ("appels LLM locaux/cloud directs hors forge_llm_router "

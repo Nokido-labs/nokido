@@ -97,6 +97,14 @@ docker compose -f docker/nokido/docker-compose.yml --profile core up -d
 
 然后 `curl http://localhost:8766/health` 应该响应。`pyproject.toml` 声明了 **17 个扩展**（加上 `all` 和 `full` 捆绑包）。需求、Docker / 本地路径和验证：[安装](../../docs/README_complet.md#-installation) · [验证](../../docs/README_complet.md#-verify-the-installation) · [首次使用](../../docs/README_complet.md#-first-use)。
 
+## 📊 公开统计
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="公开统计" width="1200"></p>
+
+本仓库的只读镜像：[Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) ——
+问题与贡献请在 GitHub 提交。各平台以各自的单位计量，数字从不相加。
+
 ## 🔌 连接客户端
 
 Hub 在 `http://localhost:8766/mcp` 上提供 MCP 服务。支持的客户端和传输方式：

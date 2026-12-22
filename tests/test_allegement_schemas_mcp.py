@@ -30,7 +30,10 @@ DATA = Path(__file__).parent / "schemas_mcp_structure.json"
 # (propriete ask.model, absente de schemas_mcp_structure.json) n'a pas ete isolee.
 # 13/12 : +4 pour l'action hub `signer_preuve_ci` et `preuve`/`run_id` (6ef33fec1, PRV-001), mesure 8 695
 # (job_205de53d0e61) ; trou trouve en contre-verifiant une revue AGY qui concluait GO.
-PLAFOND_TOKENS = 8695
+# 20/12 : +229 voulus, mesure 8 924 (job_9613821ea2ca, CI de reference 6562cce31) : conseiller `roles` (e99dd354b,
+# EX-ADV-04), outil event branche sur le bus central `channel`/`payload`/`execution_id`... (573c00e2c, BUS-C01),
+# github `bot_publier_par_pr` + `controles_requis`/`merge_method` (1d994b9b9, REL-PR-001). Cliche mis a jour.
+PLAFOND_TOKENS = 8924
 EXPLICATION_MAX_CAR = 70
 
 

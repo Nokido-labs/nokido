@@ -43,9 +43,15 @@ def test_le_compte_du_code_non_fiable_est_masque():
 
 
 def test_la_creation_d_un_compte_le_masque():
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    import ast
+    from pathlib import Path
     setup = _charger("forge_sandbox_setup")
-    source = inspect.getsource(setup.ensure_user) + inspect.getsource(setup.ensure_trusted_user)
-    assert "masquer_compte_ecran_connexion" in source, (
+    arbre = ast.parse(Path(inspect.getsourcefile(setup.ensure_user)).read_text(encoding="utf-8"))
+    fns = [n for n in ast.walk(arbre) if isinstance(n, ast.FunctionDef) and n.name in ("ensure_user", "ensure_trusted_user")]
+    appels = {c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", None)
+              for f in fns for c in ast.walk(f) if isinstance(c, ast.Call)}
+    assert len(fns) == 2 and "masquer_compte_ecran_connexion" in appels, (
         "ensure_user / ensure_trusted_user ne masquent pas le compte qu'ils creent"
     )
 

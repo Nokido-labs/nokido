@@ -47,6 +47,7 @@ def test_la_langue_est_rappelee_meme_quand_le_hook_n_a_rien_a_dire(monkeypatch, 
 
 def test_la_langue_est_la_derniere_ligne_emise(monkeypatch, capsys):
     _module(monkeypatch, sense="[sense] ok", inbox=["[inbox] un message"], memoire="[memoire] un rappel").main()
-    lignes = capsys.readouterr().out.strip().splitlines()
+    # La ligne `[horloge]` (seule source d'heure, owner 18/12) precede desormais tout le reste : on la met de cote.
+    lignes = [l for l in capsys.readouterr().out.strip().splitlines() if not l.startswith("[horloge]")]
     assert lignes[0] == "[sense] ok"
     assert "FRANÇAIS" in lignes[-1], lignes

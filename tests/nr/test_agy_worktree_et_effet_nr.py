@@ -161,8 +161,10 @@ def test_la_delegation_passe_par_le_worktree_et_l_effet():
 
 # ------------------------------------------------- voie CODEX AUTONOME (decision owner 15/10 : apres 0.20.12, 3/jour)
 def test_la_delegation_codex_juge_comme_agy_et_passe_par_le_harness():
+    # 20/12 : le corps de la delegation vit dans _delegate_to_codex_corps (_delegate_to_codex = enveloppe pouls/
+    # dependance) ; le contrat porte sur la voie entiere, pas sur un nom de fonction.
     assert {"_workdir_codex", "_etat_git", "_attendre_harness", "_consommer_quota_codex",
-            "_juger_livraison"} <= _appels("_delegate_to_codex")
+            "_juger_livraison"} <= _appels("_delegate_to_codex") | _appels("_delegate_to_codex_corps")
 
 
 def test_le_quota_codex_est_compte_par_jour_et_l_illisible_n_autorise_rien(tmp_path, monkeypatch):
@@ -172,8 +174,8 @@ def test_le_quota_codex_est_compte_par_jour_et_l_illisible_n_autorise_rien(tmp_p
     for attendu in (1, 2, 3):
         assert m._consommer_quota_codex("2026-10-16") == attendu
     assert m._quota_codex("2026-10-16") == 3
-    # 19/11 (decision owner) : plafond porte de 3 a 10. Le defaut se lit a l'import ; on fixe ici la valeur decidee.
-    assert m.CODEX_QUOTA_JOUR == 10
+    # 19/11 (decision owner) : plafond porte de 3 a 10 ; 20/12 (decision owner, quota mensuel a 89 %) : 10 -> 20.
+    assert m.CODEX_QUOTA_JOUR == 20
     assert m._quota_codex("2026-10-17") == 0, "le compteur repart chaque jour"
     (tmp_path / "q.json").write_text("{casse", encoding="utf-8")
     assert m._quota_codex("2026-10-16") == m.CODEX_QUOTA_JOUR, "illisible = plafond atteint (quota non paye)"
@@ -215,7 +217,7 @@ def test_codex_ecrit_et_l_executeur_committe(tmp_path):
     sujet = subprocess.run(["git", "-C", str(d), "log", "-1", "--format=%s"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
     assert sujet.stdout.strip() == "docs(codex): ajoute a"
-    assert "_committer_pour_codex" in _appels("_delegate_to_codex")
+    assert "_committer_pour_codex" in _appels("_delegate_to_codex") | _appels("_delegate_to_codex_corps")
 
 
 def test_agy_ecrit_et_l_executeur_committe_seulement_ce_que_la_tache_a_produit(tmp_path):

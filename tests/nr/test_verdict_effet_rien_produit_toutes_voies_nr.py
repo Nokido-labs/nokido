@@ -59,7 +59,8 @@ def test_vibe_ok_done_sans_commit_est_echec_et_verdict_ecrit(monkeypatch, tmp_pa
 def test_toutes_les_voies_passent_par_la_fonction_partagee():
     for f in (T._delegate_to_agy, T._delegate_to_codex, T._delegate_to_vibe,
               T._delegate_to_claude, T._delegate_to_opencode):
-        assert "_finaliser_effet(" in inspect.getsource(f), f.__name__
+        assert "_finaliser_effet(" in "".join(   # 20/12 : voie enveloppee (948841519), corps dans _corps
+            inspect.getsource(getattr(T, n)) for n in (f.__name__, f.__name__ + "_corps") if hasattr(T, n)), f.__name__
 
 
 def test_finaliser_effet_force_l_echec_sur_rien_produit(monkeypatch, tmp_path):

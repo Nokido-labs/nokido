@@ -117,6 +117,10 @@ def test_ask_refuse_avant_tout_appel_payant(monkeypatch, cat):
     import openai
     monkeypatch.setattr(openai, "AsyncOpenAI", _Fake)
     monkeypatch.setattr(AP, "_load_api_key", lambda k: "faux")
+    # Le pare-feu d'emballage (fail-closed sans service, CI 681179b23 du 20/12) rendait un refus TEXTE avant la garde
+    # de cout : celle-ci n'etait plus jouee. On l'isole : pare-feu et SecretGuard laissent passer, la garde doit LEVER.
+    monkeypatch.setattr(AP, "_firewall_pre", lambda prov, msg, sp: (None, msg, None))
+    monkeypatch.setattr(AP, "_secret_guard_pre", lambda prov, msg: None)
     import copy
     p = copy.copy(AP._PROVIDERS["mammouth"])
     p.model = "n-existe-pas"

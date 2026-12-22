@@ -1601,14 +1601,17 @@ _RE_CLASSE_BUDGET = re.compile(r"billing_api_budget_exhausted|budget exhausted|\
 _RE_CLASSE_PALIER = re.compile(r"tier_not_allowed|\b403\b", re.I)
 _RE_CLASSE_AUTH = re.compile(r"authentication|unauthori[sz]ed|\b401\b|invalid api key|auth(?:entication)? failed", re.I)
 _RE_CLASSE_QUOTA = re.compile(r"quota|\b429\b|usage limit|limit reached|rate.?limit", re.I)
+# 20/12 (NR test_registre_indispo_politique_slot_nr) : un refus de CONSENTEMENT owner (slot headless sans autorisation)
+# est une POLITIQUE, pas une panne d'authentification : levee = autorisation effective + reconnexion verifiee.
+_RE_CLASSE_POLITIQUE = re.compile(r"slot non autorise|consentement owner", re.I)
 
 
 def classer_indisponibilite(motif, manuel: bool = False) -> str:
-    """Classe de l'erreur qui a ferme la surface : BUDGET, PALIER, AUTH, QUOTA, QUALITE (entree manuelle), INCONNU.
-    Jamais QUOTA par defaut : sans signature reconnue, INCONNU."""
+    """Classe de l'erreur qui a ferme la surface : DISABLED_BY_POLICY (consentement owner absent), BUDGET, PALIER, AUTH,
+    QUOTA, QUALITE (entree manuelle), INCONNU. Jamais QUOTA par defaut : sans signature reconnue, INCONNU."""
     t = str(motif or "")
-    for classe, rx in (("BUDGET", _RE_CLASSE_BUDGET), ("PALIER", _RE_CLASSE_PALIER), ("AUTH", _RE_CLASSE_AUTH),
-                       ("QUOTA", _RE_CLASSE_QUOTA)):
+    for classe, rx in (("DISABLED_BY_POLICY", _RE_CLASSE_POLITIQUE), ("BUDGET", _RE_CLASSE_BUDGET),
+                       ("PALIER", _RE_CLASSE_PALIER), ("AUTH", _RE_CLASSE_AUTH), ("QUOTA", _RE_CLASSE_QUOTA)):
         if rx.search(t):
             return classe
     return "QUALITE" if manuel else "INCONNU"
@@ -1623,20 +1626,29 @@ def _echeance_lue(motif, drapeau=None) -> bool:
                 or (_RE_RESETS_IN.search(t) and any(_RE_RESETS_IN.search(t).groups())))
 
 
-def lever_surface_indisponible(agent: str, par: str, raison: str) -> bool:
+def lever_surface_indisponible(agent: str, par: str, raison: str, si_marque=None) -> bool:
     """Leve UNE surface : garde l'entree, ramene `jusqu_a` a maintenant (ancienne valeur en `jusqu_a_avant_levee`),
-    ecrit `levee={par, quand, raison}` (ecriture atomique de `_ecrire_entree_indispo`). Entree absente -> False."""
+    ecrit `levee={par, quand, raison}` (ecriture atomique de `_ecrire_entree_indispo`). Entree absente -> False.
+
+    20/12 (revue REVUE_REGISTRE_INDISPO constat 2) : lecture + decision + ecriture SOUS le verrou. `si_marque` : ne lever
+    que si l'entree porte encore cette `marque` (l'appelant a decide sur elle ; remplacee entre-temps -> False)."""
     nom = (agent or "").upper()
-    d = _lire_indispo().get(nom)
-    if not nom or not isinstance(d, dict):
+    if not nom:
         return False
-    t = time.time()
-    _SURFACES_INDISPONIBLES.pop(nom, None)
-    neuf = {k: v for k, v in d.items() if k != "sonde_le"}
-    neuf["jusqu_a_avant_levee"] = d.get("jusqu_a")
-    neuf["jusqu_a"] = t
-    neuf["levee"] = {"par": str(par), "quand": t, "raison": str(raison)}
-    return _ecrire_entree_indispo(nom, neuf)
+    with _section_registre():
+        d = (_registre_indispo_lisible() or {}).get(nom)
+        if not isinstance(d, dict):
+            return False
+        if si_marque is not None and d.get("marque") != si_marque:
+            log.warning(f"  {nom} : marque changee pendant la verification -- levee abandonnee")
+            return False
+        t = time.time()
+        _SURFACES_INDISPONIBLES.pop(nom, None)
+        neuf = {k: v for k, v in d.items() if k != "sonde_le"}
+        neuf["jusqu_a_avant_levee"] = d.get("jusqu_a")
+        neuf["jusqu_a"] = t
+        neuf["levee"] = {"par": str(par), "quand": t, "raison": str(raison)}
+        return _ecrire_entree_indispo(nom, neuf)
 
 
 def marquer_surface_indisponible(agent: str, motif: str = "echec authentification",
@@ -1660,19 +1672,173 @@ def marquer_surface_indisponible(agent: str, motif: str = "echec authentificatio
     _ecrire_entree_indispo(nom, entree)
 
 
-def _ecrire_entree_indispo(nom: str, entree: dict) -> bool:
-    """UNIQUE ecrivain du registre partage (quota ET etat sain `ok`)."""
+def _politique_en_vigueur(e, maintenant: float | None = None) -> bool:
+    """Entree DISABLED_BY_POLICY non levee dont l'echeance est absente ou a venir. Une politique a echeance PASSEE
+    (exclusion owner du 07/12 « jusqu'au 13/12, retour seul ») ne protege plus rien : elle ne bloque ni un nouveau
+    refus, ni une marque QUOTA (mesure 15 h 08 : garde qui la croyait en vigueur, AGY lu disponible)."""
+    if not isinstance(e, dict) or str(e.get("classe") or "").upper() != "DISABLED_BY_POLICY" or "levee" in e:
+        return False
+    j = e.get("jusqu_a")
+    if j in (None, "", "None"):
+        return True
     try:
-        d = _lire_indispo()
-        d[nom] = entree
-        _FICHIER_INDISPO.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _FICHIER_INDISPO.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, _FICHIER_INDISPO)
+        return (time.time() if maintenant is None else float(maintenant)) < float(j)
+    except (TypeError, ValueError):
+        return True   # echeance illisible : jamais lue echue (jamais disponible sur un doute)
+
+
+def marquer_refus_politique(agent: str, motif: str, verif: str | None = None) -> bool:
+    """20/12 : refus de CONSENTEMENT owner (slot headless non autorise) -> marque DISABLED_BY_POLICY SANS echeance au
+    registre PARTAGE (tous les executeurs la voient ; `marquer_surface_indisponible` sans `jusqu_a` ne vivait que dans la
+    memoire du processus : MAMMOUTH_HEADLESS a reaffecte vers ANTIGRAVITY 36 min apres son refus). Le temps ne la leve
+    jamais : `reverifier_surface_politique` (reconnexion verifiee par `verif`) ou `lever_surface_indisponible` (owner)."""
+    nom = (agent or "").upper()
+    if not nom:
+        return False
+    t = time.time()
+    _SURFACES_INDISPONIBLES[nom] = (t, str(motif), None)
+    with _section_registre():   # revue 20/12 constat 1 : decision sur l'etat COURANT, sous verrou
+        prec = (_registre_indispo_lisible() or {}).get(nom)
+        if _politique_en_vigueur(prec) and not prec.get("verif"):
+            # pause owner deja en vigueur (sans verification automatique) : elle prime, jamais remplacee par un refus
+            # de slot qu'une simple reconnexion leverait.
+            return True
+        entree = {"marque": t, "motif": str(motif)[:200], "classe": "DISABLED_BY_POLICY",
+                  "levee_par": "autorisation owner effective puis reverifier_surface_politique('%s')" % nom}
+        if verif:
+            entree["verif"] = str(verif)
+        return _ecrire_entree_indispo(nom, entree)
+
+
+# verif -> fonction qui leve SlotHeadlessNonAutorise tant que le slot n'est pas autorise (lue a l'appel : les NR la
+# remplacent). Absente -> aucune reverification automatique : la levee reste une decision owner.
+_VERIFS_POLITIQUE = {"agy": "_env_agy", "codex": "_env_codex"}
+
+
+def reverifier_surface_politique(agent: str, par: str = "reverification") -> bool:
+    """Leve une marque DISABLED_BY_POLICY posee par `marquer_refus_politique` SEULEMENT si la reconnexion est VERIFIEE
+    (la fonction de `verif` ne refuse plus). Rend True si levee ; False si refus persistant, verification inconnue ou
+    marque absente/illisible (jamais lever sur un doute)."""
+    nom = (agent or "").upper()
+    d = _registre_indispo_lisible()
+    d = d.get(nom) if isinstance(d, dict) else None
+    if (not isinstance(d, dict) or str(d.get("classe") or "").upper() != "DISABLED_BY_POLICY"
+            or "levee" in d):
+        return False
+    fn_nom = _VERIFS_POLITIQUE.get(str(d.get("verif") or ""))
+    if not fn_nom:
+        log.info(f"  {nom} : politique sans verification connue -- levee = decision owner (lever_surface_indisponible)")
+        return False
+    try:
+        env = globals()[fn_nom]()
+        if fn_nom == "_env_codex" and _mcp_codex_connecte(Path(env["CODEX_HOME"])) is False:
+            raise SlotHeadlessNonAutorise("slot non autorise : MCP nokido-oauth non connecte")
+    except (SlotHeadlessNonAutorise, ValueError, OSError, KeyError, TypeError) as e:
+        log.warning(f"  {nom} : reconnexion NON verifiee ({type(e).__name__}) -- marque politique maintenue")
+        return False
+    # revue 20/12 constat 3 : la verification (lente) tourne hors verrou ; la levee ne vaut que pour la marque VERIFIEE.
+    return lever_surface_indisponible(nom, par, "reconnexion verifiee (%s)" % fn_nom, si_marque=d.get("marque"))
+
+
+def _marquer_refus_slot(task, defaut: str, msg: str, verif: str) -> bool:
+    """Branches SLOT_NON_AUTORISE : marque l'agent de la tache ET le nom de repli (`_ORDRE_REPLI` dit ANTIGRAVITY).
+    Rend False si une marque n'a pas atteint le registre partage : l'appelant le DIT dans son rendu (owner 14 h 57)."""
+    try:
+        agent = (task["agent"] if "agent" in task.keys() else "") or defaut
+    except Exception:  # noqa: BLE001 - tache sans agent lisible : le nom de repli suffit
+        agent = defaut
+    ok = True
+    for nom in sorted({str(agent).upper(), defaut.upper()}):
+        if not marquer_refus_politique(nom, msg, verif=verif):
+            ok = False
+            log.warning(f"  refus de consentement {nom} NON inscrit au registre partage : visible de ce processus seul")
+    return ok
+
+
+_MENTION_PROPAGATION_KO = " [registre partage NON ecrit : refus connu de ce seul processus]"
+
+
+_INDISPO_LOCK_S = float(os.environ.get("LAFORGE_INDISPO_LOCK_S", "5"))
+
+
+def _verrou_indispo():
+    """Verrou fichier inter-processus du registre (primitive filelock deja utilisee par forge_key_rotation /
+    forge_state_manager), ou None si filelock est absent (le DIRE, pas le taire)."""
+    try:
+        from filelock import FileLock
+    except Exception as e:  # noqa: BLE001
+        log.error(f"  filelock INDISPONIBLE ({type(e).__name__}) : registre des surfaces ecrit SANS exclusion")
+        return None
+    # 20/12 (revue, decision sous verrou) : UNE instance par chemin -> reentrante dans le meme fil (filelock compte les
+    # acquisitions) : un ecrivain qui tient deja la section peut appeler _ecrire_entree_indispo sans s'auto-bloquer.
+    chemin = str(_FICHIER_INDISPO) + ".lock"
+    v = _VERROUS_INDISPO.get(chemin)
+    if v is None:
+        v = _VERROUS_INDISPO[chemin] = FileLock(chemin, timeout=_INDISPO_LOCK_S)
+    return v
+
+
+_VERROUS_INDISPO: dict = {}
+
+
+def _section_registre():
+    """Section critique lecture + decision + ecriture du registre (verrou reentrant, ou rien si filelock absent)."""
+    import contextlib
+    v = _verrou_indispo()
+    return v if v is not None else contextlib.nullcontext()
+
+
+def _ecrire_entree_indispo(nom: str, entree: dict) -> bool:
+    """UNIQUE ecrivain du registre partage (quota ET etat sain `ok`).
+
+    20/12 (NR test_registre_indispo_politique_slot_nr, 4 processus x 15 ecritures) : lire-modifier-ecrire SOUS verrou
+    inter-processus, temporaire UNIQUE (le `.tmp` commun faisait echouer `os.replace` d'un ecrivain concurrent : entree
+    perdue). Un registre EXISTANT mais illisible n'est jamais ecrase (les marques politiques qu'il porte seraient
+    perdues) : ecriture refusee, dite."""
+    import contextlib
+    import tempfile
+
+    tmp = None
+    verrou = _verrou_indispo()
+    try:
+        with (verrou if verrou is not None else contextlib.nullcontext()):
+            p = Path(_FICHIER_INDISPO)
+            if p.exists():
+                d = _registre_indispo_lisible()
+                if d is None:
+                    log.error(f"  registre des surfaces ILLISIBLE ({p.name}) : ecriture de {nom} refusee (fail-closed)")
+                    return False
+            else:
+                d = {}
+            prec = d.get(nom)
+            if (_politique_en_vigueur(prec) and str(entree.get("classe") or "").upper() != "DISABLED_BY_POLICY"
+                    and "levee" not in entree):
+                # 20/12 (owner 14 h 57) : une marque QUOTA a echeance, un etat `ok` ou une sonde n'effacent jamais une
+                # politique non levee (elle expirerait alors avec eux) : seule une levee explicite la remplace.
+                log.warning(f"  {nom} : politique owner en vigueur -- ecriture ({entree.get('motif', '')[:60]}) refusee")
+                return False
+            d[nom] = entree
+            p.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(d, ensure_ascii=False, indent=1))
+            for essai in range(6):
+                try:
+                    os.replace(tmp, p)
+                    tmp = None
+                    break
+                except PermissionError:   # lecteur Windows qui tient la cible ouverte : bref, on reessaie
+                    if essai == 5:
+                        raise
+                    time.sleep(0.05 * (essai + 1))
         return True
     except OSError as e:
         log.warning(f"  registre des surfaces indisponibles NON ecrit ({type(e).__name__}) : {nom} en memoire seule")
         return False
+    finally:
+        if tmp:
+            with contextlib.suppress(OSError):
+                Path(tmp).unlink()
 
 
 def _preuve_sante_agy(ok: bool, effet: str, detail: str) -> bool:
@@ -1716,6 +1882,10 @@ def surface_est_indisponible(agent: str, maintenant: float | None = None) -> str
     if nom == "CLAUDE_HEADLESS_API":  # DLG-023 : marque historique sous l'ancien nom comptee sous le canonique
         cles = cles + ("CLAUDE_HEADLESS",)
     partage = _registre_indispo_lisible()
+    if partage is None and Path(_FICHIER_INDISPO).exists():
+        # 20/12 (owner : « inconnu ou illisible n'est jamais declare disponible ») : registre present mais illisible ->
+        # INCERTAIN, la surface n'est pas une cible ; absent (premier demarrage) -> personne n'est marque.
+        return "INCERTAIN : registre partage des surfaces illisible -- jamais lu disponible"
     for cle in cles:
         entree = _SURFACES_INDISPONIBLES.get(cle)
         if entree is not None and partage is not None and cle not in partage:
@@ -3425,7 +3595,12 @@ def _ecrire_permission_mcp_agy(p) -> None:
 # SEC-COF-010 (17/12, NR test_env_delegue_liste_blanche_nr) : l'environnement d'un agent DELEGUE se construit en liste
 # BLANCHE. Primitive UNIQUE dans tools/forge_acp_client.py (aussi utilisee par ACPClient.start : OpenCode, Mammouth) ;
 # reimportee ici pour AGY, jamais recopiee.
-from forge_acp_client import environnement_delegue, mode_env_delegue  # noqa: E402  pylint: disable=wrong-import-position
+# 20/12 (NR test_import_palier_paquet_nr, rouge) : l'import nu echouait sous le paquet nokido_agent (tools/ absent de
+# sys.path) ; meme repli que court_tache.
+try:
+    from forge_acp_client import environnement_delegue, mode_env_delegue  # noqa: E402  pylint: disable=wrong-import-position
+except ImportError:
+    from nokido_agent.tools.forge_acp_client import environnement_delegue, mode_env_delegue  # noqa: E402
 
 
 def _env_agy(slot: str | None = None) -> dict[str, str]:
@@ -8292,6 +8467,8 @@ def _delegate_to_agy(task: sqlite3.Row, token: str, _conseil: dict | None = None
         msg = str(e) if isinstance(e, SlotHeadlessNonAutorise) else (
             "slot non autorise : consentement owner requis (profil illisible : %s)" % type(e).__name__)
         log.warning(f"  DELEGATE {task_id[:24]} -> AGY refuse : {msg}")
+        if not _marquer_refus_slot(task, "ANTIGRAVITY", msg, "agy"):   # 20/12 : visible des autres executeurs
+            msg += _MENTION_PROPAGATION_KO   # registre partage NON ecrit : dit dans le rendu, jamais tu
         return _fin(False, msg, verdict="SLOT_NON_AUTORISE")
     env, _hors_liste = environnement_delegue(env_slot, base=_os.environ)
     if _hors_liste:
@@ -8507,7 +8684,9 @@ def _delegate_to_agy(task: sqlite3.Row, token: str, _conseil: dict | None = None
 CODEX_AGENT = "CODEX"
 # 19/11 (decision owner, choix multiple) : 3 -> 10. Le plafond de 3 datait du 15/10 (quota Codex compte non paye) ; il
 # etait atteint avec 76 % de quota fournisseur restant. Il reste un garde-fou contre une boucle de delegation.
-CODEX_QUOTA_JOUR = int(os.environ.get("LAFORGE_CODEX_QUOTA_JOUR", "10"))
+# 20/12 (decision owner, choix multiple ; quota MENSUEL fournisseur a 89 %) : 10 -> 20. Ce plafond est INTERNE : l'avoir
+# atteint ne dit pas que Codex est indisponible (DISABLED_BY_POLICY != RESOURCE_UNAVAILABLE).
+CODEX_QUOTA_JOUR = int(os.environ.get("LAFORGE_CODEX_QUOTA_JOUR", "20"))
 CODEX_TIMEOUT_S = int(os.environ.get("LAFORGE_CODEX_TIMEOUT_S", "2400"))
 _CODEX_QUOTA = ROOT / "sandbox" / "codex_autonome_quota.json"
 _HARNESS_JOBS = ROOT / "sandbox" / "harness_jobs"
@@ -8818,7 +8997,9 @@ def _attendre_harness(job: Path, delai_s: float, attente_file_s: float | None = 
 # Effort de raisonnement par TAILLE de tache (owner 17/10 : « des modeles plus faibles selon la complexite » ; mesure :
 # une reponse exploratoire au defaut medium a coute >= 9 % du quota MENSUEL Codex Free). Taille inconnue -> aucun
 # reglage : UNKNOWN n'est pas S, le defaut de la config owner reste.
-_EFFORT_CODEX_PAR_TAILLE = {"S": "low", "M": "medium", "L": "high"}
+_EFFORT_CODEX_PAR_TAILLE = {"S": "low", "M": "medium", "L": "high"}   # historique : Codex Free ne regle pas l'effort
+# 20/12 : les deux modeles VISIBLES au compte (models_cache.json) ; repli si forge_palier_effort est illisible.
+_MODELE_CODEX_PAR_TAILLE = {"S": "gpt-5.6-luna", "M": "gpt-6-luna", "L": "gpt-6-luna"}
 _RE_TAILLE = re.compile(r"(?<![A-Za-z])taille\s*[:=]?\s*([SML])\b")
 
 
@@ -8848,19 +9029,20 @@ def _args_codex(wt: Path, taille: str | None = None, tache: str | None = None) -
     # Meme reglage que le profil owner interactif (`[windows] sandbox = 'unelevated'`, sans elevation).
     # NR : test_codex_bac_windows_nr.py
     args += ["-c", 'windows.sandbox="unelevated"']
-    # 30/10 : UNE table modele+effort (forge_palier_effort, surface "codex", cle verifiee config-reference.md) ;
-    # l'ancienne table locale reste le repli si le module est illisible.
-    # Taille inconnue : AUCUN drapeau, Codex garde son defaut (contrat de test_codex_effort_selon_taille_nr).
-    effort = None
+    # 20/12 (owner : « y a pas d'effort sur codex, que deux modeles joignables » ; quota mensuel Free tres petit) :
+    # la TAILLE choisit le MODELE (forge_palier_effort, surface "codex"), jamais d'effort. Table locale = repli si le
+    # palier est illisible. Taille inconnue : AUCUN drapeau, le profil owner decide.
+    # NR : test_codex_effort_selon_taille_nr, test_palier_codex_effort_nr
+    modele = None
     if str(taille or "").upper() in ("S", "M", "L"):
         try:
             from forge_palier_effort import resoudre as _resoudre_palier
-            effort = _resoudre_palier("codex", str(taille).upper()).get("effort")
+            modele = _resoudre_palier("codex", str(taille).upper()).get("modele")
         except Exception as _e_pal:  # noqa: BLE001
             log.debug("palier codex illisible (%s) : table locale", type(_e_pal).__name__)
-        effort = effort or _EFFORT_CODEX_PAR_TAILLE.get(str(taille).upper())
-    if effort:
-        args += ["-c", 'model_reasoning_effort="%s"' % effort]
+        modele = modele or _MODELE_CODEX_PAR_TAILLE.get(str(taille).upper())
+    if modele:
+        args += ["-m", str(modele)]
     if tache:
         # 18/11 (job_64d451ff) : la session MCP OAuth de Codex etait lue PARTAGE par cible_ecriture -> governed_edit
         # ecrivait dans l'arbre partage. En-tetes non secrets (codex-rs StreamableHttp : http_headers a cote de
@@ -9642,6 +9824,8 @@ def _delegate_to_codex_corps(task, token: str) -> None:
         msg = str(e) if isinstance(e, SlotHeadlessNonAutorise) else (
             "slot non autorise : consentement owner requis (profil illisible : %s)" % type(e).__name__)
         log.warning(f"  DELEGATE {str(task_id)[:24]} -> CODEX refuse : {msg}")
+        if not sur_gratuit and not _marquer_refus_slot(task, "CODEX", msg, "codex"):   # slot DEDIE seulement
+            msg += _MENTION_PROPAGATION_KO   # registre partage NON ecrit : dit dans le rendu, jamais tu
         _clore_delegation(task_id, token, False, msg, verdict="SLOT_NON_AUTORISE")
         return
     _avant = _etat_git(wt)
@@ -12006,14 +12190,15 @@ def _principal_hors_quota(modele, inst_cfg: dict) -> str | None:
     return _modele_hors_quota(*couple)
 
 
-def _prompt_opencode_veille(client, sid, texte, timeout):
+def _prompt_opencode_veille(client, sid, texte, timeout, chemin=None):
     """client.prompt + veilleur du journal OpenCode : une panne fournisseur n'y est ecrite que dans le journal
     (mesure 28/10 : SilenceACP 300 s). Panne lue -> QuotaJournalOpenCode (« quota exceeded ») -> repli immediat."""
     try:
         import forge_opencode_journal as _foj
     except ImportError:
         from tools import forge_opencode_journal as _foj
-    return _foj.prompt_avec_veilleur(client, sid, texte, timeout, quota_re=_RE_QUOTA)
+    # chemin : journal du CLI REELLEMENT lance (profil du slot) ; None = defaut OpenCode owner (LAFORGE_OPENCODE_LOG)
+    return _foj.prompt_avec_veilleur(client, sid, texte, timeout, chemin=chemin, quota_re=_RE_QUOTA)
 
 
 def _modele_de_la_tache(desc: str, modele_instance: str) -> str:
@@ -13067,6 +13252,20 @@ def commande_autorisation_mammouth(slot: str = "1") -> str:
     return f"{poses}; mammouth mcp auth nokido-oauth"
 
 
+def _journal_mammouth(env: dict):
+    """Journal du CLI Mammouth du slot : XDG_DATA_HOME/<app>/log/opencode.log (app = mammouth, sinon opencode, le fork
+    hesite). Sans XDG_DATA_HOME : None (jamais un journal invente). Vecu 20/12 : le veilleur lisait le journal OpenCode
+    de l'owner, 179 « quota exceeded » Gemini invisibles -> SilenceACP 300 s. NR test_mammouth_journal_veilleur_nr."""
+    base = (env or {}).get("XDG_DATA_HOME")
+    if not base:
+        return None
+    for app in ("mammouth", "opencode"):
+        j = Path(base) / app / "log" / "opencode.log"
+        if j.exists():
+            return j
+    return Path(base) / "mammouth" / "log" / "opencode.log"
+
+
 def _env_mammouth(couple: str | None = None, slot: str = "1") -> dict:
     """Env de l'enfant : PROFIL DEDIE du slot (XDG_* + config propre au slot), cle du SEUL provider du couple (moindre
     privilege). Hub joint en OAuth par mammouth lui-meme, avec le magasin du slot : aucun jeton passe ici.
@@ -13165,13 +13364,16 @@ def _delegate_to_mammouth(task, token: str, _conseil: dict | None = None) -> Non
         with _battement_delegation(inst, task_id):
             _t0 = time.time()
             client.silence_max = OPENCODE_SILENCE_S + _rallonge_veille_s(_taille_tache(desc), couple, {})
-            res = _prompt_opencode_veille(client, sid, prompt_text, OPENCODE_TIMEOUT_S)
+            _journal_mb = _journal_mammouth(env_slot)
+
+            def _veille_mb(c, s, t, d):
+                return _prompt_opencode_veille(c, s, t, d, chemin=_journal_mb)
+            res = _veille_mb(client, sid, prompt_text, OPENCODE_TIMEOUT_S)
             detail = (res.get("text") if isinstance(res, dict) else str(res)) or ""
             tours, derniere = 1, detail.strip()
             while _doit_relancer(detail) and tours < OPENCODE_MAX_TOURS and time.time() - _t0 < OPENCODE_TIMEOUT_S:
                 tours += 1
-                res = _prompt_opencode_veille(client, sid, _RELANCE_OPENCODE,
-                                              max(60, int(OPENCODE_TIMEOUT_S - (time.time() - _t0))))
+                res = _veille_mb(client, sid, _RELANCE_OPENCODE, max(60, int(OPENCODE_TIMEOUT_S - (time.time() - _t0))))
                 suite = (res.get("text") if isinstance(res, dict) else str(res)) or ""
                 detail = f"{detail}\n[tour {tours}] {suite}"
                 if suite.strip() == derniere:   # cliquet : meme sortie = aucun progres
@@ -13824,6 +14026,19 @@ def _est_echec_travail(detail: str) -> bool:
     return bool(_RE_ECHEC_TRAVAIL.search(str(detail or "")))
 
 
+# 20/12 (NR test_refus_pare_feu_pas_panne_fournisseur_nr) : un refus du PARE-FEU SEMANTIQUE arrive sous l'erreur ACP
+# generique -32603 ; ce n'est pas une panne fournisseur : le reaffecter promenait un contenu REFUSE de surface en surface
+# (identite : Nemotron, GPT-OSS, ANTIGRAVITY, puis CODEX slot gratuit externe). Il revient a l'integrateur.
+# Emission cote proxy : tools/forge_openai_proxy.py (a59ad7499, refus en 400).
+_RE_REFUS_PARE_FEU = re.compile(r"blocked by (?:the )?semantic firewall|semantic firewall\s*(?:block|den)|"
+                                r"bloqu\w* par le pare-feu|pare-feu s[eé]mantique\s*(?:refus|bloqu)", re.I)
+
+
+def est_refus_pare_feu(detail) -> bool:
+    """Vrai si le DEBUT de la sortie dit un refus du pare-feu semantique (meme critere de tete que _panne_cli)."""
+    return bool(_RE_REFUS_PARE_FEU.search(str(detail or "").lstrip()[:600]))
+
+
 def _panne_cli(detail: str) -> str | None:
     """Motif si la sortie d'un CLI COMMENCE par une erreur de fournisseur (429, 402, rate limit...), None sinon.
 
@@ -13832,6 +14047,9 @@ def _panne_cli(detail: str) -> str | None:
     _RE_PANNE_INFRA (meme critere que verdict_automatique)."""
     tete = str(detail or "").lstrip()[:400]
     if not re.match(r"(error|erreur|\[NON LIVR[EÉ]\])", tete, re.I):
+        return None
+    if est_refus_pare_feu(detail):
+        log.warning("  refus du PARE-FEU SEMANTIQUE (pas une panne fournisseur) : aucune reaffectation, retour integrateur")
         return None
     if (_RE_PANNE_INFRA.search(tete)
             or re.search(r"rate limit|overloaded|surcharg|service unavailable|-32603", tete, re.I)):
@@ -14301,10 +14519,15 @@ _RENDUS_PRESERVES: dict = {}   # DLG-034 : (task_id, agent) -> chemin deja ecrit
 
 def _preserver_rendu_une_fois(task_id, agent: str, rendu: str) -> tuple[str | None, str | None]:
     """DLG-034 : `_preserver_rendu_delegue` au plus UNE fois par (tache, agent) : `_fin_de_voie` ecrit, `_reaffecter`
-    reutilise le meme chemin (jamais deux fichiers pour le meme rendu). Une cause d'echec n'est pas memorisee."""
-    cle = (str(task_id), str(agent or ""))
+    reutilise le meme chemin (jamais deux fichiers pour le meme rendu). Une cause d'echec n'est pas memorisee.
+    20/12 (CI 681179b23) : la cle porte l'EMPREINTE du rendu et le chemin memorise doit vivre sous la racine courante ;
+    sinon un rendu vide ou different heritait du fichier d'un rendu precedent (`rendu_preserve: true` faux)."""
+    if not _caviarder(rendu or "").strip():
+        return _preserver_rendu_delegue(task_id, agent, rendu)   # rendu vide : jamais de reutilisation
+    import hashlib as _hl
+    cle = (str(task_id), str(agent or ""), _hl.sha256((rendu or "").encode("utf-8", "replace")).hexdigest())
     deja = _RENDUS_PRESERVES.get(cle)
-    if deja and Path(deja).is_file():
+    if deja and Path(deja).is_file() and Path(deja).resolve().is_relative_to(_RACINE_DEPOT.resolve()):
         return deja, None
     chemin, cause = _preserver_rendu_delegue(task_id, agent, rendu)
     if chemin:

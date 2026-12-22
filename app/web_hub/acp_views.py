@@ -127,15 +127,33 @@ def _lire_queue(path, n: int) -> list:
     return out[-n:]
 
 
+# Audit CF19C F-48de4f996b : /api/acp/sessions recomptait chaque journal jusqu'a EOF a chaque requete.
+# Cache par chemin : (octets deja comptes, mtime_ns, lignes). Journal append-only : on ne relit que la suite ;
+# un journal plus court que la part comptee (tronque, remplace) est recompte depuis le debut.
+_CACHE_COMPTE: dict = {}
+_CACHE_COMPTE_MAX = 512
+
+
 def _compter_lignes(path) -> int:
-    """Comptage par blocs de 64 Ko : memoire constante."""
-    total = 0
+    """Comptage incremental par blocs de 64 Ko : memoire constante, seuls les octets ajoutes sont relus."""
+    cle = str(path)
+    st = Path(path).stat()
+    prec = _CACHE_COMPTE.get(cle)
+    if prec and prec[0] == st.st_size and prec[1] == st.st_mtime_ns:
+        return prec[2]
+    decalage, total = (prec[0], prec[2]) if prec and prec[0] <= st.st_size else (0, 0)
     with open(path, "rb") as f:
+        f.seek(decalage)
         while True:
             bloc = f.read(_BLOC)
             if not bloc:
-                return total
+                break
             total += bloc.count(b"\n")
+            decalage += len(bloc)
+    if len(_CACHE_COMPTE) >= _CACHE_COMPTE_MAX and cle not in _CACHE_COMPTE:
+        _CACHE_COMPTE.clear()
+    _CACHE_COMPTE[cle] = (decalage, st.st_mtime_ns, total)
+    return total
 
 
 def _etat_session(queue: list) -> str:

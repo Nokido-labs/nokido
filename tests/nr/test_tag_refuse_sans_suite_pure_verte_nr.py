@@ -85,6 +85,13 @@ def test_main_distant_d_une_autre_version_aucun_tag(poses):
 def test_pousser_dist_ne_pose_plus_le_tag(poses, monkeypatch):
     monkeypatch.setattr(rc, "_refus_preuve_du_lot", lambda version, tete, lot: None)
     monkeypatch.setattr(rc, "_refus_brouillon", lambda version, jeton, lot, api: None)
+    # 20/12 (job_8c4d00dda1cc) : depuis REL-SIGN-001 / REL-PR, pousser_dist appelle le bot publieur EN PROCESSUS ; sans
+    # doublure le test lisait la VRAIE cle de l'App (absente -> ok False, rouge depuis). L'ordre (aucun tag pose ici)
+    # reste le seul objet de ce NR : publication directe doublee, commit verifie.
+    monkeypatch.setattr(rc, "_bot_publieur", lambda: (
+        lambda *a, **k: {"verdict": True, "oid_final": OID, "verified": True}, lambda *a, **k: None))
+    monkeypatch.setattr(rc, "_release_par_pr", lambda: (
+        lambda: {"actif": False}, lambda *a, **k: {}, lambda *a, **k: None, lambda *a, **k: None))
 
     def lancer(argv, env=None):
         if "--verify" in argv:

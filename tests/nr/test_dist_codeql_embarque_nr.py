@@ -26,3 +26,10 @@ def test_codeql_se_declenche_sur_les_branches_publiques_et_chaque_semaine():
     assert on.get("schedule"), "analyse hebdomadaire attendue"
     etapes = [s.get("uses", "") for s in doc["jobs"]["analyse"]["steps"]]
     assert any("codeql-action/analyze@" in u and len(u.split("@")[1]) == 40 for u in etapes), "action epinglee par SHA"
+
+
+def test_codeql_saute_sur_un_depot_prive_et_seulement_la():
+    # Decision owner 22/12 : sans Advanced Security, chaque push prive sortait rouge. Le public doit rester analyse :
+    # la condition porte sur la visibilite du depot, pas sur une branche ni sur un nom.
+    doc = yaml.safe_load((RACINE / ".github/workflows/codeql.yml").read_text(encoding="utf-8"))
+    assert doc["jobs"]["analyse"]["if"] == "${{ !github.event.repository.private }}"

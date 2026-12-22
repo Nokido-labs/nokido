@@ -506,3 +506,39 @@ def purger_dossiers_release(
         if not d.exists():
             supprimes.append(d)
     return supprimes
+
+
+# Champs d'en-tete PAX porteurs de l'horloge ou de l'identite du runner : ils survivraient a m.mtime/m.uid.
+_PAX_VOLATILS = ("mtime", "atime", "ctime", "uid", "gid", "uname", "gname")
+
+
+def normaliser_sdist(chemin, sde: int) -> str:
+    """Reecrit un sdist .tar.gz aux octets DETERMINISTES (L4R-REPRO-001) et rend son sha256.
+
+    Mesure SLSA du 21/12 (runs 50817277997 / 50817318920, meme SHA) : contenu identique, octets differents. setuptools
+    ne lit pas SOURCE_DATE_EPOCH pour le sdist : chaque entree tar garde le mtime du checkout, l'en-tete gzip l'heure
+    du build. Ici : entrees triees par nom, mtime = `sde`, proprietaires effaces, en-tete gzip date de `sde` et sans
+    nom de fichier. Le CONTENU n'est jamais touche (NR tests/nr/test_sdist_reproductible_nr.py).
+    """
+    import gzip
+    import hashlib
+    import io
+    import tarfile
+
+    p = Path(chemin)
+    sde = int(sde)
+    with tarfile.open(p, "r:gz") as src:
+        membres = [(m, src.extractfile(m).read() if m.isfile() else None) for m in src.getmembers()]
+    tampon = io.BytesIO()
+    with tarfile.open(fileobj=tampon, mode="w", format=tarfile.PAX_FORMAT) as dst:
+        for m, data in sorted(membres, key=lambda x: x[0].name):
+            m.mtime = sde
+            m.uid = m.gid = 0
+            m.uname = m.gname = ""
+            m.pax_headers = {k: v for k, v in m.pax_headers.items() if k not in _PAX_VOLATILS}
+            dst.addfile(m, io.BytesIO(data) if data is not None else None)
+    gz = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=gz, mtime=sde, compresslevel=9) as g:
+        g.write(tampon.getvalue())
+    p.write_bytes(gz.getvalue())
+    return hashlib.sha256(gz.getvalue()).hexdigest()

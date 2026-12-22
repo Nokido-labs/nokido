@@ -37,6 +37,10 @@ carto = pytest.importorskip(
 )
 
 
+# Timeout 180 s (CI b466f5329 du 20/12) : 18 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
 def _classer(src: str, nom: str = "essai.py"):
     """Passe une source en memoire au classeur et rend ses sites."""
     return carto.classer_source(src, nom)

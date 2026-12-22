@@ -33,6 +33,9 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+# erreur_publique au niveau module : 2 des 6 usages n'avaient pas d'import local -> NameError sur
+# /forge/reseau quand le hub est muet (test_hub_muet_dit_tiret_et_raison rouge depuis f9ae832c8).
+from app.web_hub import erreur_publique, url_http_sure
 from app.web_hub.htmx_helpers import htmx_layout
 
 HUB_BASE = "http://127.0.0.1:8766"
@@ -442,7 +445,8 @@ def exposition(ring, statuts=None) -> dict:
             e = publiees.get("proto_" + nom.lower()) or {}
             flux = e.get("flux_natif") or {}
             if e.get("derniere_version"):
-                ligne.update(derniere_publiee=e["derniere_version"], url_publiee=flux.get("url"),
+                # Audit CF19C F-bdf1c8d938 : seul un lien http(s) devient href, le reste s'affiche en texte.
+                ligne.update(derniere_publiee=e["derniere_version"], url_publiee=url_http_sure(flux.get("url")),
                              mesure="flux %s" % (flux.get("statut") or "?"))
             else:
                 ligne["mesure"] = "jamais mesure (tools/forge_cli_version_watch.py n'a pas encore lu ce flux)"

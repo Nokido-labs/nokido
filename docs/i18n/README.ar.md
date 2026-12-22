@@ -97,6 +97,14 @@ docker compose -f docker/nokido/docker-compose.yml --profile core up -d
 
 ثم يجب أن `curl http://localhost:8766/health` يستجيب. `pyproject.toml` يعلن عن **17 إضافة** (بالإضافة to الحزم `all` و `full`). المتطلبات، مسارات Docker/الأصلية، والتحقق: [التثبيت](../../docs/README_complet.md#-installation) · [التحقق](../../docs/README_complet.md#-verify-the-installation) · [الاستخدام الأول](../../docs/README_complet.md#-first-use).
 
+## 📊 إحصاءات عامة
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="إحصاءات عامة" width="1200"></p>
+
+نسخ مرآة للقراءة فقط من هذا المستودع: [Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) —
+البلاغات والمساهمات على GitHub. تُقاس كل منصة بوحدتها الخاصة، ولا تُجمع الأرقام أبدًا.
+
 ## 🔌 توصيل عميل
 
 المركز يخدم MCP على `http://localhost:8766/mcp`. العملاء والوسائط المدعومة:

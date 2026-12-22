@@ -158,7 +158,9 @@ def test_dlg030_toutes_les_voies_passent_par_fin_de_voie():
     }
     for voie, (genre_cle, val_cle) in attendus.items():
         fn = fonctions[voie]
-        appels = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
+        # 20/12 (famille 948841519) : une voie enveloppee garde son corps dans <voie>_corps ; le contrat porte sur les deux.
+        appels = [n for f in (fn, fonctions.get(voie + "_corps")) if f is not None
+                  for n in ast.walk(f) if isinstance(n, ast.Call)]
         fin_calls = [
             c for c in appels
             if isinstance(c.func, ast.Name) and c.func.id == "_fin_de_voie"

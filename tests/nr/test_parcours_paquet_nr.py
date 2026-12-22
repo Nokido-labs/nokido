@@ -98,7 +98,9 @@ def test_nokido_hub_sans_dependances_serveur_dit_quoi_installer(monkeypatch, cap
 
 
 @pytest.mark.parametrize("reponse, attendu", [
-    ((200, None, 'data: {"result":{"content":[{"type":"text","text":"docs/wiki/01-Installation.md ..."}]}}'), "SERVI"),
+    # Le juge exige la commande reelle (COMMANDE_INSTALLATION = "pip install" + "nokido-agent") : un titre de page
+    # seul ne prouve plus qu'on a servi la bonne reponse (CI 6562cce31 du 20/12).
+    ((200, None, 'data: {"result":{"content":[{"type":"text","text":"docs/wiki/01-Installation.md : pip install nokido-agent"}]}}'), "SERVI"),
     ((200, None, '{"result":{"content":[{"type":"text","text":"GATE_DENIED: ring 3 <= requis 2"}]}}'), "REFUSE"),
     ((200, None, '{"result":{"content":[],"isError": true}}'), "REFUSE"),
     ((None, None, "ConnectionRefusedError"), "ILLISIBLE"),
@@ -116,7 +118,7 @@ def test_appel_anonyme_mesure_pas_juge(monkeypatch, reponse, attendu):
 
 
 @pytest.mark.parametrize("sortie, attendu", [
-    ((0, "01-Installation.md -- How do I install Nokido with pip"), "PASS"),
+    ((0, "01-Installation.md -- How do I install Nokido with pip : pip install nokido-agent"), "PASS"),
     ((0, "GATE_DENIED: ring 3 <= requis 2 ... Installation"), "FAIL"),
     ((1, "Traceback ... Installation"), "FAIL"),
 ])

@@ -124,7 +124,8 @@ def test_ring1_voie_de_delegation_continue(monde, monkeypatch):
                                   "_delegate_to_opencode", "_delegate_to_mammouth"])
 def test_chaque_voie_passe_son_executant_et_echoue_avant_lancement(voie):
     import inspect
-    src = inspect.getsource(getattr(T, voie))
+    src = "".join(inspect.getsource(getattr(T, n)) for n in (voie, voie + "_corps")
+                  if hasattr(T, n))   # 20/12 : voie enveloppee (948841519), corps dans _corps
     i_serv = src.find("servir_documents_cites(")
     assert i_serv != -1
     assert "agent=" in src[i_serv:src.find(")", src.find("context_ledger.db", i_serv)) + 1], voie

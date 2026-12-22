@@ -122,9 +122,21 @@ def _isoler_fuse(monkeypatch):
 def test_fuse_inclut_critical_monte(monkeypatch):
     _isoler_fuse(monkeypatch)
     # Revue 16/12 : le percept fait avancer la porte, puis LIT les montes recents (vus par tous les lecteurs).
-    monkeypatch.setattr(fce, "monter_vers_cognition", lambda limite=200: [])
-    monkeypatch.setattr(fce, "montes_recents", lambda fenetre_s=900.0, limite=8: [
-        {"kind": "boom", "producer": "prod", "seq": 7, "saillance": 1.0, "epistemic": "OBSERVATION"}])
+    # 20/12 (garde-pure, rouge joue SEUL job_155fe329efe5) : _fuse_calcule importe nokido_agent.app.forge_critical_events ;
+    # si l'import du test est retombe sur le nom nu, ce sont DEUX objets module : on double les deux.
+    import importlib
+    import sys as _sys
+    cibles = {id(fce): fce}
+    for nom in ("nokido_agent.app.forge_critical_events", "forge_critical_events"):
+        try:
+            m = _sys.modules.get(nom) or importlib.import_module(nom)
+            cibles[id(m)] = m
+        except Exception:  # noqa: BLE001 - nom non importable ici : rien a doubler
+            pass
+    for m in cibles.values():
+        monkeypatch.setattr(m, "monter_vers_cognition", lambda limite=200, **k: [])
+        monkeypatch.setattr(m, "montes_recents", lambda fenetre_s=900.0, limite=8: [
+            {"kind": "boom", "producer": "prod", "seq": 7, "saillance": 1.0, "epistemic": "OBSERVATION"}])
     p = fpf._fuse_calcule()
     assert "boom@prod (7)" in p["focus"] and p["salience"] >= 1.0
 

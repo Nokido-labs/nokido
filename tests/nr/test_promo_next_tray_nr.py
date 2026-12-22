@@ -82,8 +82,17 @@ def test_go_public_seulement_dans_l_env_enfant(monkeypatch):
 
 
 def test_tray_deux_fenetres_et_aucun_go_public_durable():
-    src = (ROOT / "tools" / "nokido_tray.py").read_text(encoding="utf-8")
-    assert "def _confirmer_publication_par_fenetre" in src
-    assert "preparer_promo_next(" in src
-    assert 'os.environ["NOKIDO_GO_PUBLIC' not in src and "os.environ['NOKIDO_GO_PUBLIC" not in src
-    assert "putenv" not in src
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    import ast
+    arbre = ast.parse((ROOT / "tools" / "nokido_tray.py").read_text(encoding="utf-8"))
+
+    def _nom(f):
+        return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+
+    assert any(isinstance(n, ast.FunctionDef) and n.name == "_confirmer_publication_par_fenetre" for n in ast.walk(arbre))
+    appels = [c for c in ast.walk(arbre) if isinstance(c, ast.Call)]
+    assert any(_nom(c.func) == "preparer_promo_next" for c in appels)
+    # aucun GO public DURABLE : ni os.environ["NOKIDO_GO_PUBLIC..."] ecrit, ni putenv
+    assert not any(isinstance(s, ast.Subscript) and isinstance(s.value, ast.Attribute) and s.value.attr == "environ"
+                   and str(getattr(s.slice, "value", "")).startswith("NOKIDO_GO_PUBLIC") for s in ast.walk(arbre))
+    assert not any(_nom(c.func) == "putenv" for c in appels)

@@ -25,6 +25,12 @@ from nokido_agent.app import forge_agent_proxy as ap  # noqa: E402
 from nokido_agent.app import forge_provider_alias as alias  # noqa: E402
 
 
+import pytest  # noqa: E402
+
+# Timeout 180 s (CI b466f5329 du 20/12) : 19 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
 def _registre():
     if not ap._PROVIDERS:
         ap._init_registry()

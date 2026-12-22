@@ -46,11 +46,20 @@ def _lignes_42():
     debut = t.index("### 4.2 Source (source-requirements.md)")
     fin = t.index("Verdict de niveau", debut)
     rows = {}
+    statut = 3
     for ligne in t[debut:fin].splitlines():
+        cols = [c.strip() for c in ligne.strip().strip("|").split("|")]
+        # 20/12 (garde-pure, rouge) : la matrice a gagne une colonne ID en tete ; l'index fixe 3 lisait la PREUVE (le
+        # test positif passait a vide, le negatif voyait un texte). Colonne du statut = celle de l'en-tete « Statut ».
+        if ligne.startswith("|") and "`SLSA-SRC-" not in ligne:
+            idx = [i for i, c in enumerate(cols) if c.lower().startswith(("statut", "verdict"))]
+            if idx:
+                statut = idx[0]
+            continue
         m = re.search(r"`SLSA-SRC-([A-Z-]+)`", ligne)
         if ligne.startswith("|") and m:
-            cols = [c.strip() for c in ligne.strip().strip("|").split("|")]
-            rows[m.group(1)] = (cols, ligne)
+            # cols[3] = statut, quelle que soit la position de la colonne dans la matrice
+            rows[m.group(1)] = (cols[:3] + [cols[statut]] + cols[3:], ligne)
     return rows
 
 

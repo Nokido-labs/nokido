@@ -81,3 +81,53 @@ def test_repreneur_sans_contexte_refuse_non_mesure():
 
 def test_champ_absent_est_declare_non_couvert():
     assert "contexte_reprise_hash" in _preuve(None)["non_couvert"]
+
+
+# --- 22/12 : la reprise compare le FAIT JUGE d'un poste du profil, pas ses octets ------------------------------------
+# Mesure (job_a859a4c6e561) : CI de reference verte sur 0f4e023db, puis une note ajoutee a MEMORY.md, et le runner a
+# refuse la preuve : push rouge sans aucun test en echec. Le seul juge de ce fichier compare sa TAILLE a un plafond.
+
+def _index(monkeypatch, chemin):
+    import forge_context_budget as B
+    monkeypatch.setattr(B, "RESIDENT_PROFIL", [("MEMORY.md", chemin)])
+    return B
+
+
+def test_une_note_ajoutee_sous_le_plafond_n_invalide_pas_la_preuve(monkeypatch, tmp_path):
+    import ci_local
+    f = tmp_path / "MEMORY.md"
+    _index(monkeypatch, f)
+    f.write_bytes(b"a" * 100)
+    avant = ci_local.empreinte_contexte()
+    f.write_bytes(b"b" * 200)
+    apres = ci_local.empreinte_contexte()
+    assert P.contexte_reprise(avant) == P.contexte_reprise(apres) is not None
+    # La difference reste NOMMEE dans le diagnostic : on cesse de refuser, pas de montrer.
+    assert "MEMORY.md" in ci_local.comparer_contexte(avant, apres)["divergences"]
+
+
+def test_franchir_le_plafond_invalide_la_preuve(monkeypatch, tmp_path):
+    import ci_local
+    f = tmp_path / "MEMORY.md"
+    plafond = _index(monkeypatch, f).BUDGETS["memoire"]
+    f.write_bytes(b"a" * plafond)
+    tenu = P.contexte_reprise(ci_local.empreinte_contexte())
+    f.write_bytes(b"a" * (plafond + 1))
+    depasse = P.contexte_reprise(ci_local.empreinte_contexte())
+    assert tenu and depasse and tenu != depasse
+
+
+def test_poste_du_profil_non_mesure_interdit_la_reprise(monkeypatch, tmp_path):
+    import ci_local
+    _index(monkeypatch, tmp_path / "absent.md")
+    assert P.contexte_reprise(ci_local.empreinte_contexte()) is None
+
+
+def test_deux_postes_illisibles_ne_sont_pas_identiques():
+    assert P.contexte_reprise(_ctx(poste="ILLISIBLE:PermissionError")) is None
+
+
+def test_tout_poste_du_profil_declare_son_fait_juge():
+    # Un poste ajoute demain sans juge connu doit refuser (None), jamais passer en silence.
+    import forge_context_budget as B
+    assert {nom for nom, _ in B.RESIDENT_PROFIL} <= set(B.faits_juges_profil())

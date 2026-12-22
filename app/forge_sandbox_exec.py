@@ -1364,6 +1364,9 @@ def spawn_as_sandbox_jobbed(command: str, online: bool = False, cwd: str | None 
     `user` (17/12, SEC-COF-016) : None = compte de bac selon `online` (inchange) ; sinon USER_TRUSTED SEUL, pour le
     mode runAs « trusted » du lanceur -- tout autre compte est refuse (SandboxError), jamais choisi en silence.
     """
+    # 20/12 (NR test_bac_refus_hors_windows_nr, rouge) : hors Windows le bac n'existe pas -> ce refus-la est dit EN
+    # PREMIER (contrat R3), avant le controle d'environnement qui le masquait.
+    _refus_hors_windows("spawn_as_sandbox_jobbed")
     if environ is None:
         raise EnvironManquantError("Environnement explicite requis")
     if user is not None and user != USER_TRUSTED:

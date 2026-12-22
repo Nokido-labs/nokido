@@ -125,7 +125,6 @@
   "tests/nr/test_consigne_longue_jamais_coupee_en_silence_nr.py::test_agy_et_codex_passent_par_la_borne_dite",
   "tests/nr/test_context_ledger_essence_appel_nr.py::test_dispatcher_transmet_args",
   "tests/nr/test_context_ledger_nr.py::test_pointeurs_morts_purges_et_cables_a_la_retention",
-  "tests/nr/test_contexte_servi_selon_ring_nr.py::test_chaque_voie_passe_son_executant_et_echoue_avant_lancement",
   "tests/nr/test_contrat_assign_et_read_fenetre_nr.py::test_schema_declare_contrat_et_fenetre",
   "tests/nr/test_contrat_aucun_reponse_livrable_nr.py::test_toutes_les_voies_passent_par_le_point_unique",
   "tests/nr/test_contrat_credential_routes_forge_nr.py::test_login_agent_SAIT_emettre_une_portee_reduite_depuis_A1",
@@ -171,7 +170,6 @@
   "tests/nr/test_debat_replay_jonction_nr.py::test_la_sonde_ne_peut_pas_faire_echouer_le_debat",
   "tests/nr/test_debat_replay_jonction_nr.py::test_le_moteur_de_debat_alimente_reellement_l_etat",
   "tests/nr/test_delegation_act_as_nr.py::test_le_proxy_n_authentifie_toujours_pas_ses_clients",
-  "tests/nr/test_delegation_declare_son_travail_au_superviseur_nr.py::test_agy_et_harness_passent_par_le_meme_battement",
   "tests/nr/test_delegation_ressources_hub_nr.py::test_la_route_est_declaree",
   "tests/nr/test_demander_ordre_nr.py::test_le_registre_route_demander_ordre",
   "tests/nr/test_dense_timeout_et_cause_nr.py::test_budget_sidecar_sous_le_budget_du_hub_et_au_dessus_du_cout_mesure",
@@ -282,7 +280,6 @@
   "tests/nr/test_graph_studio_gnn_et_spectral_nr.py::test_le_module_gnn_est_resolu_a_son_emplacement_reel",
   "tests/nr/test_guet_exports_nr.py::test_le_point_d_entree_branche_la_vraie_insertion",
   "tests/nr/test_hamilton_arme_nr.py::test_interrupteur_et_branchement",
-  "tests/nr/test_harness_relance_sans_marqueur_perime_nr.py::test_les_deux_delegations_purgent_avant_d_ecrire_le_job",
   "tests/nr/test_homeostat_soi_non_soi_nr.py::test_le_gate_p1_importe_ce_qui_existe",
   "tests/nr/test_hook_integrity_ecarts_schema_nr.py::test_rubrique_dans_detail",
   "tests/nr/test_hook_integrity_tache_voie_officielle_nr.py::test_aucune_voie_interdite_dans_la_source",
@@ -426,7 +423,6 @@
   "tests/nr/test_pdf_pages_gardees_nr.py::test_enfant_docling_hors_ligne_par_defaut",
   "tests/nr/test_pilote_autonome_borne_nr.py::test_garde_anti_fuite_forge_cowork_public",
   "tests/nr/test_plafond_sortie_run_selon_rc_nr.py::test_le_dispatcher_passe_par_le_plafond",
-  "tests/nr/test_pointeur_consigne_toutes_voies_nr.py::test_la_voie_resout_avant_de_servir",
   "tests/nr/test_pointeur_jures_cli_nr.py::test_geminicli_pointeur_systematique_et_conserve_pour_une_tache",
   "tests/nr/test_pont_stdio_identite_propre_2b5_nr.py::test_le_maitre_n_est_plus_lu_d_abord_au_niveau_du_module",
   "tests/nr/test_pouls_service_http_nr.py::test_l_intervalle_a_un_plancher",
@@ -674,7 +670,6 @@
   "tests/nr/test_veille_reveille_ses_deps_nr.py::test_le_reveil_passe_par_les_deps_avant_le_consommateur",
   "tests/nr/test_veille_serving_audit_nr.py::test_l_audit_DELEGUE_la_qualification_epistemique",
   "tests/nr/test_veille_store_sans_content_nr.py::test_step_store_passe_par_entree_biblio",
-  "tests/nr/test_verdict_effet_rien_produit_toutes_voies_nr.py::test_toutes_les_voies_passent_par_la_fonction_partagee",
   "tests/nr/test_vibe_cle_mistral_injectee_nr.py::test_provision_n_ecrit_plus_la_cle",
   "tests/nr/test_vibe_modele_census_nr.py::test_la_delegation_vibe_passe_par_l_invariant",
   "tests/nr/test_vitalite_inscription_nr.py::test_l_anergie_ne_BLOQUE_que_sur_un_registre_SUR",
@@ -729,8 +724,6 @@
   "tests/test_nokido_v13.py::test_stdout_utf8",
   "tests/test_nokido_v13.py::test_versioning_data_dir",
   "tests/test_securite_suite4_nr.py::test_A_hub_n_ecrit_plus_de_subject",
-  "tests/test_securite_suite4_nr.py::test_cablage_hub_present",
-  "tests/test_wiring.py::test_has_skilltree_flag",
-  "tests/test_wiring.py::test_skill_placeholder_dans_compose"
+  "tests/test_securite_suite4_nr.py::test_cablage_hub_present"
  ]
 }

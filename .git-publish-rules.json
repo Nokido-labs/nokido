@@ -29,6 +29,7 @@
         {"path": "tests/nr/test_pages_demarrage_sans_boucle_nr.py", "label": "generic_secret", "raison": "jeton de fixture web_client (prefixe nr-), 2026-12-08"},
         {"path": "tests/nr/test_pair_ouverture_sujet_prive_nr.py", "label": "generic_secret", "raison": "API_KEY factice sk- de test de la membrane, 2026-12-08"},
         {"path": "tests/nr/test_service_a_la_demande_nr.py", "label": "generic_secret", "raison": "jeton de fixture web_client (prefixe nr-), 2026-12-08"},
+        {"path": "tests/nr/test_banc_b6_jeton_vole_nr.py", "label": "generic_secret", "raison": "jeton VOLE factice du banc B6 (mots-tirets 18-21c, L20/34/58/71, verifie masque job_bad0f14575a5), 2026-12-21"},
         {"path": "tools/forge_moltbook.py", "label": "generic_secret", "raison": "NOM_SECRET = NOM de l'entree du coffre (MOLTBOOK_API_KEY), pas une valeur, 2026-12-08"}
       ]
     },
@@ -256,6 +257,7 @@
         {"path": "tests/nr/test_diag_dead_dit_pourquoi_nr.py", "label": "generic_secret"},
         {"path": "tests/nr/test_hub_vues_execute_nr.py", "label": "generic_secret"},
         {"path": "tests/nr/test_hooks_mesure_owner_nr.py", "label": "generic_secret"},
+        {"path": "tests/nr/test_banc_b6_jeton_vole_nr.py", "label": "generic_secret"},
         {"path": "tests/nr/test_sandbox_env_et_clawhub_nr.py", "label": "generic_secret"},
         {"path": "tests/nr/test_lot2b_repli_observe_nr.py", "label": "generic_secret"},
         {"path": "tests/nr/test_nav_colonne_sert_tout_nr.py", "label": "generic_secret"},

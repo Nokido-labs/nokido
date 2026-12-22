@@ -163,6 +163,13 @@ jobs:
         env:
           UV_OFFLINE: "1"
         run: uv build --no-index --find-links "$RUNNER_TEMP/entrees_build"
+      # L4R-REPRO-001 -- mesure SLSA du 21/12 (deux builds du meme SHA) : wheel identique, sdist DIFFERENT par les
+      # seules dates (en-tete gzip + mtime des entrees tar) : setuptools ignore SOURCE_DATE_EPOCH pour le sdist.
+      - name: Sdist reproductible (dates figees sur SOURCE_DATE_EPOCH)
+        run: |
+          for f in dist/*.tar.gz; do
+            python3 -c "import sys; sys.path.insert(0, 'tools'); import forge_release_chaine as r; print(sys.argv[1], r.normaliser_sdist(sys.argv[1], int(sys.argv[2])))" "$f" "$SOURCE_DATE_EPOCH"
+          done
       - name: Vérifier les métadonnées
         run: uvx twine check dist/*
       # INVARIANT DE VERSION, deuxieme moitie. La garde precedente compare le tag
@@ -825,6 +832,13 @@ jobs:
             --audit-dir _audit \
             --artefact "$W" \
             --out dist
+      # Avant les empreintes : SHA256SUMS.txt couvre alors l'inventaire lui aussi.
+      - name: Inventaire SPDX de la wheel et de la sdist (SBOM-INV-001)
+        env:
+          STEPS_V_OUTPUTS_VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) python3 tools/forge_release_assets.py --sbom-release \
+            --version "${STEPS_V_OUTPUTS_VERSION}" --out dist
       - name: Empreintes des artefacts publies
         run: |
           cd dist && sha256sum * | tee SHA256SUMS.txt

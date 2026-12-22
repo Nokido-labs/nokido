@@ -615,7 +615,52 @@ def _garde_pure(sha: str) -> dict:
                 "motif": "lecture de la garde-pure IMPOSSIBLE (%s: %s)" % (type(e).__name__, str(e)[:100])}
 
 
-def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_actif=None, garde_pure=None) -> int:
+def _pip_audit_au_sha(sha: str) -> tuple:
+    """Pre-controle : le gate pip-audit de ci_local verra-t-il une mesure FRAICHE dans le worktree AU SHA ?
+
+    CI 15c9fbbca (21/12 0 h 52) : rc=1 apres ~100 min, gate critique pip-audit NON MESURE -- le rapport frais
+    n'etait pas versionne au sha. On juge la VUE DU SHA, pas l'arbre courant : `rapport_courant()` y prefere un
+    rapport de travail non versionne de meme date (faux refus mesure 21/12, job_e92a1a25e1d3). Memes motifs que
+    `forge_deps_reconcilier.rapport_courant`, meme horloge que `ci_local._age_mesure` (date du NOM, qui survit au
+    checkout), meme seuil `ci_local._AUDIT_FRAICHEUR_J`. Un rapport sans date dans le nom est ignore (son mtime
+    de worktree serait « maintenant ») : au pire un refus prudent, jamais un faux OK. Lecture impossible = refus.
+    """
+    import re as _re  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    try:
+        for d in (ROOT, ROOT / "tools"):
+            if str(d) not in sys.path:
+                sys.path.insert(0, str(d))
+        import ci_local
+        from nokido_agent.tools.forge_deps_reconcilier import date_du_nom
+        limite = ci_local._AUDIT_FRAICHEUR_J
+    except Exception as e:  # noqa: BLE001
+        return False, "lecteurs pip-audit ILLISIBLES (%s) -- refus" % type(e).__name__
+    try:
+        r = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(ROOT), "ls-tree", "-r", "--name-only", sha,
+                            "--", "sandbox/"], capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, "arbre du sha ILLISIBLE (%s) -- refus" % type(e).__name__
+    if r.returncode != 0:
+        return False, "sha %s ILLISIBLE pour git : %s -- refus" % (sha[:12], (r.stderr or "").strip()[:120])
+    motif = _re.compile(r"^sandbox/(pip_audit[^/]*\.json|pip_audit_history/pip_audit_[^/]*\.json)$")
+    datees = sorted(((date_du_nom(n), n) for n in (r.stdout or "").splitlines() if motif.match(n.strip())),
+                    key=lambda x: x[0] or 0, reverse=True)
+    datees = [x for x in datees if x[0] is not None]
+    if not datees:
+        return False, ("aucun rapport pip-audit DATE versionne au sha %s : le worktree de la reference n'en verra "
+                       "aucun -- committer la mesure sous sandbox/pip_audit_history" % sha[:12])
+    depuis, nom = datees[0]
+    age_j = (time.time() - depuis) / 86400.0
+    if age_j > limite:
+        return False, "rapport %s au sha vieux de %.1f j (> %d j) : perime -- remesurer puis committer" % (
+            nom, age_j, limite)
+    return True, "rapport %s versionne au sha, %.1f j (< %d j, date du nom)" % (nom, age_j, limite)
+
+
+def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_actif=None, garde_pure=None,
+         pip_audit=None) -> int:
     ap = argparse.ArgumentParser(description="CI de reference d'un sha (un etage par defaut)")
     ap.add_argument("--sha", required=True, help="sha a certifier (celui qu'on poussera)")
     ap.add_argument("--deux-etages", action="store_true",
@@ -633,11 +678,12 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_ac
         # Lot 0a : verrou + traces autour de TOUT le deroule (pre-controles compris) ; un executeur simule n'en pose pas.
         # Un pre-vol n'est pas un run : ni verrou ni trace (NR tests/nr/test_ci_reference_pre_vol_nr.py).
         return avec_verrou_et_traces(sha, Path(a.dossier),
-                                     lambda: _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure))
-    return _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure)
+                                     lambda: _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure,
+                                                       pip_audit))
+    return _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure, pip_audit)
 
 
-def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure) -> int:
+def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure, pip_audit=None) -> int:
     dossier = Path(a.dossier)
     # Un test qui simule l'executeur ne lit pas l'audit reel du depot (comme le temoin et le bail).
     if audit is None and executer is subprocess.run:
@@ -649,6 +695,19 @@ def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure) -
                   "(la porte du tag la refuserait apres ~3 h) : %s" % motif, flush=True)
             return 3
         print("audit manifestes : %s" % motif, flush=True)
+    # 21/12 : la mesure pip-audit que la reference lira AU SHA (meme patron d'injection que `audit`).
+    if pip_audit is None and executer is subprocess.run:
+        pip_audit = _pip_audit_au_sha
+    if pip_audit is not None:
+        try:
+            ok_pip, motif_pip = pip_audit(sha)
+        except Exception as e:  # noqa: BLE001
+            ok_pip, motif_pip = False, "lecture IMPOSSIBLE (%s)" % type(e).__name__
+        if not ok_pip:
+            print("REFUS : mesure pip-audit non lisible AU SHA -- CI de reference NON lancee (le gate critique "
+                  "rendrait GATE_NON_MESURE apres la suite) : %s" % motif_pip, flush=True)
+            return 10
+        print("pip-audit au sha : %s" % motif_pip, flush=True)
     # Garde-pure du push, jouee AVANT toute certification (rejeu 7 : 0b0398f09 certifie 45 min puis refuse au push,
     # 56 NR absents de PURE_TESTS). Meme patron d'injection que `audit` : un executeur simule ne lit pas le depot reel.
     if garde_pure is None and executer is subprocess.run:

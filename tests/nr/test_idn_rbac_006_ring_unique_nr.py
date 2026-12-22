@@ -33,6 +33,17 @@ def test_gele_egal_a_l_effectif_vivant():
     from nokido_agent.app.forge_mcp_registry import get_registry
 
     reg = get_registry()
+    # Le vivant se lit dans la base du registre (forge_tools.min_ring). Illisible depuis ce compte (bac de la CI, CI
+    # 681179b23 du 20/12) -> `_get_ring_needed` rend son REPLI code en dur : comparer le gel a ce repli fabriquait
+    # 18 « derives ». Valeur vivante INCONNUE != derive : on s'abstient, et on le dit.
+    import sqlite3
+    try:
+        from nokido_agent.app.forge_db_path import authority_path, authority_switch_actif
+        _src = authority_path() if authority_switch_actif() else str(reg.db_path)
+        with sqlite3.connect("file:%s?mode=ro" % _src, uri=True, timeout=3) as _c:
+            _c.execute("SELECT min_ring, is_active FROM forge_tools LIMIT 1").fetchone()
+    except Exception as exc:  # noqa: BLE001 - toute illisibilite = vivant inconnu
+        pytest.skip("bareme du registre illisible depuis ce compte (%s) : valeur vivante INCONNUE" % type(exc).__name__)
     ecarts = {o: (g, min(rbac._TOOL_REQUIRED_RING[o], int(reg._get_ring_needed(o, {}))))
               for o, g in rbac._RING_GELE_IDN_RBAC_006.items()
               if g != min(rbac._TOOL_REQUIRED_RING[o], int(reg._get_ring_needed(o, {})))}

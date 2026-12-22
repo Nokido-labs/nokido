@@ -879,6 +879,12 @@ def ecrire_fichier_prive(
             if p.exists():
                 os.remove(p)
             return (False, "icacls_failed")
+        # « DROITS DU PROPRIETAIRE » (OWNER RIGHTS, S-1-3-4) : ACE EXPLICITE posee a la creation sous les comptes bac
+        # (CI 681179b23 du 20/12 : 4 lues pour 3 accordees, mtls/searxng/rendus rouges) ; `/grant:r` ne la retire
+        # pas. On la RETIRE (jamais toleree) : la relecture ci-dessous reste stricte et refuse toute ACE en trop.
+        if not any(g.upper().startswith("*S-1-3-4") for g in grants):
+            subprocess.run(["icacls", str(p), "/remove:g", "*S-1-3-4"], timeout=20, capture_output=True,
+                           text=True, errors="replace")
 
         r_check = subprocess.run(
             ["icacls", str(p)],

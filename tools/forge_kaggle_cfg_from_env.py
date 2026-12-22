@@ -13,11 +13,13 @@ from pathlib import Path
 # Chemin DERIVE du fichier (phase 0 renommage Nokido) : tools/ -> parent.parent.
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
 
-from nokido_agent.app.forge_secrets import _dotenv
+from nokido_agent.app.forge_secrets import _dotenv, get_secret
 
-key = _dotenv("KAGGLE_API_TOKEN")
+# 20/12 (NR test_aucune_lecture_secret_hors_coffre_nr, rouge) : la CLE se lit au COFFRE DPAPI, jamais dans le .env
+# (CLAUDE.md regle 3). Absente du coffre -> arret DIT (fail-closed), aucun repli vers le .env.
+key = get_secret("KAGGLE_API_TOKEN")
 if not key:
-    print("ABORT: KAGGLE_API_TOKEN absent/commente dans Nokido.env")
+    print("ABORT: KAGGLE_API_TOKEN absent du coffre (forge_secrets set KAGGLE_API_TOKEN), aucun repli .env")
     sys.exit(2)
 # L'identifiant Kaggle portait le nom civil EN DUR (decision owner 2026-09-30 :
 # pseudonyme dans tout le code publie) -- il se lit comme la cle.

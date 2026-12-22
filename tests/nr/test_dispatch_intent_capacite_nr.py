@@ -87,8 +87,12 @@ async def test_set_opsec_level_reserve_au_sommet_de_l_echelle(monkeypatch):
     monkeypatch.setitem(ft._dispatchers, "set_opsec_level", _fake_opsec)
     monkeypatch.setenv("NOKIDO_DISPATCH_CAPACITE", "imposer")
     assert ft.ALLOWED_METHODS["set_opsec_level"]["ring"] == 4
-    src = open(G.__file__, encoding="utf-8").read()
-    assert "ring 0 : result, error\n" in src and "ring 4 : bruteforce_ssh, set_opsec_level" in src
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : le prompt du planificateur lu dans les CONSTANTES de l'arbre syntaxique.
+    import ast
+    textes = [c.value for c in ast.walk(ast.parse(open(G.__file__, encoding="utf-8").read()))
+              if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+    assert any("ring 0 : result, error\n" in t for t in textes)
+    assert any("ring 4 : bruteforce_ssh, set_opsec_level" in t for t in textes)
     refus = await ft.dispatch_intent(_make_intent("set_opsec_level", {"level": "low"}), capacite=2)
     assert refus.get("error", {}).get("code") == -32003 and not vus
     await ft.dispatch_intent(_make_intent("set_opsec_level", {"level": "low"}), capacite=4)

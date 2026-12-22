@@ -518,11 +518,14 @@ class AuthMiddleware:
                 strict=False,
             )
             if not ok_orig:
+                # Audit CF19C F-8e365bb42d : chemin et motif viennent du client -> neutralises avant journal.
+                from app.web_hub import pour_journal
+
                 if mode_origine != "observe":  # toute valeur inconnue vaut enforce (fail-closed)
                     import logging
                     logging.getLogger("nokido.hub.auth").warning(
                         "Ecriture refusee, origine etrangere (%s) sur %s %s",
-                        motif_orig, method, scope.get("path", ""),
+                        pour_journal(motif_orig), method, pour_journal(scope.get("path", "")),
                     )
                     await JSONResponse(
                         {"erreur": "origine refusee (CSRF) : meme origine exigee"},
@@ -533,9 +536,9 @@ class AuthMiddleware:
                     import logging
                     logging.getLogger("nokido.hub.auth").warning(
                         "Origine ecriture refusee en mode observe (%s) sur %s %s",
-                        motif_orig,
+                        pour_journal(motif_orig),
                         method,
-                        scope.get("path", ""),
+                        pour_journal(scope.get("path", "")),
                     )
 
         request = Request(scope, receive)
@@ -995,8 +998,11 @@ async def ui_generate_route(
     # TOUTE la boucle de :7400. Hors boucle, seul ce client attend.
     result = await run_in_threadpool(route_ui_generate, body)
     if result.get("error"):
+        # Audit CF19C F-9fe6048938 : l'erreur peut porter du texte du modele -> echappee avant HTML.
+        import html as _html
+
         return HTMLResponse(
-            f'<div class="text-red-600 p-2">{result["error"]}</div>',
+            f'<div class="text-red-600 p-2">{_html.escape(str(result["error"]), quote=True)}</div>',
             status_code=400,
         )
     html = result.get("html", "")

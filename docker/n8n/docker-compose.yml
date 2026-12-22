@@ -14,7 +14,7 @@ name: n8n-owner
 
 services:
   n8n:
-    image: docker.n8n.io/n8nio/n8n:3.4.3
+    image: n8nio/n8n:3.4.3
     container_name: n8n
     # 04/12 (choix owner « Intention ou sommeil ») : jamais de renaissance a la relance du moteur Docker. Le keeper
     # relance Docker apres un crash ; unless-stopped relancait alors n8n sans intention, et n8n en marche gardait

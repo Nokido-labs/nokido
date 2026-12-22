@@ -90,8 +90,36 @@ def test_enforce_primitive_introuvable_refuse(monkeypatch):
         _lancer(monkeypatch, "enforce")
 
 
+def _arbre_de(obj):
+    import ast
+    from pathlib import Path
+    return ast.parse(Path(inspect.getsourcefile(obj)).read_text(encoding="utf-8"))
+
+
+def _fonction_ast(f):
+    """Noeud AST de la fonction `f` (repere par son nom et sa ligne : `start` existe dans plusieurs classes)."""
+    import ast
+    ligne = f.__code__.co_firstlineno
+    cands = [n for n in ast.walk(_arbre_de(f)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+             and n.name == f.__name__]
+    return next((n for n in cands if ligne in [n.lineno] + [d.lineno for d in n.decorator_list]), cands[0])
+
+
+def _appels(noeud):
+    import ast
+    return {c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", None)
+            for c in ast.walk(noeud) if isinstance(c, ast.Call)}
+
+
+def _deplie_environ(noeud) -> bool:
+    """Un dict `{**os.environ, ...}` (l'environnement entier de l'hote passe a l'enfant) ?"""
+    import ast
+    return any(isinstance(d, ast.Dict) and any(k is None and isinstance(v, ast.Attribute) and v.attr == "environ"
+                                               for k, v in zip(d.keys, d.values)) for d in ast.walk(noeud))
+
+
 def test_cablage_deux_backends():
-    src = inspect.getsource(h)
-    assert "env={**os.environ" not in src
-    assert "_env_enfant(" in inspect.getsource(h._PipeBackend.start)
-    assert "_env_enfant(" in inspect.getsource(h._WinPtyBackend.start)
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    assert not _deplie_environ(_arbre_de(h)), "un backend passe encore {**os.environ} a l'enfant"
+    assert "_env_enfant" in _appels(_fonction_ast(h._PipeBackend.start))
+    assert "_env_enfant" in _appels(_fonction_ast(h._WinPtyBackend.start))

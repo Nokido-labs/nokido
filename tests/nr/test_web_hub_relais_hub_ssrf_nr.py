@@ -52,8 +52,17 @@ def test_chemin_reconstruit_neutralise_les_separateurs():
 
 
 def test_vers_hub_relaie_le_chemin_reconstruit():
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    import ast
     import inspect
 
-    src = inspect.getsource(pv._vers_hub)
-    assert "chemin = chemin_hub_reconstruit(chemin)" in src
-    assert src.index("chemin = chemin_hub_reconstruit(chemin)") < src.index("c.request(")
+    arbre = ast.parse(Path(inspect.getsourcefile(pv._vers_hub)).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(arbre) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "_vers_hub")
+    reconstruit = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Assign)
+                   and [getattr(t, "id", None) for t in n.targets] == ["chemin"]
+                   and isinstance(n.value, ast.Call) and getattr(n.value.func, "id", None) == "chemin_hub_reconstruit"
+                   and [getattr(a, "id", None) for a in n.value.args] == ["chemin"]]
+    requetes = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute) and n.func.attr == "request"]
+    assert reconstruit, "_vers_hub ne reconstruit plus le chemin avant de relayer"
+    assert requetes and min(reconstruit) < min(requetes), "le chemin brut part au hub avant reconstruction"

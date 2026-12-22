@@ -48,8 +48,13 @@ def _fichiers():
 def test_aucun_tempfile_mktemp():
     violations = []
     for p in _fichiers():
+        texte = p.read_text(encoding="utf-8", errors="replace")
+        # 20/12 (garde-pure : timeout 120 s sous charge, 38 s seul) : un appel mktemp exige le mot dans le texte ;
+        # l'AST n'est construit que pour ces fichiers. Meme verdict, sans parser tout le depot.
+        if "mktemp" not in texte:
+            continue
         try:
-            arbre = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+            arbre = ast.parse(texte)
         except SyntaxError:
             continue
         violations += ["%s:%d" % (p.relative_to(REPO).as_posix(), l) for l in appels_mktemp(arbre)]

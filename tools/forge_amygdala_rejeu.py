@@ -24,6 +24,8 @@ Usage :
 """
 from __future__ import annotations
 
+__FORGE_COLOR__ = "immunitaire/amygdale-rejeu-seuils"
+
 import argparse
 import hashlib
 import json

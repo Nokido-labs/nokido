@@ -131,11 +131,17 @@ def contexte_reprise(contexte):
     peut donc pas juger une reprise, et `reprenable()` l'ignorait (SPEC_CI_ACCELEREE_2026-12-12 l.104). Cette
     projection garde ce qui fait diverger un verdict -- interpreteur, env, empreintes des postes du profil -- et
     retire le compte et les textes libres (motifs, NON_COUVERT), qui ne jugent rien. Un contexte qui n'est pas un
-    dict est ILLISIBLE : None, jamais un hash de substitution (la reprise le lit NON_MESURE et refuse)."""
+    dict est ILLISIBLE : None, jamais un hash de substitution (la reprise le lit NON_MESURE et refuse).
+
+    PROV-CTX-FAIT-001 (22/12) : un poste qui porte `fait_juge` entre par ce fait et non par ses octets -- une note
+    ajoutee a MEMORY.md refusait la preuve. Un poste non mesure ou ILLISIBLE rend None : deux aveugles ne sont pas
+    identiques."""
     if not isinstance(contexte, dict):
         return None
-    postes = {nom: (d.get("empreinte") if isinstance(d, dict) else d)
+    postes = {nom: (d.get("fait_juge", d.get("empreinte")) if isinstance(d, dict) else d)
               for nom, d in (contexte.get("postes") or {}).items()}
+    if any(v is None or str(v).startswith("ILLISIBLE") for v in postes.values()):
+        return None
     return hash_canonique({"postes": postes, "interpreteur": contexte.get("interpreteur"),
                            "env": contexte.get("env"), "env_empreinte": contexte.get("env_empreinte")})
 

@@ -79,9 +79,8 @@ class SignataireHub:
 
 
 def _signataire_logiciel(nom_cle: str, lire, ecrire) -> SignataireHub:
-    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
     nom = _PREFIXE_COFFRE + nom_cle.upper().replace("-", "_")
     pem = lire(nom)
@@ -92,6 +91,18 @@ def _signataire_logiciel(nom_cle: str, lire, ecrire) -> SignataireHub:
         ecrire(nom, cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                       serialization.NoEncryption()).decode("ascii"))
         _LOG.warning("[signature-hub] cle LOGICIELLE P-256 creee au coffre (%s) : aucune racine materielle", nom)
+    return signataire_depuis_cle_ec(cle, "logiciel")
+
+
+def signataire_depuis_cle_ec(cle, origine: str) -> SignataireHub:
+    """SignataireHub ES256 depuis une cle privee EC P-256 deja chargee (source unique : coffre, PEM de CI/tests).
+
+    Partage par `_signataire_logiciel` et `forge_release_assets.signataire_vex_depuis_pem` (cliquet clones,
+    CI b2c7efa81 du 20/12) : une seule implementation du JWK et de la signature r||s."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
     pub = cle.public_key().public_numbers()
     jwk = {"kty": "EC", "crv": "P-256", "x": _b64u(pub.x.to_bytes(32, "big")), "y": _b64u(pub.y.to_bytes(32, "big"))}
 
@@ -99,7 +110,7 @@ def _signataire_logiciel(nom_cle: str, lire, ecrire) -> SignataireHub:
         r, s = decode_dss_signature(cle.sign(octets, ec.ECDSA(hashes.SHA256())))
         return r.to_bytes(32, "big") + s.to_bytes(32, "big")
 
-    return SignataireHub("logiciel", jwk, signer)
+    return SignataireHub(origine, jwk, signer)
 
 
 def _module_tpm():

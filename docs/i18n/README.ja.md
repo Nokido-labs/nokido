@@ -97,6 +97,14 @@ docker compose -f docker/nokido/docker-compose.yml --profile core up -d
 
 その後`curl http://localhost:8766/health`が応答するはずです。`pyproject.toml`は**17個の拡張機能**（`all`と`full`バンドルを含む）を宣言しています。要件、Docker/ネイティブパス、検証：[インストール](../../docs/README_complet.md#-installation) · [検証](../../docs/README_complet.md#-verify-the-installation) · [初回使用](../../docs/README_complet.md#-first-use)。
 
+## 📊 公開統計
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="公開統計" width="1200"></p>
+
+このリポジトリの読み取り専用ミラー: [Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) —
+Issue とコントリビューションは GitHub で受け付けます。各プラットフォームはそれぞれの単位で計測され、数値が合算されることはありません。
+
 ## 🔌 クライアントの接続
 
 ハブは`http://localhost:8766/mcp`でMCPサービスを提供します。サポートされているクライアントとトランスポート方式：

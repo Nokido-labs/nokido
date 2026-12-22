@@ -38,6 +38,17 @@ REFERENCES = {
 }
 
 
+# 21/12 (run GitHub 50853801308, pytest-pur rouge : ~40 tests) : `juge_code` n'execute le code d'un modele distant que
+# sous un compte du bac (LaForgeSbx*, garde EXG-C15). Le runner GitHub tourne sous le compte owner : la le verdict est
+# INCONNU, pas un echec. Ces tests sont joues par la CI de reference (compte du bac) ; ailleurs ils le DISENT et sautent.
+import getpass as _getpass  # noqa: E402
+
+HORS_BAC = not _getpass.getuser().lower().startswith("laforgesbx")
+exige_bac = pytest.mark.skipif(
+    HORS_BAC, reason="juge_code n'execute le code d'un modele distant que sous un compte du bac (LaForgeSbx*) : "
+                     "verdict INCONNU sous %s, joue par la CI de reference" % _getpass.getuser())
+
+
 # ---------------------------------------------------------------- les items -------------------------------------------
 def test_tailles_des_bancs_conformes_au_plan():
     assert len(D.CODE) == 18 and len(D.RAISONNEMENT) == 15 and len(D.OUTILS) == 10 and len(D.VISION) == 8
@@ -47,11 +58,13 @@ def test_tailles_des_bancs_conformes_au_plan():
     assert C.BANCS["effort"]["repetitions"] == 3 and len(C.BANCS["effort"]["niveaux"]) == 3
 
 
+@exige_bac
 @pytest.mark.parametrize("item", D.CODE, ids=lambda i: i["id"])
 def test_tests_caches_de_code_acceptent_la_reference(item):
     assert C.juge_code(item, "```python\n%s\n```" % REFERENCES[item["fonction"]]) is True
 
 
+@exige_bac
 def test_juge_code_refuse_faux_boucle_infinie_et_absent():
     item = D.CODE[0]
     assert C.juge_code(item, "def somme_pairs(liste):\n    return sum(liste)") is False
@@ -60,6 +73,7 @@ def test_juge_code_refuse_faux_boucle_infinie_et_absent():
     assert C.juge_code(item, "def autre(x):\n    return 1") is False
 
 
+@exige_bac
 def test_juge_code_n_ecrit_ni_ne_lit_hors_du_bac(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert C.juge_code(D.CODE[7], "```python\n%s\n```" % REFERENCES["pgcd"]) is True
@@ -151,6 +165,7 @@ def sans_pause(monkeypatch):
     monkeypatch.setattr(C, "PAUSE_S", 1.5)
 
 
+@exige_bac
 def test_lancer_juge_chaque_banc_et_note_la_force(sans_pause):
     r = C.lancer_bancs(["swarm:free_tier"], ["code", "raisonnement", "outils", "vision"], _parfait(),
                        unites=UNITES, sleep=_rien)
@@ -353,6 +368,7 @@ def test_main_bancs_inconnu_ou_budget_mal_forme_refuse(capsys):
                         unites=UNITES) != 0
 
 
+@exige_bac
 def test_fiches_dimensions_issues_des_mesures(sans_pause):
     r = C.lancer_bancs(["swarm:free_tier"], ["code", "effort"], _parfait(), unites=UNITES, sleep=_rien)
     f = r["cibles"]["swarm:free_tier"]["unites"]["groq:m"]["fiche"]

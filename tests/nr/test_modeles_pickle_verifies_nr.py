@@ -111,9 +111,12 @@ def _chargements(arbre: ast.AST) -> list[tuple[int, str]]:
 
 
 def test_meta_tools_ne_depickle_rien():
-    src = META.read_text(encoding="utf-8")
-    assert _chargements(ast.parse(src)) == [], "pickle/joblib.load revenu dans forge_meta_tools"
-    assert "import pickle" not in src
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : imports lus sur l'ARBRE syntaxique, plus sur une sous-chaine du texte.
+    arbre = ast.parse(META.read_text(encoding="utf-8"))
+    assert _chargements(arbre) == [], "pickle/joblib.load revenu dans forge_meta_tools"
+    assert not any(isinstance(n, ast.Import) and any(a.name.split(".")[0] == "pickle" for a in n.names)
+                   or isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "pickle"
+                   for n in ast.walk(arbre)), "import pickle revenu dans forge_meta_tools"
 
 
 def test_predicteur_un_seul_site_de_chargement():

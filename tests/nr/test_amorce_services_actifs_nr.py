@@ -20,6 +20,12 @@ RACINE = Path(__file__).resolve().parent.parent.parent
 TOML = RACINE / "proxy_deno" / "core" / "services.toml"
 
 
+import pytest  # noqa: E402
+
+# Timeout 180 s (CI b466f5329 du 20/12) : 16 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
 def _importe_nokido_agent_au_niveau_module(chemin: Path) -> bool:
     arbre = ast.parse(chemin.read_text(encoding="utf-8", errors="replace"))
     for noeud in arbre.body:  # niveau MODULE seulement : un import paresseux ne casse pas le chargement

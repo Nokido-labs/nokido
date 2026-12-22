@@ -98,7 +98,9 @@ def test_la_repetition_teste_le_pack_CANDIDAT_de_la_release_brouillon():
     assert "contents: write" in job and texte.count("contents: write") == 1, "ecriture limitee au job pack-candidat"
     for nom in ("installation", "paquet"):
         bloc = texte.split("\n  %s:" % nom, 1)[1].split("\n  # ", 1)[0]
-        assert "needs: [pack-candidat]" in bloc and "NOKIDO_PACK_FICHIER" in bloc and "NOKIDO_PACK_SHA256" in bloc, nom
+        # `needs` peut porter d'autres jobs (`entrees`, CI 681179b23 du 20/12) : seul compte que pack-candidat y soit.
+        assert re.search(r"needs: \[[^\]]*\bpack-candidat\b[^\]]*\]", bloc), nom
+        assert "NOKIDO_PACK_FICHIER" in bloc and "NOKIDO_PACK_SHA256" in bloc, nom
         assert "name: pack-candidat" in bloc, "%s : le pack candidat est recupere" % nom
 
 

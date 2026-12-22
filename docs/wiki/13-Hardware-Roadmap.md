@@ -3,7 +3,7 @@ type: guide
 title: 13 — Hardware roadmap
 status: deprecated
 resource: repo://docs/wiki/13-Hardware-Roadmap.md
-generated: {by: forge_wiki_modules@9e140a31bf7fdef5e8ee548257652d28f36ecb53, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@173512a769748da8fd814f4033768d91841dc38f, at: 2026-09-22T13:02:47+00:00}
 empreinte: 6c8e6caed4c42569
 ---
 

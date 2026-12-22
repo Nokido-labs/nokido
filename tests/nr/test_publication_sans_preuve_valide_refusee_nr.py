@@ -262,8 +262,10 @@ def test_pousser_dist_preuve_certifiee_pousse(rc, tmp_path, monkeypatch):
     lot = _lot(tmp_path, git.tete[:12], verdict)
     monkeypatch.setattr(rc, "_refus_brouillon", lambda version, jeton, lot, api=None: "")  # NR brouillon : dedie
     publies = []
+    # REL-SIGN-001 (20/12) : le commit distant doit etre VERIFIE (signature GitHub) ; le faux lecteur le dit.
     monkeypatch.setattr(rc, "_bot_publieur", lambda: (
-        lambda *a, **kw: publies.append(a) or {"verdict": True, "oid_final": "b" * 40}, lambda *a, **kw: {}))
+        lambda *a, **kw: publies.append(a) or {"verdict": True, "oid_final": "b" * 40, "verified": True},
+        lambda *a, **kw: {}))
     r = rc.pousser_dist("v0.23.0", lancer=git, jeton="JETON-FACTICE", lot=lot)
     # REL-SIGN-001 : la preuve certifiee laisse publier, par nokido-agent[bot] seulement
     assert r["ok"] is True and len(publies) == 1 and not _pousses(git)

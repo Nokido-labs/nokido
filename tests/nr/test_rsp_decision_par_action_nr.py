@@ -74,5 +74,10 @@ def test_outil_hors_execution():
 
 def test_registre_consulte_decider_appel():
     """Cablage : le controle de ring du registre passe les args a decider_appel."""
-    src = (ROOT / "app" / "forge_mcp_registry.py").read_text(encoding="utf-8")
-    assert "decider_appel(name, args, ring)" in src
+    # 20/12 (cliquet CI-HERM-SOURCE-002) : lu sur l'ARBRE syntaxique, plus sur une sous-chaine du texte source.
+    import ast
+    arbre = ast.parse((ROOT / "app" / "forge_mcp_registry.py").read_text(encoding="utf-8"))
+    assert any(isinstance(c, ast.Call)
+               and (c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", None)) == "decider_appel"
+               and [getattr(a, "id", None) for a in c.args] == ["name", "args", "ring"]
+               for c in ast.walk(arbre)), "le registre ne passe plus (name, args, ring) a decider_appel"

@@ -674,6 +674,10 @@ async def swarm_stream(request: Request):
             return
         try:
             async for evt in _suivre_swarm(request):
+                # Client parti : on rend le slot TOUT DE SUITE au lieu de produire pour personne
+                # (NR test_sse_deconnexion_nr, CI 6562cce31 du 20/12).
+                if await request.is_disconnected():
+                    break
                 yield evt
         finally:
             _liberer_slot_swarm_sse()
