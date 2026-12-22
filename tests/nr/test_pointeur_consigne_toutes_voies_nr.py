@@ -65,7 +65,8 @@ def test_document_reellement_refuse_garde_refuse_toujours(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("voie", VOIES)
 def test_la_voie_resout_avant_de_servir(voie):
-    src = inspect.getsource(getattr(T, voie))
+    src = "".join(inspect.getsource(getattr(T, n)) for n in (voie, voie + "_corps")
+                  if hasattr(T, n))   # 20/12 : voie enveloppee (948841519), corps dans _corps
     # Depuis le lot CI 1b la voie passe par `_preparer_consigne_executant` (qui resout puis verifie l'empreinte).
     i_res = src.find("_preparer_consigne_executant(")
     if i_res == -1:

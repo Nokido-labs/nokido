@@ -68,7 +68,7 @@ def test_un_recensement_direct_impossible_se_compte_et_ne_casse_pas_la_lecture(m
     recensees (limite dite) -- mais l'impossibilite se COMPTE, sans la valeur, et
     `vault_get` rend toujours ce qu'il lit. Un `except: pass` la rendait invisible."""
     mv = importlib.import_module(MV)
-    monkeypatch.setattr(mv, "_vault_get_brut", lambda k: VALEUR)
+    monkeypatch.setattr(mv, "_vault_get_brut_avec_source", lambda k: (VALEUR, "coffre_direct"))
     monkeypatch.setitem(mv._RECENSEMENT_INDISPONIBLE, "n", 0)
     monkeypatch.setitem(mv._RECENSEMENT_INDISPONIBLE, "derniere", None)
     monkeypatch.setitem(sys.modules, MOD, None)  # import -> ModuleNotFoundError
@@ -133,7 +133,7 @@ def test_le_compte_vient_du_jeton_pas_de_l_environnement(secrets, monkeypatch):
 
 def test_un_lecteur_direct_du_coffre_est_recense(base, monkeypatch):
     mv = importlib.import_module(MV)
-    monkeypatch.setattr(mv, "_vault_get_brut", lambda k: VALEUR)
+    monkeypatch.setattr(mv, "_vault_get_brut_avec_source", lambda k: (VALEUR, "coffre_direct"))
     assert mv.vault_get(CLE) == VALEUR
     lignes = _lignes(base)
     assert len(lignes) == 1, lignes
@@ -144,8 +144,12 @@ def test_un_lecteur_direct_du_coffre_est_recense(base, monkeypatch):
 
 def test_une_lecture_par_get_secret_n_est_pas_comptee_deux_fois(base, monkeypatch):
     """Chemin reel : get_secret -> _machine_vault -> vault_get, seul le dechiffrement est simule."""
+    # SEC-COF-021 : sous coffre de test, la couche ORIGINALE `_machine_vault` n'est plus consultee. Ce test l'exige
+    # (il eprouve la chaine reelle) et ne lit jamais le vrai coffre (`_vault_get_brut` simule) : il sort du coffre de
+    # test pour lui seul.
+    monkeypatch.delenv("NOKIDO_COFFRE_TEST_DIR", raising=False)
     mv = importlib.import_module(MV)
-    monkeypatch.setattr(mv, "_vault_get_brut", lambda k: VALEUR)
+    monkeypatch.setattr(mv, "_vault_get_brut_avec_source", lambda k: (VALEUR, "coffre_direct"))
     assert base.get_secret(CLE) == VALEUR
     lignes = _lignes(base)
     assert [l["source"] for l in lignes] == ["coffre"], lignes

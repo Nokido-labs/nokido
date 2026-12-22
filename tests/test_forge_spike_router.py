@@ -6,6 +6,10 @@ import torch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app")))
 from forge_spike_router import CTFSpikeRouter, build_training_set, train_router, STRATEGIES, ChallengeFeatures
 
+# Peut etre le premier du bloc a charger torch : au-dela de 30 s, bloc CI tue (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def test_spike_router_gradient_flow():
     """Vérifie que le forward pass sur `spikes` permet la rétropropagation par Surrogate Gradient."""
     router = CTFSpikeRouter()

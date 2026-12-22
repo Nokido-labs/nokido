@@ -17,6 +17,17 @@ import forge_agent_proxy as proxy
 import forge_free_tier_census as census
 
 
+# Timeout 180 s (CI b466f5329 du 20/12) : 19 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
+@pytest.fixture(autouse=True)
+def _depense_serveur_neutre(monkeypatch):
+    """Hermetisme (20/12) : la garde lisait la depense serveur VIVANTE (2,56 $ >= seuil 1,80 $) et refusait avant le
+    choix du modele, objet de ces tests. La garde de depense a son propre NR (test_mammouth_catalogue_et_cout_nr)."""
+    monkeypatch.setattr(census, "lire_etat_depense", lambda *a, **kw: {})
+
+
 def _faux_catalogue():
     return {
         "horodatage": "2026-11-20T18:00:00+00:00",

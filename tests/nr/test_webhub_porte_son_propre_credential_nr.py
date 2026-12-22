@@ -114,10 +114,11 @@ def test_le_repli_sur_le_maitre_existe_et_ne_casse_rien(coffre):
     """MORSURE SYMETRIQUE — sur une machine dont le coffre n'a pas ce jeton, on
     garde le comportement d'avant plutot que de rendre l'interface muette."""
     coffre({"FORGE_MCP_TOKEN": _MAITRE})
-    assert WR._hub_token() == _MAITRE, (
-        "sans jeton propre, l'interface ne peut plus joindre le hub du tout — "
-        "le durcissement a casse la capacite au lieu de la gouverner"
-    )
+    # FAIL-CLOSED (audit 2026-12-18, wired_routes._hub_token) : le repli sur le jeton maitre a ete RETIRE -- il
+    # conferait l'autorite du routeur (confused deputy). Sans jeton propre : "" (les relais refusent), jamais _MAITRE.
+    t = WR._hub_token()
+    assert t != _MAITRE, "le jeton maitre est de nouveau servi a l'interface web : confused deputy rouvert"
+    assert t == "", "sans FORGE_TOKEN_WEBHUB, _hub_token doit rendre '' (refus explicite des relais)"
 
 
 def test_le_repli_est_journalise_pas_silencieux(coffre, caplog):
@@ -228,7 +229,7 @@ def test_le_repli_sur_le_maitre_n_est_pas_fige_en_cache(coffre):
     """
     presentes = {"FORGE_MCP_TOKEN": _MAITRE}
     coffre(presentes)
-    assert WR._hub_token() == _MAITRE, "le repli ne s'est pas produit : re-mesurer"
+    assert WR._hub_token() == "", "fail-closed (audit 18/12) : aucun repli sur le maitre"
 
     presentes["FORGE_TOKEN_WEBHUB"] = _PROPRE  # semis, cache NON touche
     assert WR._hub_token() == _PROPRE, (

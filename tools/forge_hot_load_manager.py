@@ -353,16 +353,9 @@ class ForgeHotLoadManager:
 
         if not api_key:
             try:
-                env = (Path(__file__).parent.parent / "Nokido.env").read_text()
-                api_key = next(
-                    (
-                        l.split("=", 1)[1].strip()
-                        for l in env.splitlines()
-                        if l.startswith("OPENROUTEUR_API_KEY=")
-                        or l.startswith("OPENROUTER_API_KEY=")
-                    ),
-                    None,
-                )
+                from nokido_agent.app.forge_secrets import get_secret
+
+                api_key = get_secret("OPENROUTEUR_API_KEY") or get_secret("OPENROUTER_API_KEY")
             except Exception:
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_hot_load_manager.py', 366, exc_info=True)
 

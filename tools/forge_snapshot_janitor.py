@@ -72,6 +72,18 @@ def run_janitor(
     Returns:
         dict avec les compteurs de chaque règle.
     """
+    if isinstance(max_update_per_chunk, bool):
+        raise ValueError(f"max_update_per_chunk invalide : {max_update_per_chunk!r}")
+    max_update_val = int(max_update_per_chunk)
+    if max_update_val < 0:
+        raise ValueError(f"max_update_per_chunk negatif refuse : {max_update_val}")
+
+    if isinstance(batch_size, bool):
+        raise ValueError(f"batch_size invalide : {batch_size!r}")
+    batch_size_val = int(batch_size)
+    if batch_size_val < 1:
+        raise ValueError(f"batch_size invalide (< 1) : {batch_size_val}")
+
     path = Path(db_path) if db_path else _get_db_path()
     if not path.exists():
         raise FileNotFoundError(f"DB introuvable : {path}")
@@ -100,9 +112,10 @@ def run_janitor(
             logger.info(f"Triggers suspendus : {[t[0] for t in trigger_ddls]}")
 
         # ── R1 : max N UPDATE par chunk ──────────────────────────────────────
-        logger.info(f"R1 — max {max_update_per_chunk} UPDATE/chunk...")
+        logger.info(f"R1 — max {max_update_val} UPDATE/chunk...")
         if dry_run:
-            n = conn.execute(f"""
+            n = conn.execute(
+                """
                 SELECT COUNT(*) FROM rag_snapshots
                 WHERE op = 'update'
                 AND snap_id NOT IN (
@@ -112,12 +125,15 @@ def run_janitor(
                                    PARTITION BY chunk_id ORDER BY snap_id DESC
                                ) as rn
                         FROM rag_snapshots WHERE op = 'update'
-                    ) x WHERE rn <= {max_update_per_chunk}
+                    ) x WHERE rn <= ?
                 )
-            """).fetchone()[0]
+                """,
+                (max_update_val,),
+            ).fetchone()[0]
             results["r1_update_old"] = n
         else:
-            conn.execute(f"""
+            conn.execute(
+                """
                 DELETE FROM rag_snapshots
                 WHERE op = 'update'
                 AND snap_id NOT IN (
@@ -127,9 +143,11 @@ def run_janitor(
                                    PARTITION BY chunk_id ORDER BY snap_id DESC
                                ) as rn
                         FROM rag_snapshots WHERE op = 'update'
-                    ) x WHERE rn <= {max_update_per_chunk}
+                    ) x WHERE rn <= ?
                 )
-            """)
+                """,
+                (max_update_val,),
+            )
             results["r1_update_old"] = conn.total_changes
             conn.commit()
         logger.info(f"  -> R1 : {results['r1_update_old']} supprimés")
@@ -140,14 +158,17 @@ def run_janitor(
         logger.info("R2 — DELETE orphelins par batch snap_id...")
         total_orphans = 0
         while True:
-            orphan_ids = conn.execute(f"""
+            orphan_ids = conn.execute(
+                """
                 SELECT s.snap_id FROM rag_snapshots s
                 WHERE s.op = 'delete'
                 AND NOT EXISTS (
                     SELECT 1 FROM rag_chunks r WHERE r.id = s.chunk_id
                 )
-                LIMIT {batch_size}
-            """).fetchall()
+                LIMIT ?
+                """,
+                (batch_size_val,),
+            ).fetchall()
 
             if not orphan_ids:
                 break

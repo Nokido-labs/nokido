@@ -31,6 +31,10 @@ SCHEMA = [
 ]
 
 
+# Premier du bloc a charger torch : 30 s depassees, bloc 10/18 tue (CI 22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 @pytest.fixture
 def reg(tmp_path, monkeypatch):
     pytest.importorskip("torch", reason="forge_mcp_registry exige torch (pack ml)")

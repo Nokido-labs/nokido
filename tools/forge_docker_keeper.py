@@ -377,10 +377,20 @@ def _arret_externe_ts() -> float:
         return 0.0
 
 
+# 17/12 : une relache tourne souvent dans le processus du CONSOMMATEUR (worker des veilles, release_claim) ;
+# `_relache_keeper` ne voit que celles du keeper. La trace inter-processus `docker.arret_volontaire` posee par
+# `_release_docker` couvre les autres : un arret qu'elle precede de moins de cette fenetre n'est pas externe.
+# Fenetre = plusieurs ticks (30 s) + duree d'un `docker desktop stop` (timeout 60 s). NR
+# test_docker_relache_autre_processus_pas_externe_nr.
+_FENETRE_ARRET_VOLONTAIRE_S = 180.0
+
+
 def _noter_arret_externe() -> None:
-    """Appele quand le moteur est DOWN : s'il repondait au tick precedent sans relache du keeper, dater l'arret."""
+    """Appele quand le moteur est DOWN : s'il repondait au tick precedent sans relache (du keeper OU d'un autre
+    processus, trace docker.arret_volontaire), dater l'arret."""
     global _etait_up, _relache_keeper
-    if _etait_up and not _relache_keeper:
+    volontaire = _arret_volontaire_depuis(time.time() - _FENETRE_ARRET_VOLONTAIRE_S)
+    if _etait_up and not _relache_keeper and not volontaire:
         try:
             p = _arret_externe_path()
             p.parent.mkdir(parents=True, exist_ok=True)

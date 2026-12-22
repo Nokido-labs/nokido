@@ -100,7 +100,11 @@ def test_escalade_dans_les_limites_du_drapeau_agy_low_high():
     assert r["effort"] == "high"
 
 
-def test_drapeau_absent_est_unknown_journalise_pas_invente(caplog):
+def test_drapeau_absent_est_unknown_journalise_pas_invente(caplog, monkeypatch):
+    # 18/12 : vibe (--thinking) et opencode (#variant) ont un drapeau MESURE ; plus aucune surface reelle n'est a None.
+    # La REGLE reste eprouvee : on force un drapeau absent sur deux surfaces.
+    for s in ("vibe", "opencode"):
+        monkeypatch.setitem(P.DRAPEAUX_LUS, s, {"drapeau": None, "commande_aide": "force par le test", "niveaux_aide": ()})
     for s in ("vibe", "opencode"):
         with caplog.at_level("WARNING"):
             r = P.resoudre(s, "L", census=ABSENT)
@@ -114,7 +118,8 @@ def test_drapeaux_lus_dans_l_aide():
     assert P.DRAPEAUX_LUS["claude"]["drapeau"] == "--effort"
     assert P.DRAPEAUX_LUS["claude"]["commande_aide"] == "claude --help"
     assert P.DRAPEAUX_LUS["agy"]["drapeau"] == "--effort"
-    assert P.DRAPEAUX_LUS["vibe"]["drapeau"] is None and P.DRAPEAUX_LUS["opencode"]["drapeau"] is None
+    # 18/12 : aides relues sur les binaires (sortie owner cmd-009ebbd895a4).
+    assert P.DRAPEAUX_LUS["vibe"]["drapeau"] == "--thinking" and P.DRAPEAUX_LUS["opencode"]["drapeau"] == "#variant"
 
 
 def test_une_seule_table_l_executeur_la_consomme():

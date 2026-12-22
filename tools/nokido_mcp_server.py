@@ -26,6 +26,7 @@ import time
 from datetime import datetime as _dt
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Mapping
 
 # Thread pool pour offloader le dispatch SQLite-lourd hors du loop asyncio principal.
 # Empêche les sqlite3.connect() synchrones de staller les appels parallèles.
@@ -52,14 +53,22 @@ _SANDBOX.mkdir(parents=True, exist_ok=True)
 _LOGS_DIR = ROOT / "logs"
 _LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
+def _handler_journal(chemin: Path) -> logging.Handler:
+    """17/12 (IDN-RBAC-003 rouge) : journal illisible depuis le compte appelant (bac, tests) = l'IMPORT plantait
+    (PermissionError). Repli sur stderr -- jamais stdout, qui porte le protocole stdio -- avec le motif ecrit."""
+    try:
+        return RotatingFileHandler(chemin, encoding="utf-8", maxBytes=10485760, backupCount=5)
+    except OSError as exc:
+        h = logging.StreamHandler(sys.stderr)
+        sys.stderr.write("[nokido_mcp_server] journal %s inaccessible (%s) : repli sur stderr\n"
+                         % (chemin.name, type(exc).__name__))
+        return h
+
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        RotatingFileHandler(
-            _LOGS_DIR / "mcp_service.log", encoding="utf-8", maxBytes=10485760, backupCount=5
-        )
-    ],
+    handlers=[_handler_journal(_LOGS_DIR / "mcp_service.log")],
 )
 
 # Session ID pour correlation des events (unique par process)
@@ -111,6 +120,33 @@ def _live_log(tool, msg, status="OK"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 server = Server("Nokido")
+logger = logging.getLogger(__name__)
+
+
+def _calc_ring(env: Mapping[str, str]) -> tuple[int, int, str]:
+    """Calcule (ring_applique, ring_cible, motif) pour nokido_mcp_server (IDN-RBAC-003)."""
+    raw_ring = env.get("LAFORGE_RING")
+    if raw_ring is not None and str(raw_ring).strip() != "":
+        ring = int(raw_ring)
+        return ring, ring, "LAFORGE_RING"
+    arme = str(env.get("NOKIDO_IDN_RBAC_003_ARME", "")).strip().lower() in ("1", "true", "yes", "on")
+    ring_cible = 4
+    ring_applique = ring_cible if arme else 0
+    return ring_applique, ring_cible, "sans_LAFORGE_RING"
+
+
+def _resolve_ring(env: Mapping[str, str] | None = None) -> int:
+    """Retourne le ring effectif et journalise en mode observation si LAFORGE_RING est absent."""
+    eff_env = os.environ if env is None else env
+    ring_applique, ring_cible, motif = _calc_ring(eff_env)
+    if motif == "sans_LAFORGE_RING" and ring_applique != ring_cible:
+        lanceur = sys.argv[0] if sys.argv else "inconnu"
+        logger.warning(
+            "[IDN-RBAC-003 observation] aurait plafonne au ring %d : lanceur=%s",
+            ring_cible,
+            lanceur,
+        )
+    return ring_applique
 
 
 @server.list_tools()
@@ -125,7 +161,7 @@ async def handle_list_tools():
 async def handle_call_tool(name, arguments):
     args = arguments or {}
     _agent = os.environ.get("LAFORGE_AGENT", "CLAUDE")
-    ring = int(os.environ.get("LAFORGE_RING", "0"))
+    ring = _resolve_ring(os.environ)
     t0 = time.monotonic()
 
     # v17.02 : log entrant
@@ -180,7 +216,7 @@ async def main():
             {
                 "session_id": _SESSION_ID,
                 "agent": os.environ.get("LAFORGE_AGENT", "CLAUDE"),
-                "ring": os.environ.get("LAFORGE_RING", "0"),
+                "ring": str(_resolve_ring(os.environ)),
             },
         )
 

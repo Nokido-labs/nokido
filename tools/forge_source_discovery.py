@@ -241,15 +241,10 @@ class ForgeSourceDiscovery:
         Returns:
             Liste de résultats ou [] si clé absente.
         """
+        from nokido_agent.app.forge_secrets import get_secret
+
+        api_k = get_secret("GOOGLE_API_KEY")
         env = (ROOT / "Nokido.env").read_text(encoding="utf-8", errors="replace")
-        api_k = next(
-            (
-                l.split("=", 1)[1].strip()
-                for l in env.splitlines()
-                if l.startswith("GOOGLE_API_KEY=")
-            ),
-            None,
-        )
         cse_id = next(
             (
                 l.split("=", 1)[1].strip()
@@ -288,15 +283,9 @@ class ForgeSourceDiscovery:
         Returns:
             Liste de résultats ou [] si clé absente.
         """
-        env = (ROOT / "Nokido.env").read_text(encoding="utf-8", errors="replace")
-        api_k = next(
-            (
-                l.split("=", 1)[1].strip()
-                for l in env.splitlines()
-                if l.startswith("SERPER_API_KEY=")
-            ),
-            None,
-        )
+        from nokido_agent.app.forge_secrets import get_secret
+
+        api_k = get_secret("SERPER_API_KEY")
 
         if not api_k:
             return self._search_ddg(query, max_results)
@@ -562,21 +551,14 @@ class ForgeSourceDiscovery:
 
         # Ordre de priorité : modèle configuré → Groq (clé souvent dispo) → fallback
         candidates = [self._summary_model]
-        env_path = Path(__file__).parent.parent / "Nokido.env"
         try:
-            env_txt = env_path.read_text(encoding="utf-8", errors="replace")
-            groq_key = next(
-                (
-                    l.split("=", 1)[1].strip()
-                    for l in env_txt.splitlines()
-                    if l.startswith("GROQ_API_KEY=") and len(l.split("=", 1)[1].strip()) > 10
-                ),
-                None,
-            )
-            if groq_key:
+            from nokido_agent.app.forge_secrets import get_secret
+
+            groq_key = get_secret("GROQ_API_KEY")
+            if groq_key and len(groq_key.strip()) > 10:
                 import os
 
-                os.environ.setdefault("GROQ_API_KEY", groq_key)
+                os.environ.setdefault("GROQ_API_KEY", groq_key.strip())
                 candidates.append("groq/llama-3.3-70b-versatile")
         except Exception:
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_source_discovery.py', 577, exc_info=True)

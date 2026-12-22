@@ -251,7 +251,7 @@ def _classe_sans_agent(desc: str, resoudre=None) -> str | None:
 
 
 def tirer_affectation_prospective(desc: str, args: dict, journal: Path | None = None, maintenant=None, alea=None,
-                                  suspendu=None, classe_de=None) -> tuple[str | None, dict | None, str | None]:
+                                  suspendu=None, classe_de=None, previol=None) -> tuple[str | None, dict | None, str | None]:
     """Tire le bras de l'essai pour une tache NEUVE, l'ECRIT au journal, rend (agent, affectation, erreur).
 
     Refus EXPLICITE (jamais de repli silencieux, il biaiserait l'essai) : tache critique ou reservee, essai clos
@@ -273,6 +273,23 @@ def tirer_affectation_prospective(desc: str, args: dict, journal: Path | None = 
     # aux gratuits (regle owner 28/11) -- exclu ici, au protocole, pas chez l'appelant.
     if _re.search(r"take[-_ ]?home|perf_takehome|defi_anthropic", desc or "", _re.IGNORECASE):
         return None, None, "essai %s : tache TAKE-HOME exclue (jamais aux gratuits)" % e["id"]
+    # 16/12 (owner : « le RSI ne doit pas etre qu'un mecanisme de routage », NR test_essai_rsi_hors_essai_motive_nr) :
+    # le mandant sort une tache de l'essai par une ligne `hors_essai: <motif>`. Jamais silencieux : l'exclusion est
+    # ECRITE au journal (cle `essai_exclusion`, pas `essai` : le budget n'est pas entame), donnee pour l'analyse de
+    # l'essai (combien de taches lui echappent, et pourquoi). Motif vide = pas d'exclusion.
+    _m_hors = _re.search(r"^\s*hors_essai\s*:\s*(\S.*)$", desc or "", _re.IGNORECASE | _re.MULTILINE)
+    if _m_hors:
+        _motif_hors = _m_hors.group(1).strip()[:300]
+        _j = journal or JOURNAL_ESSAI
+        try:
+            _j.parent.mkdir(parents=True, exist_ok=True)
+            with _j.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"essai_exclusion": e["id"], "motif": _motif_hors,
+                                    "timestamp": now.isoformat()}, ensure_ascii=False) + "\n")
+        except OSError as ex:  # journal illisible : on n'exclut pas a l'insu de l'essai
+            return None, None, "essai %s : exclusion demandee mais journal ILLISIBLE (%s) -- tirage refuse" % (
+                e["id"], type(ex).__name__)
+        return None, None, "essai %s : tache HORS ESSAI par le mandant (%s)" % (e["id"], _motif_hors)
     # `desc` = TEXTE COMPLET de la consigne (pas le pointeur) : c'est lui que lira l'executeur.
     classe = (classe_de or _classe_sans_agent)(desc)
     if classe != e["classe"]:
@@ -284,6 +301,7 @@ def tirer_affectation_prospective(desc: str, args: dict, journal: Path | None = 
     n = len(_lignes_essai(journal, e["id"]))
     if n >= e["budget_taches"]:
         return None, None, "essai %s CLOS (budget %d taches atteint)" % (e["id"], e["budget_taches"])
+    suspendu_injecte = suspendu is not None
     if suspendu is None:
         try:
             try:
@@ -293,7 +311,37 @@ def tirer_affectation_prospective(desc: str, args: dict, journal: Path | None = 
             suspendu = te._executeur_suspendu
         except Exception as ex:  # noqa: BLE001 - ILLISIBLE : on ne tire pas a l'aveugle
             return None, None, "essai %s : disponibilite des bras ILLISIBLE (%s)" % (e["id"], type(ex).__name__)
+    # DLG-002 : le tirage consulte le previol complet (quota connu epuise compris), pas seulement la suspension.
+    # INDISPONIBLE -> ecarte ; ILLISIBLE -> ni sain ni exclu en silence : JOURNALISE (essai_bras_illisible).
+    if previol is None and not suspendu_injecte:
+        try:
+            try:
+                from nokido_agent.tools import forge_task_executor as _te2
+            except ImportError:
+                import forge_task_executor as _te2  # type: ignore[no-redef]
+            previol = _te2._previol_agent
+        except Exception:  # noqa: BLE001 - previol hors d'atteinte : repli sur la seule suspension, dit au journal
+            previol = None
     hors = [b for b in e["bras"] if suspendu(b)]
+    if previol is not None:
+        for b in e["bras"]:
+            if b in hors:
+                continue
+            try:
+                pv = previol(b) or {}
+            except Exception as ex:  # noqa: BLE001
+                pv = {"etat": "ILLISIBLE", "motif": "previol en erreur (%s)" % type(ex).__name__}
+            if pv.get("etat") == "INDISPONIBLE":
+                hors.append(b)
+            elif pv.get("etat") != "DISPONIBLE":
+                try:
+                    journal.parent.mkdir(parents=True, exist_ok=True)
+                    with journal.open("a", encoding="utf-8") as f:
+                        f.write(json.dumps({"essai_bras_illisible": e["id"], "bras": b, "motif": pv.get("motif"),
+                                            "timestamp": now.isoformat()}, ensure_ascii=False) + "\n")
+                except OSError:
+                    return None, None, "essai %s : bras %s ILLISIBLE et journal ILLISIBLE -- tirage refuse" % (
+                        e["id"], b)
     if hors:
         return None, None, "essai %s : bras indisponible(s) %s -- tirage refuse, pas de repli" % (e["id"], hors)
     bras = list(e["bras"])
@@ -352,7 +400,8 @@ def _ordre_bloc(journal: Path, essai_id: str, num: int) -> list | None:
 
 
 def consigner_verdict(task_id: str, critere_atteint: bool, executant_reel: str, cause: str,
-                      journal: Path | None = None, maintenant=None) -> tuple[bool, str | None]:
+                      journal: Path | None = None, maintenant=None,
+                      verdict_mission: str | None = None) -> tuple[bool, str | None]:
     """Ecrit le verdict d'une affectation (critere pre-enregistre) avec bras ASSIGNE et bras EFFECTIF (amendement 02/12).
 
     Refus explicite : task_id absent de l'essai, ou verdict deja ecrit (un verdict ne se reecrit pas)."""
@@ -366,9 +415,15 @@ def consigner_verdict(task_id: str, critere_atteint: bool, executant_reel: str, 
     if any(d.get("essai_verdict") == e["id"] and d.get("task_id") == task_id for d in lignes):
         return False, "essai %s : verdict de %s deja ecrit" % (e["id"], task_id)
     now = maintenant or _dt.datetime.now()
+    # DLG-032 : la recompense se calcule sur le verdict de MISSION (jamais sur la sante de l'executant) ;
+    # SUPERSEDED et UNKNOWN sont EXCLUS (ni succes ni echec).
+    exclu = verdict_mission in ("SUPERSEDED", "UNKNOWN")
+    if verdict_mission is not None and not exclu:
+        critere_atteint = verdict_mission == "SUCCESS"
     with journal.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"essai_verdict": e["id"], "task_id": task_id, "executant_assigne": aff.get("executant"),
-                            "executant_reel": executant_reel, "critere_atteint": bool(critere_atteint),
+                            "executant_reel": executant_reel, "critere_atteint": None if exclu else bool(critere_atteint),
+                            "verdict_mission": verdict_mission, "exclu": exclu,
                             "cause": cause, "ts": now.isoformat()}, ensure_ascii=False) + "\n")
     return True, None
 
@@ -390,7 +445,9 @@ def etat_essai(journal: Path | None = None, maintenant=None) -> dict:
             continue
         b = d.get("executant")
         v = verdicts.get(d["task_id"])
-        if v is not None:
+        if v is not None and v.get("exclu"):
+            statut = "EXCLU"
+        elif v is not None:
             statut = "SUCCES" if v.get("critere_atteint") else "ECHEC"
         else:
             try:
@@ -405,6 +462,7 @@ def etat_essai(journal: Path | None = None, maintenant=None) -> dict:
             c["succes"] += statut == "SUCCES"
             c["echecs"] += statut == "ECHEC"
             c["expirees"] += statut == "EXPIRE_SANS_VERDICT"
+            c["exclus"] = c.get("exclus", 0) + (statut == "EXCLU")
             if v is not None and v.get("executant_reel") and v.get("executant_reel") != b:
                 c["bras_effectif_different"] += 1
     return {"essai": e["id"], "fin": e["fin"], "budget": e["budget_taches"], "affectations": affs, "itt": itt}

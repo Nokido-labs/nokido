@@ -103,7 +103,8 @@ def isolate_dbs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         et,
         "_verifier_admission_lourdeur",
-        lambda conn, tid, ag, description=None, taille=None: (True, None, {"lourdeur": "legere", "est_lourde": False}),
+        # 17/12 : `valider` (passe par _reclamer depuis le 28/11) faisait echouer ce faux (TypeError) -- signature alignee
+        lambda conn, tid, ag, description=None, taille=None, **_k: (True, None, {"lourdeur": "legere", "est_lourde": False}),
     )
 
     # Migration additive réelle par les fonctions de production (idempotente)

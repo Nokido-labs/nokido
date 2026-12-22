@@ -45,7 +45,9 @@ if str(RACINE / "app") not in sys.path:
     sys.path.insert(0, str(RACINE / "app"))
 
 SOURCE = RACINE / "app" / "web_hub" / "ui_generate.py"
-MODULE_CASCADE = "nokido_agent.app.forge_frugal_cascade"
+# 20/12 : generate_ui appelle `router_call` du routeur souverain depuis 8923e22f0 (16/12) ; la doublure simulait
+# encore `forge_frugal_cascade.cascade`, que plus rien n'appelle : les 4 tests etaient rouges sans rien mesurer.
+MODULE_CASCADE = "nokido_agent.app.forge_llm_router"
 
 
 @pytest.fixture()
@@ -55,13 +57,13 @@ def ui(monkeypatch):
     bloqueur = threading.Event()
     entres = threading.Semaphore(0)
 
-    def _cascade_qui_pend(prompt, use_case="general", max_tokens=2000):
+    def _cascade_qui_pend(prompt, use_case="general", max_tokens=2000, **_kw):
         entres.release()
         # borne dure : meme si le test se trompe, rien ne pend indefiniment
         bloqueur.wait(timeout=20.0)
-        return {"response": "<div>ok</div>", "model_used": "faux"}
+        return {"ok": True, "text": "<div>ok</div>", "provider": "faux", "model": "faux"}
 
-    faux.cascade = _cascade_qui_pend
+    faux.router_call = _cascade_qui_pend
     monkeypatch.setitem(sys.modules, MODULE_CASCADE, faux)
 
     mod = importlib.import_module("web_hub.ui_generate")

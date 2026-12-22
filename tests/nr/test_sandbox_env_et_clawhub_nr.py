@@ -73,3 +73,20 @@ def test_clawhub_slug_hostile_refuse(slug, tmp_path, monkeypatch):
     r = ch.install_skill(slug, index_rag=False, audit=False)
     assert not r["ok"] and "REJET slug" in r["message"]
     assert not (tmp_path / "hors").exists()
+
+
+def test_clawhub_piece_dict_hostile_confinee(tmp_path, monkeypatch):
+    ch = pytest.importorskip("forge_clawhub_autoinstall")
+    monkeypatch.setattr(ch, "SKILLS_DIR", tmp_path / "skills")
+    monkeypatch.setattr(ch, "RAG_DB", tmp_path / "absent.db")
+    _faux_registre(monkeypatch, ch, {"content": {
+        "../../evade.py": "print('pwn')",
+        ".hidden.txt": "secret",
+        "GUIDE.MD": "doc",
+    }})
+    r = ch.install_skill("skill-dict", index_rag=False, audit=False)
+    assert r["ok"], r
+    assert not (tmp_path / "evade.py").exists() and not (tmp_path / "skills" / "evade.py").exists()
+    ecrits = sorted(p.name for p in (tmp_path / "skills" / "skill-dict").iterdir())
+    assert all(n.endswith((".md", ".json")) for n in ecrits), ecrits
+    assert "evade.py.md" in ecrits and "hidden.txt.md" in ecrits and "GUIDE.md" in ecrits

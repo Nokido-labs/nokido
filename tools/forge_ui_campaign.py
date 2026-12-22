@@ -781,6 +781,10 @@ _RE_PORT_PREFIX = re.compile(r"^@(\d+)(/.*)$")
 def url_de(path: str) -> str:
     """URL absolue d'une route de campagne : `@8766/...` vise le hub, `@<port>/...` le port cible, le reste le portail."""
     p = str(path)
+    # Alerte 1470 (15/12) : « http://127.0.0.1:7400http://127.0.0.1:7500/ui#dashboard » -> une URL deja absolue
+    # passe telle quelle, jamais prefixee par BASE.
+    if p.lower().startswith(("http://", "https://")):
+        return p
     if p.startswith(PREFIXE_8766):
         return HUB_BASE + p[len(PREFIXE_8766):]
     m = _RE_PORT_PREFIX.match(p)
@@ -1398,7 +1402,9 @@ async def sonder(pages, ouvrir, delai_s: float = SONDE_DELAI_S) -> dict:
         erreurs: list = []
         tenue = {"page": None}
 
-        async def _une():
+        # 19/12 (ruff B023) : l'etat de CETTE route lie a la definition. En liaison tardive, une page qui survit a son
+        # delai (fermeture bornee ratee, coroutine non annulee) versait ses erreurs console dans la route suivante.
+        async def _une(path=path, rec=rec, erreurs=erreurs, tenue=tenue):
             page = await ouvrir(path)
             tenue["page"] = page
 
@@ -2784,13 +2790,17 @@ async def run() -> None:
                             continue
                     errs.clear(); benign_errs.clear(); bad_resp.clear(); res_ko.clear()
                     _req_emises: list[dict] = []
-                    _route_active = True
+                    _route_active = {"actif": True}
 
-                    async def _intercepter_ecriture(route_pw) -> None:
+                    # 19/12 (ruff B023) : etat et journal lies a CE clic. En liaison tardive, un intercepteur que
+                    # `unroute` n'a pas retire se reactivait au clic suivant (`_route_active` y repasse a True) et
+                    # ecrivait dans le journal de ce clic-la.
+                    async def _intercepter_ecriture(route_pw, _route_active=_route_active,
+                                                    _req_emises=_req_emises) -> None:
                         req = route_pw.request
                         from urllib.parse import urlparse as _urlparse
                         _p = _urlparse(req.url).path
-                        if not _route_active or est_ecriture_sure(req.method, _p):
+                        if not _route_active["actif"] or est_ecriture_sure(req.method, _p):
                             _req_emises.append({
                                 "method": req.method,
                                 "path": _p,
@@ -2879,7 +2889,7 @@ async def run() -> None:
                             chrono.compter(path, "attentes_s", _att["attendu_s"] + _reste)
                             crec["attente_post_clic"] = dict(_att, reste_s=_reste)
                         finally:
-                            _route_active = False
+                            _route_active["actif"] = False
                             try:
                                 await br.page.unroute("**/*", _intercepter_ecriture)
                             except Exception:  # noqa: BLE001 - muet-ok : _route_active=False neutralise deja l'intercepteur ; page fermee = route morte avec elle

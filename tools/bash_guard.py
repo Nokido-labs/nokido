@@ -35,6 +35,16 @@ except Exception:
 command = (data.get("tool_input", {}) or {}).get("command", "") or ""
 low = command.lower()
 
+# GRC-004 (spec grille cognitive §4) : un `git commit` depose la session qui le lance, lue au post-commit pour la
+# note locale laforge-agent. Import seulement si la commande cite commit (cout nul ailleurs) ; jamais d'effet sur
+# le verdict du garde.
+if "commit" in low:
+    try:
+        from forge_git_gate import noter_session_commit
+        noter_session_commit(data)
+    except Exception as _e:  # noqa: BLE001
+        print("[bash_guard] session non deposee: %s" % str(_e)[:80], file=sys.stderr)
+
 # ─────────────────────────────────────────────────────────────────────────
 # LAYER 0 — DEV MODE BYPASS (TTL + audit log). Si sandbox/.bash_guard_armed
 # existe et < 30 min : LAYER 1 (secrets) reste appliquee, LAYER 2 (routing)
@@ -168,7 +178,9 @@ for rx, why in SECRET_PATTERNS:
         print(
             f"[bash_guard] BLOCKED - fuite de secret.\n"
             f"  Raison : {why}\n"
-            f"  Cmd : {command[:200]}\n"
+            # La commande n'est PAS reaffichee : elle porte le secret que ce blocage protege, et stderr
+            # remonte au transcript de l'agent (CodeQL py/clear-text-logging, NR test_bash_guard_blocage_secret_sans_echo).
+            f"  Cmd : (masquee, {len(command)} car.)\n"
             f"  Regle absolue : aucun passthrough ne contourne cette couche.",
             file=sys.stderr,
         )
@@ -261,8 +273,9 @@ _MONITOR_OK = re.compile(
     r"|--delegations(?:\s+--de\s+[A-Za-z0-9_]+)?(?:\s+--listen)?|--hub-restart"
     # `--ordre ordre-<hex>` ajoute le 2026-12-13 (owner : « tu devrais le monitorer a chaque fois ») : suivre une
     # decision deposee au tray ; identifiant hexadecimal strict, jamais un chemin ; meme script, lecture seule du
-    # journal logs/ordres_bureau.jsonl.
-    r"|--veille\s+wj_[0-9a-f]+(?:,wj_[0-9a-f]+)*|--ordre\s+ordre-[0-9a-f]{6,32})"
+    # journal logs/ordres_bureau.jsonl. `cmd-<hex>` ajoute le 2026-12-17 : COMMANDE deposee au tray (journal des
+    # commandes de forge_ordres_bureau), meme forme stricte, meme lecture seule.
+    r"|--veille\s+wj_[0-9a-f]+(?:,wj_[0-9a-f]+)*|--ordre\s+(?:ordre|cmd)-[0-9a-f]{6,32})"
     r"(?:\s+--(?:barriere|flux))?"
     r"(?:\s+--[a-z-]+\s+\d+)*\s*$"
 )
@@ -275,7 +288,7 @@ if (data.get("tool_name") or "").strip() == "Monitor":
             "  le CLI de surveillance git-tracke (lecture seule).\n"
             '  Forme : "<LAFORGE_PYTHON>" "<repo>/tools/forge_job_watch_cli.py" '
             "--job <job_id> | --task <task_id> | --pair [client] | --delegations [--de AGENT] [--listen] | --hub-restart "
-            "| --veille wj_a[,wj_b] | --ordre ordre-<hex> "
+            "| --veille wj_a[,wj_b] | --ordre ordre-<hex>|cmd-<hex> "
             "[--barriere | --flux] [--gel-s N] [--max-s N] [--intervalle N]\n"
             f"  Cmd : {command[:200]}",
             file=sys.stderr,

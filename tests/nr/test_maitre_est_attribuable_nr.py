@@ -128,9 +128,15 @@ def test_le_nom_declare_sans_preuve_est_plafonne(videur_avec_registre):
         "(%r)" % (ident,))
 
 
-def test_le_maitre_ne_plafonne_pas_le_nom_declare(videur_avec_registre):
+def test_le_maitre_ne_plafonne_pas_le_nom_declare(videur_avec_registre, monkeypatch):
     """LA MESURE. Meme nom declare, meme absence de preuve d'identite -- mais
-    le ring registre est accorde parce que `via` n'est plus `header`."""
+    le ring registre est accorde parce que `via` n'est plus `header`.
+
+    IDN-RBAC-005 (15/12) : l'asymetrie a ete TRAITEE -- la borne du porteur du maitre est armee par defaut
+    (forge_videur.borne_porteur_maitre). Elle ne subsiste que sous desarmement EXPLICITE "0" (rollback owner),
+    ce que ce NR continue de mesurer ; le cas par defaut est couvert par
+    tests/nr/test_idn_rbac_005_borne_maitre_par_defaut_nr.py."""
+    monkeypatch.setenv("LAFORGE_MASTER_BORNE", "0")
     v = videur_avec_registre
     ident = v.resolve_identity(_PRIVILEGIE, _MAITRE_NR, local=True,
                                agent_tokens={}, hub_token=_MAITRE_NR)

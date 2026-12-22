@@ -365,9 +365,17 @@ def cmd_rekey(appliquer: bool) -> int:
                    errors="replace")
     (REKEY_DIR / "entete_avant_principal.bin").write_bytes(gp)
     (REKEY_DIR / "entete_avant_secours.bin").write_bytes(gs)
-    (REKEY_DIR / "ancien.kf").write_bytes(ancienne)
+    from tools.forge_sandbox_setup import ecrire_fichier_prive
+
+    ok_a, msg_a = ecrire_fichier_prive(REKEY_DIR / "ancien.kf", ancienne)
+    if not ok_a:
+        _log(f"ERREUR : ecriture ancien.kf refusee ({msg_a}).")
+        return 1
     nouvelle = os.urandom(64)
-    (REKEY_DIR / "nouveau.kf").write_bytes(nouvelle)
+    ok_n, msg_n = ecrire_fichier_prive(REKEY_DIR / "nouveau.kf", nouvelle)
+    if not ok_n:
+        _log(f"ERREUR : ecriture nouveau.kf refusee ({msg_n}).")
+        return 1
     if ((REKEY_DIR / "entete_avant_principal.bin").read_bytes() != gp
             or (REKEY_DIR / "entete_avant_secours.bin").read_bytes() != gs
             or (REKEY_DIR / "nouveau.kf").read_bytes() != nouvelle):

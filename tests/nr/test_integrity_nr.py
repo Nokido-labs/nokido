@@ -32,6 +32,50 @@ _SECRET = "nr_test_secret_32chars_long_enough!"
 _MGR    = IntegrityManager(_SECRET)
 
 
+@pytest.fixture(scope="module")
+def dev_token():
+    """Token DEV valide 1h pour claude avec scopes fs+rag+system (sans sql)."""
+    return _MGR.create_manifest(
+        agent_id="claude",
+        ring=IntegrityRing.DEV,
+        scopes={
+            "fs": ["*"],
+            "rag": ["ingest", "query"],
+            "system": ["audit_view", "sentinel_bypass"],
+        },
+        duration_s=3600,
+    )
+
+
+@pytest.fixture(scope="module")
+def trusted_token():
+    """Token TRUSTED (workflow) — scopes réduits (fs read/write sans exec, rag sans admin, tasks sans review)."""
+    return _MGR.create_manifest(
+        agent_id="workflow:audit",
+        ring=IntegrityRing.TRUSTED,
+        scopes={
+            "fs": ["read", "write"],
+            "rag": ["query", "ingest"],
+            "tasks": ["claim", "result", "create"],
+        },
+        duration_s=3600,
+    )
+
+
+@pytest.fixture(scope="module")
+def collab_token():
+    """Token COLLAB — scopes explicites rag/tasks sans fs ni system."""
+    return _MGR.create_manifest(
+        agent_id="collab:committee",
+        ring=IntegrityRing.COLLAB,
+        scopes={
+            "rag": ["query", "ingest"],
+            "tasks": ["claim", "result"],
+        },
+        duration_s=3600,
+    )
+
+
 # =============================================================================
 # BLOC 1 — IntegrityRing : ordre et sémantique
 # =============================================================================
@@ -427,8 +471,8 @@ class TestEdgeCases:
 
     def test_token_ring_out_of_range(self):
         """
-        ring=99 dans le payload → IntegrityRing(99) lève ValueError.
-        Le token ne doit pas être accepté silencieusement.
+        ring=99 dans le payload → choix fail-closed (audit 2026-06-15) :
+        dégradé en IntegrityRing.UNTRUSTED, jamais un ring privilégié.
         """
         import base64, json as _json
         payload = {"sub": "x", "ring": 99, "scopes": {}, "exp": 9999999999.0,
@@ -439,8 +483,9 @@ class TestEdgeCases:
         sig = __import__('hmac').new(
             _SECRET.encode(), pb64.encode(), __import__('hashlib').sha256
         ).hexdigest()
-        with pytest.raises((ValueError, KeyError)):
-            CapabilityToken.decode(f"{pb64}.{sig}", _SECRET.encode())
+        token = CapabilityToken.decode(f"{pb64}.{sig}", _SECRET.encode())
+        assert token.ring == IntegrityRing.UNTRUSTED
+        assert not is_at_least(token.ring, IntegrityRing.COLLAB)
 
     def test_create_manifest_duration_zero(self):
         """duration_s=0 → token immédiatement expiré → verify retourne False."""
@@ -459,17 +504,18 @@ class TestEdgeCases:
 
     def test_revoke_then_new_token_passes(self):
         """
-        Révocation seq < N → ancien bloqué, nouveau (seq >= N) passe.
-        C'est le comportement core de P1 révocation.
+        Révocation puis réémission : ancien token bloqué, nouveau token émis après
+        la révocation (seq >= min_seq et iat > _revoked_after) passe.
         """
         mgr = IntegrityManager(_SECRET)
         t_old = mgr.create_manifest("alice", IntegrityRing.COLLAB,
                                      scopes={"rag": ["query"]}, duration_s=3600)
         tok_old = CapabilityToken.decode(t_old, _SECRET.encode())
+        # Révoquer tout ce qui est <= instant courant et seq <= tok_old.seq
+        mgr.revoke("alice", tok_old.seq + 1)
+        time.sleep(0.02)
         t_new = mgr.create_manifest("alice", IntegrityRing.COLLAB,
                                      scopes={"rag": ["query"]}, duration_s=3600)
-        # Révoquer tout ce qui est < seq du nouveau
-        mgr.revoke("alice", tok_old.seq + 1)
 
         ok_old, _ = mgr.verify("rag", "query", t_old)
         ok_new, _ = mgr.verify("rag", "query", t_new)

@@ -48,9 +48,9 @@ def test_la_resolution_de_l_interpreteur_existe_et_est_isolable():
     )
 
 
-def test_un_home_etranger_ne_fait_PAS_disparaitre_l_interpreteur():
+def test_un_home_etranger_ne_fait_PAS_disparaitre_l_interpreteur(tmp_path):
     """Le coeur du defaut : HOME=C:/Users/Default sous le compte du job."""
-    faux_home = Path(RACINE) / "sandbox" / "_home_qui_n_existe_pas_du_tout"
+    faux_home = tmp_path / "_home_qui_n_existe_pas_du_tout"  # CI-HERM-ETAT-001 (17/12) : hors du vrai sandbox/
     chemin, motif = ci_local._python_ui(home=faux_home, executable=sys.executable, env={})
     assert chemin is not None, (
         "un HOME sans miniforge3 a fait conclure a l'absence d'interpreteur alors que "
@@ -66,10 +66,11 @@ def test_l_override_explicite_prime_sur_tout():
     assert chemin == sys.executable
 
 
-def test_quand_rien_n_existe_le_motif_NOMME_les_chemins_essayes():
-    absent = str(Path(RACINE) / "sandbox" / "_python_absent_xyz.exe")
+def test_quand_rien_n_existe_le_motif_NOMME_les_chemins_essayes(tmp_path):
+    # CI-HERM-ETAT-001 (17/12) : chemins absents sous un dossier de test, plus sous le vrai sandbox/.
+    absent = str(tmp_path / "_python_absent_xyz.exe")
     chemin, motif = ci_local._python_ui(
-        home=Path(RACINE) / "sandbox" / "_home_absent_xyz",
+        home=tmp_path / "_home_absent_xyz",
         executable=absent, env={})
     assert chemin is None
     assert motif, "un refus muet est indiscernable d'un succes"
@@ -165,7 +166,7 @@ def test_le_desarmement_est_atteignable_depuis_un_workflow():
     )
 
 
-def test_le_magasin_de_navigateurs_ne_se_deduit_pas_du_HOME():
+def test_le_magasin_de_navigateurs_ne_se_deduit_pas_du_HOME(tmp_path):
     """Meme defaut que `_python_ui`, un etage plus bas -- et il a coute 180 s de silence.
 
     MESURE 2026-09-09, en lancant Playwright NU (sans profil persistant) :
@@ -187,14 +188,16 @@ def test_le_magasin_de_navigateurs_ne_se_deduit_pas_du_HOME():
         "le magasin de navigateurs doit etre resolu explicitement, pas laisse a "
         "une deduction depuis HOME"
     )
-    faux_home = Path(RACINE) / "sandbox" / "_home_sans_playwright_xyz"
-    reel = Path(RACINE) / "sandbox"          # existe a coup sur, sert de magasin bidon
+    # CI-HERM-ETAT-001 (17/12) : HOME et magasins sous un dossier de test, plus sous le vrai sandbox/.
+    faux_home = tmp_path / "_home_sans_playwright_xyz"
+    reel = tmp_path / "magasin"
+    reel.mkdir()                             # existe a coup sur, sert de magasin bidon
     chemin, motif = ci_local._magasin_playwright(home=faux_home, magasins=[reel])
     assert chemin == str(reel), (
         "un magasin existant hors du HOME doit etre retenu (%s)" % motif)
 
     chemin2, motif2 = ci_local._magasin_playwright(
-        home=faux_home, magasins=[Path(RACINE) / "sandbox" / "_magasin_absent_xyz"])
+        home=faux_home, magasins=[tmp_path / "_magasin_absent_xyz"])
     assert chemin2 is None
     assert "_magasin_absent_xyz" in motif2, (
         "une absence NOMME ce qu'elle n'a pas pu voir : %r" % motif2)

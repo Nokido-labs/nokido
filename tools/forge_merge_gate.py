@@ -259,12 +259,25 @@ def plan_reconciliation(fichiers_commit, fichiers_nommes) -> dict:
             "manquants": [f for f in n if f not in c]}
 
 
-def message_reconciliation(sha: str, agent: str, sujet: str, notes=()) -> str:
+def message_reconciliation(sha: str, agent: str, sujet: str, notes=(), intentions=()) -> str:
     """15/12 REL-NOTES : sans `sujet`, le sujet du commit SOURCE (jamais « livraison » quand il est lisible) ; les
-    trailers `Changelog:` de la livraison sont reportes, sinon les notes de version perdent ce qui a ete livre."""
+    trailers `Changelog:` de la livraison sont reportes, sinon les notes de version perdent ce qui a ete livre.
+    16/12 (B90-7) : les trailers `Intent:` aussi, sinon la regle d'intention ARMEE bloquerait toute integration
+    d'un nouveau module (NR tests/nr/test_integration_reporte_intent_nr.py)."""
     tete = "integre(%s): %s (reconcilie %s, fichiers nommes seuls)" % (agent, sujet or "livraison", sha)
-    notes = [n for n in notes if n and n.strip()]
-    return tete + ("\n\n" + "\n".join("Changelog: %s" % n.strip() for n in notes) if notes else "")
+    lignes = ["Intent: %s" % i.strip() for i in intentions if i and i.strip()]
+    lignes += ["Changelog: %s" % n.strip() for n in notes if n and n.strip()]
+    return tete + ("\n\n" + "\n".join(lignes) if lignes else "")
+
+
+def _intentions_source(sha: str, root) -> list:
+    """Trailers `Intent:` de la livraison alpha..sha, dedoublonnes ; illisible -> [] DIT, jamais invente."""
+    rc, out, err = _git(["log", "--format=%(trailers:key=Intent,valueonly,separator=%x0A)", "alpha.." + sha], root)
+    if rc != 0:
+        print("[merge-gate] trailers Intent illisibles (%s) : non reportes" % _motif_git(err), file=sys.stderr,
+              flush=True)
+        return []
+    return list(dict.fromkeys(n.strip() for n in (out or "").splitlines() if n.strip()))
 
 
 def _resume_source(sha: str, root) -> tuple:
@@ -298,18 +311,61 @@ def _motif_git(err: str, out: str = "") -> str:
     return motif
 
 
-def _remettre_alpha(fichiers, root) -> None:
+def _residus_remise(fichiers, root) -> list[str]:
+    """Fichiers de `fichiers` encore differents de HEAD (index OU arbre). Illisible = tous residuels (fail-closed)."""
+    rc, out, _err = _git(["status", "--porcelain", "--untracked-files=all", "--"] + list(fichiers), root)
+    if rc != 0:
+        return list(fichiers)
+    restes = []
+    for ligne in out.splitlines():
+        chemin = ligne[3:].strip().strip('"').replace("\\", "/")
+        if " -> " in chemin:
+            chemin = chemin.split(" -> ", 1)[1]
+        restes.append(chemin)
+    return [f for f in fichiers if f.replace("\\", "/") in restes]
+
+
+def _remettre_alpha(fichiers, root, essais: int = 4) -> list[str]:
     """Annule une extraction (meme partielle) : existant dans HEAD -> checkout HEAD ; NEUF -> rm (un checkout HEAD
-    d'un fichier neuf echoue et le laisse dans l'arbre partage -- 9 fichiers le 19/10 ~17 h)."""
-    existants = [f for f in fichiers if _git(["cat-file", "-e", "HEAD:" + f], root)[0] == 0]
-    neufs = [f for f in fichiers if f not in existants]
-    if neufs:
-        _git(["rm", "-q", "-f", "--ignore-unmatch", "--"] + neufs, root)
-    if existants:
-        # l'INDEX d'abord (reset ne touche pas l'arbre) : tient meme quand l'ecriture d'un fichier est refusee
-        # (MANIFESTO.md ecrit par le compte du hub, « unable to unlink », index neuf sur arbre ancien le 19/10 ~17 h)
-        _git(["reset", "-q", "--"] + existants, root)
-        _git(["checkout", "HEAD", "--"] + existants, root)
+    d'un fichier neuf echoue et le laisse dans l'arbre partage -- 9 fichiers le 19/10 ~17 h).
+
+    18/12 : la remise CONSTATE son effet et rend les fichiers RESTES modifies (vide = remise constatee). Mesure :
+    un index.lock concurrent (executeur sur un autre lot) l'a fait echouer en silence, la decision annoncait
+    « arbre remis a l'etat d'alpha » avec 3 fichiers encore indexes. Elle retente sur verrou avant de conclure."""
+    fichiers = list(fichiers)
+    restes = fichiers
+    for essai in range(max(1, essais)):
+        existants = [f for f in restes if _git(["cat-file", "-e", "HEAD:" + f], root)[0] == 0]
+        neufs = [f for f in restes if f not in existants]
+        if neufs:
+            _git(["rm", "-q", "-f", "--ignore-unmatch", "--"] + neufs, root)
+            # un neuf jamais indexe (extraction partielle) : rm --ignore-unmatch ne le touche pas
+            for f in neufs:
+                p = Path(root) / f
+                if p.is_file() and _git(["ls-files", "--error-unmatch", "--", f], root)[0] != 0:
+                    try:
+                        p.unlink()
+                    except OSError:  # muet-ok : l'echec n'est pas tu, _residus_remise le constate juste apres
+                        pass
+        if existants:
+            # l'INDEX d'abord (reset ne touche pas l'arbre) : tient meme quand l'ecriture d'un fichier est refusee
+            # (MANIFESTO.md ecrit par le compte du hub, « unable to unlink », index neuf sur arbre ancien le 19/10)
+            _git(["reset", "-q", "--"] + existants, root)
+            _git(["checkout", "HEAD", "--"] + existants, root)
+        restes = _residus_remise(fichiers, root)
+        if not restes:
+            return []
+        if essai < essais - 1:
+            time.sleep(1.5 * (essai + 1))
+    return restes
+
+
+def _suffixe_remise(restes) -> str:
+    """Fin de decision qui dit le REEL de la remise, jamais une remise supposee."""
+    if not restes:
+        return "arbre remis a l'etat d'alpha"
+    return ("REMISE INCOMPLETE : %s restent modifies dans l'arbre partage (index ou disque) -- a remettre "
+            "a la main : git reset -q -- <f> puis git checkout HEAD -- <f>" % ", ".join(restes))
 
 
 def _garde_critique_integration(fichiers, allow_critical, root, tracer=False) -> list:
@@ -321,6 +377,10 @@ def _garde_critique_integration(fichiers, allow_critical, root, tracer=False) ->
             from nokido_agent.tools import forge_critical_gate as _cg
         except ImportError:
             import forge_critical_gate as _cg
+        if not _cg.liste_critique():
+            # banc B5 (18/12) : `liste_critique()` rend frozenset() quand le module de securite est illisible ;
+            # « aucun fichier critique » n'est pas une mesure, c'est un garde aveugle -> fail-closed.
+            raise RuntimeError("liste critique vide ou illisible")
         critiques = list(_cg.fichiers_critiques(fichiers))
     except Exception as e:  # noqa: BLE001
         print("[merge_gate] garde CRITICAL_FILE INDISPONIBLE (%s) : tout fichier traite comme critique"
@@ -456,6 +516,11 @@ def _fichiers_ignores(fichiers, root):
     for ligne in out.splitlines():
         if "\t" in ligne:
             regle, chemin = ligne.split("\t", 1)
+            # « source:ligne:motif » ; un motif « ! » RE-INCLUT le chemin : check-ignore -v
+            # l'affiche quand meme (NR test_merge_gate_ignore_negation_nr).
+            m = re.match(r"^(.*?):(\d+):(.*)$", regle.strip())
+            if m and m.group(3).startswith("!"):
+                continue
             ignores.append((chemin.strip(), regle.strip()))
         elif ligne.strip():
             ignores.append((ligne.strip(), "gitignore"))
@@ -636,13 +701,15 @@ def _reconcilier_impl(sha,fichiers_nommes, apply=False, agent="?", sujet="", tes
                 return r
     rc, _, err = _git(["checkout", source_ref, "--"] + plan["a_integrer"], root)
     if rc != 0:
-        _remettre_alpha(plan["a_integrer"], root)
-        r["decision"] = "ABANDON : extraction refusee (%s) -- arbre remis a l'etat d'alpha" % _motif_git(err)
+        _restes = _remettre_alpha(plan["a_integrer"], root)
+        r["remise_incomplete"] = _restes
+        r["decision"] = "ABANDON : extraction refusee (%s) -- %s" % (_motif_git(err), _suffixe_remise(_restes))
         return r
     if allow_critical and critiques:
         r["derogation_critique"] = True
     sujet_source, notes = _resume_source(sha, root)
-    return _achever(r, plan, root, tests, message_reconciliation(sha, agent, sujet or sujet_source, notes),
+    return _achever(r, plan, root, tests, message_reconciliation(sha, agent, sujet or sujet_source, notes,
+                                                                 intentions=_intentions_source(sha, root)),
                     origine={"sha": sha, "agent": _agent_origine(agent), "job_id": job_id})
 
 
@@ -678,6 +745,14 @@ def _extraire_rouges(sortie: str, max_lignes: int = 20, max_car: int = 200) -> t
         if est_rouge or est_assert:
             if "==" in ligne or "!=" in ligne or " in " in ligne or _RE_SECRET_ROUGE.search(ligne):
                 ecartees += 1
+                if ligne.startswith(("FAILED ", "ERROR ")):
+                    # 18/12 : masquer la VALEUR, jamais l'identite du test rouge (NR test_merge_gate_rouge_nomme_nr).
+                    ident = ligne.split(" - ", 1)[0]
+                    ident = re.sub(r"\[[^\]]*\]", lambda m: "[params masques]" if _RE_SECRET_ROUGE.search(m.group(0))
+                                   else m.group(0), ident)
+                    nomme = (ident + " (message masque)")[:max_car]
+                    if len(rouges) < max_lignes and nomme not in rouges:
+                        rouges.append(nomme)
                 continue
             if est_rouge:
                 cible = nettoyee if ("ERROR at setup of " in nettoyee or "ERROR at teardown of " in nettoyee) else ligne
@@ -725,8 +800,9 @@ def _achever(r, plan, root, tests, message, origine=None) -> dict:
         r["rouges"] = rouges
         r["rouges_ecartees"] = ecartees
         if t.returncode != 0:
-            _remettre_alpha(plan["a_integrer"], root)
-            r["decision"] = "REJET : tests rouges apres integration -- fichiers remis a l'etat d'alpha"
+            _restes = _remettre_alpha(plan["a_integrer"], root)
+            r["remise_incomplete"] = _restes
+            r["decision"] = "REJET : tests rouges apres integration -- " + _suffixe_remise(_restes)
             _consigner_decision(r, "REJETEE", origine, root)
             _vitalite_reconciliation(True)
             return r
@@ -737,13 +813,15 @@ def _achever(r, plan, root, tests, message, origine=None) -> dict:
         root, env=_env_commit,
     )
     r["applique"] = rc == 0
+    _restes = []
     if rc != 0:
-        _remettre_alpha(plan["a_integrer"], root)
+        _restes = _remettre_alpha(plan["a_integrer"], root)
+        r["remise_incomplete"] = _restes
     elif origine:
         py = [f for f in plan["a_integrer"] if f.endswith(".py")]
         r["arene"] = _avis_arene([(f, _git(["show", "HEAD:%s" % f], root)[1]) for f in py], dict(origine, integre=True))
-    r["decision"] = ("INTEGRE" if rc == 0 else "COMMIT REFUSE : %s -- arbre remis a l'etat d'alpha"
-                     % _motif_git(err, out))
+    r["decision"] = ("INTEGRE" if rc == 0 else "COMMIT REFUSE : %s -- %s"
+                     % (_motif_git(err, out), _suffixe_remise(_restes)))
     if rc == 0:
         rc_h, tete, _ = _git(["rev-parse", "HEAD"], root)
         if rc_h == 0:
@@ -816,8 +894,10 @@ def reconcilier_sauvegarde(dossier, fichiers_nommes, apply=False, agent="?", suj
             (root / f).parent.mkdir(parents=True, exist_ok=True)
             (root / f).write_bytes((d / f).read_bytes())
     except OSError as e:
-        _remettre_alpha(plan["a_integrer"], root)
-        r["decision"] = "ABANDON : copie refusee (%s: %s) -- arbre remis a l'etat d'alpha" % (type(e).__name__, str(e)[:160])
+        _restes = _remettre_alpha(plan["a_integrer"], root)
+        r["remise_incomplete"] = _restes
+        r["decision"] = "ABANDON : copie refusee (%s: %s) -- %s" % (type(e).__name__, str(e)[:160],
+                                                                   _suffixe_remise(_restes))
         return r
     _git(["add", "--"] + plan["a_integrer"], root)
     message = "integre(%s): %s (sauvegarde %s, fichiers nommes seuls)" % (agent, sujet or "livraison", man.get("tache"))
@@ -1098,6 +1178,128 @@ def verifier_livraison(depot, task_id, sha, base, fichiers, tests, attempt=1, ti
     return _rendre(verdict=verdict, raison=raison, failed_tests=echecs, rouges=rouges,
                    rouges_ecartees=ecartees, duree_s=rec.get("duree_s") or 0.0,
                    tests={"passed": passed, "failed": failed, "incomplete": verdict not in ("PASS", "FAIL")})
+
+
+DELIVERY_PREDICATE_TYPE = "https://nokido.dev/delivery/v1"
+
+
+def _blob_sha256_git(depot: Path, ref: str, rel: str) -> tuple[str | None, str | None, str | None]:
+    """(sha256, sha512, motif_erreur) d'un blob git sans perte d'octets."""
+    import hashlib
+    r = subprocess.run(["git", "-c", "safe.directory=*", "cat-file", "blob", "%s:%s" % (ref, rel)],
+                       cwd=str(depot), capture_output=True)
+    if r.returncode != 0:
+        return None, None, (r.stderr.decode("utf-8", errors="replace") or "blob absent")[:160]
+    data = r.stdout
+    return hashlib.sha256(data).hexdigest(), hashlib.sha512(data).hexdigest(), None
+
+
+def attestation_livraison(
+    depot,
+    sha_origine: str,
+    base_sha: str,
+    commit_integration: str,
+    fichiers_nommes,
+    agent_executant: str,
+    signataire_integrateur,
+    *,
+    agent_integrateur: str = "integrateur",
+    executant_kid: str | None = None,
+) -> tuple[dict | None, str | None]:
+    """PROV-LIVR-001 : emet une attestation DSSE `delivery` liant origine, base et empreintes des blobs integres,
+    signee obligatoirement par un AUTRE que l'executant."""
+    depot = Path(depot)
+    exec_norm = str(agent_executant or "").strip().lower()
+    integ_norm = str(agent_integrateur or "").strip().lower()
+    if not exec_norm or not integ_norm or exec_norm == integ_norm:
+        return None, "auto-validation interdite : l'executant (%r) ne peut pas signer sa propre livraison" % (agent_executant,)
+    if executant_kid and getattr(signataire_integrateur, "kid", None) == executant_kid:
+        return None, "auto-validation interdite : meme cle signataire (%s) que l'executant" % executant_kid
+    fichiers = [_norm_rel(f) for f in (fichiers_nommes or [])]
+    if not fichiers:
+        return None, "aucun fichier nomme pour l'attestation de livraison"
+
+    sujets, materials, products = [], [], []
+    for rel in fichiers:
+        s256_int, s512_int, err_int = _blob_sha256_git(depot, commit_integration, rel)
+        if err_int or not s256_int:
+            return None, "fichier %s absent du commit d'integration (%s)" % (rel, err_int or "absent")
+        s256_orig, _s512_orig, _err_orig = _blob_sha256_git(depot, sha_origine, rel)
+        sujets.append({"name": rel, "digest": {"sha256": s256_int, "sha512": s512_int}})
+        products.append({"name": rel, "sha256": s256_int})
+        if s256_orig:
+            materials.append({"name": rel, "sha256": s256_orig})
+
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+    stmt = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": sujets,
+        "predicateType": DELIVERY_PREDICATE_TYPE,
+        "predicate": {
+            "sha_origine": str(sha_origine),
+            "base_sha": str(base_sha),
+            "commit_integration": str(commit_integration),
+            "agent_executant": str(agent_executant),
+            "agent_integrateur": str(agent_integrateur),
+            "materials": materials,
+            "products": products,
+        },
+    }
+    return sh.emettre_dsse(stmt, signataire_integrateur, payload_type=sh.DSSE_PAYLOAD_TYPE_INTOTO), None
+
+
+def verifier_attestation_livraison(
+    depot,
+    enveloppe: dict,
+    jwks: dict,
+    *,
+    commit_integration: str | None = None,
+    agent_executant: str | None = None,
+    kids_executants=(),
+    algorithmes_autorises=("ES256",),
+) -> tuple[dict | None, str | None]:
+    """PROV-LIVR-001 : verifie signature DSSE, separation executant != integrateur et egalite des blobs sur le commit."""
+    depot = Path(depot)
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+    detail = sh.verifier_dsse_detail(
+        enveloppe,
+        jwks,
+        payload_type_attendu=sh.DSSE_PAYLOAD_TYPE_INTOTO,
+        algorithmes_autorises=algorithmes_autorises,
+    )
+    if not detail["ok"]:
+        return None, detail["motif"]
+    stmt = detail["charge"]
+    if stmt.get("predicateType") != DELIVERY_PREDICATE_TYPE:
+        return None, "predicateType inattendu (%r)" % (stmt.get("predicateType"),)
+    pred = stmt.get("predicate") or {}
+    exec_att = str(pred.get("agent_executant") or "").strip().lower()
+    integ_att = str(pred.get("agent_integrateur") or "").strip().lower()
+    if not exec_att or not integ_att or exec_att == integ_att:
+        return None, "auto-validation detectee dans l'attestation (executant == integrateur)"
+    if agent_executant and str(agent_executant).strip().lower() == integ_att:
+        return None, "l'integrateur (%s) est l'executant attendu" % agent_executant
+    kids_refus = set(kids_executants or ())
+    for sig_v in detail["signatures_valides"]:
+        if sig_v.get("keyid") in kids_refus:
+            return None, "signature emise par une cle de l'executant (%s)" % sig_v.get("keyid")
+    ref_cible = commit_integration or pred.get("commit_integration")
+    if not ref_cible:
+        return None, "commit_integration absent"
+    for suj in (stmt.get("subject") or []):
+        rel = suj.get("name")
+        dig = (suj.get("digest") or {}).get("sha256")
+        s256_reel, _s512, err = _blob_sha256_git(depot, ref_cible, rel)
+        if err or s256_reel != dig:
+            return None, "fichier altere apres reconciliation (%s : attendu %s, observe %s)" % (
+                rel, str(dig)[:12], str(s256_reel)[:12])
+    return stmt, None
 
 
 def main(argv=None):

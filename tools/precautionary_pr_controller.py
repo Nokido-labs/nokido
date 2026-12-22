@@ -80,15 +80,7 @@ logger = logging.getLogger("Nokido.PrecautionaryPR")
 
 
 def _gh_token() -> str:
-    token = get_secret("GITHUB_TOKEN") or ""
-    if not token:
-        env_file = ROOT / "Nokido.env"
-        if env_file.exists():
-            for line in env_file.read_text(encoding="utf-8").splitlines():
-                if line.startswith("GITHUB_TOKEN="):
-                    token = line.split("=", 1)[1].split("#")[0].strip()
-                    break
-    return token
+    return get_secret("GITHUB_TOKEN") or ""
 
 
 def _gh(endpoint: str, method: str = "GET", body: dict | None = None) -> dict | list:

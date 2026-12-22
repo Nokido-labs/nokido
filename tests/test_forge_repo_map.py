@@ -119,7 +119,11 @@ def test_find_symbol():
 
 def test_symbols_to_jsonl_roundtrip():
     repo = _make_repo({"a.py": "def f(): pass\n"})
-    out = Path(tempfile.mktemp(suffix=".jsonl"))
+    import os as _os_tmp
+
+    _fd_tmp, _nom_tmp = tempfile.mkstemp(suffix=".jsonl")  # CodeQL insecure-temporary-file : creation atomique
+    _os_tmp.close(_fd_tmp)
+    out = Path(_nom_tmp)
     try:
         rm = build_repo_map(repo)
         n = symbols_to_jsonl(rm, out)

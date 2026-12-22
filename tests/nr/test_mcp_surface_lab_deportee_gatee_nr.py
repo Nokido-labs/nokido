@@ -121,22 +121,21 @@ def test_corps_offensifs_absents_du_coeur():
     assert not presents, f"corps offensifs encore dans le coeur (deportation incomplete) : {presents}"
 
 
-def test_passerelle_deportee_echoue_gracieusement_si_home_absent():
+def test_passerelle_deportee_echoue_gracieusement_si_home_absent(monkeypatch, tmp_path):
     """Home redteam absent (cas checkout CI : depot separe non present) -> la passerelle
     rend une erreur JSON gracieuse (ok=False), jamais une exception non rattrapee qui
     casserait l'appelant. Deterministe : on pointe le home vers un chemin inexistant et
-    on retire un eventuel home reel de sys.path -> l'import du corps deporte echoue a coup sur."""
+    on retire un eventuel home reel de sys.path -> l'import du corps deporte echoue a coup sur.
+    CI-HERM-ETAT-001 (17/12) : chemins inexistants sous un dossier de test (plus sous le vrai sandbox/), env et
+    sys.path restaures par monkeypatch."""
     import asyncio
     import json as _json
 
-    prev_flag = os.environ.get(_LAB_FLAG)
-    prev_dir = os.environ.get("LAFORGE_REDTEAM_DIR")
-    os.environ[_LAB_FLAG] = str(ROOT / "sandbox" / "_inexistant_lab_pour_test.json")
-    os.environ["LAFORGE_REDTEAM_DIR"] = str(ROOT / "sandbox" / "_home_redteam_inexistant_pour_test")
+    monkeypatch.setenv(_LAB_FLAG, str(tmp_path / "_inexistant_lab_pour_test.json"))
+    monkeypatch.setenv("LAFORGE_REDTEAM_DIR", str(tmp_path / "_home_redteam_inexistant_pour_test"))
     _real_home = str(ROOT.parent / "redteam" / "laforge_redteam")
-    _saved_path = list(sys.path)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != _real_home])
     try:
-        sys.path[:] = [p for p in sys.path if p != _real_home]
         for m in list(sys.modules):
             if m.endswith("mcp_server_tools") or m == "forge_cai_bridge":
                 del sys.modules[m]
@@ -145,15 +144,6 @@ def test_passerelle_deportee_echoue_gracieusement_si_home_absent():
         data = _json.loads(out)
         assert data.get("ok") is False, f"attendu echec gracieux, obtenu : {out[:200]}"
     finally:
-        sys.path[:] = _saved_path
-        if prev_flag is None:
-            os.environ.pop(_LAB_FLAG, None)
-        else:
-            os.environ[_LAB_FLAG] = prev_flag
-        if prev_dir is None:
-            os.environ.pop("LAFORGE_REDTEAM_DIR", None)
-        else:
-            os.environ["LAFORGE_REDTEAM_DIR"] = prev_dir
         for m in list(sys.modules):
             if m.endswith("mcp_server_tools"):
                 del sys.modules[m]

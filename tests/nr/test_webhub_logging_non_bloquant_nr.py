@@ -62,6 +62,10 @@ LENTEUR_S = 2.0
 TOLERANCE_S = 0.4
 
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 class FluxLent:
     """Flux dont le `flush()` dort -- le pipe sature du 2026-09-17, en petit.
 

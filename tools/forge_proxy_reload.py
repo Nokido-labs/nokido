@@ -21,9 +21,11 @@ ROOT = Path(__file__).resolve().parent.parent
 PY = __import__("os").path.expanduser(r"~/miniforge3/python.exe")
 
 
-def _sh(cmd: str) -> str:
+def _sh(cmd: str | list[str]) -> str:
+    import shlex
+    argv = cmd if isinstance(cmd, list) else shlex.split(cmd)
     try:
-        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=25, errors="replace").stdout
+        return subprocess.run(argv, capture_output=True, text=True, timeout=25, errors="replace").stdout
     except Exception as e:  # noqa: BLE001
         return f"ERR {e!r}"
 

@@ -318,6 +318,13 @@
    "question": {
     "type": "string"
    },
+   "roles": {
+    "items": {
+     "type": "string"
+    },
+    "maxItems": 6,
+    "type": "array"
+   },
    "task_id": {
     "type": "string"
    }
@@ -421,8 +428,23 @@
     ],
     "type": "string"
    },
+   "apres_seq": {
+    "type": "integer"
+   },
+   "channel": {
+    "enum": [
+     "EVENTS",
+     "STATE",
+     "CONTROL",
+     "TELEMETRY"
+    ],
+    "type": "string"
+   },
    "data": {
     "type": "object"
+   },
+   "execution_id": {
+    "type": "string"
    },
    "explanation": {
     "type": "string"
@@ -432,6 +454,18 @@
    },
    "limit": {
     "type": "integer"
+   },
+   "parent_execution_id": {
+    "type": "string"
+   },
+   "payload": {
+    "type": "object"
+   },
+   "spec_sha": {
+    "type": "string"
+   },
+   "target_id": {
+    "type": "string"
    },
    "topic": {
     "type": "string"
@@ -645,7 +679,8 @@
      "bot_commit",
      "bot_ref",
      "bot_publier_arbre",
-     "bot_release_notes"
+     "bot_release_notes",
+     "bot_publier_par_pr"
     ],
     "type": "string"
    },
@@ -654,6 +689,12 @@
    },
    "branche": {
     "type": "string"
+   },
+   "controles_requis": {
+    "items": {
+     "type": "string"
+    },
+    "type": "array"
    },
    "depot": {
     "type": "string"
@@ -670,6 +711,9 @@
    "limit": {
     "type": "integer"
    },
+   "merge_method": {
+    "type": "string"
+   },
    "message": {
     "type": "string"
    },
@@ -683,9 +727,6 @@
     "type": "string"
    },
    "ref": {
-    "type": "string"
-   },
-   "version": {
     "type": "string"
    },
    "repo": {
@@ -719,6 +760,9 @@
     "type": "array"
    },
    "tete_attendue": {
+    "type": "string"
+   },
+   "version": {
     "type": "string"
    }
   },
@@ -873,16 +917,13 @@
    "needed_ram_gb": {
     "type": "number"
    },
-   "preuve": {
-    "type": "string"
-   },
-   "run_id": {
-    "type": "string"
-   },
    "ordre": {
     "type": "string"
    },
    "pointeur": {
+    "type": "string"
+   },
+   "preuve": {
     "type": "string"
    },
    "preview_pro": {
@@ -892,6 +933,9 @@
     "type": "number"
    },
    "quality": {
+    "type": "string"
+   },
+   "run_id": {
     "type": "string"
    },
    "texte": {

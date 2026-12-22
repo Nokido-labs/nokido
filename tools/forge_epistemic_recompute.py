@@ -111,15 +111,26 @@ def _trust_weight_heuristic(source: str | None, author: str | None) -> float:
     if not source:
         return 0.3
     src = source.lower()
-    if "arxiv.org/abs" in src or "openreview.net" in src:
+    # Confiance sur l'HOTE, jamais sur une sous-chaine : « https://evil.com/doi.org » valait 0.95
+    # (CodeQL py/incomplete-url-substring-sanitization, NR test_url_hote_pas_sous_chaine_nr).
+    from urllib.parse import urlsplit
+    try:
+        _p = urlsplit(src if "://" in src else "//" + src)
+        hote, chemin = (_p.hostname or ""), _p.path
+    except ValueError:
+        hote, chemin = "", ""
+
+    def _dans(*domaines):
+        return any(hote == d or hote.endswith("." + d) for d in domaines)
+
+    if (_dans("arxiv.org") and chemin.startswith("/abs")) or _dans("openreview.net"):
         return 0.7
-    if "doi.org" in src or any(
-        p in src for p in ("ieee.org", "acm.org", "springer", "elsevier", "nature.com")
-    ):
+    if _dans("doi.org", "ieee.org", "acm.org", "springer.com", "springeropen.com",
+             "elsevier.com", "sciencedirect.com", "nature.com"):
         return 0.95
-    if "github.com" in src:
+    if _dans("github.com"):
         return 0.6
-    if "blog" in src or "substack" in src or "medium.com" in src:
+    if "blog" in src or "substack" in src or _dans("medium.com"):
         return 0.4
     return 0.5
 

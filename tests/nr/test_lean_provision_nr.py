@@ -74,7 +74,8 @@ def test_installation_non_verifiee_est_un_echec(monkeypatch, tmp_path):
     assert "--no-modify-path" in lances[0] and lp.chaine_epinglee() in lances[0]
 
 
-def test_elan_home_pose_seulement_pour_la_chaine_de_nokido():
+def test_elan_home_pose_seulement_pour_la_chaine_de_nokido(tmp_path):
     env = lv._env_pour(str(lv.ELAN_HOME_NOKIDO / "bin" / "lake.exe"))
     assert env is not None and env["ELAN_HOME"] == str(lv.ELAN_HOME_NOKIDO)
-    assert lv._env_pour(str(Path.home() / ".elan" / "bin" / "lake.exe")) is None
+    # CI-HERM-ETAT-001 (17/12) : une chaine elan ETRANGERE (forme ~/.elan), sous un dossier de test et non le vrai HOME.
+    assert lv._env_pour(str(tmp_path / ".elan" / "bin" / "lake.exe")) is None

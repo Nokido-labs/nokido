@@ -72,7 +72,8 @@ def _swarm_events(n: int = 20) -> list:
             for r in rows
         ]
     except Exception as e:
-        return [{"error": str(e)[:80]}]
+        from app.web_hub import erreur_publique
+        return [{"error": erreur_publique(e, "Erreur événements swarm")}]
 
 
 def _team_config() -> dict:
@@ -99,7 +100,8 @@ def _team_config() -> dict:
                 "active": actives,
             }
         except Exception as e:
-            return {"error": str(e)[:80]}
+            from app.web_hub import erreur_publique
+            return {"error": erreur_publique(e, "Erreur configuration équipe")}
     return {"active_count": 0, "active": [], "status": "no_config"}
 
 
@@ -163,4 +165,5 @@ def patch_app(app, event_queue=None, db=None):
             cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
             return JSONResponse({"ok": True, "id": pid})
         except Exception as e:
-            return JSONResponse({"ok": False, "error": str(e)[:120]}, status_code=500)
+            from app.web_hub import erreur_publique
+            return JSONResponse({"ok": False, "error": erreur_publique(e, "Erreur toggle équipe")}, status_code=500)

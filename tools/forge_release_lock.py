@@ -272,7 +272,8 @@ def _verify_provenance(verrou: dict) -> dict:
             ok = _verify(payload, bytes.fromhex(sig_hex))
         except Exception:  # noqa: BLE001
             ok = False
-        return {"etat": "VALIDE" if ok else "INVALIDE", "scheme": scheme}
+        return {"etat": "VALIDE" if ok else "INVALIDE", "scheme": scheme,
+                "tiers_verifiable": True}
     if scheme == "hmac-sha256":
         try:
             cle = _hmac_key()
@@ -280,13 +281,85 @@ def _verify_provenance(verrou: dict) -> dict:
             # ACCES != AUTHENTICITE, comme pour la cle TPM plus haut : une cle qu'on ne
             # peut pas lire ne prouve pas un faux (fail-closed depuis 2b-1, 2026-09-28).
             return {"etat": "INDETERMINE", "scheme": scheme,
+                    "tiers_verifiable": False,
                     "raison": "cle persona illisible depuis ce compte ; empreinte intacte "
                               "— verifier depuis le compte signataire"}
         expected = hmac.new(cle, payload, hashlib.sha256).hexdigest()
         ok = hmac.compare_digest(expected, sig_hex)
         return {"etat": "VALIDE" if ok else "INVALIDE", "scheme": scheme,
-                "note": "HMAC : inviolabilite + meme machine, pas de verif par un tiers"}
+                "tiers_verifiable": False,
+                "niveau": "HMAC_NON_VERIFIED",
+                "note": "HMAC : inviolabilite + meme machine, jamais VERIFIED par un tiers (PROV-SIGN-001)"}
     return {"etat": "INDETERMINE", "raison": f"schema de signature inconnu : {scheme}"}
+
+
+COMPOSITION_PREDICATE_TYPE = "https://nokido.dev/composition/v1"
+
+
+def signer_verrou_dsse(verrou: dict, signataire, *, ci_proof_sha256: str | None = None,
+                       arbre_public: str | None = None, signataires_sup=()) -> dict:
+    """Signe un RELEASE_LOCK en Statement in-toto DSSE verifiable par un tiers (PROV-SIGN-001 / Pas 5)."""
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+    comps = {k: (v or {}).get("sha") for k, v in (verrou.get("components") or {}).items()}
+    stmt = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": "RELEASE_LOCK.json", "digest": {"sha256": hashlib.sha256(_provenance_payload(verrou)).hexdigest()}}],
+        "predicateType": COMPOSITION_PREDICATE_TYPE,
+        "predicate": {
+            "workspace": verrou.get("workspace"),
+            "components": comps,
+            "emis_le": verrou.get("emis_le"),
+            "gate": verrou.get("gate"),
+            "ci_proof_sha256": ci_proof_sha256,
+            "arbre_public": arbre_public,
+        },
+    }
+    return sh.emettre_dsse(stmt, [signataire, *tuple(signataires_sup or ())], payload_type=sh.DSSE_PAYLOAD_TYPE_INTOTO)
+
+
+def verifier_verrou_tiers(verrou: dict, jwks: dict, *, algorithmes_autorises=("ES256",),
+                          seuil: int = 1, verificateurs: dict | None = None) -> dict:
+    """Verification par un TIERS d'un verrou (PROV-SIGN-001) : DSSE requis avec cle publique ;
+    HMAC n'est JAMAIS VERIFIED, et gate=PASS sans ci_proof_sha256 n'est JAMAIS VERIFIED."""
+    prov = (verrou or {}).get("provenance") or {}
+    dsse = (verrou or {}).get("dsse")
+    if not dsse:
+        scheme = prov.get("scheme")
+        if scheme == "hmac-sha256":
+            return {"etat": "NON_VERIFIED", "verifie_tiers": False,
+                    "raison": "PROV-SIGN-001 : repli HMAC jamais VERIFIED par un tiers"}
+        return {"etat": "NON_VERIFIED", "verifie_tiers": False,
+                "raison": "enveloppe DSSE absente du verrou"}
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+    stmt, motif = sh.verifier_dsse(
+        dsse,
+        jwks,
+        payload_type_attendu=sh.DSSE_PAYLOAD_TYPE_INTOTO,
+        algorithmes_autorises=algorithmes_autorises,
+        seuil=seuil,
+        verificateurs=verificateurs,
+    )
+    if motif:
+        return {"etat": "INVALIDE", "verifie_tiers": False, "raison": motif}
+    if stmt.get("predicateType") != COMPOSITION_PREDICATE_TYPE:
+        return {"etat": "INVALIDE", "verifie_tiers": False, "raison": "predicateType inattendu"}
+    pred = stmt.get("predicate") or {}
+    comps_verrou = {k: (v or {}).get("sha") for k, v in (verrou.get("components") or {}).items()}
+    if (pred.get("workspace") != verrou.get("workspace") or pred.get("components") != comps_verrou
+            or pred.get("gate") != verrou.get("gate") or pred.get("emis_le") != verrou.get("emis_le")):
+        return {"etat": "FALSIFIEE", "verifie_tiers": False,
+                "raison": "contenu du verrou divergent de la charge DSSE signee"}
+    if str(verrou.get("gate") or "").upper() == "PASS" and not pred.get("ci_proof_sha256"):
+        return {"etat": "NON_VERIFIED", "verifie_tiers": False,
+                "raison": "gate=PASS sans empreinte ci_proof_sha256 liee : verrou non VERIFIED"}
+    return {"etat": "VERIFIED", "verifie_tiers": True, "predicate": pred,
+            "ci_proof_sha256": pred.get("ci_proof_sha256")}
 
 
 def gate_coherence() -> tuple[int, dict]:

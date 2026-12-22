@@ -197,6 +197,18 @@ def form_from_jsonschema(name: str, jschema: dict, action: str = "/run", method:
     return skeleton_from_schema(_form_tree(name, jschema, action, method))
 
 
+def _borner_hint(text: str, limit: int = 240) -> str:
+    """Borne un hint HTML a 240 caracteres, avec ellipse sur un espace."""
+    text = str(text or "").replace("\n", " ").strip()
+    if len(text) <= limit:
+        return text
+    coupe = text[:limit - 3]
+    espace = coupe.rfind(" ")
+    if espace >= limit - 60:
+        coupe = coupe[:espace]
+    return coupe.rstrip() + "..."
+
+
 def _form_tree(name: str, jschema: dict, action: str = "/run", method: str = "hx-post") -> dict:
     """Contrat JSON Schema (tool hub / endpoint) -> form UI FIDÈLE. DÉTERMINISTE, 0 token.
 
@@ -208,7 +220,7 @@ def _form_tree(name: str, jschema: dict, action: str = "/run", method: str = "hx
     children: list = []
     for field, spec in props.items():
         typ = spec.get("type", "string")
-        desc = str(spec.get("description", "")).replace("\n", " ")[:160]
+        desc = _borner_hint(spec.get("description", ""))
         req = {"required": "required"} if field in required else {}
         label = {"tag": "label", "class": "lf-field__label",
                  "attrs": {"for": f"f_{name}_{field}"}, "text": field + (" *" if field in required else "")}
@@ -233,9 +245,12 @@ def _form_tree(name: str, jschema: dict, action: str = "/run", method: str = "hx
         children.append({"tag": "div", "class": "lf-field", "children": field_children})
     children.append({"tag": "button", "class": "lf-btn lf-btn--primary",
                      "attrs": {"type": "submit"}, "text": "Exécuter " + name})
+    children.append({"tag": "div", "id": f"result-{name}", "class": "lf-result",
+                     "attrs": {"aria-live": "polite"}})
     schema = {"name": f"{name}_form", "props": [],
               "root": {"tag": "form", "class": "lf-form",
-                       "attrs": {"data-tool": name}, "htmx": {method: action, "hx-swap": "outerHTML"},
+                       "attrs": {"data-tool": name},
+                       "htmx": {method: action, "hx-target": f"#result-{name}", "hx-swap": "innerHTML"},
                        "children": children}}
     return schema
 

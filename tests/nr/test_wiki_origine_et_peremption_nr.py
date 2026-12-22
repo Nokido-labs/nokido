@@ -50,6 +50,12 @@ import forge_wiki_modules as W  # noqa: E402
 MARQUEUR = "<!-- nokido:genere"
 
 
+import pytest  # noqa: E402
+
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def test_le_module_expose_de_quoi_dater_sa_sortie():
     for nom in ("sha_du_depot", "entete_origine", "etat_de_fraicheur"):
         assert hasattr(W, nom), (

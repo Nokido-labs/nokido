@@ -128,23 +128,19 @@ def _write_result(conn: sqlite3.Connection, original: sqlite3.Row, result_text: 
     except Exception:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/gemini_cli_daemon.py', 124, exc_info=True)
 
-    conn.execute(
-        """INSERT OR REPLACE INTO agent_messages
-           (id, from_agent, to_agent, correlation_id, method, payload, result, status, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?)""",
-        (
-            str(uuid.uuid4()),
-            AGENT_ID,
-            original["from_agent"] or "agt_claude",
-            original["id"],  # corr_id = original msg id
-            "task.result",
-            json.dumps({"original_method": original["method"]}, ensure_ascii=False),
-            result_text[:4000],
-            "unread",
-            time.strftime("%Y-%m-%dT%H:%M:%S"),
-        ),
+    from nokido_agent.app import forge_m2m_protocol
+    forge_m2m_protocol.ecrire_message(
+        conn,
+        id=str(uuid.uuid4()),
+        from_agent=AGENT_ID,
+        to_agent=original["from_agent"] or "agt_claude",
+        correlation_id=original["id"],  # corr_id = original msg id
+        method="task.result",
+        payload=json.dumps({"original_method": original["method"]}, ensure_ascii=False),
+        result=result_text[:4000],
+        status="unread",
+        created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
     )
-    conn.commit()
 
 
 def _call_gemini_cli(prompt: str) -> str:

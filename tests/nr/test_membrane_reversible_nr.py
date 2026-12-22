@@ -91,7 +91,7 @@ def test_objet_arguments_d_outil_json_valide_a_l_aller_et_au_retour(membrane):
     assert "user" not in texte
     args_aller = json.loads(envoye[1]["tool_calls"][0]["function"]["arguments"])  # JSON valide
     # Alias AVEC sa racine (`C:\SRV_…`) : le chemin reste absolu aux yeux du modele.
-    alias = re.search(r"[A-Za-z]:\\SRV_[A-Z_]+_[0-9A-F]{12}", envoye[0]["content"]).group(0)
+    alias = re.search(r"[A-Za-z]:\\SRV_[A-Z_]+_[0-9A-F]{12}(?:[0-9A-F]{20})?(?![0-9A-F])",envoye[0]["content"]).group(0)
     reponse = {"role": "assistant", "content": "j'ecris dans " + alias, "tool_calls": [
         {"id": "c1", "type": "function", "function": {"name": "write", "arguments": json.dumps(
             {"filePath": args_aller["filePath"].replace("a.txt", "b.txt")})}}]}

@@ -245,6 +245,46 @@ def test_h_politique_absente_ou_illisible_aucune_campagne(monde, contenu, capsys
         assert "ILLISIBLE" in stats["abstention"]  # inconnu : ni cloud ni drain
 
 
+@pytest.mark.parametrize("rc, porte", [(0, "VERTE"), (3, "ROUGE"), (2, "ILLISIBLE")])
+def test_mesure_seule_porte_sur_le_lot_sans_import_ni_etat(monde, rc, porte):
+    recus = []
+
+    def porte_mesure(dossier, lot):
+        recus.append((Path(dossier), Path(lot)))
+        return rc, "GATE: n=48 cos mean=0.9990 min=0.9900"
+
+    base = _base(monde.tmp, _publics(30))
+    bilan = T.campagne_kaggle(base=base, mesure_seule=True, **{**monde.kw, "importer": porte_mesure})
+    dossier = Path(bilan["dossier"])
+    assert bilan["statut"] == "MESURE" and bilan["porte"] == porte, bilan
+    assert recus == [(dossier / "out", dossier / "lot" / "lot.jsonl.gz")]
+    assert (bilan["n"], bilan["cos_mean"], bilan["cos_min"]) == (48, 0.999, 0.99)
+    assert any("idx_embedding_null" in d for d in bilan["plan"]) and bilan["duree_calcul_s"] >= 0
+    assert _vides(base) == 30 and bilan["ecrits"] == 0 and not monde.ordres
+    # ni curseur ni pause : la campagne reelle ne saute pas ce lot et n'attend pas
+    assert not (T.DOSSIER_CAMPAGNES / "etat.json").exists()
+
+
+def test_mesure_seule_lot_borne_et_curseur_de_depart(monde, monkeypatch):
+    monkeypatch.setattr(T, "KAGGLE_LOT_REDUIT", 25)
+    monkeypatch.setenv("KAGGLE_BATCH", "20000")
+    base = _base(monde.tmp, _publics(60))
+    bilan = T.campagne_kaggle(base=base, mesure_seule=True, curseur_depart="p009",
+                              **{**monde.kw, "importer": lambda d, lot: (0, "")})
+    assert [r["id"] for r in monde.envoyes] == ["p%03d" % i for i in range(10, 35)]
+    assert bilan["curseur_suivant"] == "p034", bilan
+
+
+def test_mesure_seule_la_porte_par_defaut_ne_peut_pas_ecrire(tmp_path, monkeypatch):
+    import subprocess
+
+    vus = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: vus.append(argv) or SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    T._importer_porte(tmp_path / "out", tmp_path / "lot.jsonl.gz")
+    assert "--mesure-seule" in vus[0] and vus[0][vus[0].index("--lot") + 1] == str(tmp_path / "lot.jsonl.gz")
+
+
 def test_import_accepte_le_dossier_de_campagne(tmp_path, monkeypatch, capsys):
     spec = importlib.util.spec_from_file_location("kei_c", RACINE / "tools" / "forge_kaggle_embed_import.py")
     m = importlib.util.module_from_spec(spec)

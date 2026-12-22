@@ -51,6 +51,9 @@ def monde(tmp_path):
     (dist / "tools").mkdir()
     (dist / "docs" / "guide.md").write_text("# Guide\n\n" + PARA.replace(" chaque ", "  chaque\n") + "\n\n" + CLE + "\n",
                                             encoding="utf-8")
+    # 20/12 (CI 681179b23) : le profil egress public bloque `docs/**` sauf une liste blanche (FAQ, ARCHITECTURE...).
+    # La doc PROUVEE du pack vit donc dans un fichier public autorise ; guide.md reste pour les cas d'ecart.
+    (dist / "docs" / "FAQ.md").write_text("# FAQ\n\n" + PARA.replace(" chaque ", "  chaque\n") + "\n", encoding="utf-8")
     (dist / "tools" / "x.py").write_text(CODE + "\n", encoding="utf-8")
     _git(dist, "init", "-q")
     _git(dist, "add", "-A")
@@ -60,7 +63,7 @@ def monde(tmp_path):
     con.execute("CREATE TABLE rag_chunks (id TEXT PRIMARY KEY, source TEXT, domain TEXT, text TEXT, embedding BLOB, "
                 "active INTEGER)")
     lignes = [
-        ("prouve_doc", "docs\\guide.md#chunk0", "nokido_doc", PARA, _vec(1).tobytes(), 1),
+        ("prouve_doc", "docs\\FAQ.md#chunk0", "nokido_doc", PARA, _vec(1).tobytes(), 1),
         ("prouve_code", "untracked:tools/x.py", "forge_core", CODE, _vec(2).tobytes(), 1),
         ("prive", "docs/guide.md", "nokido_doc", "Note privee de session qui n'existe dans aucun fichier publie.",
          _vec(3).tobytes(), 1),
@@ -87,7 +90,7 @@ def test_seuls_les_fragments_prouves_publics_sont_retenus(monde):
     dist, base = monde
     retenus, cr = m.selectionner(m._lignes(base, m.DOMAINES), m.Dist(dist), lambda chemin, texte: False)
     assert sorted(r[0] for r in retenus) == ["json", "prouve_code", "prouve_doc"]
-    assert {r[2] for r in retenus} == {"docs/guide.md", "tools/x.py"}, "la source publiee est le chemin du dist"
+    assert {r[2] for r in retenus} == {"docs/FAQ.md", "tools/x.py"}, "la source publiee est le chemin du dist"
     doc = cr["nokido_doc"]
     assert doc["non_prouve"] == 1 and doc["non_rattache"] == 1 and doc["trop_court"] == 1
     assert doc["vecteur_invalide"] == 1 and doc["secret"] == 1

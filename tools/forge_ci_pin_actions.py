@@ -43,6 +43,10 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # GraphQL pour les tags annotes).
 EPINGLES: dict[str, tuple[str, str]] = {
     "actions/checkout@v7": ("3d3c42e5aac5ba805825da76410c181273ba90b1", "v7"),
+    # CodeQL embarque (4886ead2d, 19/12) : epingle a la main dans codeql.yml, inscrit ici pour que l'outil ne le
+    # remette pas en tag (NR test_actions_ci_epinglees_nr, CI 6562cce31 du 20/12).
+    "github/codeql-action/init@v4": ("536ab0cf61cdc964bbc218ac93b5274e7c297b2c", "v4"),
+    "github/codeql-action/analyze@v4": ("536ab0cf61cdc964bbc218ac93b5274e7c297b2c", "v4"),
     "actions/setup-python@v7": ("5fda3b95a4ea91299a34e894583c3862153e4b97", "v7"),
     "actions/setup-go@v7": ("b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", "v7"),
     "actions/upload-artifact@v7": ("043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", "v7"),

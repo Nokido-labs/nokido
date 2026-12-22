@@ -27,6 +27,10 @@ SOCLE = {
 }
 
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 @pytest.fixture
 def fs(monkeypatch):
     m = importlib.import_module("nokido_agent.app.forge_secrets")

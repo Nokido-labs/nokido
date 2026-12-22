@@ -38,7 +38,10 @@ def test_positif_le_runner_juge_le_lock_de_la_suite():
     # le job pytest-pur passe --env-lock avec --reprendre-preuve (rouge sur la base)
     src = _workflow()
     bloc = src[src.index("--only', 'pytest', '--turbo'"):][:1500]
-    assert re.search(r"--reprendre-preuve'; \$opts \+= '--env-lock'", bloc)
+    # CI-ENV-IDEM-002 (17/12) : `--env-lock` est pose SANS condition (rejeu complet compris) ; seule la reprise de
+    # preuve reste conditionnee au dispatch. Le motif d'avant (env-lock colle a la reprise) est perime.
+    assert re.search(r"^\s*\$opts \+= '--env-lock'\s*$", bloc, re.M), "le job pytest-pur ne pose plus --env-lock"
+    assert "$opts += '--reprendre-preuve'" in bloc, "la reprise de preuve a disparu du job pytest-pur"
     assert P.reprenable(_preuve(), SHA, ATT) == (True, "")
 
 

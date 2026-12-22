@@ -22,6 +22,12 @@ for _p in (str(ROOT), str(ROOT / "app")):
 import forge_panorama_builder as pb  # noqa: E402
 
 
+import pytest  # noqa: E402
+
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def _monter(monkeypatch, tmp_path, *noms):
     """Module neuf sur une arborescence de test, cache de test ; rend (module, dossier app)."""
     mod = importlib.reload(pb)

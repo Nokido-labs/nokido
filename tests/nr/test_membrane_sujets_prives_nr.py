@@ -77,10 +77,13 @@ def test_le_hub_passe_le_ring_au_filtre():
     assert "filtrer_sortie_agent(result, agent, args, ring)" in _source_fonction("app/forge_mcp_registry.py", "dispatch")
 
 
-def test_client_oauth_lu_par_son_nom_inscrit(monkeypatch):
-    monkeypatch.setattr(M, "_nom_client_oauth", lambda c: "Claude Code (nokido-oauth)" if "CLAUDE" in c.upper() else "OpenCode")
-    assert not M.agent_expose("OAUTH_nkc_CLAUDEX")
-    assert M.agent_expose("OAUTH_nkc_autre")
+def test_client_oauth_jamais_exempte_par_son_nom(monkeypatch):
+    """Audit 18/12 constat 5 (choix owner) : le client_name est choisi par le client et renommable (RFC 7592) ; il ne donne
+    JAMAIS la confiance. Seul un client_id inscrit dans la liste versionnee exempte ; tout autre client OAuth est expose."""
+    monkeypatch.setattr(M, "_nom_client_oauth", lambda c: "Claude Code (nokido-oauth)")
+    monkeypatch.setattr(M, "_clients_oauth_confiance", lambda: frozenset({"nkc_CONFIANCE"}))
+    assert M.agent_expose("OAUTH_nkc_USURPATEUR"), "un nom de confiance usurpe ne doit pas lever le filtre"
+    assert not M.agent_expose("OAUTH_nkc_CONFIANCE")
 
 
 def test_sortie_caviardee_pour_un_agent_expose_texte_et_structure():

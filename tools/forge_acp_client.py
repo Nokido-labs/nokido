@@ -182,6 +182,42 @@ class SilenceACP(TimeoutError):
     totale (19/10 : 25 min d'attente sur des sessions muettes)."""
 
 
+# SEC-COF-010 (17/12, NR test_acp_client_env_liste_blanche_nr, test_env_delegue_liste_blanche_nr) : PRIMITIVE UNIQUE de
+# l'environnement d'un agent DELEGUE, en liste BLANCHE (constitution : jamais par liste noire). Mesures : start()
+# faisait dict(os.environ) + env (OpenCode, Mammouth) et l'executeur AGY {**os.environ, **env_slot} : tout
+# l'environnement de l'executeur atteignait le delegue. Mesurer puis armer : observation (defaut) = env inchange, NOMS
+# hors liste journalises ; NOKIDO_ENV_DELEGUE_MODE=enforce n'admet que la liste + l'env assigne. Reimportee par
+# tools/forge_task_executor.py (un seul endroit a durcir).
+_ENV_DELEGUE_ADMIS = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP",
+    "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
+    "PUBLIC", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS",
+    "NUMBER_OF_PROCESSORS", "LANG", "LC_ALL", "TZ", "PYTHONIOENCODING", "PYTHONUTF8",
+})
+_ENV_DELEGUE_PREFIXES = ("PROCESSOR_",)
+
+
+def mode_env_delegue() -> str:
+    """'observe' sur valeur EXACTE (casse et blancs ignores), sinon 'enforce' : fail-closed (SEC-CMP-001, 18/12).
+    Mesure job_92964eb08bd9 : en observation, 166 delegations sur 7 j heritaient de drapeaux de privilege
+    (LAFORGE_AUTHORITY_BYPASS, LAFORGE_ALLOW_CRITICAL_WRITE, LAFORGE_APPLIER_ARMED, FORGE_DEV_MODE). Retour arriere :
+    NOKIDO_ENV_DELEGUE_MODE=observe, explicitement."""
+    return "observe" if os.environ.get("NOKIDO_ENV_DELEGUE_MODE", "").strip().lower() == "observe" else "enforce"
+
+
+def environnement_delegue(env_assigne: dict, base=None) -> tuple:
+    """(env de l'enfant, NOMS retires par la liste blanche). Les cles assignees priment et ne sont jamais retirees ;
+    `retirees` ne porte que des noms, jamais une valeur. Observation : env = {**base, **assigne} (inchange)."""
+    source = dict(os.environ if base is None else base)
+    admis = {k: v for k, v in source.items()
+             if k.upper() in _ENV_DELEGUE_ADMIS or k.upper().startswith(_ENV_DELEGUE_PREFIXES)}
+    retirees = sorted(k for k in source if k not in admis and k not in env_assigne)
+    if mode_env_delegue() == "enforce":
+        return {**admis, **env_assigne}, retirees
+    return {**source, **env_assigne}, retirees
+
+
 class ACPClient:
     """Pilote un agent ACP via subprocess stdio. Thread lecteur -> queue inbox.
     Classe les messages : reponses (id+result/error), notifications (method, pas
@@ -219,10 +255,13 @@ class ACPClient:
             stderr=subprocess.PIPE, bufsize=1, text=True, encoding="utf-8",
             errors="replace", cwd=self.cwd,
         )
-        if self.env is not None:
-            proc_env = dict(os.environ)
-            proc_env.update(self.env)
-            popen_kwargs["env"] = proc_env
+        _env_enfant, _hors = environnement_delegue(dict(self.env or {}))
+        if _hors:
+            __import__("logging").getLogger("forge_acp_client").info(
+                "[ENV_DELEGUE][%s] ACP %s : %d variable(s) hors liste blanche %s", mode_env_delegue(), self.agent,
+                len(_hors), _hors[:60])
+        if self.env is not None or mode_env_delegue() == "enforce":
+            popen_kwargs["env"] = _env_enfant
         if self.agent == "claude":
             # 28/10 (recette reelle) : CLAUDECODE, pose par Claude Code et herite jusqu'au worker, fait croire au claude
             # lance par l'agent ACP qu'il est IMBRIQUE dans une autre session -> rc=1 muet 4 s apres session/new.

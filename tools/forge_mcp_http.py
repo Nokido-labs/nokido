@@ -219,7 +219,8 @@ def construire_app(mcp_server, project_root: Path, cfg: dict | None = None):
                 {
                     "jsonrpc": "2.0",
                     "id": body.get("id"),
-                    "error": {"code": -32603, "message": str(e)},
+                    # CodeQL py/stack-trace-exposure (public, 19/12) : detail au journal (exc_info ci-dessus).
+                    "error": {"code": -32603, "message": f"Internal error ({type(e).__name__})"},
                 }
             )
 

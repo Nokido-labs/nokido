@@ -29,6 +29,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPO = "Nokido-labs/nokido-private"   # atelier source (renomme le 2026-09-30)
+# Depots qu'un ordre tray ci-lancer peut viser (15/12, NR test_ci_lancer_depot_nr) : l'atelier et le public.
+DEPOTS_CI_AUTORISES = frozenset((DEFAULT_REPO, "Nokido-labs/nokido"))
 API = "https://api.github.com"
 
 # Console Windows = cp1252 : sans ca, tiret cadratin et accents sortent en mojibake
@@ -553,7 +555,64 @@ def declencher(repo: str, workflow: str, ref: str = "alpha", entrees: dict | Non
         return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
 
 
-def decideur_ci(cible: str, oui: bool, declencher_fn=None, repo: str = DEFAULT_REPO) -> dict | str:
+# CI-RUN-001 (docs/ci/CONTRAT_ORDRE_CI_RUN_2026-12-21.md) : verbe de l'ordre -> suffixe de l'API REST.
+_VERBES_RUN = {"cancel": "cancel", "rerun": "rerun", "rerun-failed": "rerun-failed-jobs"}
+
+
+def agir_run(repo: str, verbe: str, run_id: str) -> dict:
+    """Annule / relance / relance les jobs en echec d'un run. Rend {ok, http} -- 202/201 = ACCEPTE, pas ATTEINT.
+
+    Owner 21/12 : trois commandes `gh` tapees a la main dans la journee alors que l'agent n'a pas `gh` en ecriture
+    (bash_guard) ; la voie gouvernee est l'ordre `ci-lancer`, valide au tray, jamais un appel direct de l'agent.
+    """
+    cred = _creds()
+    if not cred:
+        return {"ok": False, "error": "GITHUB_TOKEN introuvable (coffre DPAPI)"}
+    req = urllib.request.Request(
+        "%s/repos/%s/actions/runs/%s/%s" % (API, repo, run_id, _VERBES_RUN[verbe]),
+        data=b"",
+        headers={"Authorization": "Bearer %s" % cred,
+                 "Accept": "application/vnd.github+json",
+                 "User-Agent": "nokido-ci"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return {"ok": True, "http": r.status, "verbe": verbe, "run_id": run_id}
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:  # noqa: BLE001 - muet-ok : le code HTTP porte deja le sens
+            pass
+        return {"ok": False, "http": e.code, "error": detail or str(e)}
+    except Exception as exc:  # noqa: BLE001 - capteur muet : il doit le DIRE
+        return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def _decider_run(c: str, repo: str, agir_fn) -> dict | None:
+    """Cible `[<depot>:]<cancel|rerun|rerun-failed>:<run_id>` -> action sur le run ; None si ce n'en est pas une.
+
+    CI-RUN-002 : depot hors liste blanche ou run_id non entierement numerique = refus SANS appel GitHub (l'id entre
+    dans l'URL : un `42/../../x` ne doit jamais l'atteindre)."""
+    import re as _re
+
+    m = _re.match(r"^(?:(?P<depot>[^:@\s]+/[^:@\s]+):)?(?P<verbe>cancel|rerun-failed|rerun):(?P<id>.*)$", c)
+    if not m:
+        return None
+    depot = m.group("depot") or repo
+    if m.group("depot") and depot not in DEPOTS_CI_AUTORISES:
+        return {"ok": False, "error": "depot %r hors liste blanche %s : rien fait" % (depot, sorted(DEPOTS_CI_AUTORISES))}
+    rid = m.group("id")
+    if not _re.fullmatch(r"[0-9]{1,20}", rid):
+        return {"ok": False, "error": "run_id %r non numerique : rien fait" % rid}
+    res = (agir_fn or agir_run)(depot, m.group("verbe"), rid)
+    if res.get("http") in (201, 202):
+        return {"etat": "ACCEPTE", "detail": "HTTP %s (accepte, non atteint ; relire le run)" % res.get("http"),
+                "resultat": res}
+    return res
+
+
+def decideur_ci(cible: str, oui: bool, declencher_fn=None, repo: str = DEFAULT_REPO, agir_fn=None) -> dict | str:
     """Decision owner au tray pour le lancement de CI (action `ci-lancement`).
 
     - oui=False : retour textuel refus
@@ -563,6 +622,18 @@ def decideur_ci(cible: str, oui: bool, declencher_fn=None, repo: str = DEFAULT_R
     if not oui:
         return "lancement CI refuse par l'owner"
     c = str(cible or "").strip()
+    # 21/12 (CI-RUN-001) : `[<depot>:]<cancel|rerun|rerun-failed>:<run_id>` agit sur un run existant.
+    action_run = _decider_run(c, repo, agir_fn)
+    if action_run is not None:
+        return action_run
+    # 15/12 (ordre-b2e0c5f4d31b, 422 « pas de workflow_dispatch » : installation-complete vit sur le depot PUBLIC) :
+    # cible = [<depot>:]<workflow>.yml@<ref> ; depot en LISTE BLANCHE, tout autre refuse sans appel GitHub.
+    if ":" in c.split("@", 1)[0]:
+        depot, _, c = c.partition(":")
+        if depot not in DEPOTS_CI_AUTORISES:
+            return {"ok": False, "error": "depot %r hors liste blanche %s : rien lance" % (
+                depot, sorted(DEPOTS_CI_AUTORISES))}
+        repo = depot
     wf, _, ref = c.partition("@")
     _fn = declencher_fn or declencher
     res = _fn(repo, wf, ref=ref or "alpha")

@@ -50,9 +50,16 @@ def _lire_cle():
         return os.environ.get("LAFORGE_DB_KEY")
 
 
+def _valider_cle_sqlcipher(key: object) -> str:
+    """Valide une passphrase SQLCipher (str non vide, sans NUL/contrôle) et échappe les apostrophes."""
+    if not isinstance(key, str) or not key or any(ord(c) < 0x20 or ord(c) == 0x7F for c in key):
+        raise ValueError("clé SQLCipher invalide")
+    return key.replace("'", "''")
+
+
 def _require_key() -> str:
     key = _lire_cle()
-    if not key:
+    if key is None:
         _log("ERREUR: env LAFORGE_DB_KEY absente — requise pour migrate/verify.")
         sys.exit(1)
     return key
@@ -119,6 +126,7 @@ def cmd_migrate(db: str) -> int:
         _log(f"ERREUR: DB introuvable: {db}")
         return 1
     key = _require_key()
+    safe_key = _valider_cle_sqlcipher(key)
     sqlcipher = _require_sqlcipher()
 
     # (1) BACKUP obligatoire
@@ -134,17 +142,17 @@ def cmd_migrate(db: str) -> int:
         return 1
 
     enc = _enc_path(db)
+    if not isinstance(enc, str) or "\x00" in enc:
+        raise ValueError("chemin cible invalide")
     if os.path.exists(enc):
         _log(f"ERREUR: {enc} existe déjà — déplacer/supprimer avant relance.")
         return 1
 
     # (2)+(3) sqlcipher_export depuis la source en clair
-    safe_path = enc.replace("'", "''")
-    safe_key = key.replace("'", "''")
     _log(f"export chiffré -> {enc}")
     conn = sqlite3.connect(db)
     try:
-        conn.execute(f"ATTACH DATABASE '{safe_path}' AS enc KEY '{safe_key}'")
+        conn.execute(f"ATTACH DATABASE ? AS enc KEY '{safe_key}'", (enc,))
         conn.execute("SELECT sqlcipher_export('enc')")
         conn.execute("DETACH DATABASE enc")
         conn.commit()
@@ -154,7 +162,7 @@ def cmd_migrate(db: str) -> int:
         # Fallback : ouvrir la source via pysqlcipher3 (supporte sqlcipher_export)
         conn.close()
         conn = sqlcipher.connect(db)
-        conn.execute(f"ATTACH DATABASE '{safe_path}' AS enc KEY '{safe_key}'")
+        conn.execute(f"ATTACH DATABASE ? AS enc KEY '{safe_key}'", (enc,))
         conn.execute("SELECT sqlcipher_export('enc')")
         conn.execute("DETACH DATABASE enc")
         conn.commit()
@@ -175,10 +183,10 @@ def cmd_verify(db: str) -> int:
         _log(f"ERREUR: {enc} introuvable — lancer --migrate d'abord.")
         return 1
     key = _require_key()
+    safe_key = _valider_cle_sqlcipher(key)
     sqlcipher = _require_sqlcipher()
     table = _first_table(db) if os.path.isfile(db) else None
 
-    safe_key = key.replace("'", "''")
     conn = sqlcipher.connect(enc)
     try:
         conn.execute(f"PRAGMA key='{safe_key}'")

@@ -1250,6 +1250,15 @@ def _analyser_porcelain_z(st_z: bytes | str) -> tuple[list[str], list[str]]:
     return toutes, chemins
 
 
+def message_preservation(agent: str, court: str) -> str:
+    """Message du commit de preservation d'un orphelin. 16/12 (B90-7) : il porte `Intent:` (la tache livree), sinon la
+    regle d'intention ARMEE refuse le commit d'un nouveau module et la livraison n'est pas preservee (refus_hook).
+    NR tests/nr/test_intention_creation_armee_nr.py."""
+    return (f"chore({agent}): preservation orphelin tache {court}\n\n"
+            f"Intent: livraison de la tache {court} ({agent}), consigne dans tasks.db\n"
+            f"Changelog: aucun")
+
+
 def _trouver_nom_branche_preserve(root: Path, agent: str, court: str) -> str:
     """Trouve un nom de branche preserve qui n'ecrase JAMAIS une branche existante."""
     base = f"preserve/{agent.lower()}/{court}"
@@ -1390,7 +1399,7 @@ def reconcilier_worktree_orphelin(wt: Path, root: Path | None = None, tasks_db: 
     # Commit du travail non committe s'il existe (SANS changer de branche)
     if lignes_utiles and chemins_a_committer:
         _git(["add", "--"] + chemins_a_committer, cwd=wt)
-        c = _git(["commit", "-m", f"chore({agent}): preservation orphelin tache {court}"], cwd=wt)
+        c = _git(["commit", "-m", message_preservation(agent, court)], cwd=wt)
         if c.returncode != 0:
             notifier(
                 f"reconciliateur:refus_hook:{agent}:{court}",

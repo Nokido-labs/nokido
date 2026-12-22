@@ -203,7 +203,7 @@ function copyAsMarkdown(mode) {
     if (tag === 'A') {
       const href = n.getAttribute('href') || '';
       const txt = clean(n.textContent);
-      if (href && txt && !href.startsWith('javascript:') && !href.startsWith('#')) {
+      if (href && txt && !/^\s*(javascript|data|vbscript):/i.test(href) && !href.startsWith('#')) {
         out.push(`[${txt}](${href})`);
       } else if (txt) { out.push(txt); }
       return;
@@ -249,10 +249,10 @@ function copyAsMarkdown(mode) {
     if (tag === 'TABLE') {
       const rows = n.querySelectorAll('tr');
       if (!rows.length) return;
-      const head = [...rows[0].querySelectorAll('th,td')].map(c => clean(c.textContent).replace(/\|/g, '\\|'));
+      const head = [...rows[0].querySelectorAll('th,td')].map(c => clean(c.textContent).replace(/\\/g, '\\\\').replace(/\|/g, '\\|'));
       out.push('\n\n| ' + head.join(' | ') + ' |\n|' + head.map(() => '---').join('|') + '|\n');
       for (let r = 1; r < rows.length; r++) {
-        const cells = [...rows[r].querySelectorAll('td,th')].map(c => clean(c.textContent).replace(/\|/g, '\\|'));
+        const cells = [...rows[r].querySelectorAll('td,th')].map(c => clean(c.textContent).replace(/\\/g, '\\\\').replace(/\|/g, '\\|'));
         out.push('| ' + cells.join(' | ') + ' |\n');
       }
       out.push('\n');

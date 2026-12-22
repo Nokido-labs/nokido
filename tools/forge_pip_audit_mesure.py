@@ -59,6 +59,23 @@ MOTIFS_NON_MESURE = (
 )
 
 
+_RE_PROFIL = re.compile(r"^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)", re.IGNORECASE)
+
+
+def chemin_portable(chemin) -> str:
+    """Le chemin, avec la racine de profil remplacee par `%USERPROFILE%`.
+
+    Le rapport est VERSIONNE (le worktree de la CI ne voit que lui) : un chemin
+    absolu de profil y fait passer le nom du compte dans l'historique, et le
+    cliquet `test_chemins_profil_contenu_nr` le refuse (CI 6953d6ad6, 279 > 278).
+    Le motif est generique, pas lu dans `USERPROFILE` : sous le bac, `USERPROFILE`
+    est le profil du compte sandbox, pas celui qui porte l'interpreteur.
+    Un chemin hors profil est rendu tel quel : il n'y a rien a taire.
+    """
+    p = str(chemin or "")
+    return _RE_PROFIL.sub("%USERPROFILE%", p, count=1)
+
+
 def enveloppe_meta(deps) -> dict:
     """Ce rapport est la propriete de QUEL environnement — et de combien.
 
@@ -80,7 +97,7 @@ def enveloppe_meta(deps) -> dict:
     deps = list(deps or [])
     touches = [d for d in deps if isinstance(d, dict) and d.get("vulns")]
     return {
-        "interpreteur": sys.executable,
+        "interpreteur": chemin_portable(sys.executable),
         "n_paquets_audites": len(deps),
         "n_paquets_touches": len(touches),
         "n_avis": sum(len(d.get("vulns") or []) for d in touches),
@@ -328,7 +345,7 @@ def tous_les_envs(jour: str, uv_tools=None) -> int:
     for nv in inv["non_vus"]:
         print("[audit-envs] %-24s NON VU : %s %s" % (
             nv["nom"], nv["etat"], nv.get("pourquoi") or nv.get("site") or ""), flush=True)
-    synthese = {"date": jour, "interpreteur_auditeur": sys.executable, "mesures": mesures,
+    synthese = {"date": jour, "interpreteur_auditeur": chemin_portable(sys.executable), "mesures": mesures,
                 "non_vus": inv["non_vus"], "couverts": inv["couverts"]}
     chemin = SANDBOX / ("audit_envs_synthese_%s.json" % jour)
     provisoire = chemin.with_suffix(".partiel")

@@ -24,6 +24,42 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL_PATH = ROOT / "shadow_mutation" / "ml_models" / "cerberus_predictor.pkl"
+EMPREINTES = ROOT / "config" / "empreintes_modeles.json"
+
+
+def charger_modele_verifie(chemin: Path = MODEL_PATH) -> tuple[dict | None, str]:
+    """Seul chemin de chargement d'un modele serialise : (donnees, "OK") ou (None, motif).
+
+    joblib.load = pickle = execution de code. Le fichier n'est depickle que si son sha256 egale l'empreinte epinglee
+    dans config/empreintes_modeles.json (suivi par git, hors du dossier gitignore du modele), et le depicklage lit les
+    OCTETS DEJA VERIFIES (pas de seconde lecture du disque entre controle et chargement). Motifs : ABSENT, HORS_DEPOT,
+    EMPREINTES_ILLISIBLES, NON_EPINGLE, EMPREINTE_DIFFERENTE, ILLISIBLE:<type>."""
+    import hashlib
+    import io
+    import json
+
+    chemin = Path(chemin)
+    if not chemin.exists():
+        return None, "ABSENT"
+    try:
+        cle = chemin.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return None, "HORS_DEPOT"
+    try:
+        attendue = (json.loads(EMPREINTES.read_text(encoding="utf-8")).get("sha256") or {}).get(cle)
+    except (OSError, ValueError):
+        return None, "EMPREINTES_ILLISIBLES"
+    if not attendue:
+        return None, "NON_EPINGLE"
+    octets = chemin.read_bytes()
+    if hashlib.sha256(octets).hexdigest() != attendue:
+        return None, "EMPREINTE_DIFFERENTE"
+    try:
+        import joblib
+
+        return joblib.load(io.BytesIO(octets)), "OK"
+    except Exception as exc:  # noqa: BLE001 -- modele verifie mais illisible : motif rendu, jamais avale
+        return None, "ILLISIBLE:%s" % type(exc).__name__
 
 
 class MutationPredictor:
@@ -43,13 +79,17 @@ class MutationPredictor:
     THRESHOLD = 0.45  # P(succès) minimum pour tenter la mutation
 
     def __init__(self) -> None:
-        """Charge le modèle pré-entraîné depuis le disque."""
-        if not MODEL_PATH.exists():
+        """Charge le modèle pré-entraîné depuis le disque, seulement si son empreinte est épinglée et égale."""
+        data, self.motif_chargement = charger_modele_verifie(MODEL_PATH)
+        if data is None:
             self._model = None
             self._threshold = self.THRESHOLD
+            if self.motif_chargement != "ABSENT":
+                import logging
+
+                logging.getLogger(__name__).warning("[mutation_predictor] modele NON charge : %s (%s)",
+                                                    self.motif_chargement, MODEL_PATH.name)
             return
-        with open(MODEL_PATH, "rb") as f:
-            data = pickle.load(f)
         self._model = data["model"]
         self._threshold = data.get("threshold", self.THRESHOLD)
         self._features = data.get("features", self.FEATURES)
@@ -281,6 +321,11 @@ class MutationPredictor:
             pickle.dump({"model": clf, "features": cls.FEATURES, "threshold": cls.THRESHOLD}, f)
 
         print(f"[ML] Modèle ré-entraîné — {len(records)} obs — F1={f1:.3f}")
+        import hashlib
+
+        print("[ML] empreinte NOUVELLE a epingler par commit dans config/empreintes_modeles.json : "
+              f"{hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest()[:12]}... (complete : sha256 du fichier) ; "
+              "d'ici la, charger_modele_verifie refuse le modele (EMPREINTE_DIFFERENTE)")
         return f1
 
 

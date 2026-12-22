@@ -42,4 +42,7 @@ def test_exception_texte_echappe_500(monkeypatch):
     monkeypatch.setattr(lab, "_list_tools_streamable_http", _panne)
     rep = asyncio.run(lab.tool_form("outil"))
     assert rep.status_code == 500
-    assert "<" + "img" not in _corps(rep) and "&lt;img" in _corps(rep)
+    # Jamais de balise brute. Depuis le 20/12 la page ne reprend plus du tout le texte de l'exception (message generique
+    # + reference de journal) : plus sur que l'echappement, accepte aussi (CI 681179b23).
+    assert "<" + "img" not in _corps(rep)
+    assert "&lt;img" in _corps(rep) or "(ref " in _corps(rep)

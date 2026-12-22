@@ -60,12 +60,21 @@ def test_repli_maitre_declarant_master_garde_le_ring_registre(monkeypatch):
     assert ring == hub._agent_ring("MASTER", 3)
 
 
-def test_repli_sans_interrupteur_inchange(monkeypatch):
+def test_repli_desarme_seulement_sur_0_explicite(monkeypatch):
+    hub = _hub(monkeypatch)
+    monkeypatch.setenv("LAFORGE_MASTER_BORNE", "0")
+    _casser_videur(monkeypatch)
+    ring, _ = hub._resolve_ring(_req("CLAUDE"))
+    assert ring == hub._agent_ring("CLAUDE", 3)
+
+
+def test_repli_sans_interrupteur_est_borne(monkeypatch):
+    """IDN-RBAC-005 : variable absente = borne armee, y compris quand le videur est illisible."""
     hub = _hub(monkeypatch)
     monkeypatch.delenv("LAFORGE_MASTER_BORNE")
     _casser_videur(monkeypatch)
     ring, _ = hub._resolve_ring(_req("CLAUDE"))
-    assert ring == hub._agent_ring("CLAUDE", 3)
+    assert ring >= 4
 
 
 # Parite sur le perimetre de la BORNE (noms soumis a la regle). MASTER/MASTER_TOKEN en sont

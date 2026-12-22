@@ -96,7 +96,9 @@ def test_la_collecte_globale_garde_la_serie_hors_miroirs_et_les_releases(monkeyp
     assert r["pypi_robots"]["nokido-agent"] == {"2026-10-06": 900}, "sans Python declare = robots, comptes a part"
     assert r["releases"]["total"] == 10
     g = m.global_pypi(m.fusionner({}, r))
-    assert g["robots"] == 2700 and g["total"] == 120, "3 paquets x (40 installateurs, 900 robots)"
+    assert g["sans_version_python"] == 2700 and g["total"] == 120, \
+        "3 paquets x (40 installateurs, 900 sans version Python declaree)"
+    assert "robots" not in g, "STAT-003 : la categorie null n'est pas prouvee robot"
 
 
 def _run(rid, jour, event="push", wf_jobs=None):
@@ -157,7 +159,9 @@ def test_la_carte_est_globale_et_dit_ce_qu_elle_ne_deduit_pas(monkeypatch):
     monkeypatch.setattr(m, "_get_json", _faux_get)
     svg = m.rendre_svg(m.resume(m.fusionner({}, m.collecter("Nokido-labs/nokido", "j", "j", TAMPON))))
     assert "PyPI depuis le 2026-10-06" in svg and "installations réelles" in svg and "nos CI déduites" in svg
-    assert "robots et scanners exclus" in svg
+    assert "sans version Python déclarée" in svg and "robot" not in svg.lower(), "STAT-003"
+    assert "dont runs CI" not in svg and "non déduits des clones" in svg, "STAT-004"
+    assert "journées-visiteurs" in svg, "STAT-002"
     assert "installations locales non déduites" in svg and "Trafic depuis le 2026-10-06" in svg
 
 
@@ -167,3 +171,331 @@ def test_le_workflow_reste_sur_le_depot_public_et_la_branche_stats():
     assert "git push --quiet origin HEAD:stats" in wf and "HEAD:main" not in wf
     src = (ROOT / "tools" / "forge_dist_publish.py").read_text(encoding="utf-8")
     assert '".github/workflows/stats-publiques.yml"' in src, "le workflow doit partir dans le dist"
+
+
+def test_stat_001_vues_en_erreur_seule_rend_none_et_clones_mesures(monkeypatch):
+    m = _module()
+
+    def faux_essayer(url, jeton=None):
+        if "/traffic/views" in url:
+            return None, "HTTP 500"
+        if "/traffic/clones" in url:
+            return {"count": 12, "uniques": 4, "clones": [{"timestamp": "2026-12-18T00:00:00Z", "count": 12, "uniques": 4}]}, None
+        return _faux_get(url, jeton), None
+
+    monkeypatch.setattr(m, "_essayer", faux_essayer)
+    r = m.collecter("Nokido-labs/nokido", "j", "j", "")
+    assert "vues" in r["manques"] and "clones" not in r["manques"]
+    s = m.resume(m.fusionner({}, r))
+    assert s["vues"] is None and s["journees_visiteurs"] is None and s["visiteurs_uniques_14j"] is None
+    assert s["etats"]["vues"] == "NON_MESUREE"
+    assert s["clones"] == 12 and s["etats"]["clones"] == "MESUREE"
+    svg = m.rendre_svg(s)
+    assert "n/d vues" in svg and "0 vues" not in svg
+
+
+def test_stat_002_visiteurs_uniques_14j_distinct_de_journees_visiteurs(monkeypatch):
+    m = _module()
+
+    def faux_essayer(url, jeton=None):
+        if "/traffic/views" in url:
+            return {
+                "count": 3,
+                "uniques": 1,
+                "views": [
+                    {"timestamp": "2026-12-16T00:00:00Z", "count": 1, "uniques": 1},
+                    {"timestamp": "2026-12-17T00:00:00Z", "count": 1, "uniques": 1},
+                    {"timestamp": "2026-12-18T00:00:00Z", "count": 1, "uniques": 1},
+                ],
+            }, None
+        return _faux_get(url, jeton), None
+
+    monkeypatch.setattr(m, "_essayer", faux_essayer)
+    r = m.collecter("Nokido-labs/nokido", "j", "j", "")
+    s = m.resume(m.fusionner({}, r))
+    assert s["visiteurs_uniques_14j"] == 1
+    assert s["journees_visiteurs"] == 3
+    svg = m.rendre_svg(s)
+    assert "1 visiteurs uniques 14 j (3 journées-visiteurs)" in svg
+
+
+def test_stat_003_pypi_sans_python_lit_pypi_robots_et_bannit_mot_robot():
+    m = _module()
+    archive = {
+        "jours": {
+            "2026-12-18": {"pypi": {"nokido": 10}, "pypi_robots": {"nokido": 42}},
+        },
+        "dernier": {"manques": {}},
+    }
+    s = m.resume(archive)
+    assert s["pypi_global"]["sans_version_python"] == 42
+    svg = m.rendre_svg(s)
+    assert "42 sans version Python déclarée" in svg
+    assert "robot" not in svg.lower()
+
+
+def test_stat_004_runs_ci_separes_non_deduits_des_clones(monkeypatch):
+    m = _module()
+    monkeypatch.setattr(m, "_get_json", _faux_get)
+    s = m.resume(m.fusionner({}, m.collecter("Nokido-labs/nokido", "j", "j", "")))
+    svg = m.rendre_svg(s)
+    assert "dont runs CI" not in svg
+    assert "non déduits des clones" in svg
+
+
+def test_stat_006_tableau_de_bord_svg_statique_viewbox_panneaux(monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    m = _module()
+
+    def faux_get_detail(url, jeton=None):
+        if url.endswith("/releases?per_page=100"):
+            return [
+                {"tag_name": "v0.20.12", "assets": [{"download_count": 15}]},
+                {"tag_name": "v0.20.11", "assets": [{"download_count": 8}, {"download_count": 2}]},
+            ]
+        return _faux_get(url, jeton)
+
+    monkeypatch.setattr(m, "_get_json", faux_get_detail)
+    r = m.collecter("Nokido-labs/nokido", "j", "j", TAMPON)
+    assert r["releases"]["total"] == 25
+    assert r["releases"]["par_version"] == {"v0.20.12": 15, "v0.20.11": 10}
+    svg = m.rendre_svg(m.resume(m.fusionner({}, r)))
+
+    root = ET.fromstring(svg)
+    vb = [float(x) for x in root.attrib["viewBox"].split()]
+    assert vb[2] >= 1440
+
+    interdits = {"script", "foreignObject", "animate", "animateTransform", "animateMotion", "set"}
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1]
+        assert tag not in interdits
+        for attr in elem.attrib:
+            assert not attr.lower().startswith("on")
+    assert "javascript:" not in svg.lower()
+
+    for attendu in (
+        "nokido-agent", "netcfg-agent", "netcfg-agent-mcp", "non attribués",
+        "v0.20.12", "v0.20.11",
+        "Trafic GitHub — Vues", "Trafic GitHub — Clones",
+        "GitLab", "Codeberg", "SourceForge", "Hugging Face",
+        "Provenance", "Période", "relevé du",
+    ):
+        assert attendu in svg
+
+    archive_multi = {
+        "jours": {
+            "2026-10-05": {"vues": [2, 1], "clones": [10, 3], "runs_ci": 1,
+                           "pypi": {"nokido-agent": 20, "netcfg-agent": 5, "netcfg-agent-mcp": 2},
+                           "pypi_robots": {"nokido-agent": 100}},
+            "2026-10-06": {"vues": [3, 2], "clones": [40, 9], "runs_ci": 2,
+                           "pypi": {"nokido-agent": 40, "netcfg-agent": 12, "netcfg-agent-mcp": 4},
+                           "pypi_robots": {"nokido-agent": 900}},
+        },
+        "dernier": r,
+    }
+    svg_multi = m.rendre_svg(m.resume(archive_multi))
+    root_multi = ET.fromstring(svg_multi)
+    polylines = [e for e in root_multi.iter() if e.tag.endswith("polyline")]
+    assert len(polylines) >= 6
+    assert any(e.attrib.get("stroke") == "#8c959f" for e in polylines)
+
+
+def test_stat_006_valeurs_absentes_nd_et_archives_existantes_lisibles():
+    import xml.etree.ElementTree as ET
+
+    m = _module()
+    archive = {
+        "jours": {
+            "2026-12-17": {"pypi": {"nokido-agent": 12}, "pypi_robots": {"nokido-agent": 30}},
+        },
+        "dernier": {
+            "releases": {"total": 10, "n": 1},
+            "manques": {"trafic": "pas de jeton"},
+        },
+    }
+    s = m.resume(archive)
+    assert s["releases_total"] == 10
+    assert s["releases_par_version"] is None
+    svg = m.rendre_svg(s)
+    ET.fromstring(svg)
+    assert "n/d vues" in svg
+    assert "0 vues" not in svg
+    assert "par version : n/d" in svg
+    assert "n/d (non mesuré)" in svg
+
+
+def test_stat_006_readme_largeur_1200_apres_demarrage_rapide():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    pos_qs = readme.index("## 🚀 Quick start")
+    pos_img = readme.index("https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg")
+    assert pos_img > pos_qs
+    ligne_img = next(line for line in readme.splitlines() if "stats/stats.svg" in line)
+    assert 'width="1200"' in ligne_img
+    assert 'width="640"' not in ligne_img
+
+
+_CODEBERG_DEPOT_ATTENDU = "https://codeberg.org/Naarob/nokido-public".split("codeberg.org/", 1)[1]
+
+
+def test_stat_007_codeberg_collecte_forgejo_sans_jeton_series_par_tag_et_type(monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    m = _module()
+    appels_cb = []
+
+    def faux_get_cb(url, jeton=None):
+        if "codeberg.org" in url:
+            appels_cb.append((url, jeton))
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}":
+            return {"stars_count": 11, "forks_count": 3, "watchers_count": 7}
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/releases":
+            return [
+                {
+                    "tag_name": "v0.20.12",
+                    "assets": [
+                        {"name": "nokido-0.20.12.tar.gz", "download_count": 14},
+                        {"name": "nokido-pack-int8.tar.gz", "download_count": 6},
+                    ],
+                },
+            ]
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/tags":
+            return [
+                {"name": "v0.20.12", "archive_download_count": {"zip": 10, "tar_gz": 5}},
+                {"name": "v0.20.11", "archive_download_count": {"zip": 4, "tar_gz": 2}},
+            ]
+        return _faux_get(url, jeton)
+
+    monkeypatch.setattr(m, "_get_json", faux_get_cb)
+    r = m.collecter("Nokido-labs/nokido", "secret_stats", "secret_actions", TAMPON)
+
+    assert len(appels_cb) == 3
+    assert all(j is None for _, j in appels_cb), "API Forgejo publique : aucun jeton transmis"
+
+    cb = r["codeberg"]
+    assert cb["depot"] == _CODEBERG_DEPOT_ATTENDU
+    assert cb["etoiles"] == 11 and cb["forks"] == 3 and cb["watchers"] == 7
+    assert cb["archives_par_tag"] == {
+        "v0.20.12": {"zip": 10, "tar_gz": 5},
+        "v0.20.11": {"zip": 4, "tar_gz": 2},
+    }
+    assert cb["archives_par_type"] == {"zip": 14, "tar_gz": 7}
+    assert cb["assets"] == {"nokido-0.20.12.tar.gz": 14, "nokido-pack-int8.tar.gz": 6}
+    assert cb["assets_total"] == 20
+    assert all(v == "MESUREE" for v in cb["etats"].values())
+    assert "visiteurs" not in cb and "clones" not in cb
+
+    s = m.resume(m.fusionner({}, r))
+    assert s["etoiles"] == 5, "aucune addition GitHub + Codeberg"
+    assert s["releases_total"] == 10, "aucune addition releases GitHub + Codeberg"
+    assert s["codeberg"]["etats"]["archives"] == "MESUREE"
+
+    svg = m.rendre_svg(s)
+    ET.fromstring(svg)
+    assert "★ 11 · forks 3 · watchers 7" in svg
+    assert "zip 14 · tar.gz 7" in svg
+    assert "assets : 20" in svg
+    assert "n/d (non mesuré)" in svg
+
+
+def test_stat_007_codeberg_champ_absent_non_mesuree_jamais_zero(monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    m = _module()
+
+    def faux_get_absent(url, jeton=None):
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}":
+            return {"stars_count": 4}
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/releases":
+            return [{"tag_name": "v0.20.12", "assets": [{"name": "pack.tar.gz"}]}]
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/tags":
+            return [{"name": "v0.20.12"}]
+        return _faux_get(url, jeton)
+
+    monkeypatch.setattr(m, "_get_json", faux_get_absent)
+    r = m.collecter("Nokido-labs/nokido", "j", "j", TAMPON)
+    cb = r["codeberg"]
+    assert cb["etoiles"] == 4 and cb["etats"]["etoiles"] == "MESUREE"
+    assert cb["forks"] is None and cb["etats"]["forks"] == "NON_MESUREE"
+    assert cb["watchers"] is None and cb["etats"]["watchers"] == "NON_MESUREE"
+    assert cb["archives_par_tag"] == {"v0.20.12": {"zip": None, "tar_gz": None}}
+    assert cb["archives_par_type"] == {"zip": None, "tar_gz": None}
+    assert cb["etats"]["archives_zip"] == "NON_MESUREE"
+    assert cb["etats"]["archives_tar_gz"] == "NON_MESUREE"
+    assert cb["etats"]["archives"] == "NON_MESUREE"
+    assert cb["assets"] == {"pack.tar.gz": None}
+    assert cb["assets_total"] is None
+    assert cb["etats"]["assets"] == "NON_MESUREE"
+
+    svg = m.rendre_svg(m.resume(m.fusionner({}, r)))
+    root = ET.fromstring(svg)
+    bloc = next(e for e in root.iter() if e.attrib.get("id") == "codeberg")
+    texte_bloc = "".join(bloc.itertext())
+    assert "forks n/d" in texte_bloc
+    assert "watchers n/d" in texte_bloc
+    assert "zip n/d · tar.gz n/d" in texte_bloc
+    assert "assets : n/d" in texte_bloc
+    assert "forks 0" not in texte_bloc and "zip 0" not in texte_bloc and "tar.gz 0" not in texte_bloc
+
+
+def test_stat_007_codeberg_erreur_api_etat_dit_rien_d_autre_casse(monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    m = _module()
+
+    def faux_get_err(url, jeton=None):
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}":
+            return {"stars_count": 9, "forks_count": 2, "watchers_count": 4}
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/releases":
+            return [{"tag_name": "v0.20.12", "assets": [{"name": "a.whl", "download_count": 3}]}]
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/tags":
+            raise OSError("codeberg 503")
+        return _faux_get(url, jeton)
+
+    monkeypatch.setattr(m, "_get_json", faux_get_err)
+    r = m.collecter("Nokido-labs/nokido", "j", "j", TAMPON)
+    assert "codeberg_tags" in r["manques"]
+    assert "tags" in r["codeberg"]["manques"]
+    assert r["codeberg"]["archives_par_tag"] is None
+    assert r["codeberg"]["archives_par_type"] == {"zip": None, "tar_gz": None}
+    assert r["codeberg"]["etats"]["archives"] == "NON_MESUREE"
+    assert r["codeberg"]["etats"]["etoiles"] == "MESUREE"
+    assert r["codeberg"]["etats"]["assets"] == "MESUREE"
+
+    s = m.resume(m.fusionner({}, r))
+    assert s["vues"] == 3 and s["clones"] == 40 and s["etoiles"] == 5 and s["releases_total"] == 10
+    assert s["pypi_30j"] == 360
+    assert s["codeberg"]["etats"]["archives"] == "NON_MESUREE"
+
+    svg = m.rendre_svg(s)
+    root = ET.fromstring(svg)
+    bloc = next(e for e in root.iter() if e.attrib.get("id") == "codeberg")
+    assert "erreur API" in "".join(bloc.itertext())
+
+
+def test_stat_007_codeberg_svg_jamais_visiteurs_ni_clones_et_cible_workflow(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    m = _module()
+
+    def faux_get_cb(url, jeton=None):
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}":
+            return {"stars_count": 2, "forks_count": 1, "watchers_count": 1}
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/releases":
+            return []
+        if url == f"https://codeberg.org/api/v1/repos/{_CODEBERG_DEPOT_ATTENDU}/tags":
+            return [{"name": "v0.20.12", "archive_download_count": {"zip": 1, "tar_gz": 2}}]
+        return _faux_get(url, jeton)
+
+    monkeypatch.setattr(m, "_get_json", faux_get_cb)
+    svg = m.rendre_svg(m.resume(m.fusionner({}, m.collecter("Nokido-labs/nokido", "j", "j", TAMPON))))
+    root = ET.fromstring(svg)
+    bloc = next(e for e in root.iter() if e.attrib.get("id") == "codeberg")
+    texte_bloc = "".join(bloc.itertext()).lower()
+    assert "visiteur" not in texte_bloc
+    assert "clone" not in texte_bloc
+
+    assert m._depot_codeberg() == _CODEBERG_DEPOT_ATTENDU
+    wf_test = tmp_path / "miroirs.yml"
+    wf_test.write_text('run: git push "https://codeberg.org/autre/miroir.git"\n', encoding="utf-8")
+    assert m._depot_codeberg(wf_test) == "autre/miroir"

@@ -164,6 +164,39 @@ def _outgoing_timeouts() -> tuple[float, float]:
     return req_to, max_to
 
 
+def _sid_owner_settings() -> str | None:
+    """SID du compte owner (profil qui contient le depot, ProfileList) : Docker Desktop lit le bind mount sous ce
+    compte (docs/ci/LECTEURS_SEARXNG_20dec.md). Illisible = None (jamais deduit d'un nom)."""
+    try:
+        try:
+            from nokido_agent.tools.forge_pair_quarantaine import _sid_owner
+        except ImportError:
+            from tools.forge_pair_quarantaine import _sid_owner
+        return _sid_owner()
+    except Exception as e:  # noqa: BLE001 -- illisible, dit par l'appelant
+        _log(f"SID owner illisible ({type(e).__name__})")
+        return None
+
+
+def _ecrire_settings(texte: str) -> tuple[bool, str]:
+    """CodeQL 217 (20/12) : settings.yml porte secret_key -> ACL restreinte AVANT les octets (ecrire_fichier_prive),
+    jamais write_text (ACL heritee du depot). Lecteurs : base (SYSTEM + Administrateurs) + compte du keeper + compte
+    owner (Docker Desktop, jeton filtre par l'UAC). SID owner illisible = RIEN n'est ecrit (echec ferme, dit).
+    NR : tests/nr/test_searxng_settings_prive_nr.py"""
+    try:
+        from nokido_agent.tools.forge_sandbox_setup import LECTEURS_PRIVES_BASE, ecrire_fichier_prive, sid_processus_courant
+    except ImportError:
+        from tools.forge_sandbox_setup import LECTEURS_PRIVES_BASE, ecrire_fichier_prive, sid_processus_courant
+    owner = _sid_owner_settings()
+    if not owner:
+        return False, "SID owner illisible : settings.yml non ecrit (Docker Desktop ne pourrait pas le lire)"
+    lecteurs = list(LECTEURS_PRIVES_BASE)
+    for sid in (sid_processus_courant(), owner):
+        if sid and "*" + sid not in lecteurs:
+            lecteurs.append("*" + sid)
+    return ecrire_fichier_prive(SETTINGS_FILE, texte, lecteurs=tuple(lecteurs))
+
+
 def _write_settings() -> None:
     """Écrit settings.yml (API json activée + limiter off) si absent.
 
@@ -176,7 +209,7 @@ def _write_settings() -> None:
         return
     SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
     secret = secrets.token_hex(32)
-    SETTINGS_FILE.write_text(
+    ok, motif = _ecrire_settings(
         # 19/11 : ahmia/torch exigent Tor (absent) -> « can't register engine » a chaque demarrage ; un moteur
         # seulement « disabled » est quand meme charge, il faut le RETIRER. wikipedia/wikidata/openstreetmap
         # refusent de se charger sans general.contact_url (choix owner : le depot public, aucune donnee perso).
@@ -200,8 +233,9 @@ def _write_settings() -> None:
         # la marge aux moteurs academiques lents tout en bornant les moteurs a 30s par defaut (crossref).
         # Aucune donnee perso ni cle.
         + _bloc_outgoing() + _BLOC_API,
-        encoding="utf-8",
     )
+    if not ok:
+        raise RuntimeError(f"settings.yml non ecrit en prive : {motif}")
     _log(f"settings.yml généré → {SETTINGS_FILE}")
 
 
@@ -224,7 +258,9 @@ def rotate_secret() -> dict:
     if not m:
         return {"ok": False, "motif": "secret_key introuvable au format attendu : rien n'est modifie"}
     ancienne, neuve = m.group(2), secrets.token_hex(32)
-    SETTINGS_FILE.write_text(motif.sub(lambda x: x.group(1) + neuve + x.group(3), txt, count=1), encoding="utf-8")
+    ok, pourquoi = _ecrire_settings(motif.sub(lambda x: x.group(1) + neuve + x.group(3), txt, count=1))
+    if not ok:
+        return {"ok": False, "motif": pourquoi}
     relue = motif.search(SETTINGS_FILE.read_text(encoding="utf-8")).group(2)
     return {"ok": relue == neuve and relue != ancienne, "longueur": len(relue),
             "effet": "au prochain demarrage du conteneur searxng"}
@@ -318,7 +354,9 @@ def ensure_engines_api() -> dict:
         return {"ok": False, "motif": "une cle engines: existe deja sans le marqueur : fusion a faire a la main"}
     if not any(l.startswith("outgoing:") for l in txt.splitlines()):
         txt = txt + ("" if (not txt or txt.endswith("\n")) else "\n") + _bloc_outgoing()
-    SETTINGS_FILE.write_text(txt + ("" if (not txt or txt.endswith("\n")) else "\n") + _BLOC_API, encoding="utf-8")
+    ok, pourquoi = _ecrire_settings(txt + ("" if (not txt or txt.endswith("\n")) else "\n") + _BLOC_API)
+    if not ok:
+        return {"ok": False, "motif": pourquoi}
     return {"ok": _VERSION_BLOC_API in SETTINGS_FILE.read_text(encoding="utf-8"), "migre": migre,
             "effet": "au prochain demarrage du conteneur searxng"}
 

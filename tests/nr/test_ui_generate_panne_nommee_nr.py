@@ -22,13 +22,23 @@ for _p in (str(ROOT), str(ROOT / "app")):
         sys.path.insert(0, _p)
 
 
+MODULE_ROUTEUR = "nokido_agent.app.forge_llm_router"
+
+
+def _faux_routeur(monkeypatch, reponse_dict: dict):
+    """Remplace `router_call`, que `generate_ui` importe DANS la fonction (depuis 8923e22f0, 16/12).
+
+    La doublure rend la forme REELLE du routeur souverain (ok/text/provider/model/elapsed_ms/attempts) :
+    la precedente simulait l'ancienne `cascade` (response/model_used/latency_ms), que plus rien n'appelle.
+    """
+    mod = types.ModuleType(MODULE_ROUTEUR)
+    mod.router_call = lambda *_a, **_kw: dict(reponse_dict)
+    monkeypatch.setitem(sys.modules, MODULE_ROUTEUR, mod)
+
+
 def _fausse_cascade(monkeypatch, reponse: str, modele: str = "modele-test"):
-    """Remplace le module que `generate_ui` importe DANS la fonction."""
-    mod = types.ModuleType("forge_frugal_cascade")
-    mod.cascade = lambda *_a, **_kw: {"response": reponse, "model_used": modele,
-                                      "confidence": 0.9, "latency_ms": 12.0}
-    monkeypatch.setitem(sys.modules, "forge_frugal_cascade", mod)
-    monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_frugal_cascade", mod)
+    _faux_routeur(monkeypatch, {"ok": True, "text": reponse, "provider": modele, "model": modele,
+                                "elapsed_ms": 12.0, "attempts": [(modele, None)]})
 
 
 def test_reponse_vide_du_modele_est_nommee(monkeypatch):
@@ -77,12 +87,8 @@ def test_cascade_entierement_en_echec_nomme_les_tiers_essayes(monkeypatch):
     """
     from app.web_hub.ui_generate import generate_ui
 
-    mod = types.ModuleType("forge_frugal_cascade")
-    mod.cascade = lambda *_a, **_kw: {"response": None, "model_used": None,
-                                      "confidence": 0.0, "latency_ms": 42.0,
-                                      "tiers_tried": ["local-qwen", "groq-8b", "groq-70b"]}
-    monkeypatch.setitem(sys.modules, "forge_frugal_cascade", mod)
-    monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_frugal_cascade", mod)
+    _faux_routeur(monkeypatch, {"ok": False, "text": "", "provider": None, "elapsed_ms": 42.0,
+                                "attempts": [("local-qwen", "timeout"), ("groq-8b", "429"), ("groq-70b", "500")]})
 
     r = generate_ui("un widget")
     assert r["html"] == ""
@@ -99,6 +105,10 @@ def test_generation_normale_ne_regresse_pas(monkeypatch):
     r = generate_ui("un widget")
     assert not r.get("error")
     assert "tableau des services" in r["html"]
+    # 20/12 : le succes doit NOMMER le modele et sa latence, lus dans la forme du routeur (model/elapsed_ms) ;
+    # apres la migration du 16/12, generate_ui lisait encore model_used/latency_ms : None sur tout succes.
+    assert r["model_used"] == "modele-test"
+    assert r["latency_ms"] == 12.0
 
 
 # ---------------------------------------------------------------------------

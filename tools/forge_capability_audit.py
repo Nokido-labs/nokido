@@ -680,6 +680,26 @@ _SIGNAL_ARRET = re.compile(
     r"coupé|coupe\b|éteint|eteint", re.I)
 
 
+# `fichier.py:7474` est une REFERENCE de ligne, pas un port (CI b2c7efa81, 20/12 : `nokido_hub.py:7474`
+# et `forge_task_executor.py:5557-5568` lus comme ports arretes cites vivants). Un port se cite
+# apres un hote ou seul (`localhost:8100`, `:8100`), jamais apres une extension de fichier.
+_RE_REF_LIGNE = re.compile(r"\.(py|pyi|ts|tsx|js|mjs|md|json|toml|ya?ml|ps1|sh|rs|go|txt)$", re.I)
+
+
+def _mention_port(ligne: str, port: str) -> bool:
+    """Vrai si `ligne` cite `:port` comme PORT (et non comme numero de ligne d'un fichier)."""
+    cle = ":" + port
+    debut = ligne.find(cle)
+    while debut != -1:
+        fin = debut + len(cle)
+        suite_ok = fin >= len(ligne) or not ligne[fin].isdigit()
+        avant = re.split(r"[\s`'\"(\[|]", ligne[:debut])[-1]
+        if suite_ok and not _RE_REF_LIGNE.search(avant):
+            return True
+        debut = ligne.find(cle, debut + 1)
+    return False
+
+
 def c_ports_docs(readme: str, pyproject: str) -> dict:
     """Un port ARRETE cite dans la doc doit etre cite comme arrete.
 
@@ -707,7 +727,7 @@ def c_ports_docs(readme: str, pyproject: str) -> dict:
             vus += 1
             rel = str((Path(base) / f).relative_to(ROOT)).replace("\\", "/")
             for port in _PORTS_ARRETES:
-                hits = [i for i, l in enumerate(lignes) if (":" + port) in l]
+                hits = [i for i, l in enumerate(lignes) if _mention_port(l, port)]
                 if not hits:
                     continue
                 # fenetre de +-4 lignes autour de CHAQUE mention

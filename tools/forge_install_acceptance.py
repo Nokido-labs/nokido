@@ -52,6 +52,32 @@ PLATEFORME = plateforme(platform.system(), platform.machine(), WIN)
 # de la 3e passe (« vault... » -> page Vault attendue) etait choisie au juge : remplacee par la recherche de SOI-MEME
 # (voir _rag_direct), qui ne depend d'aucun choix.
 REQUETES = (("How do I install Nokido with pip?", "Installation"),)
+# 15/12 (owner « juger la commande ») : le mot « Installation » etait servi en v0.22 par docs/MANUAL.md OBSOLETE
+# (`pip install laforge-agent`) -- FAUX VERT ; v0.23.1 rendait la bonne commande et etait refusee (run 49579387097).
+# Une reponse est juste si elle donne LA commande : « pip install » ET « nokido-agent », sans l'ancien nom.
+# forge_readme_pip juge le README lui-meme, pas une reponse servie : pas de doublon. NR test_juge_premiere_requete_nr.
+COMMANDE_INSTALLATION = ("pip install", "nokido-agent")
+ANCIENS_NOMS = ("laforge-agent",)
+
+
+def reponse_installation_juste(texte: str) -> bool:
+    t = str(texte or "")
+    return all(m in t for m in COMMANDE_INSTALLATION) and not any(m in t for m in ANCIENS_NOMS)
+
+
+def motif_reponse_installation(texte: str) -> str:
+    """Pourquoi `reponse_installation_juste` rend False (16/12) : la CI ne montrait que les 900 derniers caracteres
+    de la sortie, ou le critere passait -- la cause etait hors de la fenetre. Nomme le marqueur absent ou l'ancien
+    nom trouve AVEC son contexte ; chaine vide si la reponse est juste."""
+    t = str(texte or "")
+    absents = [m for m in COMMANDE_INSTALLATION if m not in t]
+    if absents:
+        return "marqueur(s) absent(s) : %s" % ", ".join(absents)
+    for ancien in ANCIENS_NOMS:
+        i = t.find(ancien)
+        if i >= 0:
+            return "ancien nom %r a la position %d : ...%s..." % (ancien, i, t[max(0, i - 120):i + 80].replace("\n", " "))
+    return ""
 R: dict[str, dict] = {}
 
 
@@ -501,7 +527,7 @@ def _rag_hub():
     except OSError as e:   # URLError en herite : le hub injoignable DIT s'il vit encore, et de quoi il est mort
         return "FAIL", "%s: %s ; %s" % (type(e).__name__, str(e)[:200],
                                        etat_processus("hub", RUNTIME / "logs" / "hub.log"))
-    return ("PASS" if REQUETES[0][1] in corps else "FAIL"), corps[:800]
+    return ("PASS" if reponse_installation_juste(corps) else "FAIL"), corps[:800]
 
 
 @etape("interface", "hub")
@@ -896,7 +922,7 @@ def classer_service(e: dict) -> str:
         return "ENDORMI"
     if st in ("starting", "restarting"):
         return "BOUCLE" if rs >= 3 else "DEMARRAGE"
-    if st in ("quarantine", "degraded", "stopped"):
+    if st in ("quarantine", "degraded", "stopped", "blocked"):  # blocked (18/12) : ressource absente, lisible, non sain
         return "ECHEC"
     return "ILLISIBLE"
 
@@ -1286,7 +1312,7 @@ def _p_rag_sans_cle():
     st, _s, corps = _mcp({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
         "name": "rag", "arguments": {"action": "search", "topic": question, "limit": 5}}})
     refuse = "GATE_DENIED" in corps or '"isError": true' in corps or '"isError":true' in corps
-    verdict = "SERVI" if st == 200 and attendu in corps and not refuse else "REFUSE" if refuse else "ILLISIBLE"
+    verdict = "SERVI" if st == 200 and reponse_installation_juste(corps) and not refuse else "REFUSE" if refuse else "ILLISIBLE"
     return "MESURE", "%s ; HTTP %s ; %s" % (verdict, st, corps[:900])
 
 
@@ -1298,7 +1324,9 @@ def _p_premiere_requete_cli():
     charge = json.dumps({"action": "search", "topic": question, "limit": 5})
     rc, out = _sh_p([_bin("nokido"), "hub", "rag", charge], timeout=180)
     refuse = "GATE_DENIED" in out
-    return ("PASS" if rc == 0 and attendu in out and not refuse else "FAIL"), "rc %s ; %s" % (rc, out[-900:])
+    ok = rc == 0 and reponse_installation_juste(out) and not refuse
+    motif = "" if ok else ("refus GATE_DENIED" if refuse else motif_reponse_installation(out) or "rc %s" % rc)
+    return ("PASS" if ok else "FAIL"), "rc %s ; motif : %s ; %s" % (rc, motif or "-", out[-900:])
 
 
 @etape("paquet_premier_usage", "paquet_hub")

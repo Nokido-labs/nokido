@@ -316,7 +316,7 @@ def lister_en_attente(dossier=None):
 def decider(pid, option=None, refuser=False, dossier=None, signer=None, sub="owner"):
     """Tranche une demande EN_ATTENTE. Leve ValueError si introuvable, deja tranchee ou option non annoncee.
     `signer(payload)->JWS` : sans signature la decision est ecrite mais REFUSEE par politique_owner."""
-    if not isinstance(pid, str) or not _PID_RE.match(pid):
+    if not isinstance(pid, str) or not _PID_RE.fullmatch(pid):  # match laissait passer un « \n » final
         # revue 28/10 : « ../x » tranchait un fichier HORS du dossier (traversee prouvee par NR)
         raise ValueError(f"identifiant de demande invalide : {pid!r}")
     dossier = Path(dossier) if dossier is not None else PERMISSIONS_DIR
@@ -490,8 +490,8 @@ class ACPRouter:
         except Exception:
             try:
                 self._fermer_reel(sid, "echec")
-            except KeyError:
-                pass
+            except KeyError:  # muet-ok : session deja fermee par un autre fil, trace en debug
+                logging.getLogger(__name__).debug("acp: session %s deja fermee (echec d'ouverture)", sid)
             raise
         return {"session": sid, "reponse": reponse, "reutilisee": False}
 
@@ -539,8 +539,8 @@ class ACPRouter:
             try:
                 self._fermer_reel(sid, "purge")
                 out.append(sid)
-            except KeyError:
-                pass
+            except KeyError:  # muet-ok : session deja fermee entre le releve et la purge, trace en debug
+                logging.getLogger(__name__).debug("acp: session %s deja fermee (purge)", sid)
         return out
 
     def _creer_client(self, sid, agent, cwd):

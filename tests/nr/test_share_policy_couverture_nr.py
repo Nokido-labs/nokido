@@ -44,8 +44,19 @@ CHEMINS_CONNUS = {
     "app/forge_swarm_router.py",
     # 16/10 : juge QUALIFIE des paires d'assertions (decision owner, a96277628) -- appel AVEC SwarmRequestContext.
     "tools/forge_epistemic_extract_claims.py",
+    # 18/12 : audit Immunitaire -- appels qui atteignaient router_call SANS contexte, desormais AVEC
+    # SwarmRequestContext (livrable AGY 2e31e5756). Les 3 autres (edge_fleet, lats_general, swe_ast_whole_func)
+    # passent par route_subtask (319a44707) et ne sont plus des appelants directs.
+    "app/forge_watch_agent.py",
+    "app/web_hub/ui_generate.py",
 }
 GARDE = "app/forge_swarm_router.py"
+
+
+import pytest  # noqa: E402
+
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
 
 
 @lru_cache(maxsize=1)
@@ -84,7 +95,7 @@ def test_aucun_appel_n_atteint_le_convergent_sans_contexte():
     assert r["sans_contexte"] == [], (
         "ces appels atteignent router_call SANS SwarmRequestContext : %s. "
         "Leur donnee sort sans qu'on sache ce qu'elle est." % r["sans_contexte"])
-    assert r["avec_contexte"] == r["appels"] == 6, (r["avec_contexte"], r["appels"])
+    assert r["avec_contexte"] == r["appels"] == 8, (r["avec_contexte"], r["appels"])
 
 
 def test_aucun_nouvel_appelant_direct_n_est_apparu():

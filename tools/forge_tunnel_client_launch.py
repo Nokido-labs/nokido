@@ -125,6 +125,17 @@ def commande(binaire, config, port=PORT_SANTE_DEFAUT):
             "--health.listen-addr", f"127.0.0.1:{port}"]
 
 
+def code_ressource_absente() -> int:
+    """Code RESSOURCE_ABSENTE lu au contrat commun ; repli 72 (EX_OSFILE) si illisible."""
+    import json
+    contrat = pathlib.Path(__file__).resolve().parent.parent / "config" / "codes_sortie_organes.json"
+    try:
+        v = json.loads(contrat.read_text(encoding="utf-8")).get("RESSOURCE_ABSENTE")
+        return v if isinstance(v, int) and not isinstance(v, bool) else 72
+    except (OSError, ValueError):
+        return 72
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(description="Lance le relais MCP avec la cle du coffre.")
@@ -144,10 +155,15 @@ def main(argv=None) -> int:
     if not autorise:
         return 2
 
-    for chemin, quoi in ((binaire, "binaire"), (config, "profil")):
-        if not chemin.exists():
-            print(f"REFUS : {quoi} introuvable — {chemin}", file=sys.stderr)
-            return 2
+    # 18/12 (decision owner) : binaire ABSENT = ressource explicitement absente, code du contrat commun
+    # (config/codes_sortie_organes.json) : le superviseur ne relance plus en boucle (118 relances le 17/12).
+    # Le profil absent garde 2 : seul l'executable absent a ete tranche.
+    if not binaire.exists():
+        print(f"REFUS : binaire introuvable — {binaire} (RESSOURCE_ABSENTE)", file=sys.stderr)
+        return code_ressource_absente()
+    if not config.exists():
+        print(f"REFUS : profil introuvable — {config}", file=sys.stderr)
+        return 2
 
     cmd = commande(binaire, config, a.port)
     print("lancement :", " ".join(cmd), file=sys.stderr)

@@ -53,7 +53,20 @@ def vc(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "REKEY_DIR", tmp_path / "vc_rekey")
     monkeypatch.setattr(m, "_is_mounted", lambda: False)
     monkeypatch.setattr(m, "_vault_get", lambda k: base64.b64encode(ANCIENNE).decode())
-    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})())
+    # `stdout`/`stderr` : `forge_sandbox_setup.sid_processus_courant` (b668fd388) lit la sortie de `whoami` par le
+    # meme subprocess.run ; une doublure sans `stdout` cassait les 4 tests (CI 6562cce31, 20/12).
+    monkeypatch.setattr(m.subprocess, "run",
+                        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    # `ecrire_fichier_prive` pose PUIS RELIT les ACL par icacls (8ec2df86b, b668fd388) : sous la doublure de
+    # subprocess.run la relecture rend 0 entree et l'ecriture est refusee. Ce NR juge le rekey, pas les ACL (elles ont
+    # leurs propres NR) : ecriture privee doublee, contenu ecrit tel quel.
+    import tools.forge_sandbox_setup as _sbx
+
+    def _ecrire_prive(chemin, octets, *a, **k):
+        Path(chemin).write_bytes(octets if isinstance(octets, (bytes, bytearray)) else str(octets).encode())
+        return True, "doublure NR"
+
+    monkeypatch.setattr(_sbx, "ecrire_fichier_prive", _ecrire_prive)
     mv = importlib.import_module("nokido_agent.app.forge_machine_vault")
     coffre = {"reserve": {}, "retire": []}
     monkeypatch.setattr(mv, "reserve_set", lambda k, v: coffre["reserve"].__setitem__(k, v) or True)

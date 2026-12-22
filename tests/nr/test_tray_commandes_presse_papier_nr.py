@@ -136,7 +136,7 @@ def test_un_texte_caviarde_est_refuse_au_depot(copies):
 
 
 def test_le_tray_ne_copie_pas_un_texte_caviarde_du_journal(copies):
-    T._state["commandes"] = [{"id": "cmd-a", "texte": "[PATH_WIN_1]\\x.py", "depose_a": 1.0}]
+    T._state["commandes"] = [{"id": "cmd-a", "texte": "[PATH_WIN_1]\\x.py", "depose_a": 1.0}]  # caviardage-ok
     T._copier_nouvelles_commandes()
     assert copies == []
 

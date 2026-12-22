@@ -66,7 +66,7 @@ ORGAN_BY_DIR = (
     ("tests", "Qualite/Build/Spec"),
     ("collab_modes", "Locomoteur/Orchestration"),
     ("agents", "Cognition/Agentique/Raisonnement"),
-    ("agent_actuaire_statisticien", "Cognition/Agentique/Raisonnement"),
+    # B90-7 (15/12) : stubs app/agent_* retires (84), seul agent_sre_observabilit reste.
     ("netcfg", "Reseau/Distribue/Sync"),
     ("core", "Infra/Bootstrap/Config"),
     ("settings", "Infra/Bootstrap/Config"),

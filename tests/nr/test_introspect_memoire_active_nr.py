@@ -19,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+# Timeout 180 s (CI b466f5329 du 20/12) : 17 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))

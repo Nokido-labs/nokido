@@ -53,15 +53,15 @@ import forge_roadmap_keeper as K  # noqa: E402
 # Trois items synthétiques couvrant les trois familles : un marqueur qui QUALIFIE,
 # un marqueur de décision owner, et un texte SANS marqueur (jamais clos).
 FAITS = [
-    {"key": "P0_pont_arbre_green",
+    {"key": "P0_pont_arbre_green",  # gitleaks:allow
      "value": ("[PARTIEL le 2026-10-17 ; reste = ecrire le GREEN du keeper] "
                "P0: le pont arbre est a moitie construit"),
      "trust": 0.9, "updated_at": 1},
-    {"key": "p1_decision_owner_seuils",
+    {"key": "p1_decision_owner_seuils",  # gitleaks:allow
      "value": ("[DECISION OWNER le 2026-10-16 ; reste = attendre le geste owner] "
                "P1: seuils de methodes a fixer"),
      "trust": 0.9, "updated_at": 2},
-    {"key": "P2_item_sans_marqueur",
+    {"key": "P2_item_sans_marqueur",  # gitleaks:allow
      "value": ("P2: un texte sans aucun marqueur en tete ; "
                "reste = ne jamais etre range clos"),
      "trust": 0.9, "updated_at": 3},
