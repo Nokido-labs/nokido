@@ -59,7 +59,7 @@ class LLMTransport:
         if self.airgap_mode:
             is_local = "127.0.0.1" in url or "localhost" in url
             if not is_local:
-                logger.warning(f"AIR-GAP BLOCK: Tentative d'accès à {url} refusée.")
+                logger.warning(f"AIR-GAP BLOCK: Tentative d'accès à {urllib.parse.urlsplit(url).netloc} refusée.")
                 return False
         return True
 
@@ -139,7 +139,8 @@ class LLMTransport:
 
     def call_gemini(self, api_key: str, model: str, prompt: str, **kwargs) -> Optional[str]:
         t0 = time.time()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        # cle en en-tete x-goog-api-key, jamais dans l'URL (journal AIR-GAP, exceptions) -- NR test_cle_api_hors_url_nr
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
         # V2 : Air-Gap & Cascade Mood
         if not self._check_airgap(url) or self._get_mood_factor() < 0.2:
@@ -153,7 +154,8 @@ class LLMTransport:
             },
         }
         try:
-            req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=self.headers)
+            req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                         headers={**self.headers, "x-goog-api-key": api_key})
             with urllib.request.urlopen(req, timeout=self.default_timeout) as r:
                 data = json.loads(r.read())
             text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
@@ -180,8 +182,8 @@ class LLMTransport:
         try:
             from nokido_agent.app.forge_resource_manager import declare_ollama_intent
             declare_ollama_intent(model=model, caller_id=caller_id, reason=reason, keep_alive_s=keep_alive_s)
-        except Exception:
-            pass
+        except Exception:  # declaration d'intention facultative : l'appel continue, mais on le trace
+            logger.debug("declare_ollama_intent indisponible pour %s", model, exc_info=True)
         url = f"{host}/api/generate"
         payload = {
             "model": model,

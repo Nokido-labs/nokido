@@ -11,6 +11,12 @@ co = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(co)
 
 
+import pytest  # noqa: E402
+
+# Timeout 180 s (CI b466f5329 du 20/12) : 15 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
 def test_slug_ascii_snake_case():
     assert co.slug("Mémoire (hippocampe/RAG)") == "memoire_hippocampe_rag"
     assert co.slug("   ") == "sans_nom"

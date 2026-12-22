@@ -1536,7 +1536,11 @@ essential = false
 # sortie, et il DE-PRIVILEGIE. Sans `runAs`, un service lance par le superviseur
 # tourne en SYSTEM -- inacceptable pour une porte exposee a ChatGPT web, qui est
 # par construction une entree non fiable.
-runAs = "sandbox-online"
+# SEC-COF-022 (choix owner 17/12 « Medier », puis « Superviseur SYSTEM ») : plus de
+# `runAs`. Le LANCEUR tourne sous SYSTEM, lit les SEULS secrets du profil, puis lance
+# le SERVEUR sous LaForgeSbxOnline (compte effectif verifie, sinon refus, aucun repli)
+# avec ces seules valeurs : le serveur expose reste de-privilegie et ne lit plus le
+# coffre. tools/forge_bridge_launch.py::jeton_systeme / lancer_dans_le_bac.
 # NOKIDO_BRIDGE_OAUTH_CLIENTS est EXIGEE, pas optionnelle. Sans elle le registre
 # des clients inscrits en DCR vit en MEMOIRE : au redemarrage le serveur les
 # oublie, l'appelant continue de presenter un identifiant que plus personne ne
@@ -1571,7 +1575,8 @@ port = 8793
 cwd = "${ROOT}"
 deps = [8766]
 essential = false
-runAs = "sandbox-offline"
+# SEC-COF-022 : plus de `runAs` -- lanceur sous SYSTEM, serveur MEDIE sous
+# LaForgeSbxOffline (defaut du profil pair) ; voir NokidoGithubBridgeMCP.
 # ACTIVE le 2026-09-28 sur go explicite de l'owner (exposition publique via Funnel).
 disabled = false
 # URL : Tailscale Funnel pose par l'owner le 2026-09-28 (`tailscale funnel --bg 8793`, 443 -> 127.0.0.1:8793).
@@ -1962,6 +1967,24 @@ deps = [8766]
 essential = false
 env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR" }
 heartbeat = "sandbox/task_executor_claude_headless_oauth.heartbeat"
+heartbeat_tier = "slow"
+
+[[service]]
+# Executeur COPILOT_HEADLESS_OAUTH (choix owner 17/12 « Executeur permanent, outils brides ») : `copilot -p` dans la
+# session owner via le harness, connexion OAuth DU CLI (aucun jeton du coffre), worktree copilot_headless_oauth
+# (cree par l'owner le 17/12), outils brides (tools/forge_task_executor.py::_args_copilot). Patron ClaudeOAuth.
+name = "NokidoTaskExecutorCopilot"
+logboot = true
+disabled = false  # owner 17/12 : activation approuvee (« Worktree + restart executeur »)
+wave = 5
+cmd = "${PYTHON}"
+args = ["${NOKIDO_DEPOT}/tools/forge_task_executor.py", "--agent", "COPILOT_HEADLESS_OAUTH"]
+cwd = "${NOKIDO_DEPOT}"
+runAs = "interactive"
+deps = [8766]
+essential = false
+env = { PYTHONNOUSERSITE = "1", PYTHONIOENCODING = "utf-8", PYTHONDONTWRITEBYTECODE = "1", NOKIDO_IDENTITE = "TASK_EXECUTOR" }
+heartbeat = "sandbox/task_executor_copilot_headless_oauth.heartbeat"
 heartbeat_tier = "slow"
 
 [[service]]

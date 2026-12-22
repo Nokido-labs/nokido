@@ -38,7 +38,7 @@ from app import forge_token_exchange as TX  # noqa: E402
 from app.forge_coffre_cloisonne import cle_ephemere  # noqa: E402
 
 URL_TEST = "http://testserver/oauth/token"
-SECRET_TEST = b"secret-de-test-lot2b-echange"   # jamais un secret reel
+SECRET_TEST = b"secret-de-test-lot2b-echange"   # jamais un secret reel  # gitleaks:allow
 PORTEE = "nokido_ensure_service:appel"
 
 

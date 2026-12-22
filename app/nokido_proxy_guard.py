@@ -98,13 +98,15 @@ async def nokido_guard(payload: dict, agent_url: str) -> dict | bool:
     for tool in requested_tools:
         # Supporte format OpenAI (function.name) et Anthropic/Gemini (name)
         tool_name = tool.get("function", {}).get("name") or tool.get("name")
+        # CodeQL py/log-injection (19/12) : nom fourni par le client, journalise sans retour de ligne.
+        nom_journal = str(tool_name).replace("\r", "\\r").replace("\n", "\\n")[:120]
 
         if not tool_name:
             logger.error("❌ Payload corrompu : Outil sans nom détecté.")
             return False
 
         if tool_name not in agent_tools_list:
-            logger.error(f"❌ Tentative d'appel d'un outil fantôme : {tool_name}")
+            logger.error(f"❌ Tentative d'appel d'un outil fantôme : {nom_journal}")
             return False
 
         # [Crucial] Validation de la structure JSON (règle du 2026-03-22)
@@ -112,7 +114,7 @@ async def nokido_guard(payload: dict, agent_url: str) -> dict | bool:
         has_input_schema = bool(tool.get("inputSchema"))
 
         if not has_parameters and not has_input_schema:
-            logger.error(f"❌ Payload corrompu : Définition manquante pour {tool_name}")
+            logger.error(f"❌ Payload corrompu : Définition manquante pour {nom_journal}")
             return False
 
     logger.info("✅ Payload validé. Autorisation de sortie vers l'API LLM.")

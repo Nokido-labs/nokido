@@ -82,7 +82,7 @@ nokido-hub                        # 然后：curl http://localhost:8766/health
 | 要求 | 实测 |
 | ---- | ---- |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** ([protocol](../../docs/enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 **从克隆开始** — CI 自身使用的路径：
@@ -105,6 +105,14 @@ docker compose -f docker/nokido/docker-compose.yml --profile core up -d
 ```
 
 然后 `curl http://localhost:8766/health` 应该响应。`pyproject.toml` 声明了 **17 个扩展**（加上 `all` 和 `full` 捆绑包）。需求、Docker / 本地路径和验证：[安装](../../docs/README_complet.md#-installation) · [验证](../../docs/README_complet.md#-verify-the-installation) · [首次使用](../../docs/README_complet.md#-first-use)。
+
+## 📊 公开统计
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="公开统计" width="1200"></p>
+
+本仓库的只读镜像：[Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) ——
+问题与贡献请在 GitHub 提交。各平台以各自的单位计量，数字从不相加。
 
 ## 🔌 连接客户端
 
@@ -175,7 +183,7 @@ Nokido 是一个**alpha 阶段的研究和工程项目**；它**不**声称的�
 
 ## 许可证
 
-**AGPLv3-or-later** · 提供商业许可 — 参见 [`LICENSE`](../../LICENSE) 和 [`COMMERCIAL.md`](../../docs/archive/COMMERCIAL.md)。
+**AGPLv3-or-later** · 提供商业许可 — 参见 [`LICENSE`](../../LICENSE)。
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

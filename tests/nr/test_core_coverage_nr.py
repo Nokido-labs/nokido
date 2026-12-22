@@ -447,15 +447,12 @@ class TestAtDispatchHandlers:
 class TestForgeHandlersFunctions:
     """Tests fonctions forge_handlers."""
 
-    def test_do_scan_importable(self):
-        """do_scan importable."""
-        from forge_handlers import do_scan
-        assert callable(do_scan)
-
-    def test_do_scan_basic_importable(self):
-        """do_scan_basic importable."""
-        from forge_handlers import do_scan_basic
-        assert callable(do_scan_basic)
+    def test_copies_mortes_do_scan_retirees(self):
+        """19/12 : do_scan / do_scan_basic de forge_handlers etaient des copies mortes (`chat` libre, ruff F821) ;
+        les commandes @scan vivantes ont leurs fermetures dans forge_at_dispatch et forge_dispatch_network."""
+        import forge_handlers
+        assert not hasattr(forge_handlers, "do_scan")
+        assert not hasattr(forge_handlers, "do_scan_basic")
 
     def test_process_user_input_importable(self):
         """process_user_input importable."""

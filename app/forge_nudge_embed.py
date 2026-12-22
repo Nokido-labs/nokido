@@ -118,6 +118,9 @@ def nudge_embed(n: int = 1, port: int = PORT_DEFAUT, source: str = "?",
             "vu par un try/except", port, source)
         return {"delivre": False, "etat": "aucun_ecouteur", "port": port}
     try:
+        import time
+        import uuid
+
         import msgpack
         import zmq
     except Exception as e:  # noqa: BLE001
@@ -130,9 +133,24 @@ def nudge_embed(n: int = 1, port: int = PORT_DEFAUT, source: str = "?",
     try:
         s = zmq.Context.instance().socket(zmq.PUSH)
         s.setsockopt(zmq.LINGER, 0)
+        if hasattr(zmq, "SNDHWM"):
+            s.setsockopt(zmq.SNDHWM, 1000)
+        if hasattr(zmq, "RCVHWM"):
+            s.setsockopt(zmq.RCVHWM, 1000)
+        if hasattr(zmq, "MAXMSGSIZE"):
+            s.setsockopt(zmq.MAXMSGSIZE, 1024 * 1024)
         s.connect("tcp://127.0.0.1:%d" % port)
-        s.send(msgpack.packb(payload or {"cmd": "nudge", "n": int(n)},
-                             use_bin_type=True), zmq.NOBLOCK)
+        # Ecart ZMQ 6 (analyse owner 15/12) : enveloppe v1 (schema, trace_id, ts). Le FIL reste msgpack : l'ecouteur
+        # le decode ainsi, et msgpack ne serialise que des donnees (jamais pickle). Les champs d'enveloppe passent
+        # APRES le payload : un payload ne peut pas usurper `schema` ; son trace_id/ts propres sont conserves.
+        base = dict(payload) if payload is not None else {"cmd": "nudge", "n": int(n)}
+        enveloppe = {
+            **base,
+            "schema": "nokido.zmq.v1",
+            "trace_id": base.get("trace_id") or uuid.uuid4().hex,
+            "ts": base["ts"] if "ts" in base else time.time(),
+        }
+        s.send(msgpack.packb(enveloppe, use_bin_type=True), zmq.NOBLOCK)
         s.close()
     except Exception as e:  # noqa: BLE001
         _dire_une_fois("envoi", "echec",

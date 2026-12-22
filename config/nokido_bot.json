@@ -8,7 +8,7 @@
     "publieur": [
       {
         "depot": "Nokido-labs/nokido",
-        "branches": ["main"],
+        "branches": ["main", "bot/pr-main-*"],
         "tags": ["v*"]
       }
     ],

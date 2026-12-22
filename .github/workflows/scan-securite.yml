@@ -1,0 +1,65 @@
+# Scans de securite BLOQUANTS du depot public (audit externe z.ai v2, A30-2, 15/12/2026).
+# Deux audits consecutifs : « aucune occurrence de gitleaks ni semgrep dans les workflows ». La defense par hooks
+# (.githooks/) ne protege pas une PR externe ; ce workflow si.
+#
+# gitleaks : binaire officiel a version FIGEE et somme sha256 verifiee (pas l'action gitleaks, qui exige une licence
+# pour un depot d'organisation). Scan de l'ARBRE, pas de l'historique : l'historique public porte une cle deja
+# divulguee que seule la rotation (A30-1, geste owner) eteint ; un scan d'historique serait rouge en permanence et
+# ne bloquerait plus rien. Faux positifs : `# gitleaks:allow` ligne par ligne, jamais une liste blanche de dossier.
+# rc gitleaks : 0 = propre ; 1 = fuite ; autre = scanner non concluant (jamais lu comme propre).
+#
+# semgrep : regles .semgrep/securite_bloquante.yml (shell=True, pickle, yaml.load), chacune adossee a une faille deja
+# payee ; bruit mesure avant branchement (job_67550137342b). Les golden rules d'architecture restent non bloquantes.
+name: scan-securite
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: gitleaks (version figee, somme verifiee)
+        env:
+          GL_VERSION: "8.30.1"
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}"
+          curl -fsSLO "${base}/gitleaks_${GL_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "${base}/gitleaks_${GL_VERSION}_checksums.txt"
+          grep " gitleaks_${GL_VERSION}_linux_x64.tar.gz\$" "gitleaks_${GL_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "gitleaks_${GL_VERSION}_linux_x64.tar.gz" gitleaks
+      - name: Scan de l'arbre (bloquant)
+        run: |
+          set +e
+          "$RUNNER_TEMP/gitleaks" dir . --config .gitleaks.toml --no-banner --redact
+          rc=$?
+          if [ "$rc" -eq 0 ]; then echo "OK : aucune fuite"; exit 0; fi
+          if [ "$rc" -eq 1 ]; then echo "::error::FUITE DETECTEE (valeurs masquees ci-dessus)"; exit 1; fi
+          echo "::error::gitleaks NON CONCLUANT (rc=$rc) -- ce n'est PAS un depot propre"; exit "$rc"
+
+  semgrep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12'
+      - name: Installer semgrep
+        run: python -m pip install "semgrep>=1.100,<2"
+      - name: Regles de securite (bloquant)
+        run: semgrep scan --config .semgrep/securite_bloquante.yml --error --metrics off --disable-version-check app tools

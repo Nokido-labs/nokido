@@ -96,7 +96,7 @@
       "transport": "http",
       "machine": "local",
       "_note": "2026-11-21 CHOIX OWNER (« pre-inscrire nommes ») : slot HEADLESS 1 de Codex, client OAuth PRE-INSCRIT nkc_codex_headless_1 (app/forge_oauth_clients.py CLIENTS_PREINSCRITS ; bouclage http://127.0.0.1:19881/callback, PKCE S256, client public). Remplace l'inscription DCR OAUTH_NKC_RZHEACOPUIN9EKW_7MYD6I5U (a revoquer apres constat d'un appel hub du nouveau client). Chaque autorisation repasse par le consentement owner au tray. Retrait = supprimer l'entree ; coupure immediate = revocation au tray. NR tests/nr/test_slots_headless_preinscrits_nr.py",
-      "_consentement": "consentement owner au tray 2026-11-21 21:15 : client 'Codex headless (slot 1)', redirection http://127.0.0.1:19881/callback"
+      "_consentement": "consentement owner au tray 2026-12-20 02:57 : client 'Codex headless (slot 1)', redirection http://127.0.0.1:19881/callback"
     },
     "OAUTH_NKC_AGY_HEADLESS_GCP": {
       "ring": 1,
@@ -1644,6 +1644,22 @@
       "transport": "http",
       "machine": "local"
     },
+    "COPILOT_HEADLESS_OAUTH": {
+      "ring": 1,
+      "kind": "daemon",
+      "actor": "COPILOT",
+      "surface": "autonomous",
+      "mailbox": "COPILOT",
+      "audience": "http://127.0.0.1:8766/mcp",
+      "aliases": [
+        "agt_copilot_headless_oauth",
+        "copilot_headless_oauth"
+      ],
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "2026-12-17 CHOIX OWNER (« Executeur permanent, outils brides ») : Copilot CLI execute des taches comme Claude headless OAuth, dans la session owner via le harness, avec la connexion OAuth DU CLI (aucun jeton du coffre). Ring 1 (owner : « il est deja ring 1 »). Outils : tools/forge_task_executor.py::_args_copilot."
+    },
     "COPILOT_HEADLESS": {
       "ring": 3,
       "kind": "daemon",
@@ -3080,6 +3096,54 @@
       "transport": "http",
       "machine": "local",
       "_note": "modification page clients OAuth ordre-7284e49d5f64"
+    },
+    "OAUTH_NKC_JPPJLSKFCWQX-YAISRQWKMOM": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_JPPJLSKFCWQX-YAISRQWKMOM",
+      "_consentement": "consentement owner au tray 2026-12-14 20:30 : client 'Claude Code (nokido-oauth)', redirection http://localhost:46856/callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_JPPJLSKFCWQX-YAISRQWKMOM",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-12-14 20:29 : client 'Claude Code (nokido-oauth)', redirection http://localhost:46856/callback"
+    },
+    "OAUTH_NKC_B9STZONOBXBDX5G4B9P4J3GZ": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_B9STZONOBXBDX5G4B9P4J3GZ",
+      "_consentement": "consentement owner au tray 2026-12-22 00:36 : client 'Claude Code (nokido-oauth)', redirection http://localhost:46261/callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_B9STZONOBXBDX5G4B9P4J3GZ",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-12-14 20:54 : client 'Claude Code (nokido-oauth)', redirection http://localhost:46261/callback"
+    },
+    "OAUTH_NKC_GC7UV0E30BA5USTYOXFYUFMK": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_GC7UV0E30BA5USTYOXFYUFMK",
+      "_consentement": "consentement owner au tray 2026-12-16 22:09 : client 'GitHub Copilot CLI', redirection http://127.0.0.1:54890/",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_GC7UV0E30BA5USTYOXFYUFMK",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-12-16 22:09 : client 'GitHub Copilot CLI', redirection http://127.0.0.1:54890/"
+    },
+    "OAUTH_NKC_CYDE-WCRFRC9OOXARZTPULQX": {
+      "ring": 1,
+      "kind": "oauth_client",
+      "actor": "OAUTH_NKC_CYDE-WCRFRC9OOXARZTPULQX",
+      "_consentement": "consentement owner au tray 2026-12-20 00:57 : client 'Codex', redirection http://127.0.0.1:62480/callback",
+      "surface": "interactive",
+      "mailbox": "OAUTH_NKC_CYDE-WCRFRC9OOXARZTPULQX",
+      "channel": "HTTP_DIRECT",
+      "transport": "http",
+      "machine": "local",
+      "_note": "consentement owner au tray 2026-12-20 00:57 : client 'Codex', redirection http://127.0.0.1:62480/callback"
     }
   },
   "schema_version": 3,

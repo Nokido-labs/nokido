@@ -1,0 +1,36 @@
+# Regles semgrep BLOQUANTES (audit externe z.ai v2, A30-2, 15/12/2026).
+# Peu de regles, chacune adossee a une faille deja payee et corrigee avec NR : un rouge ici = regression reelle.
+# Les invariants d'architecture (golden rules) restent dans nokido_golden_rules.yml, non bloquants.
+rules:
+  - id: nokido-subprocess-shell-true
+    message: "shell=True interdit (audit z.ai R7/A30-6) : passer argv en liste."
+    severity: ERROR
+    languages: [python]
+    paths:
+      include: ["app/", "tools/"]
+    pattern-either:
+      - pattern: subprocess.$F(..., shell=True, ...)
+      - pattern: asyncio.create_subprocess_shell(...)
+
+  - id: nokido-pickle-load
+    message: "pickle.load(s) sur donnee persistee interdit (audit z.ai R8) : JSON avec format verifie."
+    severity: ERROR
+    languages: [python]
+    paths:
+      include: ["app/", "tools/"]
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+
+  - id: nokido-yaml-load-non-sur
+    message: "yaml.load sans SafeLoader : utiliser yaml.safe_load."
+    severity: ERROR
+    languages: [python]
+    paths:
+      include: ["app/", "tools/"]
+    patterns:
+      - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+# SQL par f-string : NON bloquant ici. Mesure 15/12 (job_67550137342b, equivalent AST) : 252 sites, surtout des noms
+# de table/PRAGMA d'outils d'administration. Une regle qui sonne 252 fois n'arrete rien ; R10 est tenu par son NR.

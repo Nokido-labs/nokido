@@ -25,6 +25,7 @@ Intégration Engrid :
 
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import hashlib
 import hmac
@@ -32,7 +33,11 @@ import json
 import logging
 import os
 import re
+import secrets as _secrets
+import shutil
 import sqlite3
+import stat
+import sys
 import time
 
 # DEAD_IMPORT removed: import uuid
@@ -64,7 +69,8 @@ MASQUE_SUJET = "[SUJET_PRIVE]"
 # fournisseur) : « codex ne devrait pas avoir de frein sur sujet prive, il est ring 1 aussi ». CODEX rejoint la liste
 # blanche et quitte les prefixes exposes. La decision ne vaut QUE pour Codex : NR test_membrane_codex_sans_filtre_nr.
 _AGENTS_SANS_FILTRE = frozenset({"CLAUDE", "CLAUDE_HEADLESS", "CLAUDE_API", "ANTIGRAVITY", "AGY", "GEMINI", "CODEX"})
-_CLIENTS_OAUTH_SANS_FILTRE = frozenset({"Claude Code (nokido-oauth)", "Google Antigravity"})
+_CLIENTS_OAUTH_CONFIANCE = Path(__file__).resolve().parent.parent / "config" / "oauth_clients_confiance.json"
+_CACHE_CLIENTS_CONFIANCE: dict = {"cle": None, "valeur": frozenset()}
 _PREFIXES_EXPOSES = ("OPENCODE", "VIBE", "MISTRAL", "CLINE", "COPILOT", "MAMMOUTH", "BRIDGE")
 _CACHE_SUJETS: dict = {"cle": None, "valeur": None}
 _CACHE_CLIENTS: dict = {"cle": None, "valeur": {}}
@@ -142,11 +148,31 @@ def _nom_client_oauth(client_id: str) -> str | None:
         return None
 
 
+def _clients_oauth_confiance() -> frozenset[str]:
+    """client_ids OAuth de confiance versionnes (`config/oauth_clients_confiance.json`), ou vide (fail-closed)."""
+    try:
+        p = Path(_CLIENTS_OAUTH_CONFIANCE)
+        st = p.stat()
+        cle = (str(p), st.st_mtime_ns, st.st_size)
+        if _CACHE_CLIENTS_CONFIANCE["cle"] != cle:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(d, dict) or not isinstance(d.get("client_ids"), list):
+                raise ValueError("schema oauth_clients_confiance.json invalide")
+            ids = frozenset(
+                str(c).strip() for c in d["client_ids"] if isinstance(c, str) and str(c).strip()
+            )
+            _CACHE_CLIENTS_CONFIANCE.update(cle=cle, valeur=ids)
+        return _CACHE_CLIENTS_CONFIANCE["valeur"]
+    except Exception as exc:  # noqa: BLE001 - liste absente ou corrompue : fail-closed, clients OAuth exposes
+        logger.warning("[membrane] liste OAuth de confiance illisible (%s) : clients OAuth exposes", type(exc).__name__)
+        return frozenset()
+
+
 def _est_interne(nom: str) -> bool:
     """Vrai si le registre declare cette identite comme interne (service, hook). Absente ou illisible : non, elle reste exposee."""
     try:
-        p = Path(__file__).resolve().parent.parent / "config" / "agent_identities.json"
-        cle = p.stat().st_mtime_ns
+        p = Path(_REGISTRE_IDENTITES)
+        cle = (str(p), p.stat().st_mtime_ns)
         if _CACHE_IDENTITES["cle"] != cle:
             d = json.loads(p.read_text(encoding="utf-8")).get("agents") or {}
             internes = set()
@@ -188,19 +214,26 @@ def agent_expose(agent, ring=None) -> bool:
     """Vrai si les sujets prives doivent etre retenus pour cet agent. Mesure du 6/11 : `read` et `rag` s'ouvrent aux rings 3 et 4 ;
     une identite inconnue de ces rings est donc exposee, sauf service declare au registre (liste blanche).
     20/11 (owner, « tout le ring 1, sans exception ») : un ring <= 1 -- passe par le hub ou DECLARE au registre, nom ou alias --
-    n'est jamais expose, prefixe expose ou non (24 identites ring 1 etaient filtrees par les listes de noms)."""
+    n'est jamais expose, prefixe expose ou non (24 identites ring 1 etaient filtrees par les listes de noms).
+    18/12 (audit C5, C13) : OAuth exempte uniquement par client_id de confiance versionne (jamais par client_name),
+    et ring absent resolu depuis le registre des identites (symetrie entree/sortie)."""
     brut = str(agent or "").strip()
     a = brut[4:] if brut.casefold().startswith("agt_") else brut
-    if _ring_ouvert(ring) or (a and (_ring_ouvert(_ring_registre(a)) or _ring_ouvert(_ring_registre(brut)))):
+    ring_reg = _ring_registre(a) if a else None
+    if ring_reg is None and brut:
+        ring_reg = _ring_registre(brut)
+    if _ring_ouvert(ring) or _ring_ouvert(ring_reg):
         return False
     if a.casefold().startswith("oauth_"):
-        return _nom_client_oauth(a[6:]) not in _CLIENTS_OAUTH_SANS_FILTRE
+        cid = a[6:].strip()
+        return not cid or cid not in _clients_oauth_confiance()
     a = a.upper()
     if a in _AGENTS_SANS_FILTRE:
         return False
     if a.startswith(_PREFIXES_EXPOSES):
         return True
-    return bool(a) and isinstance(ring, int) and ring >= 3 and not _est_interne(a)
+    ring_eff = ring if isinstance(ring, int) and not isinstance(ring, bool) else ring_reg
+    return bool(a) and isinstance(ring_eff, int) and not isinstance(ring_eff, bool) and ring_eff >= 3 and not _est_interne(a)
 
 
 def _chemin_prive(valeur, globs) -> bool:
@@ -215,15 +248,39 @@ def fichiers_prives(fichiers) -> list:
     return [f for f in fichiers if _chemin_prive(f, globs)]
 
 
-def _caviarder_objet(obj, motifs):
+def _inserer_cle_sans_perte(out: dict, cle: Any, valeur: Any, contexte: str) -> None:
+    """Insere `(cle, valeur)` dans `out` sans jamais ecraser une cle deja presente apres transformation."""
+    if cle not in out:
+        out[cle] = valeur
+        return
+    logger.warning("[membrane] collision de cle apres transformation (%s) : valeur preservee", contexte)
+    base = str(cle)
+    n = 2
+    candidat = f"{base}#{n}"
+    while candidat in out:
+        n += 1
+        candidat = f"{base}#{n}"
+    out[candidat] = valeur
+
+
+def _caviarder_objet(obj, motifs, chemins=()):
     if isinstance(obj, str):
+        if chemins and _chemin_prive(obj, chemins):
+            return MASQUE_SUJET
         for motif in motifs:
             obj = motif.sub(MASQUE_SUJET, obj)
         return obj
     if isinstance(obj, dict):
-        return {k: _caviarder_objet(v, motifs) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_caviarder_objet(v, motifs) for v in obj]
+        out: dict = {}
+        for k, v in obj.items():
+            k_caviarde = _caviarder_objet(k, motifs, chemins) if isinstance(k, str) else k
+            v_caviarde = _caviarder_objet(v, motifs, chemins)
+            _inserer_cle_sans_perte(out, k_caviarde, v_caviarde, "caviardage")
+        return out
+    if isinstance(obj, list):
+        return [_caviarder_objet(v, motifs, chemins) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_caviarder_objet(v, motifs, chemins) for v in obj)
     return obj
 
 
@@ -237,15 +294,15 @@ def filtrer_sortie_agent(result, agent, args=None, ring=None):
         args = args if isinstance(args, dict) else {}
         if any(_chemin_prive(args.get(c), s["chemins"]) for c in ("path", "file_path", "script") if args.get(c)):
             return "[SUJET PRIVE] fichier prive retenu pour cet agent : tache a confier a un modele sans retention ou local."
-        return _caviarder_objet(result, s["masques"])
+        return _caviarder_objet(result, s["masques"], s["chemins"])
     except Exception as exc:  # noqa: BLE001 - voir la docstring
         logger.warning("[membrane] filtre des sujets prives en panne (%s) : sortie retenue pour %s", type(exc).__name__, agent)
         return "[SUJET PRIVE] filtre indisponible (%s) : sortie retenue pour cet agent." % type(exc).__name__
 
 
-def refus_sujet_prive(description, agent) -> str | None:
+def refus_sujet_prive(description, agent, ring=None) -> str | None:
     """Motif de refus si une consigne touche un sujet prive et que l'agent est expose. Ne cite jamais le sujet."""
-    if not agent_expose(agent):
+    if not agent_expose(agent, ring):
         return None
     try:
         s = _sujets_compiles()
@@ -288,13 +345,17 @@ def _never_restore_labels() -> frozenset[str]:
     return frozenset(_NEVER_RESTORE_LABELS)
 
 
-# Correspondance catégories membrane (`_make_alias`, alias `SRV_{category}_<12hex>`) <->
+# Correspondance catégories membrane (`_make_alias`, alias `SRV_{category}_<32hex>` ; historiques `<12hex>`) <->
 # `forge_semantic_firewall._NEVER_RESTORE_LABELS` ({"SECRET", "SSH_KEY", "EXFIL", "EXFIL_WEBHOOK", "API_KEY"}) :
 #   - "SECRET"        (_motifs_secrets(), _REDACT_PATTERNS clefs/passwords/JWT, _EXTRA_PATTERNS 32+ chars) -> "SECRET"
 #   - "SSH_KEY"       (_REDACT_PATTERNS clés privées PEM/SSH)                                            -> "SSH_KEY"
 #   - "EXFIL_WEBHOOK" (_REDACT_PATTERNS webhooks d'exfiltration)                                         -> "EXFIL_WEBHOOK"
 #   - "EXFIL" / "API_KEY" (libellés hérités/futurs de la DLP)                                            -> "EXFIL" / "API_KEY"
 # Toute autre catégorie (IP, IP_INTERNAL, PATH_WIN, PATH_UNIX, HOST, EMAIL, SUJET_PRIVE, UUID, ...) reste restituable.
+# Format exact des alias emis par _make_alias : SRV_<CATEGORIE>_<32 hex> (historique : 12 hex).
+_RE_ALIAS_MEMBRANE = re.compile(r"SRV_[A-Z0-9_]+_(?:[0-9A-F]{32}|[0-9A-Fa-f]{12})")
+
+
 def _categorie_depuis_alias(alias: str) -> str:
     if isinstance(alias, str) and alias.startswith("SRV_") and alias.count("_") >= 2:
         return alias[4:].rsplit("_", 1)[0]
@@ -405,46 +466,59 @@ class SovereignMembrane:
         self._alias_cache: dict[str, str] = {}  # original  → alias
         self._reverse_cache: dict[str, str] = {}  # alias     → original
         self._one_way_hashes: dict[str, str] = {}  # alias -> sha256(original) pour catégories non restituables
+        self._one_way_alias: dict[str, str] = {}  # sha256(original) -> alias : stabilite EN SESSION, jamais persiste
         self._plaintext_detected_count: int = 0
         # MEM-CRYPTO-001 : ne PAS migrer l'historique en clair ; _load_aliases le détecte et le journalise.
         self._load_aliases()
 
     # ── Master secret (persistant pour determinisme HMAC) ────────────────────
 
-    def migrate_to_encryption(self) -> int:
+    def migrate_to_encryption(self, persist_dir: str | Path | None = None) -> int:
         """
-        Migre les originaux en clair vers la version chiffrée DPAPI (at-rest).
-        Audit 2026-06-15 : purge du clair de la base SQLite et du cache.
+        Migre les originaux en clair vers la version chiffrée (at-rest) dans la base SQLite
+        et les miroirs nokido_persist (`vault_wal.jsonl`, `vault_checkpoint.json`).
         """
-        count = 0
-        try:
-            with closing(sqlite3.connect(self._db)) as conn:
-                rows = conn.execute(
-                    "SELECT original, alias FROM alias_map WHERE original NOT LIKE 'ENC:%'"
-                ).fetchall()
-                for orig, alias in rows:
-                    new_val = self._enc_original(orig)
-                    conn.execute(
-                        "UPDATE alias_map SET original=? WHERE alias=?", (new_val, alias)
-                    )
-                    count += 1
-                if count > 0:
-                    conn.commit()
-                    logger.info(f"[membrane] {count} originaux migrés vers chiffrement (at-rest)")
-        except CoffreIndisponible:
-            raise
-        except Exception as e:
-            logger.debug(f"[membrane] échec migration: {e}")
-        return count
+        def _enc_mission(plain: str, mission: str | None) -> str:
+            if mission is not None and str(mission) == str(self.mission_id):
+                return self._enc_original(plain)
+            return type(self)._enc_original(plain, aad=mission)
+
+        def _dec_mission(blob: str, mission: str | None) -> str:
+            if mission is not None and str(mission) == str(self.mission_id):
+                return self._dec_original(blob)
+            return type(self)._dec_original(blob, aad=mission)
+
+        pdir = _resolve_persist_dir(db_path=self._db, persist_dir=persist_dir)
+        total = 0
+        for _label, chemin, kind in _list_migration_targets(self._db, pdir):
+            if not chemin.exists():
+                continue
+            if kind == "sqlite":
+                total += _migrer_sqlite_db(chemin, _enc_mission, _dec_mission)
+            elif kind == "wal_jsonl":
+                total += _migrer_miroir_json(
+                    chemin, _parse_wal_jsonl, _serialize_wal_jsonl, _enc_mission, _dec_mission
+                )
+            elif kind == "checkpoint_json":
+                total += _migrer_miroir_json(
+                    chemin, _parse_checkpoint_json, _serialize_checkpoint_json, _enc_mission, _dec_mission
+                )
+        self._plaintext_detected_count = 0
+        return total
 
     def _load_or_create_master(self) -> bytes:
         """
         Charge ou cree le master secret pour deriver les HMAC keys par mission.
 
-        Priorite :
+        Priorite (MEM-KEY-001, 16/12 : la cle ne reside plus a cote de membrane.db) :
           1. Variable env LAFORGE_MEMBRANE_MASTER (hex 0x... ou utf-8)
-          2. Fichier .membrane_master.key dans le meme dir que membrane.db
-          3. Premier run : genere et persiste
+          2. Fichier HERITE .membrane_master.key a cote de membrane.db : lu seulement, AVANT le coffre,
+             pour qu'une cle nee au coffre (process qui ne voit pas le fichier) ne remplace jamais la cle
+             des alias existants ; sa migration vers le coffre (puis retrait du fichier) est un geste owner
+          3. Coffre DPAPI, secret MEMBRANE_MASTER_KEY (hex)
+          4. Premier run : genere DANS le coffre ; coffre en echec -> CoffreIndisponible, jamais de fichier
+        Coffre illisible sans fichier herite : CoffreIndisponible, aucune generation (une cle existe
+        peut-etre dans le coffre ; en generer une autre ferait diverger les alias).
 
         Avec ce schema, le meme mission_id donne la meme cle a travers les
         restarts et les process simultanes. L'audit trail est verifiable
@@ -459,76 +533,169 @@ class SovereignMembrane:
                     __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_sovereign_membrane.py', 220, exc_info=True)
             return env.encode("utf-8")
 
+        _log = __import__("logging").getLogger(__name__)
         secret_file = Path(self._db).parent / ".membrane_master.key"
         if secret_file.exists():
+            _log.warning("MEM-KEY-001 cle maitresse HERITEE lue a cote de la base (%s) : migration "
+                         "vers le coffre a faire (geste owner)", secret_file.name)
             return secret_file.read_bytes()
 
-        # Premier run : genere et persiste — création ATOMIQUE (audit 2026-06-15 :
-        # exists()->write_bytes() = TOCTOU, 2 process concurrents -> masters divergents
-        # -> alias divergents ; + fenêtre lecture-monde avant chmod).
+        nom = "MEMBRANE_MASTER_KEY"
+        coffre_lu = True
+        try:
+            from nokido_agent.app import forge_secrets as _fs
+
+            val = _fs.get_secret(nom)
+        except Exception as exc:  # noqa: BLE001 -- coffre ILLISIBLE, pas « absent »
+            coffre_lu, val = False, None
+            _log.warning("MEM-KEY-001 coffre illisible (%s)", type(exc).__name__)
+        if val:
+            try:
+                return bytes.fromhex(val)
+            except ValueError:
+                return val.encode("utf-8")
+
+        if not coffre_lu:
+            raise CoffreIndisponible("coffre illisible : cle maitresse ni lue ni generee (MEM-KEY-001)")
+        # Premier run : la cle nait dans le coffre. Course entre deux process : relire apres ecriture
+        # et retenir la valeur du coffre (la derniere ecrite gagne, les deux lisent la meme ensuite).
         master = os.urandom(32)
         try:
-            fd = os.open(str(secret_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                os.write(fd, master)
-            finally:
-                os.close(fd)
-        except FileExistsError:
-            return secret_file.read_bytes()  # course : un autre process l'a créé -> SA clé
-        try:
-            os.chmod(secret_file, 0o600)
-        except (OSError, NotImplementedError):
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_sovereign_membrane.py', 242, exc_info=True)
-        return master
+            ok = _fs.set_secret(nom, master.hex())
+        except Exception as exc:  # noqa: BLE001
+            raise CoffreIndisponible(f"coffre indisponible en ecriture ({type(exc).__name__})") from exc
+        if not ok:
+            raise CoffreIndisponible("coffre a refuse la cle maitresse (MEM-KEY-001)")
+        relu = _fs.get_secret(nom)
+        return bytes.fromhex(relu) if relu else master
 
-    @staticmethod
-    def _enc_original(s: str) -> str:
-        """Chiffre la valeur réelle AU REPOS (DPAPI machine, forge_machine_vault).
-        Fail-closed (MEM-CRYPTO-001) : si le coffre DPAPI est indisponible, lève
-        CoffreIndisponible ; aucun original en clair ne sort ni n'est persisté."""
+    def _enc_original(self_or_s, s: str | None = None, aad: str | None = None,
+                      token_id: str | None = None, category: str | None = None) -> str:
+        """Chiffre un original avec AEAD lié à la mission, sous une clé protégée par DPAPI.
+
+        La méthode reste appelable sur la classe pour les appels historiques
+        (`SovereignMembrane._enc_original(x)`) et sur une instance pour les nouveaux
+        appels liés à `mission_id`.
+        """
+        instance = isinstance(self_or_s, SovereignMembrane)
+        if instance:
+            instance_mission = str(self_or_s.mission_id)
+            plain = s
+        else:
+            instance_mission = None
+            plain = self_or_s
+
+        if not isinstance(plain, (str, bytes, bytearray)):
+            raise CoffreIndisponible("valeur originale invalide")
+        plain_bytes = plain.encode("utf-8") if isinstance(plain, str) else bytes(plain)
+
+        if instance and aad is None and _drapeau_cle_mission():
+            try:
+                return self_or_s._enc_aead2(plain_bytes, token_id, category)
+            except CoffreIndisponible:
+                raise
+            except Exception as exc:
+                raise CoffreIndisponible(f"cle de mission indisponible ({type(exc).__name__})") from exc
+
+        if aad is not None:
+            if instance_mission is not None and str(aad) != instance_mission:
+                raise CoffreIndisponible("AAD refusee: mission differente")
+            aad_value = str(aad).encode("utf-8")
+        else:
+            aad_value = instance_mission.encode("utf-8") if instance_mission is not None else b""
+
         try:
             import base64 as _b64
-            from nokido_agent.app.forge_machine_vault import _protect
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            from nokido_agent.app.forge_machine_vault import ENTROPIE_DPAPI, _protect
 
-            blob = _protect(s.encode("utf-8"))
-            if not isinstance(blob, (bytes, bytearray)) or not blob:
-                raise CoffreIndisponible("chiffrement coffre vide ou invalide")
-            return "ENC:" + _b64.b64encode(blob).decode("ascii")
+            nonce = _secrets.token_bytes(12)
+            aead_key = _secrets.token_bytes(32)
+            ciphertext = AESGCM(aead_key).encrypt(nonce, plain_bytes, aad_value)
+
+            protected_key = _protect(
+                aead_key,
+                portee_machine=True,
+                entropie=ENTROPIE_DPAPI,
+            )
+            if not isinstance(protected_key, (bytes, bytearray)) or not protected_key:
+                raise CoffreIndisponible("cle AEAD protegee invalide")
+
+            return "ENC:AEAD1:" + ":".join(
+                (
+                    _b64.b64encode(nonce).decode("ascii"),
+                    _b64.b64encode(bytes(protected_key)).decode("ascii"),
+                    _b64.b64encode(ciphertext).decode("ascii"),
+                )
+            )
         except CoffreIndisponible:
             raise
         except Exception as exc:
             raise CoffreIndisponible(
-                f"coffre DPAPI indisponible pour chiffrement ({type(exc).__name__})"
+                f"coffre AEAD indisponible pour chiffrement ({type(exc).__name__})"
             ) from exc
 
-    @staticmethod
-    def _dec_original(s: str) -> str:
-        """Déchiffre un original chiffré (préfixe 'ENC:').
-        Fail-closed (MEM-CRYPTO-001) : tout échec de déchiffrement lève
-        DechiffrementImpossible (sous-classe de CoffreIndisponible), sans jamais
-        retourner le blob ni une valeur ambiguë."""
-        if isinstance(s, str) and s.startswith("ENC:"):
-            payload = s[4:]
+    def _dec_original(self_or_s, s: str | None = None, aad: str | None = None) -> str:
+        """Déchiffre un original AEAD ou restitue un ancien blob DPAPI.
+
+        Les blobs historiques `ENC:<dpapi-cipher>` restent rétrocompatibles.
+        """
+        instance = isinstance(self_or_s, SovereignMembrane)
+        instance_mission = str(self_or_s.mission_id) if instance else None
+        blob_str = s if instance else self_or_s
+        if aad is not None:
+            if instance_mission is not None and str(aad) != instance_mission:
+                raise CoffreIndisponible("AAD refusee: mission differente")
+            aad_value = str(aad).encode("utf-8")
+        else:
+            aad_value = instance_mission.encode("utf-8") if instance_mission is not None else b""
+
+        if isinstance(blob_str, str) and blob_str.startswith("ENC:"):
+            payload = blob_str[4:]
             if not payload:
                 raise DechiffrementImpossible("blob ENC: vide")
             try:
                 import base64 as _b64
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
                 from nokido_agent.app.forge_machine_vault import _unprotect
+
+                if payload.startswith("AEAD2:"):
+                    if not instance:
+                        raise DechiffrementImpossible("AEAD2 exige la membrane de sa mission")
+                    return self_or_s._dec_aead2(payload[len("AEAD2:"):])
+
+                if payload.startswith("AEAD1:"):
+                    parts = payload[len("AEAD1:"):].split(":")
+                    if len(parts) != 3:
+                        raise DechiffrementImpossible("format AEAD invalide")
+                    nonce = _b64.b64decode(parts[0], validate=True)
+                    protected_key = _b64.b64decode(parts[1], validate=True)
+                    ciphertext = _b64.b64decode(parts[2], validate=True)
+                    if len(nonce) != 12 or not protected_key or not ciphertext:
+                        raise DechiffrementImpossible("parametres AEAD invalides")
+
+                    aead_key = _unprotect(protected_key)
+                    if not isinstance(aead_key, (bytes, bytearray)) or len(aead_key) != 32:
+                        raise DechiffrementImpossible("cle AEAD invalide")
+                    plain = AESGCM(bytes(aead_key)).decrypt(nonce, ciphertext, aad_value)
+                    if not isinstance(plain, (bytes, bytearray)):
+                        raise DechiffrementImpossible("resultat AEAD invalide")
+                    return bytes(plain).decode("utf-8")
 
                 raw = _b64.b64decode(payload, validate=True)
                 if not raw:
-                    raise DechiffrementImpossible("blob décodé vide")
+                    raise DechiffrementImpossible("blob decodé vide")
                 plain = _unprotect(raw)
                 if not isinstance(plain, (bytes, bytearray)):
-                    raise DechiffrementImpossible("résultat _unprotect invalide")
+                    raise DechiffrementImpossible("resultat _unprotect invalide")
                 return plain.decode("utf-8")
             except CoffreIndisponible:
                 raise
             except Exception as exc:
                 raise DechiffrementImpossible(
-                    f"échec de déchiffrement du blob ({type(exc).__name__})"
+                    f"echec de dechiffrement du blob ({type(exc).__name__})"
                 ) from exc
-        return s  # legacy clair (rétro-compat, détecté par _load_aliases)
+        return blob_str  # legacy clair (rétro-compat, détecté par _load_aliases)
 
     # ── DB ────────────────────────────────────────────────────────────────────
 
@@ -545,6 +712,13 @@ class SovereignMembrane:
                     PRIMARY KEY (mission_id, original)
                 )
             """)
+            # MEM-TOKEN-001 : unicite EN BASE des jetons 128 bits (suffixe de 32 hex => longueur >= cat + 37).
+            # Index PARTIEL : les alias historiques 12 hex peuvent exister en double (blob DPAPI randomise, PK
+            # sur l'original chiffre) ; un index plein ferait echouer l'ouverture de la base vivante.
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_alias_map_jeton128 ON alias_map(alias) "
+                "WHERE length(alias) >= length(category) + 37"
+            )
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS audit_log (
                     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -556,6 +730,15 @@ class SovereignMembrane:
                     content_hash TEXT,
                     tool_calls   INTEGER,
                     elapsed_ms   REAL
+                )
+            """)
+            # CLM-001 : UNE ligne par mission, K_m scellee DPAPI machine + entropie ; detruite a la cloture (CLM-004).
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS mission_keys (
+                    mission_id  TEXT PRIMARY KEY,
+                    k_scellee   BLOB NOT NULL,
+                    key_version INTEGER NOT NULL DEFAULT 1,
+                    created_ts  TEXT DEFAULT CURRENT_TIMESTAMP
                 )
             """)
             conn.commit()
@@ -585,10 +768,14 @@ class SovereignMembrane:
                 self.mission_id,
             )
 
-    def _persist_alias(self, original: str, alias: str, category: str) -> None:
+    def _persist_alias(self, original: str, alias: str, category: str) -> bool:
+        """Persiste (SQLite puis WAL). False si `alias` existe DEJA en base (collision de jeton, MEM-TOKEN-001) :
+        rien n'est ecrit, l'appelant tire un autre jeton."""
         # MEM-CRYPTO-001 : chiffrer AVANT toute écriture SQLite ou JSONL (zéro écriture si coffre HS).
-        enc_original = self._enc_original(original)
+        enc_original = self._enc_original(original, token_id=alias, category=category)
         with closing(sqlite3.connect(self._db)) as conn:
+            if conn.execute("SELECT 1 FROM alias_map WHERE alias=? LIMIT 1", (alias,)).fetchone():
+                return False
             conn.execute(
                 "INSERT OR IGNORE INTO alias_map (mission_id,original,alias,category) VALUES (?,?,?,?)",
                 (self.mission_id, enc_original, alias, category),
@@ -614,6 +801,7 @@ class SovereignMembrane:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except Exception:
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_sovereign_membrane.py', 336, exc_info=True)
+        return True
 
     def replay_wal_to_db(self) -> int:
         """Replay vault_wal.jsonl dans alias_map SQLite.
@@ -673,34 +861,44 @@ class SovereignMembrane:
 
     # ── Alias engine ──────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _jeton_opaque(category: str) -> str:
+        """MEM-TOKEN-001 : jeton opaque, 128 bits tires de `secrets` (CSPRNG), aucune derivation de l'original."""
+        return f"SRV_{category}_{_secrets.token_hex(16).upper()}"
+
     def _make_alias(self, original: str, category: str) -> str:
         never_restore = _never_restore_labels()
         if str(category).upper() in never_restore:
             # MEM-RESTORE-001 : alias à sens unique — aucun original réversible persisté ni mis en cache.
+            # MEM-TOKEN-001 : jeton aleatoire ; stable pour la session via l'empreinte (jamais l'original).
             digest = hashlib.sha256(original.encode("utf-8")).hexdigest()
-            sig = hmac.new(self._hmac_key, original.encode(), hashlib.sha256).hexdigest()[:12].upper()
-            alias = f"SRV_{category}_{sig}"
-            existing_digest = self._one_way_hashes.get(alias)
-            if existing_digest is not None and existing_digest != digest:
-                sig = hmac.new(self._hmac_key, (original + "\x00c").encode(), hashlib.sha256).hexdigest()[:12].upper()
-                alias = f"SRV_{category}_{sig}"
+            alias = self._one_way_alias.get(digest)
+            if alias is None:
+                alias = self._jeton_opaque(category)
+                while alias in self._one_way_hashes or alias in self._reverse_cache:
+                    alias = self._jeton_opaque(category)
+                self._one_way_alias[digest] = alias
             self._one_way_hashes[alias] = digest
             return alias
 
+        # Alias EXISTANT (y compris historique HMAC 12 hex rechargé de la base) : rendu tel quel.
         if original in self._alias_cache:
             return self._alias_cache[original]
 
-        # Alias déterministe HMAC — même original = même alias par mission. 12 hex (48 bits)
-        # au lieu de 6 (24 bits) : audit 2026-06-15, collision birthday ~4096 originaux/cat
-        # -> unwrap restituait le MAUVAIS original. + détection collision explicite.
-        sig = hmac.new(self._hmac_key, original.encode(), hashlib.sha256).hexdigest()[:12].upper()
-        alias = f"SRV_{category}_{sig}"
-        _existing = self._reverse_cache.get(alias)
-        if _existing is not None and _existing != original:
-            sig = hmac.new(self._hmac_key, (original + "\x00c").encode(), hashlib.sha256).hexdigest()[:12].upper()
-            alias = f"SRV_{category}_{sig}"
-        # MEM-CRYPTO-001 : persister AVANT de peupler les caches RAM ; si le coffre échoue, abort complet.
-        self._persist_alias(original, alias, category)
+        # MEM-TOKEN-001 (17/12) : les NOUVEAUX alias sont des jetons aleatoires 128 bits (avant : HMAC tronque
+        # a 48 bits, predictible par qui tient la cle et correlable entre textes). « Meme original = meme alias »
+        # tient par la table alias_map (cache rechargé au démarrage). Limite dite : deux PROCESS de la meme
+        # mission qui voient le meme original au meme moment peuvent lui donner deux jetons ; les deux sont
+        # persistés et restent résolus.
+        for _essai in range(8):
+            alias = self._jeton_opaque(category)
+            if alias in self._reverse_cache or alias in self._one_way_hashes:
+                continue
+            # MEM-CRYPTO-001 : persister AVANT de peupler les caches RAM ; si le coffre échoue, abort complet.
+            if self._persist_alias(original, alias, category):
+                break
+        else:  # 8 collisions de 128 bits : le tirage est casse, on refuse plutot que d'ecraser
+            raise RuntimeError("MEM-TOKEN-001 : tirage de jeton en collision repetee")
         self._alias_cache[original] = alias
         self._reverse_cache[alias] = original
         return alias
@@ -710,19 +908,27 @@ class SovereignMembrane:
         if self._guardian is None:
             try:
                 self._guardian = _get_guardian()
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - fail-closed en mode non reversible
                 self._guardian = None
+                logger.warning(
+                    "[membrane] NoiseGuardian indisponible a l'init (%s) : wrap non reversible refuse",
+                    type(exc).__name__,
+                )
+                raise RuntimeError(f"NoiseGuardian indisponible ({type(exc).__name__})") from exc
 
         count = 0
         result = text
 
-        # NoiseGuardian (IPs, MACs, CVEs déjà gérés)
-        if self._guardian is not None:
-            try:
-                result, rpt = self._guardian.sanitize(result, add_entropy=False)
-                count += rpt.get("neutralized_ips", 0) + rpt.get("neutralized_sigs", 0)
-            except Exception:
-                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_sovereign_membrane.py', 430, exc_info=True)
+        # NoiseGuardian (IPs, MACs, CVEs déjà gérés) — fail-closed si sanitize echoue
+        try:
+            result, rpt = self._guardian.sanitize(result, add_entropy=False)
+            count += rpt.get("neutralized_ips", 0) + rpt.get("neutralized_sigs", 0)
+        except Exception as exc:  # noqa: BLE001 - fail-closed en mode non reversible
+            logger.warning(
+                "[membrane] NoiseGuardian.sanitize en echec (%s) : wrap non reversible refuse",
+                type(exc).__name__,
+            )
+            raise RuntimeError(f"NoiseGuardian.sanitize en echec ({type(exc).__name__})") from exc
 
         # Patterns étendus
         for pattern, category in self._EXTRA_PATTERNS:
@@ -733,19 +939,26 @@ class SovereignMembrane:
                 count += 1
 
         # Sujets prives : meme definition que la publication.
+        # Audit Cloudflare 18/12 (F-1117770a23) : deux try SEPARES. Un seul try couvrait les deux boucles : une liste
+        # de sujets illisible sautait AUSSI les motifs de secrets prefixes (ghp_..., sk-...), independants d'elle.
         try:
             for pattern in _sujets_compiles()["masques"]:
                 for val in {m.group(0) for m in pattern.finditer(result)}:
                     result = result.replace(val, self._make_alias(val, "SUJET_PRIVE"))
                     count += 1
+        except CoffreIndisponible:
+            raise
+        except Exception as exc:  # noqa: BLE001 - sans la liste, la couverture baisse : on le DIT
+            logger.warning("[membrane] sujets prives illisibles (%s) : couverture reduite", type(exc).__name__)
+        try:
             for pattern, category in _motifs_secrets():
                 for val in {m.group(0) for m in pattern.finditer(result)}:
                     result = result.replace(val, self._make_alias(val, category))
                     count += 1
         except CoffreIndisponible:
             raise
-        except Exception as exc:  # noqa: BLE001 - sans la liste, la couverture baisse : on le DIT
-            logger.warning("[membrane] sujets prives ou secrets illisibles (%s) : couverture reduite", type(exc).__name__)
+        except Exception as exc:  # noqa: BLE001 - sans les motifs, la couverture baisse : on le DIT
+            logger.warning("[membrane] motifs de secrets illisibles (%s) : couverture reduite", type(exc).__name__)
 
         return result, count
 
@@ -795,8 +1008,9 @@ class SovereignMembrane:
         for pattern, category in self._motifs_reversibles():
             for m in list(pattern.finditer(result)):
                 val = m.group(0)
-                if not val or val.startswith("SRV_"):
-                    continue  # deja un alias
+                # match (pas fullmatch) : un motif d'hote capture l'alias AVEC son suffixe (SRV_HOST_<hex>.local)
+                if not val or (val.startswith("SRV_") and (val in self._reverse_cache or _RE_ALIAS_MEMBRANE.match(val))):
+                    continue  # deja un alias -- audit 18/12 F-65563027c4 : un nom qui COMMENCE par SRV_ n'en est pas un
                 racine = ""
                 if category in self._CHEMINS_A_RACINE:
                     r = self._RACINE_DE_CHEMIN.match(val)
@@ -805,11 +1019,22 @@ class SovereignMembrane:
                 count += 1
         return result, count
 
-    def _restituer_texte(self, text: str, echapper_json: bool = False) -> str:
+    def _restituer_texte(self, text: str, echapper_json: bool = False, pour_outil: bool = False) -> str:
         never_restore = _never_restore_labels()
+        if pour_outil and (os.environ.get("LAFORGE_MEMBRANE_B64_OUTIL_RESTITUE") or "").strip() != "1":
+            # Audit Cloudflare 18/12 (F-6970c907a1) : un jeton a haute entropie non classe SECRET (BASE64_SUSPECT)
+            # revenait en clair dans les ARGUMENTS d'un appel d'outil choisi par le fournisseur cloud -- de quoi
+            # l'exfiltrer ou l'employer. Dans un argument d'outil il reste alias ; dans le texte rendu localement il
+            # est restitue. Interrupteur lu a chaque appel : LAFORGE_MEMBRANE_B64_OUTIL_RESTITUE=1 = comportement
+            # d'avant. Chaque blocage est compte (_b64_outil_bloques) pour mesurer la casse.
+            never_restore = frozenset(never_restore) | {"BASE64_SUSPECT"}
         result = text
         for alias in sorted(self._reverse_cache.keys(), key=len, reverse=True):
             if _categorie_depuis_alias(alias).upper() in never_restore:
+                if pour_outil and alias in result and _categorie_depuis_alias(alias).upper() == "BASE64_SUSPECT":
+                    self._b64_outil_bloques = getattr(self, "_b64_outil_bloques", 0) + 1
+                    logger.warning("[membrane] alias BASE64_SUSPECT laisse tel quel dans un argument d'outil "
+                                   "(F-6970c907a1) -- total %d", self._b64_outil_bloques)
                 continue  # MEM-RESTORE-001 : un secret ne se restitue jamais
             if alias in result:
                 original = self._reverse_cache[alias]
@@ -822,14 +1047,21 @@ class SovereignMembrane:
         return result
 
     def _parcourir(self, obj: Any, sur_texte: Callable[[str], str], sur_json: Callable[[str], str]) -> Any:
-        """Copie de `obj` (listes, dicts, chaines) ; `arguments` d'un appel d'outil = JSON en chaine."""
+        """Copie de `obj` (listes, tuples, dicts cles+valeurs, chaines) ; `arguments` d'un appel d'outil = JSON en chaine."""
         if isinstance(obj, str):
             return sur_texte(obj)
         if isinstance(obj, list):
             return [self._parcourir(x, sur_texte, sur_json) for x in obj]
+        if isinstance(obj, tuple):
+            return tuple(self._parcourir(x, sur_texte, sur_json) for x in obj)
         if isinstance(obj, dict):
-            return {k: (sur_json(v) if k == "arguments" and isinstance(v, str)
-                        else self._parcourir(v, sur_texte, sur_json)) for k, v in obj.items()}
+            out: dict = {}
+            for k, v in obj.items():
+                k_out = sur_texte(k) if isinstance(k, str) else k
+                v_out = (sur_json(v) if k == "arguments" and isinstance(v, str)
+                         else self._parcourir(v, sur_texte, sur_json))
+                _inserer_cle_sans_perte(out, k_out, v_out, "parcours")
+            return out
         return obj
 
     def _json_via(self, chaine: str, sur_texte: Callable[[str], str], sinon: Callable[[str], str]) -> str:
@@ -859,10 +1091,12 @@ class SovereignMembrane:
     def unwrap_objet(self, obj: Any, model: str = "") -> Any:
         """CLOUD → LOCAL sur un objet (message de reponse, appels d'outil) ; JSON reste valide."""
         t0 = time.perf_counter()
+        # `arguments` (cle d'un appel d'outil, JSON en chaine) passe par sur_json : restitution en mode OUTIL
+        # (F-6970c907a1), comme _unwrap_tool_calls ; le reste de l'objet est du texte rendu localement.
         resultat = self._parcourir(
             obj, self._restituer_texte,
-            lambda s: self._json_via(s, self._restituer_texte,
-                                     lambda brut: self._restituer_texte(brut, echapper_json=True)))
+            lambda s: self._json_via(s, lambda t: self._restituer_texte(t, pour_outil=True),
+                                     lambda brut: self._restituer_texte(brut, echapper_json=True, pour_outil=True)))
         empreinte = hashlib.sha256(json.dumps(resultat, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
         self._audit("in", model, len(self._alias_cache), empreinte, 0, (time.perf_counter() - t0) * 1000)
         return resultat
@@ -888,7 +1122,7 @@ class SovereignMembrane:
         # Choix de 2 decoys (metadata, pas injectés dans le prompt)
         import random
 
-        decoy_meta = random.sample(self._DECOY_POOL, k=2)
+        decoy_meta = _secrets.SystemRandom().sample(self._DECOY_POOL, k=2)  # OpenSSF crypto_random : pas de PRNG previsible
 
         # alias_map : SEULEMENT les alias présents dans CE contenu (audit 2026-06-15 :
         # retourner tout self._alias_cache fuitait TOUS les originaux de la mission).
@@ -986,8 +1220,8 @@ class SovereignMembrane:
                 args_raw = call["function"].get("arguments", "{}")
                 texte = args_raw if isinstance(args_raw, str) else json.dumps(args_raw)
                 restitue = self._json_via(
-                    texte, self._restituer_texte,
-                    lambda brut: self._restituer_texte(brut, echapper_json=True))
+                    texte, lambda s: self._restituer_texte(s, pour_outil=True),
+                    lambda brut: self._restituer_texte(brut, echapper_json=True, pour_outil=True))
                 if restitue != texte:
                     count += 1
                 call["function"]["arguments"] = restitue
@@ -1064,6 +1298,107 @@ class SovereignMembrane:
             "tool_calls_fixed": total_in[1] or 0,
         }
 
+    # --- CLM-001..006 : cle de mission destructible (SPEC_CLE_MISSION_DESTRUCTIBLE_2026-12-19) ---
+
+    def _cle_mission(self, creer: bool) -> tuple[bytes, int] | None:
+        """K_m de la mission : 32 octets aleatoires scelles DPAPI machine + entropie, UNE ligne `mission_keys`.
+        None si absente et `creer` faux (cle detruite a la cloture). Course entre process : la ligne gagnante fait foi."""
+        from nokido_agent.app.forge_machine_vault import ENTROPIE_DPAPI, _protect, _unprotect
+        sql = "SELECT k_scellee, key_version FROM mission_keys WHERE mission_id=?"
+        with closing(sqlite3.connect(self._db)) as conn:
+            row = conn.execute(sql, (self.mission_id,)).fetchone()
+            if row is None:
+                if not creer:
+                    return None
+                scellee = _protect(_secrets.token_bytes(32), portee_machine=True, entropie=ENTROPIE_DPAPI)
+                if not isinstance(scellee, (bytes, bytearray)) or not scellee:
+                    raise CoffreIndisponible("cle de mission scellee invalide")
+                conn.execute("INSERT OR IGNORE INTO mission_keys (mission_id, k_scellee, key_version) VALUES (?,?,1)",
+                             (self.mission_id, bytes(scellee)))
+                conn.commit()
+                row = conn.execute(sql, (self.mission_id,)).fetchone()
+        k = _unprotect(bytes(row[0]))
+        if not isinstance(k, (bytes, bytearray)) or len(k) != 32:
+            raise DechiffrementImpossible("cle de mission invalide")
+        return bytes(k), int(row[1])
+
+    def sous_cles(self, creer: bool = False) -> dict | None:
+        """CLM-002 : sous-cles HKDF-SHA256 `idx`, `enc`, `audit` de K_m (sel = mission_id). Seule `enc` est
+        cablee au 19/12 ; `idx` et `audit` sont derivees, pas encore utilisees (dit dans la matrice)."""
+        km = self._cle_mission(creer)
+        if km is None:
+            return None
+        sel = str(self.mission_id).encode("utf-8")
+        return {u: _hkdf(km[0], u.encode("ascii"), salt=sel) for u in ("idx", "enc", "audit")}
+
+    def _aad2(self, token_id: str | None, category: str | None, key_version: int) -> bytes:
+        return json.dumps({"mission_id": str(self.mission_id), "token_id": token_id or "",
+                           "category": category or "", "key_version": key_version, "schema_version": 1},
+                          sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    def _enc_aead2(self, plain_bytes: bytes, token_id: str | None, category: str | None) -> str:
+        """CLM-003 : `ENC:AEAD2:<aad>:<nonce>:<ct>` (base64), AES-256-GCM sous la sous-cle `enc`, nonce 96 bits."""
+        import base64 as _b64
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        k, kv = self._cle_mission(True)
+        aad = self._aad2(token_id, category, kv)
+        nonce = _secrets.token_bytes(12)
+        ct = AESGCM(_hkdf(k, b"enc", salt=str(self.mission_id).encode("utf-8"))).encrypt(nonce, plain_bytes, aad)
+        return "ENC:AEAD2:" + ":".join(_b64.b64encode(x).decode("ascii") for x in (aad, nonce, ct))
+
+    def _dec_aead2(self, corps: str) -> str:
+        import base64 as _b64
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        parts = corps.split(":")
+        if len(parts) != 3:
+            raise DechiffrementImpossible("format AEAD2 invalide")
+        aad, nonce, ct = (_b64.b64decode(p, validate=True) for p in parts)
+        meta = json.loads(aad.decode("utf-8"))
+        if str(meta.get("mission_id")) != str(self.mission_id):
+            raise DechiffrementImpossible("AEAD2 : mission differente")
+        km = self._cle_mission(False)
+        if km is None:
+            raise DechiffrementImpossible("cle de mission detruite ou absente (CLM-004)")
+        if int(meta.get("key_version", -1)) != km[1]:
+            raise DechiffrementImpossible("AEAD2 : version de cle differente")
+        enc = _hkdf(km[0], b"enc", salt=str(self.mission_id).encode("utf-8"))
+        return AESGCM(enc).decrypt(nonce, ct, aad).decode("utf-8")
+
+    def cloturer_mission(self) -> dict:
+        """CLM-004/005/006 : detruit K_m AVANT toute autre purge, efface les alias (secure_delete), puis WAL
+        TRUNCATE, VACUUM, et retire la mission du miroir `vault_wal.jsonl` (reecrit EN PLACE : pas de renommage,
+        l'ACL du fichier est conservee, cf. MEM-EGRESS-004). Rend {statut: OK|INCOMPLETE, reste: [...]}, jamais OK
+        si une etape reste. Drapeau OFF : comportement historique (`reset_mission`), statut INCOMPLETE dit."""
+        if not _drapeau_cle_mission():
+            self.reset_mission()
+            return {"statut": "INCOMPLETE", "reste": ["drapeau LAFORGE_MEMBRANE_CLE_MISSION OFF : aucune cle detruite"]}
+        reste: list[str] = []
+        db = Path(self._db)
+        # K_m d'abord (CLM-004) : _purger_mission_sqlite efface mission_keys AVANT alias_map, chacun commite.
+        _purger_mission_sqlite(db, self.mission_id, reste)
+        self._alias_cache.clear()
+        self._reverse_cache.clear()
+        self._one_way_hashes.clear()
+        self._one_way_alias.clear()
+        persist_dir = Path(os.environ.get("LAFORGE_PERSIST_DIR")
+                           or str(Path(__file__).resolve().parent.parent / "nokido_persist"))
+        wal, ck = persist_dir / "vault_wal.jsonl", persist_dir / "vault_checkpoint.json"
+        _purger_mission_miroir(wal, self.mission_id, reste, jsonl=True)
+        _purger_mission_miroir(ck, self.mission_id, reste, jsonl=False)
+        # Sauvegardes de migration (`_sauvegarder_fichier` : <nom>.bak_<stamp>[_n]) : elles portent TOUTES les
+        # missions -> on y purge la mission close, on ne supprime jamais le fichier (les autres missions y vivent).
+        for base, kind in ((db, "sqlite"), (wal, "jsonl"), (ck, "checkpoint")):
+            if not base.parent.is_dir():
+                continue
+            for bak in sorted(base.parent.glob(f"{base.name}.bak_*")):
+                if bak.name.endswith(("-wal", "-shm")):
+                    continue
+                if kind == "sqlite":
+                    _purger_mission_sqlite(bak, self.mission_id, reste)
+                else:
+                    _purger_mission_miroir(bak, self.mission_id, reste, jsonl=(kind == "jsonl"))
+        return {"statut": "INCOMPLETE" if reste else "OK", "reste": reste}
+
     def reset_mission(self) -> None:
         """Efface tous les alias de la mission courante (nouvelle mission)."""
         with closing(sqlite3.connect(self._db)) as conn:
@@ -1072,6 +1407,7 @@ class SovereignMembrane:
         self._alias_cache.clear()
         self._reverse_cache.clear()
         self._one_way_hashes.clear()
+        self._one_way_alias.clear()
 
     @classmethod
     def for_mission(cls, mission_id: str, **kwargs) -> "SovereignMembrane":
@@ -1080,10 +1416,500 @@ class SovereignMembrane:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# DEMO / TEST
+# MIGRATION AT-REST (C30) + CLI
 # ══════════════════════════════════════════════════════════════════════════════
 
-if __name__ == "__main__":
+
+def _purger_mission_sqlite(chemin: Path, mission_id: str, reste: list) -> None:
+    """CLM-004/005 : efface la mission de `chemin` (mission_keys PUIS alias_map, chacun commite) sous secure_delete,
+    puis WAL TRUNCATE, VACUUM, WAL TRUNCATE. Une table absente (sauvegarde ancienne) est sautee ; tout echec est DIT
+    dans `reste`, jamais avale."""
+    try:
+        with closing(sqlite3.connect(chemin)) as conn:
+            conn.execute("PRAGMA secure_delete=ON")
+            presentes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("mission_keys", "alias_map"):
+                if table in presentes:
+                    conn.execute(f"DELETE FROM {table} WHERE mission_id=?", (mission_id,))
+                    conn.commit()
+            for etape, sql in (("wal_checkpoint", "PRAGMA wal_checkpoint(TRUNCATE)"), ("vacuum", "VACUUM"),
+                               ("wal_checkpoint final", "PRAGMA wal_checkpoint(TRUNCATE)")):
+                row = conn.execute(sql).fetchone()
+                if row is not None and row[0]:
+                    reste.append(f"{chemin.name} {etape} : base occupee par un autre lecteur")
+    except sqlite3.Error as exc:
+        reste.append(f"{chemin.name} : {type(exc).__name__}, purge incomplete")
+
+
+def _purger_mission_miroir(chemin: Path, mission_id: str, reste: list, jsonl: bool) -> None:
+    """CLM-005 : retire la mission d'un miroir (`vault_wal.jsonl` ligne a ligne, ou `vault_checkpoint.json` liste),
+    reecrit EN PLACE (pas de renommage : l'ACL du fichier est conservee, MEM-EGRESS-004). Echec DIT dans `reste`."""
+    if not chemin.exists():
+        return
+    try:
+        texte = chemin.read_text(encoding="utf-8")
+        if jsonl:
+            garde = []
+            for ligne in texte.splitlines():
+                try:
+                    if json.loads(ligne).get("mission") == mission_id:
+                        continue
+                except (ValueError, AttributeError):
+                    logging.getLogger(__name__).debug("%s : ligne illisible conservee", chemin.name)
+                garde.append(ligne)
+            sortie = "".join(x + "\n" for x in garde)
+        else:
+            records = _parse_checkpoint_json(texte)
+            sortie = _serialize_checkpoint_json(
+                [r for r in records if not (isinstance(r, dict) and r.get("mission") == mission_id)])
+        with open(chemin, "w", encoding="utf-8") as f:
+            f.write(sortie)
+    except (OSError, ValueError) as exc:
+        reste.append(f"{chemin.name} : {type(exc).__name__}, mission non purgee")
+
+
+def _drapeau_cle_mission() -> bool:
+    """CLM-007 : interrupteur lu a CHAQUE appel ; OFF par defaut = AEAD1 historique inchange."""
+    return (os.environ.get("LAFORGE_MEMBRANE_CLE_MISSION") or "").strip() == "1"
+
+
+def _hkdf(ikm: bytes, info: bytes, salt: bytes = b"", length: int = 32) -> bytes:
+    """HKDF-SHA256 (RFC 5869) par la bibliotheque `cryptography` (OpenSSF crypto_call : pas de reimplementation).
+    NR : vecteur de test 1 de la RFC (CLM-002)."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    return HKDF(algorithm=hashes.SHA256(), length=length, salt=salt or None, info=info).derive(ikm)
+
+
+def _default_membrane_db() -> Path:
+    return Path(__file__).resolve().parent.parent / "recon_silo" / "recon_data" / "membrane.db"
+
+
+def _resolve_persist_dir(
+    db_path: str | Path | None = None,
+    persist_dir: str | Path | None = None,
+) -> Path | None:
+    if persist_dir is not None:
+        return Path(persist_dir)
+    env_dir = os.environ.get("LAFORGE_PERSIST_DIR")
+    if env_dir:
+        return Path(env_dir)
+    racine = Path(__file__).resolve().parent.parent
+    if db_path is None or Path(db_path).resolve() == _default_membrane_db().resolve():
+        return racine / "nokido_persist"
+    cand = Path(db_path).resolve().parent / "nokido_persist"
+    return cand if cand.exists() else None
+
+
+def _list_migration_targets(
+    db_path: str | Path,
+    persist_dir: Path | None,
+) -> list[tuple[str, Path, str]]:
+    db = Path(db_path)
+    targets: list[tuple[str, Path, str]] = [("membrane.db", db, "sqlite")]
+    if persist_dir is not None:
+        wal = persist_dir / "vault_wal.jsonl"
+        ckp = persist_dir / "vault_checkpoint.json"
+        mirror_db = persist_dir / "membrane.db"
+        if wal.exists():
+            targets.append(("vault_wal.jsonl", wal, "wal_jsonl"))
+        if ckp.exists():
+            targets.append(("vault_checkpoint.json", ckp, "checkpoint_json"))
+        if mirror_db.exists() and mirror_db.resolve() != db.resolve():
+            targets.append(("persist/membrane.db", mirror_db, "sqlite"))
+    return targets
+
+
+def _est_en_clair(val: Any) -> bool:
+    return isinstance(val, str) and not val.startswith("ENC:")
+
+
+def _parse_wal_jsonl(raw: str) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if not isinstance(rec, dict):
+            raise ValueError("entree WAL non objet")
+        records.append(rec)
+    return records
+
+
+def _serialize_wal_jsonl(records: list[dict[str, Any]]) -> str:
+    if not records:
+        return ""
+    return "\n".join(json.dumps(rec, ensure_ascii=False) for rec in records) + "\n"
+
+
+def _parse_checkpoint_json(raw: str) -> list[dict[str, Any]]:
+    if not raw.strip():
+        return []
+    data = json.loads(raw)
+    if not isinstance(data, list):
+        raise ValueError("format checkpoint non liste")
+    return data
+
+
+def _serialize_checkpoint_json(records: list[dict[str, Any]]) -> str:
+    return json.dumps(records, ensure_ascii=False)
+
+
+def _compter_clairs_sqlite(db_path: Path) -> int:
+    if not db_path.exists():
+        return 0
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alias_map'"
+        ).fetchone():
+            return 0
+        row = conn.execute(
+            "SELECT COUNT(*) FROM alias_map WHERE original NOT GLOB 'ENC:*'"
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+
+def _compter_clairs_miroir(
+    path: Path,
+    parse_fn: Callable[[str], list[dict[str, Any]]],
+) -> int:
+    if not path.exists():
+        return 0
+    records = parse_fn(path.read_text(encoding="utf-8"))
+    return sum(1 for rec in records if isinstance(rec, dict) and _est_en_clair(rec.get("real")))
+
+
+def _copier_acl(src: Path, dst: Path) -> None:
+    """Copie les permissions POSIX et la DACL Windows de `src` vers `dst`."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        SE_FILE_OBJECT = 1
+        DACL_SECURITY_INFORMATION = 0x00000004
+        PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+        UNPROTECTED_DACL_SECURITY_INFORMATION = 0x20000000
+        SE_DACL_AUTO_INHERITED = 0x0400
+        SE_DACL_PROTECTED = 0x1000
+        ERROR_INSUFFICIENT_BUFFER = 122
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        advapi32.GetFileSecurityW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetFileSecurityW.restype = wintypes.BOOL
+
+        advapi32.SetFileSecurityW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+        ]
+        advapi32.SetFileSecurityW.restype = wintypes.BOOL
+
+        advapi32.GetSecurityDescriptorControl.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+
+        advapi32.SetNamedSecurityInfoW.argtypes = [
+            wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        needed = wintypes.DWORD(0)
+        ok_size = advapi32.GetFileSecurityW(
+            str(src), DACL_SECURITY_INFORMATION, None, 0, ctypes.byref(needed)
+        )
+        err = ctypes.get_last_error()
+        if not ok_size and err != ERROR_INSUFFICIENT_BUFFER:
+            raise OSError(err, f"GetFileSecurityW taille a echoue (err={err})")
+        buf = ctypes.create_string_buffer(max(needed.value, 1))
+        if not advapi32.GetFileSecurityW(
+            str(src), DACL_SECURITY_INFORMATION, buf, needed.value, ctypes.byref(needed)
+        ):
+            err_get = ctypes.get_last_error()
+            raise OSError(err_get, f"GetFileSecurityW a echoue (err={err_get})")
+
+        control = wintypes.WORD(0)
+        revision = wintypes.DWORD(0)
+        if not advapi32.GetSecurityDescriptorControl(buf, ctypes.byref(control), ctypes.byref(revision)):
+            raise OSError("GetSecurityDescriptorControl a echoue")
+
+        if control.value & SE_DACL_AUTO_INHERITED:
+            p_dacl = ctypes.c_void_p()
+            p_sd = ctypes.c_void_p()
+            rc = advapi32.GetNamedSecurityInfoW(
+                str(src), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                None, None, ctypes.byref(p_dacl), None, ctypes.byref(p_sd),
+            )
+            if rc != 0:
+                raise OSError(rc, f"GetNamedSecurityInfoW a echoue (rc={rc})")
+            try:
+                sec_info = DACL_SECURITY_INFORMATION | (
+                    PROTECTED_DACL_SECURITY_INFORMATION
+                    if (control.value & SE_DACL_PROTECTED)
+                    else UNPROTECTED_DACL_SECURITY_INFORMATION
+                )
+                rc_set = advapi32.SetNamedSecurityInfoW(
+                    str(dst), SE_FILE_OBJECT, sec_info, None, None, p_dacl, None,
+                )
+                if rc_set != 0:
+                    raise OSError(rc_set, f"SetNamedSecurityInfoW a echoue (rc={rc_set})")
+            finally:
+                if p_sd.value:
+                    kernel32.LocalFree(p_sd)
+        else:
+            if not advapi32.SetFileSecurityW(str(dst), DACL_SECURITY_INFORMATION, buf):
+                err_set = ctypes.get_last_error()
+                raise OSError(err_set, f"SetFileSecurityW a echoue (err={err_set})")
+    os.chmod(dst, stat.S_IMODE(src.stat().st_mode))
+
+
+def _copie_fidele_avec_acl(src: Path, dst: Path) -> None:
+    try:
+        shutil.copyfile(src, dst)
+        _copier_acl(src, dst)
+        shutil.copystat(src, dst)
+    except Exception:
+        dst.unlink(missing_ok=True)
+        raise
+    if dst.stat().st_size != src.stat().st_size:
+        dst.unlink(missing_ok=True)
+        raise OSError("taille de sauvegarde incoherente")
+
+
+def _sauvegarder_fichier(src: Path, stamp: str, kind: str) -> Path:
+    """Cree une sauvegarde horodatee a cote de `src` (contenu identique, meme ACL)."""
+    cand = src.with_name(f"{src.name}.bak_{stamp}")
+    idx = 1
+    while cand.exists():
+        cand = src.with_name(f"{src.name}.bak_{stamp}_{idx}")
+        idx += 1
+    _copie_fidele_avec_acl(src, cand)
+    if kind == "sqlite":
+        for suffixe in ("-wal", "-shm"):
+            sidecar = Path(f"{src}{suffixe}")
+            if sidecar.exists():
+                _copie_fidele_avec_acl(sidecar, cand.with_name(f"{cand.name}{suffixe}"))
+    return cand
+
+
+def _migrer_sqlite_db(
+    db_path: Path,
+    enc_fn: Callable[[str, str | None], str],
+    dec_fn: Callable[[str, str | None], str],
+) -> int:
+    """Migre les originaux en clair d'une base SQLite en une transaction avec verification."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alias_map'"
+        ).fetchone():
+            return 0
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT rowid, mission_id, original, alias FROM alias_map WHERE original NOT GLOB 'ENC:*'"
+        ).fetchall()
+        if not rows:
+            conn.rollback()
+            return 0
+        alias_counts = dict(
+            conn.execute("SELECT alias, COUNT(*) FROM alias_map GROUP BY alias").fetchall()
+        )
+        a_verifier: list[tuple[int, str, str]] = []
+        for rowid, row_mission, orig, alias in rows:
+            aad_val = str(row_mission) if row_mission is not None else ""
+            new_val = enc_fn(orig, aad_val)
+            if not (isinstance(new_val, str) and new_val.startswith("ENC:")):
+                raise RuntimeError("chiffrement invalide")
+            if alias_counts.get(alias, 0) == 1:
+                cur = conn.execute(
+                    "UPDATE alias_map SET original=? WHERE alias=?",
+                    (new_val, alias),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE alias_map SET original=? WHERE rowid=?",
+                    (new_val, rowid),
+                )
+            if cur.rowcount != 1:
+                raise RuntimeError(f"mise a jour ambigue (rowcount={cur.rowcount})")
+            a_verifier.append((rowid, aad_val, orig))
+
+        for rowid, aad_val, orig in a_verifier:
+            relu = conn.execute(
+                "SELECT original FROM alias_map WHERE rowid=?",
+                (rowid,),
+            ).fetchone()
+            if relu is None:
+                raise RuntimeError("ligne migree introuvable")
+            enc_relu = relu[0]
+            if not (isinstance(enc_relu, str) and enc_relu.startswith("ENC:")):
+                raise DechiffrementImpossible("ligne migree sans prefixe ENC:")
+            if dec_fn(enc_relu, aad_val) != orig:
+                raise DechiffrementImpossible("verification apres chiffrement echouee")
+
+        conn.commit()
+        logger.info(
+            "[membrane] %d originaux migrés vers chiffrement (at-rest) sur %s",
+            len(a_verifier),
+            db_path.name,
+        )
+        return len(a_verifier)
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:  # muet-ok : l'echec de migration est journalise juste en dessous
+            pass
+        logger.warning(
+            "[membrane] échec migration sur %s (%s)",
+            db_path.name,
+            type(exc).__name__,
+        )
+        raise
+    finally:
+        conn.close()
+
+
+def _migrer_miroir_json(
+    path: Path,
+    parse_fn: Callable[[str], list[dict[str, Any]]],
+    serialize_fn: Callable[[list[dict[str, Any]]], str],
+    enc_fn: Callable[[str, str | None], str],
+    dec_fn: Callable[[str, str | None], str],
+) -> int:
+    """Migre les entrees en clair d'un miroir JSON/JSONL avec relecture verifiee avant remplacement."""
+    tmp_path = path.with_name(f".{path.name}.migre_{os.getpid()}.tmp")
+    try:
+        records = parse_fn(path.read_text(encoding="utf-8"))
+        a_verifier: list[tuple[int, str | None, str]] = []
+        for idx, rec in enumerate(records):
+            if isinstance(rec, dict) and _est_en_clair(rec.get("real")):
+                orig = rec["real"]
+                aad_val = str(rec["mission"]) if rec.get("mission") is not None else None
+                new_val = enc_fn(orig, aad_val)
+                if not (isinstance(new_val, str) and new_val.startswith("ENC:")):
+                    raise RuntimeError("chiffrement invalide")
+                rec["real"] = new_val
+                a_verifier.append((idx, aad_val, orig))
+
+        if not a_verifier:
+            return 0
+
+        tmp_path.write_text(serialize_fn(records), encoding="utf-8")
+        re_records = parse_fn(tmp_path.read_text(encoding="utf-8"))
+        for idx, aad_val, orig in a_verifier:
+            if idx >= len(re_records) or not isinstance(re_records[idx], dict):
+                raise RuntimeError("entree miroir introuvable apres relecture")
+            enc_relu = re_records[idx].get("real")
+            if not (isinstance(enc_relu, str) and enc_relu.startswith("ENC:")):
+                raise DechiffrementImpossible("entree miroir sans prefixe ENC:")
+            if dec_fn(enc_relu, aad_val) != orig:
+                raise DechiffrementImpossible("verification miroir apres chiffrement echouee")
+
+        _copier_acl(path, tmp_path)
+        os.replace(tmp_path, path)
+        logger.info(
+            "[membrane] %d originaux migrés vers chiffrement (at-rest) sur %s",
+            len(a_verifier),
+            path.name,
+        )
+        return len(a_verifier)
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        logger.warning(
+            "[membrane] échec migration sur %s (%s)",
+            path.name,
+            type(exc).__name__,
+        )
+        raise
+
+
+def _cli_migrer_alias_clairs(
+    db_path: str | Path | None = None,
+    persist_dir: str | Path | None = None,
+    appliquer: bool = False,
+    stream: Any = None,
+) -> int:
+    """Point d'entree CLI `migrer-alias-clairs` : comptage a blanc ou sauvegarde + migration verifiee."""
+    out = stream if stream is not None else sys.stdout
+    db = Path(db_path) if db_path is not None else _default_membrane_db()
+    pdir = _resolve_persist_dir(db_path=db_path, persist_dir=persist_dir)
+    targets = _list_migration_targets(db, pdir)
+
+    try:
+        counts: list[tuple[str, Path, str, int]] = []
+        for label, chemin, kind in targets:
+            if kind == "sqlite":
+                n = _compter_clairs_sqlite(chemin)
+            elif kind == "wal_jsonl":
+                n = _compter_clairs_miroir(chemin, _parse_wal_jsonl)
+            else:
+                n = _compter_clairs_miroir(chemin, _parse_checkpoint_json)
+            counts.append((label, chemin, kind, n))
+
+        if not appliquer:
+            total = sum(n for _, _, _, n in counts)
+            for label, _, _, n in counts:
+                print(f"{label}: {n}", file=out)
+            print(f"total: {total}", file=out)
+            return 0
+
+        if sum(n for _, _, _, n in counts) == 0:
+            for label, _, _, n in counts:
+                print(f"{label}: {n}", file=out)
+            print("total: 0", file=out)
+            return 0
+
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        for _label, chemin, kind, n in counts:
+            if n > 0 and chemin.exists():
+                _sauvegarder_fichier(chemin, stamp, kind)
+
+        def _enc_cls(plain: str, mission: str | None) -> str:
+            return SovereignMembrane._enc_original(plain, aad=mission)
+
+        def _dec_cls(blob: str, mission: str | None) -> str:
+            return SovereignMembrane._dec_original(blob, aad=mission)
+
+        migres: list[tuple[str, int]] = []
+        for label, chemin, kind, n in counts:
+            if n == 0 or not chemin.exists():
+                migres.append((label, 0))
+                continue
+            if kind == "sqlite":
+                m = _migrer_sqlite_db(chemin, _enc_cls, _dec_cls)
+            elif kind == "wal_jsonl":
+                m = _migrer_miroir_json(chemin, _parse_wal_jsonl, _serialize_wal_jsonl, _enc_cls, _dec_cls)
+            else:
+                m = _migrer_miroir_json(chemin, _parse_checkpoint_json, _serialize_checkpoint_json, _enc_cls, _dec_cls)
+            migres.append((label, m))
+
+        total = sum(m for _, m in migres)
+        for label, m in migres:
+            print(f"{label}: {m}", file=out)
+        print(f"total: {total}", file=out)
+        return 0
+    except Exception as exc:
+        logger.warning("[membrane] échec CLI migrer-alias-clairs (%s)", type(exc).__name__)
+        return 1
+
+
+def _demo() -> None:
     print("=== SovereignMembrane — Demo ===\n")
 
     membrane = SovereignMembrane.for_mission("demo_2026")
@@ -1121,3 +1947,31 @@ if __name__ == "__main__":
     print("📊 Session report:")
     for k, v in membrane.session_report().items():
         print(f"  {k}: {v}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "migrer-alias-clairs":
+        parser = argparse.ArgumentParser(prog="forge_sovereign_membrane.py migrer-alias-clairs")
+        parser.add_argument("--appliquer", action="store_true", help="Sauvegarder puis migrer")
+        parser.add_argument("--db", default=None, help="Chemin vers membrane.db")
+        parser.add_argument("--persist-dir", default=None, help="Dossier des miroirs nokido_persist")
+        ns = parser.parse_args(args_list[1:])
+        return _cli_migrer_alias_clairs(
+            db_path=ns.db,
+            persist_dir=ns.persist_dir,
+            appliquer=ns.appliquer,
+        )
+    if not args_list:
+        _demo()
+        return 0
+    print(f"sous-commande inconnue: {args_list[0]}", file=sys.stderr)
+    return 2
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# DEMO / TEST
+# ══════════════════════════════════════════════════════════════════════════════
+
+if __name__ == "__main__":
+    raise SystemExit(main())

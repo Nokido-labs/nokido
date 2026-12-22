@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import forge_free_tier_census as C  # noqa: E402
 import forge_free_tier_census_bancs as D  # noqa: E402
-from tests.nr.test_census_bancs_nr import UNITES, _parfait, _rien  # noqa: E402
+from tests.nr.test_census_bancs_nr import UNITES, _parfait, _rien, exige_bac  # noqa: E402
 
 REF_DURS = {
     "fusionner_intervalles": "def fusionner_intervalles(iv):\n    r = []\n    for a, b in sorted(iv):\n"
@@ -40,6 +40,10 @@ REF_DURS = {
 }
 
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 @pytest.fixture(autouse=True)
 def _isole(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "SORTIE", tmp_path / "census_test.json")
@@ -52,11 +56,13 @@ def test_banc_code_compte_des_items_durs_et_les_taille_au_plan():
     assert [i["id"] for i in D.CODE][-6:] == ["c13", "c14", "c15", "c16", "c17", "c18"]
 
 
+@exige_bac
 @pytest.mark.parametrize("item", D.CODE[12:], ids=lambda i: i["id"])
 def test_items_durs_acceptent_la_reference(item):
     assert C.juge_code(item, "```python\n%s\n```" % REF_DURS[item["fonction"]]) is True
 
 
+@exige_bac
 @pytest.mark.parametrize("item", D.CODE[12:], ids=lambda i: i["id"])
 def test_items_durs_refusent_la_solution_naive(item):
     naive = {
@@ -109,6 +115,7 @@ def _doc_mesure():
     return C.lancer_bancs(["swarm:free_tier", "cli:claude"], ["code"], _parfait(), unites=UNITES, sleep=_rien)
 
 
+@exige_bac
 def test_consigner_fichier_resultats_ecrit_les_fiches_au_registre(tmp_path):
     f = tmp_path / "res.json"
     f.write_text(json.dumps(_doc_mesure(), default=str), encoding="utf-8")
@@ -131,6 +138,7 @@ def test_consigner_fichier_illisible_ne_touche_pas_au_registre(tmp_path):
     assert reg.read_text(encoding="utf-8") == '{"verdicts": {}}'
 
 
+@exige_bac
 def test_commande_consigner_sur_un_fichier_existant(tmp_path, capsys):
     f = tmp_path / "res.json"
     f.write_text(json.dumps(_doc_mesure(), default=str), encoding="utf-8")
@@ -140,6 +148,7 @@ def test_commande_consigner_sur_un_fichier_existant(tmp_path, capsys):
     assert C.main_consigner([str(tmp_path / "absent.json")]) != 0
 
 
+@exige_bac
 def test_passe_en_ligne_consigne_a_la_fin(tmp_path):
     code = C.main_bancs(["--dimensions", "swarm:free_tier", "--bancs", "code", "--sortie", str(tmp_path / "s.json")],
                         appel=_parfait(), unites=UNITES, sleep=_rien)

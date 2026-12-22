@@ -49,47 +49,60 @@ _AGENTS_DE_TEST = ("STATE_ENCODER", "SUPERVISOR", "CLAUDE_HOOK", "OPENAI_PROXY")
 _CREDENTIALS_DE_TEST = {
     "FORGE_TOKEN_%s" % a: "credential-de-fixture-%s" % a for a in _AGENTS_DE_TEST
 }
+_SECRETS_DE_TEST = {
+    **_CREDENTIALS_DE_TEST,
+    "MCP_DEV_SECRET": "nr-cycle-de-vie-mcp-dev-secret-32c!",
+}
 
 
 @pytest.fixture(autouse=True)
 def _credentials_de_test(monkeypatch):
-    """Fournit les credentials d'agents SANS toucher au coffre de la machine.
+    """Fournit un coffre entierement epingle SANS jamais toucher au vrai coffre.
 
     DEFAUT MESURE LE JOUR MEME (2026-09-02) : ces tests passaient chez leur
     auteur et rendaient NEUF echecs en CI -- « Format token invalide (attendu:
     payload.signature[.tpm]) », parce que `jeton_pour` rendait la chaine vide.
-    Le compte qui execute la CI ne voit pas le coffre de l'owner, donc
-    `get_secret("FORGE_TOKEN_<agent>")` y rend "" : les tests ne mesuraient pas
-    le cycle de vie des jetons, ils mesuraient la presence d'un coffre.
+    Un test qui depend d'un secret de la machine ne protege rien ailleurs.
 
-    Un test qui depend d'un secret de la machine ne protege rien ailleurs --
-    et il ne le dit pas, il se contente de passer chez celui qui l'ecrit.
-
-    L'isolation est DELIBEREMENT etroite : seuls les `FORGE_TOKEN_*` sont
-    fournis. Tout le reste (dont le secret de signature du manager) passe au
-    vrai coffre, sinon on ne testerait plus la vraie chaine d'emission mais un
-    montage complet, et le test cesserait de pouvoir echouer pour de bonnes
-    raisons.
+    Le coffre est epingle ENTIEREMENT (aucun repli `_vrai`) et sur tous les
+    noms d'import de `forge_secrets`. Hors SYSTEM et sous compte de bac, les
+    chemins `_principal_non_fiable` et `_echanger_par_le_hub` (2b-4) sont
+    simules localement, sans reseau.
     """
+    import importlib
     import forge_agent_credential as fac
-    import forge_secrets as fs
-
-    _vrai = fs.get_secret
 
     def _lecture(cle, *a, **kw):
-        if cle in _CREDENTIALS_DE_TEST:
-            return _CREDENTIALS_DE_TEST[cle]
-        if str(cle).startswith("FORGE_TOKEN_"):
-            return ""      # agent inconnu : absence FRANCHE, pas un repli muet
-        return _vrai(cle, *a, **kw)
+        return _SECRETS_DE_TEST.get(str(cle), "")
 
-    monkeypatch.setattr(fs, "get_secret", _lecture)
-    # 2b-4 (2026-09-28) : hors SYSTEM, le jeton court est demande au HUB. Ces tests
-    # mesurent la chaine d'emission LOCALE ; sans cette ligne ils interrogeraient le hub
-    # vivant avec des identifiants de fixture (bruit dans son journal, latence).
-    monkeypatch.setattr(fac, "_echanger_par_le_hub", lambda *a, **kw: "", raising=False)
+    for nom in ("forge_secrets", "app.forge_secrets", "nokido_agent.app.forge_secrets"):
+        mod = sys.modules.get(nom)
+        if mod is None:
+            try:
+                mod = importlib.import_module(nom)
+            except Exception:
+                continue
+        monkeypatch.setattr(mod, "get_secret", _lecture, raising=False)
+
+    for nom in ("forge_integrity", "app.forge_integrity", "nokido_agent.app.forge_integrity"):
+        mod = sys.modules.get(nom)
+        if mod is not None:
+            monkeypatch.setattr(mod, "_manager", None, raising=False)
+
+    for nom in ("forge_agent_credential", "app.forge_agent_credential", "nokido_agent.app.forge_agent_credential"):
+        mod = sys.modules.get(nom)
+        if mod is None:
+            continue
+        monkeypatch.setattr(mod, "_principal_non_fiable", lambda: False, raising=False)
+        monkeypatch.setattr(mod, "_echanger_par_le_hub", mod._echanger_localement, raising=False)
+        mod.invalider()
+
     fac.invalider()        # jamais reutiliser un bail obtenu avec un autre credential
     yield
+    for nom in ("forge_agent_credential", "app.forge_agent_credential", "nokido_agent.app.forge_agent_credential"):
+        mod = sys.modules.get(nom)
+        if mod is not None:
+            mod.invalider()
     fac.invalider()
 
 

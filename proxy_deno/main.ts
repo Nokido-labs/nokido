@@ -110,7 +110,7 @@ Deno.serve({ port: BIND_PORT, hostname: BIND_HOST }, async (req) => {
       // "undefined" et l'incident devient illisible.
       const errMsg = err instanceof Error ? err.message : String(err);
       console.error(`[Gatekeeper] /intent ERROR agent=${agent} trace=${traceId} dt=${dt}ms err=${errMsg}`);
-      return new Response(JSON.stringify({ isError: true, error: errMsg, traceId }), {
+      return new Response(JSON.stringify(erreurPublique(err, traceId)), {
         status: 500,
         headers: {
           "Content-Type": "application/json",
@@ -151,21 +151,33 @@ Deno.serve({ port: BIND_PORT, hostname: BIND_HOST }, async (req) => {
   // ─── KILL SWITCH SÉMANTIQUE ────────────────────────────────────
   // POST = trigger (PARANOID + lock + network_kill=true)
   // DELETE = release (network_kill=false, lock + level préservés)
+  function getPythonCommand(pythonCode: string): Deno.Command {
+    const pythonBin = Deno.env.get("LAFORGE_PYTHON") ?? "python";
+    // pathname est ENCODE (%20) : sans decodeURIComponent, « Script python IA » devient un chemin inexistant.
+    const appDir = decodeURIComponent(new URL("../app/", import.meta.url).pathname).replace(/^\/([A-Za-z]:\/)/, "$1");
+    return new Deno.Command(pythonBin, {
+      args: ["-c", pythonCode],
+      stdout: "piped",
+      stderr: "piped",
+      env: {
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1",
+        NOKIDO_APP_DIR: appDir,
+      },
+    });
+  }
+
   if (url.pathname === "/api/persist/kill_switch" && req.method === "POST") {
     try {
       const body = await req.json().catch(() => ({}));
       const reason = body.reason ?? "human emergency via UI";
       // Use Python forge_opsec.trigger_kill_switch via subprocess
-      const cmd = new Deno.Command("%USERPROFILE%/miniforge3/python.exe", {
-        args: ["-c", `
-import sys, json
-sys.path.insert(0, r"%NOKIDO_WORKSPACE%/LaForge/app")
+      const cmd = getPythonCommand(`
+import os, sys, json
+sys.path.insert(0, os.environ["NOKIDO_APP_DIR"])
 from forge_opsec import trigger_kill_switch
 print(json.dumps(trigger_kill_switch(${JSON.stringify(reason)}), ensure_ascii=False))
-`],
-        stdout: "piped", stderr: "piped",
-        env: { PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
-      });
+`);
       const { stdout } = await cmd.output();
       const result = JSON.parse(new TextDecoder().decode(stdout).trim() || "{}");
       console.log(`🛑 [KILL_SWITCH] TRIGGERED reason="${reason}"`);
@@ -173,11 +185,19 @@ print(json.dumps(trigger_kill_switch(${JSON.stringify(reason)}), ensure_ascii=Fa
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
     }
+  }
+
+  // CodeQL js/stack-trace-exposure (public, 19/12) : le message d'une exception (chemins, extraits de requete,
+  // details internes) ne part plus chez l'appelant ; il reste dans le journal serveur, relie par un identifiant.
+  function erreurPublique(err: unknown, trace?: string): Record<string, unknown> {
+    const id = trace ?? crypto.randomUUID().slice(0, 12);
+    console.error(`[erreur] trace=${id} ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    return { ok: false, isError: true, error: err instanceof Error ? err.name : "Error", trace: id };
   }
 
   if (url.pathname === "/api/persist/kill_switch" && req.method === "DELETE") {
@@ -185,16 +205,12 @@ print(json.dumps(trigger_kill_switch(${JSON.stringify(reason)}), ensure_ascii=Fa
       const body = await req.json().catch(() => ({}));
       const reason = body.reason ?? "human release via UI";
       const setBy = body.set_by ?? "human_ui";
-      const cmd = new Deno.Command("%USERPROFILE%/miniforge3/python.exe", {
-        args: ["-c", `
-import sys, json
-sys.path.insert(0, r"%NOKIDO_WORKSPACE%/LaForge/app")
+      const cmd = getPythonCommand(`
+import os, sys, json
+sys.path.insert(0, os.environ["NOKIDO_APP_DIR"])
 from forge_opsec import release_kill_switch
 print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${JSON.stringify(reason)}), ensure_ascii=False))
-`],
-        stdout: "piped", stderr: "piped",
-        env: { PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
-      });
+`);
       const { stdout } = await cmd.output();
       const result = JSON.parse(new TextDecoder().decode(stdout).trim() || "{}");
       console.log(`✅ [KILL_SWITCH] RELEASED by="${setBy}"`);
@@ -202,7 +218,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -222,7 +238,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -250,7 +266,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
       }
       return new Response(JSON.stringify({ ok: false, error: "unknown op" }), { status: 400 });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), { status: 500 });
+      return new Response(JSON.stringify(erreurPublique(err)), { status: 500 });
     }
   }
 
@@ -260,7 +276,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
       const snap = await brainSnapshot();
       return new Response(JSON.stringify({ ok: true, brain_snapshot: snap, vault_size: vaultSize() }));
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), { status: 500 });
+      return new Response(JSON.stringify(erreurPublique(err)), { status: 500 });
     }
   }
 
@@ -281,7 +297,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -300,7 +316,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
@@ -324,7 +340,7 @@ print(json.dumps(release_kill_switch(set_by=${JSON.stringify(setBy)}, reason=${J
         headers: { "Content-Type": "application/json" },
       });
     } catch (err) {
-      return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+      return new Response(JSON.stringify(erreurPublique(err)), {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });

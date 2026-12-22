@@ -252,9 +252,52 @@ def _encode_384(text: str) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
+# --- Mesure passive du repli 1024d (decision owner 18/12, OSPS-QA-05.02) ---
+# L'usage reel de forge_embed_bridge etait INCONNU : aucun emetteur. Compteurs en
+# memoire, locaux au processus, verrouilles ; une trace `info` agregee au plus toutes
+# les _REPLI_TRACE_S secondes, seulement quand un appel passe par un chemin degrade.
+# Ni texte, ni vecteur dans la trace. `primary_no_vector` ne dit pas la cause.
+import threading as _threading
+import time as _time
+
+_REPLI_CLES = ("encode_total", "primary_ok", "primary_no_vector", "primary_exception", "bridge_ok", "zero_pad")
+_REPLI_LOCK = _threading.Lock()
+_REPLI = dict.fromkeys(_REPLI_CLES, 0)
+_REPLI_TRACE_S = 300.0
+_repli_derniere_trace = [float("-inf")]
+
+
+def _compter_repli(*cles: str) -> None:
+    degrade = any(c not in ("encode_total", "primary_ok") for c in cles)
+    with _REPLI_LOCK:
+        for c in cles:
+            _REPLI[c] += 1
+        tracer = degrade and (_time.monotonic() - _repli_derniere_trace[0] >= _REPLI_TRACE_S)
+        if tracer:
+            _repli_derniere_trace[0] = _time.monotonic()
+            cliche = dict(_REPLI)
+    if tracer:
+        logging.getLogger(__name__).info("[encode_1024][repli] pid=%d %s", os.getpid(), cliche)
+
+
+def compteurs_repli_1024() -> dict:
+    """Cliche des compteurs du repli 1024d de ce processus."""
+    with _REPLI_LOCK:
+        return dict(_REPLI)
+
+
+def _reinitialiser_compteurs_repli() -> None:
+    with _REPLI_LOCK:
+        for c in _REPLI_CLES:
+            _REPLI[c] = 0
+        _repli_derniere_trace[0] = float("-inf")
+
+
 def _encode_1024(text: str) -> np.ndarray:
     """Path 1024d UNIFIÉ (phase 1 c) : embed_router BGE-M3 = MÊME espace que le RAG.
-    Fallback = pont forge_embed_bridge.to_1024 sur le 384d (approx), puis pad."""
+    Fallback = pont forge_embed_bridge.to_1024 sur le 384d (approx), puis pad.
+    Chaque appel est compte (compteurs_repli_1024) sans changer le resultat."""
+    _primaire = "primary_no_vector"
     try:
         import sys as _s
 
@@ -267,15 +310,20 @@ def _encode_1024(text: str) -> np.ndarray:
         if v and len(v) == 1024:
             a = np.array(v, dtype="float32")
             n = np.linalg.norm(a)
+            _compter_repli("encode_total", "primary_ok")
             return a / n if n > 0 else a
     except Exception:
+        _primaire = "primary_exception"
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_state_encoder.py', 269, exc_info=True)
     try:
         from nokido_agent.tools.forge_embed_bridge import to_1024
 
-        return to_1024(_encode_384(text))
+        r = to_1024(_encode_384(text))
+        _compter_repli("encode_total", _primaire, "bridge_ok")
+        return r
     except Exception:
         v = _encode_384(text)
+        _compter_repli("encode_total", _primaire, "zero_pad")
         return np.pad(v, (0, 1024 - len(v)))
 
 

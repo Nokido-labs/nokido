@@ -464,7 +464,13 @@ def _modele_nu(modele: str, base: str | None = None) -> str:
     ailleurs seulement pour l'ecriture `x:tag` (`openai/gpt-oss-20b` est un VRAI identifiant Groq)."""
     if modele.startswith(("groq/", "mistral/")):
         return modele.split("/", 1)[1]
-    if modele.startswith("openai/") and (":" in modele or "ollama.com" in (base or "")):
+    from urllib.parse import urlsplit
+    try:
+        hote = urlsplit(base or "").hostname or ""
+    except ValueError:
+        hote = ""
+    ollama_cloud = hote == "ollama.com" or hote.endswith(".ollama.com")  # hote, pas sous-chaine
+    if modele.startswith("openai/") and (":" in modele or ollama_cloud):
         return modele.split("/", 1)[1]
     return modele
 
@@ -1005,9 +1011,9 @@ def compacter_trajectoire_par_sous_but(traj: Any) -> Any:
                 ended_at=ended,
                 status="completed",
             )
-            setattr(summary_step, "subgoal", nom)
-            setattr(summary_step, "subgoal_closed", True)
-            setattr(summary_step, "subgoal_id", sid)
+            summary_step.subgoal = nom
+            summary_step.subgoal_closed = True
+            summary_step.subgoal_id = sid
             new_steps.append(summary_step)
         elif id(item) in step_by_msg_id:
             new_steps.append(step_by_msg_id[id(item)])

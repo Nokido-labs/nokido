@@ -252,6 +252,16 @@ def _default_http_post(
     return _default_http_request("POST", url, headers, json_body=json_body, timeout=timeout)
 
 
+def _default_http_put(
+    url: str,
+    headers: dict[str, str],
+    json_body: dict[str, Any] | None = None,
+    timeout: float = 30.0,
+) -> tuple[int, dict[str, Any]]:
+    """Transport HTTP PUT JSON via la bibliothèque standard (sans journaliser les en-têtes)."""
+    return _default_http_request("PUT", url, headers, json_body=json_body, timeout=timeout)
+
+
 def _default_http_get(
     url: str,
     headers: dict[str, str],
@@ -788,6 +798,7 @@ def publier_arbre_signe(
     private_key: str | bytes | None = None,
     http_get: Callable[[str, dict[str, str]], tuple[int, dict[str, Any]]] | None = None,
     http_post: Callable[[str, dict[str, str], dict[str, Any] | None], tuple[int, dict[str, Any]]] | None = None,
+
     now_fn: Callable[[], float] = time.time,
     graphql_url: str = GITHUB_GRAPHQL_URL,
     api_url: str = GITHUB_API_URL,
@@ -896,7 +907,75 @@ def publier_arbre_signe(
         .strip()
     )
     verdict = distant_tree == local_tree
-    return {"oid_final": oid_final, "lots": n_lots, "verdict": verdict}
+    res = {"oid_final": oid_final, "lots": n_lots, "verdict": verdict}
+    verification = c_body.get("verification") if isinstance(c_body, dict) else None
+    if isinstance(verification, dict) and "verified" in verification:
+        res["verified"] = bool(verification.get("verified"))
+        res["verification_reason"] = verification.get("reason")
+    return res
+
+
+def verifier_signatures_miroir(
+    depot: str,
+    *,
+    branche: str = "main",
+    limite: int = 30,
+    config_path: Path | None = None,
+    installation_id: int | str | None = None,
+    app_id: int | str | None = None,
+    private_key: str | bytes | None = None,
+    http_get: Callable[[str, dict[str, str]], tuple[int, dict[str, Any]]] | None = None,
+    api: Callable[[str], tuple[int, Any]] | None = None,
+    now_fn: Callable[[], float] = time.time,
+    api_url: str = GITHUB_API_URL,
+) -> dict[str, Any]:
+    """REL-SIGN : controle que les `limite` (30) derniers commits de `branche` sur le miroir public
+    portent `verification.verified == True`."""
+    depot_clean = (depot or "").strip()
+    branche_clean = (branche or "main").strip()
+    url = f"{api_url.rstrip('/')}/repos/{depot_clean}/commits?sha={branche_clean}&per_page={int(limite)}"
+    if api is not None:
+        status, body = api(url)
+    else:
+        token = get_installation_token(
+            installation_id=installation_id,
+            depot=depot_clean,
+            app_id=app_id,
+            private_key=private_key,
+            config_path=config_path,
+            now_fn=now_fn,
+            api_url=api_url,
+        )
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        status, body = (http_get or _default_http_get)(url, headers)
+    if status < 200 or status >= 300:
+        raise GitHubAppAPIError(f"Echec GET commits miroir ({status}) : {body}")
+    if not isinstance(body, list) or not body:
+        return {"ok": False, "etat": "ILLISIBLE", "verifies": 0, "total": 0,
+                "non_verifies": [], "raison": "aucun commit lu sur le miroir"}
+    non_verifies: list[str] = []
+    verifies = 0
+    for c in body[:int(limite)]:
+        sha = str((c or {}).get("sha") or "?")
+        verif = ((c or {}).get("verification")) or (((c or {}).get("commit") or {}).get("verification")) or {}
+        if verif.get("verified") is True:
+            verifies += 1
+        else:
+            non_verifies.append(sha)
+    total = len(body[:int(limite)])
+    return {
+        "ok": total > 0 and not non_verifies,
+        "etat": "VERIFIED" if (total > 0 and not non_verifies) else "NON_VERIFIE",
+        "depot": depot_clean,
+        "branche": branche_clean,
+        "verifies": verifies,
+        "total": total,
+        "non_verifies": non_verifies,
+    }
 
 
 def verifier_depot_local(
@@ -1081,6 +1160,9 @@ def prefixer_notes_release(depot: str, version: str, notes: str, role: str | Non
         raise GitHubAppError("version invalide pour les notes : %r" % version)
     if not notes or len(notes) > NOTES_RELEASE_MAX:
         raise GitHubAppError("notes vides ou > %d caracteres" % NOTES_RELEASE_MAX)
+    # Trou 15/12 : `role` etait recu puis ignore, le PATCH partait sur tout depot ou l'App est installee (dont le
+    # depot prive). Meme liste blanche que commit_signe/creer_ref, jugee AVANT le jeton et tout appel HTTP.
+    verifier_cible(role, depot, ref="refs/tags/%s" % version)
     http = http or _http_release
     jeton = jeton or get_installation_token(depot=depot)
     base = "%s/repos/%s/releases" % (api_url.rstrip("/"), depot)
@@ -1128,4 +1210,573 @@ def bot_publier_arbre_via_hub(
             "github_url": github_url,
         },
     )
-    return _extraire_reponse_hub(rep, client, "bot_publier_arbre")
+    res = _extraire_reponse_hub(rep, client, "bot_publier_arbre")
+    # REL-SIGN-001, liste BLANCHE, pour les 3 chemins de release qui passent ici (forge_dist_publish,
+    # forge_release_chaine.pousser_dist, launch_public_mirror.phase_push) : n'est accepté que ce qui
+    # est PROUVÉ. forge_dist_publish testait `verified is False` : un `verified` absent passait.
+    if res.get("verdict") is not True or res.get("verified") is not True:
+        raise GitHubAppAPIError(
+            f"REL-SIGN-001 : publication non prouvée sur {branche} (oid={res.get('oid_final')!r}, "
+            f"verdict={res.get('verdict')!r}, verified={res.get('verified')!r}, "
+            f"reason={res.get('verification_reason')!r})"
+        )
+    return res
+
+
+# --- Release par PR (REL-PR-001..004, matrice CI/CD, décision owner 18/12 « spec puis code ») ---------------
+
+CHEMIN_POLITIQUE_RELEASE_PR = Path(__file__).resolve().parents[1] / "config" / "release_par_pr.json"
+JOURNAL_RELEASE_PR = Path(__file__).resolve().parents[1] / "sandbox" / "release_par_pr.jsonl"
+
+
+def politique_release_par_pr(chemin: str | Path | None = None) -> dict[str, Any]:
+    """Interrupteur de la release par PR, relu à CHAQUE appel (jamais figé à l'import).
+
+    Absente = inactive (défaut de la spec tant que REL-PR-005 n'est pas satisfaite). Illisible ou invalide =
+    refus : un fichier abîmé n'est jamais pris pour « inactive ». Active sans contrôles NOMMÉS, ou avec une autre
+    fusion que `merge` (squash/rebase : commits signés par GitHub, chaîne du bot rompue) = refus (REL-PR-002).
+    """
+    p = Path(chemin) if chemin else CHEMIN_POLITIQUE_RELEASE_PR
+    if not p.exists():
+        return {"actif": False, "controles_requis": [], "merge_method": "merge", "source": "absente"}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise GitHubAppError(f"Politique de release par PR illisible ({p}) : {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("actif", False), bool):
+        raise GitHubAppError(f"Politique de release par PR invalide ({p}) : objet avec 'actif' booléen attendu")
+    brut = data.get("controles_requis", [])
+    if not isinstance(brut, list):
+        raise GitHubAppError(f"Politique de release par PR invalide ({p}) : 'controles_requis' doit être une liste")
+    controles = [str(c).strip() for c in brut if str(c).strip()]
+    methode = str(data.get("merge_method") or "merge").strip().lower()
+    actif = bool(data.get("actif", False))
+    if actif and not controles:
+        raise GitHubAppError(f"Politique de release par PR active sans contrôles requis nommés ({p}) : REL-PR-002")
+    if methode != "merge":
+        raise GitHubAppError(f"Politique de release par PR : merge_method {methode!r} refusée, 'merge' seule (REL-PR-002)")
+    return {"actif": actif, "controles_requis": controles, "merge_method": methode, "source": str(p)}
+
+
+def bot_publier_par_pr_via_hub(
+    depot: str,
+    branche_cible: str,
+    depot_git: str | Path,
+    sha_local: str,
+    message: str = "",
+    role: str | None = None,
+    *,
+    controles_requis: list[str],
+    merge_method: str = "merge",
+    github_url: str | None = None,
+    hub_client: Any = None,
+) -> dict[str, Any]:
+    """Délègue `publier_par_pr` (via_pr=True) à l'action hub `github action=bot_publier_par_pr` (aucune clé
+    locale). Liste blanche sur la réponse : `FUSIONNE` exige `merged is True` et `sha_merge` ;
+    `EN_ATTENTE_CONTROLES` exige `merged is False` ; tout autre verdict = refus."""
+    client = hub_client or _client_hub_defaut(role)
+    rep = client.appel_outil(
+        "github",
+        {
+            "action": "bot_publier_par_pr",
+            "depot": depot,
+            "branche": branche_cible,
+            "depot_git": str(depot_git),
+            "sha_local": sha_local,
+            "message": message,
+            "role": role,
+            "github_url": github_url,
+            "controles_requis": list(controles_requis),
+            "merge_method": merge_method,
+        },
+    )
+    res = _extraire_reponse_hub(rep, client, "bot_publier_par_pr")
+    verdict = res.get("verdict")
+    if verdict == "FUSIONNE":
+        if res.get("merged") is not True or not str(res.get("sha_merge") or "").strip():
+            raise GitHubAppAPIError(
+                f"REL-PR : fusion annoncée sans preuve (merged={res.get('merged')!r}, sha_merge={res.get('sha_merge')!r})"
+            )
+    elif verdict == "EN_ATTENTE_CONTROLES":
+        if res.get("merged") is not False:
+            raise GitHubAppAPIError(f"REL-PR : attente annoncée avec merged={res.get('merged')!r}")
+    else:
+        raise GitHubAppAPIError(f"REL-PR : verdict inconnu du hub {verdict!r}")
+    if res.get("pr_number") is None:
+        raise GitHubAppAPIError("REL-PR : réponse sans numéro de PR")
+    return res
+
+
+def _journaliser_release_pr(journal: str | Path | None, depot: str, sha_local: str, sortie: dict[str, Any]) -> None:
+    """REL-PR-004 : état de la release persisté (append + fsync). Échec d'écriture = erreur, jamais avalé."""
+    import os
+
+    p = Path(journal) if journal else JOURNAL_RELEASE_PR
+    ev = {
+        "schema": "release_par_pr.v1",
+        "ts": time.time(),
+        "depot": depot,
+        "sha_local": sha_local,
+        "etat": sortie.get("etat"),
+        "pr_number": sortie.get("pr_number"),
+        "branche_pr": sortie.get("branche_pr"),
+        "oid": sortie.get("oid"),
+        "motif": sortie.get("motif"),
+    }
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as exc:
+        raise GitHubAppError(f"REL-PR-004 : état de release non persisté ({p}) : {exc}") from exc
+
+
+_ETATS_RELEASE_PR = frozenset({"PENDANTE", "PUBLIE", "ABANDONNEE"})
+
+
+def release_pendante(depot: str, journal: str | Path | None = None) -> dict[str, Any] | None:
+    """REL-PR-004 : RELIT le journal (aucun état en mémoire : chaque appel vaut un redémarrage). Rend la dernière entrée
+    de `depot` si son état est PENDANTE, sinon None (journal absent, dernière entrée PUBLIE ou ABANDONNEE).
+    Liste BLANCHE : ligne illisible ou état inconnu => GitHubAppError -- un état illisible n'est pas « rien en attente »."""
+    p = Path(journal) if journal else JOURNAL_RELEASE_PR
+    if not p.exists():
+        return None
+    try:
+        lignes = p.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GitHubAppError(f"REL-PR-004 : journal de release illisible ({p}) : {exc}") from exc
+    derniere: dict[str, Any] | None = None
+    for n, ligne in enumerate(lignes, 1):
+        if not ligne.strip():
+            continue
+        try:
+            ev = json.loads(ligne)
+        except ValueError as exc:
+            raise GitHubAppError(f"REL-PR-004 : journal de release illisible ({p}, ligne {n})") from exc
+        if not isinstance(ev, dict) or ev.get("etat") not in _ETATS_RELEASE_PR:
+            raise GitHubAppError(f"REL-PR-004 : entrée de journal inconnue ({p}, ligne {n})")
+        if str(ev.get("depot") or "").lower() == depot.lower():
+            derniere = ev
+    return derniere if derniere is not None and derniere["etat"] == "PENDANTE" else None
+
+
+def _refuser_si_release_pendante(depot: str, sha_local: str, mode: str, journal: str | Path | None) -> None:
+    """REL-PR-004 : une release PENDANTE bloque toute AUTRE publication (autre sha, ou mode direct) : sinon l'ancienne
+    PR pourrait fusionner plus tard sur la nouvelle. Seule la reprise du même sha en mode PR passe (idempotente)."""
+    pend = release_pendante(depot, journal)
+    if pend is None or (mode == "pr" and pend.get("sha_local") == sha_local):
+        return
+    raise GitHubAppError(
+        f"REL-PR-004 : release PENDANTE {str(pend.get('sha_local'))[:12]} (PR #{pend.get('pr_number')}, "
+        f"{pend.get('branche_pr')}) non conclue : relancer avec ce sha, ou abandonner_release_pendante() si la PR a "
+        f"été fermée ; aucune autre publication ({mode}) d'ici là"
+    )
+
+
+def abandonner_release_pendante(
+    depot: str, sha_local: str, motif: str, *, journal: str | Path | None = None
+) -> None:
+    """REL-PR-004 : clôt EXPLICITEMENT une release PENDANTE (PR fermée à la main). Exige le sha exact et un motif ;
+    l'abandon est journalisé, jamais effacé."""
+    if not isinstance(motif, str) or not motif.strip():
+        raise GitHubAppError("REL-PR-004 : abandon sans motif refusé")
+    pend = release_pendante(depot, journal)
+    if pend is None or pend.get("sha_local") != sha_local:
+        raise GitHubAppError(f"REL-PR-004 : aucune release PENDANTE pour {depot}@{str(sha_local)[:12]}")
+    _journaliser_release_pr(journal, depot, sha_local, {
+        "etat": "ABANDONNEE", "pr_number": pend.get("pr_number"), "branche_pr": pend.get("branche_pr"),
+        "oid": None, "motif": motif.strip(),
+    })
+
+
+def publier_release_main(
+    depot: str,
+    depot_git: str | Path,
+    sha_local: str,
+    message: str = "",
+    *,
+    role: str = "publieur",
+    github_url: str | None = None,
+    hub_client: Any = None,
+    politique_path: str | Path | None = None,
+    journal: str | Path | None = None,
+) -> dict[str, Any]:
+    """Point UNIQUE de publication d'une release vers `main` (REL-PR-001/003/004).
+
+    Politique inactive : publication directe (`bot_publier_arbre_via_hub`, REL-SIGN-001), comportement d'avant.
+    Politique active : AUCUNE publication directe sur `main` ; `bot_publier_par_pr_via_hub`. `FUSIONNE` =>
+    `etat=PUBLIE`, `oid_tag` = commit de FUSION ; `EN_ATTENTE_CONTROLES` => `etat=PENDANTE`, `oid_tag=None`
+    (ni tag ni « publié » : REQUESTED != ACHIEVED), relance idempotente (même branche, même PR).
+    Sortie : `mode` (direct|pr), `etat`, `oid`, `oid_tag` + champs de la réponse du hub.
+    """
+    pol = politique_release_par_pr(politique_path)
+    _refuser_si_release_pendante(depot, sha_local, "pr" if pol["actif"] else "direct", journal)
+    if not pol["actif"]:
+        res = bot_publier_arbre_via_hub(
+            depot, "main", depot_git, sha_local, message, role=role, github_url=github_url, hub_client=hub_client
+        )
+        oid = res.get("oid_final") or res.get("oid")
+        return {**res, "mode": "direct", "etat": "PUBLIE", "oid": oid, "oid_tag": oid}
+    res = bot_publier_par_pr_via_hub(
+        depot,
+        "main",
+        depot_git,
+        sha_local,
+        message,
+        role=role,
+        controles_requis=pol["controles_requis"],
+        merge_method=pol["merge_method"],
+        github_url=github_url,
+        hub_client=hub_client,
+    )
+    if res["verdict"] == "FUSIONNE":
+        sortie = {**res, "mode": "pr", "etat": "PUBLIE", "oid": res["sha_merge"], "oid_tag": res["sha_merge"]}
+    else:
+        sortie = {**res, "mode": "pr", "etat": "PENDANTE", "oid": res.get("oid_final"), "oid_tag": None}
+    _journaliser_release_pr(journal, depot, sha_local, sortie)
+    return sortie
+
+
+PREFIXE_BRANCHE_PR = "bot/pr-"
+
+
+MAX_PAGES_CONTROLES = 10
+
+
+def _lister_check_runs(get_transport: Any, headers: dict[str, str], base_api: str, depot: str, oid: str) -> list[Any]:
+    """Toutes les pages de check-runs de `oid` (100 par page), bornées à MAX_PAGES_CONTROLES."""
+    runs: list[Any] = []
+    for page in range(1, MAX_PAGES_CONTROLES + 1):
+        url = f"{base_api}/repos/{depot}/commits/{oid}/check-runs?per_page=100&page={page}"
+        s, b = get_transport(url, headers)
+        if s < 200 or s >= 300:
+            msg = b.get("message", "Erreur API GitHub") if isinstance(b, dict) else str(b)
+            raise GitHubAppAPIError(f"Échec GET check-runs ({oid}, page {page}, status={s}): {msg}")
+        lot = b.get("check_runs") if isinstance(b, dict) else None
+        if not isinstance(lot, list):
+            raise GitHubAppAPIError(f"Réponse check-runs illisible ({oid}, page {page})")
+        runs.extend(lot)
+        total = b.get("total_count")
+        if len(lot) < 100 or (isinstance(total, int) and len(runs) >= total):
+            return runs
+    raise GitHubAppAPIError(f"check-runs de {oid} : plus de {MAX_PAGES_CONTROLES * 100} entrées, liste non bornée")
+
+
+def _lister_statuts(get_transport: Any, headers: dict[str, str], base_api: str, depot: str, oid: str) -> list[Any]:
+    """Statuts de commit (API legacy, statut combiné : le dernier par contexte), toutes pages,
+    bornées à MAX_PAGES_CONTROLES ; au-delà, échec explicite (jamais une liste tronquée prise pour complète)."""
+    statuts: list[Any] = []
+    for page in range(1, MAX_PAGES_CONTROLES + 1):
+        url = f"{base_api}/repos/{depot}/commits/{oid}/status?per_page=100&page={page}"
+        s, b = get_transport(url, headers)
+        if s < 200 or s >= 300:
+            msg = b.get("message", "Erreur API GitHub") if isinstance(b, dict) else str(b)
+            raise GitHubAppAPIError(f"Échec GET status ({oid}, page {page}, status={s}): {msg}")
+        lot = b.get("statuses") if isinstance(b, dict) else None
+        if not isinstance(lot, list):
+            raise GitHubAppAPIError(f"Réponse status illisible ({oid}, page {page})")
+        statuts.extend(lot)
+        total = b.get("total_count")
+        if isinstance(total, int):
+            if len(statuts) >= total:
+                return statuts
+            if not lot:
+                raise GitHubAppAPIError(f"Statuts de {oid} : {total} contextes annoncés, {len(statuts)} lus (page {page} vide)")
+        elif len(lot) < 100:
+            return statuts
+    raise GitHubAppAPIError(f"Statuts de {oid} : plus de {MAX_PAGES_CONTROLES * 100} contextes, liste non bornée")
+
+
+def _pr_ouverte(
+    get_transport: Any, headers: dict[str, str], base_api: str, depot: str, branche_pr: str, cible: str
+) -> dict[str, Any]:
+    """PR ouverte `branche_pr` -> `cible` (reprise après 422 à la création) ; sinon GitHubAppAPIError."""
+    from urllib.parse import quote
+
+    owner = depot.split("/", 1)[0]
+    url = (
+        f"{base_api}/repos/{depot}/pulls?head={quote(f'{owner}:{branche_pr}', safe=':/')}"
+        f"&base={quote(cible, safe='/')}&state=open"
+    )
+    s, b = get_transport(url, headers)
+    if 200 <= s < 300 and isinstance(b, list):
+        for pr in b:
+            if isinstance(pr, dict) and pr.get("number") is not None:
+                return pr
+    raise GitHubAppAPIError(f"Création de PR refusée (422) et aucune PR ouverte retrouvée pour {branche_pr} -> {cible}")
+
+
+def _evaluer_check_runs(
+    check_runs: Any,
+    controles_requis: list[str] | tuple[str, ...] | None = None,
+    statuts: Any = None,
+) -> bool:
+    """True ssi les contrôles sont verts.
+
+    Sans `controles_requis` : `check_runs` non vide et tous completed+success.
+    Avec : chaque nom requis est vert -- tous ses check-runs completed+success, ou, s'il n'a
+    aucun check-run, un statut de commit legacy `success`. Un check-run rouge n'est jamais
+    racheté par un statut vert (liste blanche : n'est vert que ce qui est prouvé vert).
+    """
+    if not isinstance(check_runs, list) or any(not isinstance(r, dict) for r in check_runs):
+        return False
+
+    def _ok(run: dict[str, Any]) -> bool:
+        status = str(run.get("status") or "").strip().lower()
+        conclusion = str(run.get("conclusion") or "").strip().lower()
+        return status == "completed" and conclusion == "success"
+
+    if controles_requis is None:
+        return len(check_runs) > 0 and all(_ok(r) for r in check_runs)
+
+    requis = [str(c).strip() for c in controles_requis if str(c).strip()]
+    if not requis:
+        return False
+    vus: set[str] = set()
+    rouges: set[str] = set()
+    for run in check_runs:
+        nom = str(run.get("name") or "").strip()
+        if nom:
+            vus.add(nom)
+            if not _ok(run):
+                rouges.add(nom)
+    verts = vus - rouges
+    for st in statuts if isinstance(statuts, list) else ():
+        if not isinstance(st, dict):
+            continue
+        ctx = str(st.get("context") or "").strip()
+        if ctx and ctx not in vus and str(st.get("state") or "").strip().lower() == "success":
+            verts.add(ctx)
+    return all(req in verts for req in requis)
+
+
+def publier_par_pr(
+    depot: str,
+    branche_cible: str,
+    depot_git: str | Path,
+    sha_local: str,
+    message: str = "",
+    role: str | None = None,
+    *,
+    branche_pr: str | None = None,
+    titre_pr: str | None = None,
+    corps_pr: str = "",
+    controles_requis: list[str] | tuple[str, ...] | None = None,
+    merge_method: str = "merge",
+    via_pr: bool = False,
+    config_path: Path | None = None,
+    installation_id: int | str | None = None,
+    app_id: int | str | None = None,
+    private_key: str | bytes | None = None,
+    http_get: Callable[[str, dict[str, str]], tuple[int, dict[str, Any]]] | None = None,
+    http_post: Callable[[str, dict[str, str], dict[str, Any] | None], tuple[int, dict[str, Any]]] | None = None,
+    http_put: Callable[[str, dict[str, str], dict[str, Any] | None], tuple[int, dict[str, Any]]] | None = None,
+    now_fn: Callable[[], float] = time.time,
+    graphql_url: str = GITHUB_GRAPHQL_URL,
+    api_url: str = GITHUB_API_URL,
+    github_url: str | None = None,
+    max_lot_bytes: int = MAX_LOT_BASE64_BYTES,
+) -> dict[str, Any]:
+    """
+    Publie `sha_local` vers `branche_cible` via une branche intermédiaire et une Pull Request :
+    1. Crée (ou reprend si elle pointe déjà sur `sha_base`) la branche intermédiaire.
+    2. Pousse des commits signés `nokido-agent[bot]` via `publier_arbre_signe`.
+    3. Ouvre la PR vers `branche_cible` et vérifie les `check_runs` (non vide, `completed` + `success`).
+    4. Fusionne uniquement si tous les contrôles requis sont verts, avec `merge_method` (défaut `"merge"`).
+
+    Un refus ne veut pas toujours dire « aucune écriture » : les refus de paramètres (branche, contrôles)
+    tombent AVANT tout appel réseau, mais un refus d'arbre ou de signature tombe APRÈS la publication sur
+    la branche `bot/pr-` -- elle reste (trace exploitable, reprise possible) ; ni PR ni fusion.
+    """
+    if not via_pr:
+        return publier_arbre_signe(
+            depot,
+            branche_cible,
+            depot_git,
+            sha_local,
+            message=message,
+            role=role,
+            config_path=config_path,
+            installation_id=installation_id,
+            app_id=app_id,
+            private_key=private_key,
+            http_get=http_get,
+            http_post=http_post,
+            now_fn=now_fn,
+            graphql_url=graphql_url,
+            api_url=api_url,
+            github_url=github_url,
+            max_lot_bytes=max_lot_bytes,
+        )
+
+    method_clean = (merge_method or "merge").strip().lower()
+    if method_clean not in {"merge", "squash", "rebase"}:
+        raise GitHubAppError(f"Méthode de fusion invalide : {merge_method!r}")
+
+    verifier_cible(role, depot, branche_cible, config_path=config_path)
+
+    depot_clean = (depot or "").strip()
+    cible_clean = (branche_cible or "").strip()
+    sha_clean = (sha_local or "").strip()
+    if "/" not in depot_clean:
+        raise GitHubAppError(f"Format de dépôt invalide ('owner/repo' attendu): {depot_clean!r}")
+    if not cible_clean:
+        raise GitHubAppError("Nom de branche cible obligatoire")
+    if not sha_clean:
+        raise GitHubAppError("sha_local obligatoire")
+
+    # Validations AVANT tout appel réseau (jeton compris) : un refus ne laisse aucune écriture.
+    # Branche intermédiaire confinée à l'espace bot/pr- et distincte de la cible : sinon la reprise
+    # 422 (ref == sha_base) faisait pousser publier_arbre_signe DIRECT sur la cible.
+    branche_pr_clean = (branche_pr or f"bot/pr-{cible_clean}-{sha_clean[:8]}").strip()
+    if (
+        not branche_pr_clean.startswith(PREFIXE_BRANCHE_PR)
+        or not branche_pr_clean[len(PREFIXE_BRANCHE_PR):].strip()
+        or branche_pr_clean == cible_clean
+    ):
+        raise GitHubAppError(
+            f"branche_pr refusée : {branche_pr_clean!r} (préfixe {PREFIXE_BRANCHE_PR!r} obligatoire, distincte de la cible)"
+        )
+    # Liste explicite et non vide : sans elle, la fusion partait dès que les runs PRÉSENTS étaient
+    # verts, donc avant que la CI requise soit seulement enregistrée.
+    requis_clean = [str(c).strip() for c in (controles_requis or ()) if str(c).strip()]
+    if not requis_clean:
+        raise GitHubAppError("controles_requis obligatoire en mode PR : liste explicite et non vide")
+
+    token = get_installation_token(
+        installation_id=installation_id,
+        depot=depot_clean,
+        app_id=app_id,
+        private_key=private_key,
+        config_path=config_path,
+        http_post=http_post,
+        now_fn=now_fn,
+        api_url=api_url,
+    )
+
+    get_transport = http_get or _default_http_get
+    post_transport = http_post or _default_http_post
+    put_transport = http_put or _default_http_put
+    base_api = api_url.rstrip("/")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+    }
+
+    ref_cible_url = f"{base_api}/repos/{depot_clean}/git/refs/heads/{cible_clean}"
+    s_ref, b_ref = get_transport(ref_cible_url, headers)
+    if s_ref < 200 or s_ref >= 300:
+        msg = b_ref.get("message", "Erreur API GitHub") if isinstance(b_ref, dict) else str(b_ref)
+        raise GitHubAppAPIError(f"Échec GET git/refs/heads/{cible_clean} (status={s_ref}): {msg}")
+    sha_base = str(b_ref["object"]["sha"]).strip()
+
+    refs_url = f"{base_api}/repos/{depot_clean}/git/refs"
+    s_create, b_create = post_transport(
+        refs_url,
+        headers,
+        {"ref": f"refs/heads/{branche_pr_clean}", "sha": sha_base},
+    )
+    if s_create == 422:
+        ref_pr_url = f"{base_api}/repos/{depot_clean}/git/refs/heads/{branche_pr_clean}"
+        s_exist, b_exist = get_transport(ref_pr_url, headers)
+        sha_exist = str(b_exist.get("object", {}).get("sha", "")).strip() if isinstance(b_exist, dict) else ""
+        # Reprise : la branche bot/pr- existe (appel précédent interrompu). Elle n'a pas à pointer sur
+        # sha_base : publier_arbre_signe part de SON sommet et l'arbre final est vérifié plus bas.
+        if s_exist < 200 or s_exist >= 300 or not sha_exist:
+            msg = b_create.get("message", "Référence déjà existante") if isinstance(b_create, dict) else str(b_create)
+            raise GitHubAppAPIError(f"Échec création branche {branche_pr_clean} (422): {msg}")
+    elif s_create < 200 or s_create >= 300:
+        msg = b_create.get("message", "Erreur API GitHub") if isinstance(b_create, dict) else str(b_create)
+        raise GitHubAppAPIError(f"Échec POST git/refs ({branche_pr_clean}, status={s_create}): {msg}")
+
+    pub_res = publier_arbre_signe(
+        depot_clean,
+        branche_pr_clean,
+        depot_git,
+        sha_clean,
+        message=message,
+        role=role,
+        config_path=config_path,
+        installation_id=installation_id,
+        app_id=app_id,
+        private_key=private_key,
+        http_get=get_transport,
+        http_post=post_transport,
+        now_fn=now_fn,
+        graphql_url=graphql_url,
+        api_url=api_url,
+        github_url=github_url,
+        max_lot_bytes=max_lot_bytes,
+    )
+    oid_final = pub_res["oid_final"]
+    # publier_arbre_signe RENDAIT son verdict sans lever : un arbre distant différent de l'arbre
+    # local, ou une signature non vérifiée, ouvrait quand même la PR et la fusion.
+    if pub_res.get("verdict") is not True:
+        raise GitHubAppAPIError(
+            f"Arbre publié sur {branche_pr_clean} ({oid_final}) différent de l'arbre local de {sha_clean[:12]} : ni PR ni fusion"
+        )
+    if pub_res.get("verified") is not True:
+        raise GitHubAppAPIError(
+            f"Signature de {oid_final} non vérifiée par GitHub ({pub_res.get('verification_reason')!r}) : ni PR ni fusion"
+        )
+
+    headline = (message or "").splitlines()[0].strip() if message else f"Publish {sha_clean[:8]}"
+    pulls_url = f"{base_api}/repos/{depot_clean}/pulls"
+    s_pr, b_pr = post_transport(
+        pulls_url,
+        headers,
+        {
+            "title": titre_pr or headline,
+            "head": branche_pr_clean,
+            "base": cible_clean,
+            "body": corps_pr,
+        },
+    )
+    if s_pr == 422:
+        # Reprise : une PR ouverte existe déjà pour cette branche (appel précédent interrompu).
+        b_pr = _pr_ouverte(get_transport, headers, base_api, depot_clean, branche_pr_clean, cible_clean)
+    elif s_pr < 200 or s_pr >= 300:
+        msg = b_pr.get("message", "Erreur API GitHub") if isinstance(b_pr, dict) else str(b_pr)
+        raise GitHubAppAPIError(f"Échec création PR ({branche_pr_clean} -> {cible_clean}, status={s_pr}): {msg}")
+    pr_number = b_pr["number"]
+    pr_url = b_pr.get("html_url", "")
+
+    check_runs = _lister_check_runs(get_transport, headers, base_api, depot_clean, oid_final)
+    controles_ok = _evaluer_check_runs(check_runs, controles_requis=requis_clean)
+    if not controles_ok:
+        # Un contrôle requis peut être publié par l'API des statuts de commit (legacy) et non en check-run.
+        statuts = _lister_statuts(get_transport, headers, base_api, depot_clean, oid_final)
+        controles_ok = _evaluer_check_runs(check_runs, controles_requis=requis_clean, statuts=statuts)
+    if not controles_ok:
+        return {
+            "merged": False,
+            "verdict": "EN_ATTENTE_CONTROLES",
+            "pr_number": pr_number,
+            "pr_url": pr_url,
+            "branche_pr": branche_pr_clean,
+            "oid_final": oid_final,
+            "merge_method": method_clean,
+        }
+
+    merge_url = f"{base_api}/repos/{depot_clean}/pulls/{pr_number}/merge"
+    # Fusion épinglée sur le commit CONTRÔLÉ : un commit poussé entre le contrôle et la fusion
+    # fait échouer le PUT (409) au lieu d'être fusionné sans vérification.
+    s_mrg, b_mrg = put_transport(merge_url, headers, {"merge_method": method_clean, "sha": oid_final})
+    if s_mrg < 200 or s_mrg >= 300 or not isinstance(b_mrg, dict) or b_mrg.get("merged") is not True:
+        msg = b_mrg.get("message", "Erreur fusion PR") if isinstance(b_mrg, dict) else str(b_mrg)
+        raise GitHubAppAPIError(f"Échec fusion PR #{pr_number} (status={s_mrg}): {msg}")
+
+    return {
+        "merged": True,
+        "verdict": "FUSIONNE",
+        "pr_number": pr_number,
+        "pr_url": pr_url,
+        "branche_pr": branche_pr_clean,
+        "oid_final": oid_final,
+        "merge_method": method_clean,
+        "sha_merge": b_mrg.get("sha"),
+    }

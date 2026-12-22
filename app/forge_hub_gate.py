@@ -70,9 +70,11 @@ class Verdict:
 # ── Resolvers RÉELS (wrappent les modules existants, off-loop via to_thread) ──
 async def _check_rbac(name, args, agent, ring, token):
     def _f():
+        from nokido_agent.app.forge_mcp_registry import resolve_tool_name
         from nokido_agent.app.forge_rbac import get_rbac, TOOL_CAPABILITY_MAP, EntityNotFound
+        resolved = resolve_tool_name(name)  # IDN-RBAC-004 : juger le nom interne, jamais l'alias
         entity = f"agt_{agent.lower()}" if agent != "HUB" else "wrk_laforge"
-        cap = next((v for k, v in TOOL_CAPABILITY_MAP.items() if k in name.lower()), None)
+        cap = next((v for k, v in TOOL_CAPABILITY_MAP.items() if k in resolved.lower()), None)
         if not cap:
             return (True, "aucune capability requise")
         rbac = get_rbac()
@@ -96,9 +98,29 @@ async def _check_rbac(name, args, agent, ring, token):
 
 async def _check_ring(name, args, agent, ring, token):
     def _f():
-        from nokido_agent.app.forge_mcp_registry import get_registry
+        # IDN-RBAC-004 (matrice identite) : juger APRES resolution d'alias et par forge_mcp_rbac (source unique).
+        # Choix owner 15/12 (IDN-RBAC-006 « geler l'effectif ») : aucun acces ouvert, aucun refus nouveau tant que
+        # l'interrupteur n'est pas arme. Observation = verdict ANCIEN, ecart journalise dans les deux sens.
+        # Arme = ancien ET forge_mcp_rbac : jamais plus permissif que l'un ou l'autre.
+        import logging
+        import os
+        from nokido_agent.app.forge_mcp_rbac import check_tool_capability
+        from nokido_agent.app.forge_mcp_registry import get_registry, resolve_tool_name
+
+        resolved = resolve_tool_name(name)
         needed = get_registry()._get_ring_needed(name, args)
-        return (int(ring) <= int(needed), f"ring {ring} <= requis {needed}")
+        ancien_ok = int(ring) <= int(needed)
+        ancien_motif = f"ring {ring} <= requis {needed}"
+        nouveau_ok, nouveau_motif = check_tool_capability(resolved, agent, int(ring))
+        if os.getenv("NOKIDO_IDN_RBAC_004_ARME"):
+            if not ancien_ok:
+                return (False, ancien_motif)
+            return (nouveau_ok, nouveau_motif)
+        if ancien_ok != nouveau_ok:
+            logging.getLogger(__name__).warning(
+                "[IDN-RBAC-004 observation] aurait %s : %s %s ring=%s",
+                "refuse" if ancien_ok else "ouvert", resolved, name, ring)
+        return (ancien_ok, ancien_motif)
     return await asyncio.to_thread(_f)
 
 

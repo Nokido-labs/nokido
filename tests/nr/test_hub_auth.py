@@ -302,7 +302,8 @@ class TestMiddleware:
     def test_logout_clears_cookie(self, client_auth_on, admin_token):
         client_auth_on.post("/auth/login", data={"admin_token": admin_token})
         assert client_auth_on.get("/status").status_code == 200
-        r = client_auth_on.post("/auth/logout")
+        # Garde CSRF du portail (46bb0d227) : une ecriture exige la meme origine.
+        r = client_auth_on.post("/auth/logout", headers={"Origin": "http://testserver"})
         assert r.status_code == 200
         # apres logout, le cookie a disparu cote client
         assert "lf_session" not in client_auth_on.cookies

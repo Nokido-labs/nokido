@@ -857,7 +857,11 @@ def _jobs_detaches_en_vol(jobs_dir, t, fenetre_s=7 * 86400) -> int:
                 continue
             rec = _json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            continue  # muet-ok : fiche en cours d'ecriture ou corrompue, une seule ; le registre reste lu
+            # UNKNOWN != CALM (revue externe 18/12) : une fiche recente illisible (en cours d'ecriture ou
+            # corrompue) peut etre celle d'un job VIVANT. L'ignorer faisait conclure a l'inactivite et
+            # pouvait tirer le sommeil sous charge. Dans le doute, elle compte en vol : on s'abstient de dormir.
+            n += 1
+            continue
         if rec.get("status", "running") != "running":
             continue
         rc = rec.get("rc_file")
@@ -931,6 +935,13 @@ def phase_a_tirer(now, state, inactif: bool) -> tuple:
     """(Phase ou None, raison). Inactif -> la phase de sommeil en dette (>= 20 h) est tiree HORS creneau ; creneau de
     sommeil sous charge -> differe, sauf dette > 48 h (jamais de famine) ; creneau ordinaire : regle d'avant (20 h)."""
     horloge = current_phase(now)
+    if getattr(state, "illisible", ""):
+        # Etat ILLISIBLE : la dette est INCONNUE, pas infinie. Une dette infinie presumee tirait
+        # le sommeil HORS creneau et MALGRE la charge (incident disque C: du 06/12). On ne tire
+        # que le creneau horaire, et pas un creneau de sommeil sous charge.
+        if horloge in PHASES_SOMMEIL and not inactif:
+            return None, "etat ILLISIBLE et charge : creneau %s differe, aucune dette presumee" % horloge.value
+        return horloge, "etat ILLISIBLE (%s) : creneau horaire %s seulement" % (state.illisible, horloge.value)
     # RATTRAPAGE (31/10) : une action liee a sa fenetre (FTS), differee parce que la phase a ete tiree hors
     # creneau, se rattrape ICI, une fois -- fire_phase efface la note des qu'elle a tourne. Sans charge seulement.
     differees = (getattr(state, "differees", None) or {}).get(horloge)
@@ -961,6 +972,8 @@ class PhysiologicalState:
     last_completed: dict[Phase, float] = field(default_factory=dict)
     # Actions liees a une fenetre horaire, tirees hors de celle-ci : phase -> noms (rattrapees par phase_a_tirer).
     differees: dict[Phase, list] = field(default_factory=dict)
+    # Motif si l'etat persiste etait ILLISIBLE (revue externe 18/12) : la dette est alors INCONNUE, pas infinie.
+    illisible: str = ""
 
     def mark_completed(self, phase: Phase) -> None:
         self.last_completed[phase] = time.time()
@@ -1134,6 +1147,40 @@ def _tirer_phase(phase, state, dry_run, actions, results) -> dict:
 _STATE_PATH = Path(__file__).resolve().parent.parent / "sandbox" / "circadian_state.json"
 
 
+_PHASES_SOMMEIL = (Phase.NREM1, Phase.NREM3, Phase.REM)
+# Plus long ecart normal entre deux phases : JOUR 09 h -> CREPUSCULE 18 h = 9 h. Au-dela de 12 h sans phase tiree,
+# le circadien ne bat plus : son dernier etat est PERIME, donc ILLISIBLE (STALE != etat courant).
+_AGE_MAX_PHASE_S = 12 * 3600.0
+
+
+def etat_sommeil(chemin: Path | None = None, maintenant: float | None = None) -> str:
+    """LECTURE seule de la phase courante persistee : "SOMMEIL", "EVEIL" ou "ILLISIBLE".
+
+    Source : `last_fired` / `last_completed` du fichier d'etat (celui de load_state). La phase la
+    plus recemment tiree dit ou en est le corps. Source absente, corrompue ou sans phase connue :
+    ILLISIBLE, jamais EVEIL (BUS-C03). Ne declenche aucune phase.
+    """
+    p = Path(chemin) if chemin is not None else _STATE_PATH
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        brut = data.get("last_fired") or data.get("last_completed") or {}
+        lu = {}
+        for k, v in brut.items():
+            try:
+                lu[Phase(k)] = float(v)
+            except (ValueError, TypeError):  # muet-ok : phase inconnue ignoree ; aucune phase lisible -> ILLISIBLE
+                continue
+        if not lu:
+            return "ILLISIBLE"
+        derniere = max(lu, key=lu.get)
+        t = time.time() if maintenant is None else float(maintenant)
+        if t - lu[derniere] > _AGE_MAX_PHASE_S:
+            return "ILLISIBLE"  # derniere phase trop ancienne : le circadien ne bat plus
+        return "SOMMEIL" if derniere in _PHASES_SOMMEIL else "EVEIL"
+    except Exception:  # noqa: BLE001 - muet-ok : la panne EST le resultat rendu (ILLISIBLE), jamais un faux EVEIL
+        return "ILLISIBLE"
+
+
 def load_state() -> PhysiologicalState:
     if not _STATE_PATH.exists():
         return PhysiologicalState()
@@ -1163,8 +1210,15 @@ def load_state() -> PhysiologicalState:
             except (ValueError, TypeError):
                 logger.debug("[circadian] differee illisible dans l'etat : %r", k)
         return st
-    except Exception:  # noqa: BLE001
-        return PhysiologicalState()
+    except Exception as e:  # noqa: BLE001
+        motif = f"{type(e).__name__}: {str(e)[:120]}"
+        try:
+            _STATE_PATH.replace(_STATE_PATH.with_name(
+                "%s.illisible.%s" % (_STATE_PATH.name, time.strftime("%Y%m%dT%H%M%S"))))
+        except Exception as e2:  # noqa: BLE001
+            motif += f" ; mise de cote impossible ({type(e2).__name__})"
+        logger.warning("[circadian] etat ILLISIBLE (%s) : dette inconnue, aucun tir hors creneau", motif)
+        return PhysiologicalState(illisible=motif)
 
 
 def save_state(state: PhysiologicalState) -> None:

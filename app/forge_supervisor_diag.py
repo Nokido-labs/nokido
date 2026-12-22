@@ -89,19 +89,22 @@ def classify_age(age_s: float) -> str:
 
 
 def scan_heartbeats() -> dict:
-    """Scan sandbox/*.heartbeat + classify."""
+    """Pouls du bac (lecteur unique forge_heartbeat.lire_tous) + fichiers json de heartbeat, classes par age."""
     now = time.time()
     results = {}
-    for hb in SANDBOX.glob("*.heartbeat"):
+    # E-003 (16/12) : le contenu des `*.heartbeat` vient du LECTEUR UNIQUE (forge_heartbeat.lire_tous) ; la politique
+    # de ce diagnostic (age par mtime, classify_age) est inchangee. Illisible : content_preview None, jamais une erreur.
+    try:
+        from nokido_agent.app import forge_heartbeat as _fhb
+    except ImportError:  # repli checkout : app/ dans sys.path
+        import forge_heartbeat as _fhb
+    for pouls in _fhb.lire_tous():
+        name = pouls["nom"]
+        hb = SANDBOX / ("%s.heartbeat" % name)
         try:
             mtime = hb.stat().st_mtime
             age = now - mtime
-            name = hb.stem
-            content = None
-            try:
-                content = json.loads(hb.read_text(encoding="utf-8", errors="replace"))
-            except Exception:
-                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_supervisor_diag.py', 103, exc_info=True)
+            content = pouls.get("contenu")
             results[name] = {
                 "age_s": round(age, 1),
                 "status": classify_age(age),
@@ -111,7 +114,7 @@ def scan_heartbeats() -> dict:
                 "content_preview": (json.dumps(content)[:200] if content else None),
             }
         except Exception as e:
-            results[hb.stem] = {"error": str(e)}
+            results[name] = {"error": str(e)}
     # Also list heartbeat-suffixed json files
     for hb in SANDBOX.glob("*heartbeat*.json"):
         try:

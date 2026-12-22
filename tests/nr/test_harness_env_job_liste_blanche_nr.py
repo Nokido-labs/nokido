@@ -16,23 +16,30 @@ def _module():
     return m
 
 
-def test_cle_de_profil_sous_profils_headless_passe():
+def _module_isole(monkeypatch, tmp_path):
+    """CI-HERM-ETAT-001 (17/12) : la base des profils est un dossier de test, jamais le vrai sandbox/profils_headless."""
     m = _module()
-    p = str(RACINE / "sandbox" / "profils_headless" / "codex_1")
+    base = tmp_path / "sandbox" / "profils_headless"
+    monkeypatch.setattr(m, "_PROFILS_HEADLESS", base)
+    return m, base
+
+
+def test_cle_de_profil_sous_profils_headless_passe(monkeypatch, tmp_path):
+    m, base = _module_isole(monkeypatch, tmp_path)
+    p = str(base / "codex_1")
     assert m._env_job_filtre({"env": {"CODEX_HOME": p}}) == {"CODEX_HOME": p}
 
 
-def test_cles_dangereuses_ecartees():
-    m = _module()
-    p = str(RACINE / "sandbox" / "profils_headless" / "codex_1")
+def test_cles_dangereuses_ecartees(monkeypatch, tmp_path):
+    m, base = _module_isole(monkeypatch, tmp_path)
+    p = str(base / "codex_1")
     env = {"CODEX_HOME": p, "NODE_OPTIONS": "--require x.js", "PATH": "C:/x", "PYTHONPATH": "C:/x"}
     assert m._env_job_filtre({"env": env}) == {"CODEX_HOME": p}
 
 
-def test_valeur_hors_profils_headless_ecartee():
-    m = _module()
-    for v in ("%USERPROFILE%/.codex", str(RACINE / "sandbox" / "profils_headless" / ".." / ".." / "app"),
-              str(RACINE / "sandbox" / "profils_headless" / "codex_1") + "\n", 42):
+def test_valeur_hors_profils_headless_ecartee(monkeypatch, tmp_path):
+    m, base = _module_isole(monkeypatch, tmp_path)
+    for v in ("%USERPROFILE%/.codex", str(base / ".." / ".." / "app"), str(base / "codex_1") + "\n", 42):
         assert m._env_job_filtre({"env": {"CODEX_HOME": v}}) is None
 
 

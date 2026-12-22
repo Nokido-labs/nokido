@@ -21,10 +21,11 @@ def test_code_non_fiable_sous_compte_exec_des_qu_il_existe():
     assert sx.compte_code_non_fiable(False, creds={sx.USER_EXEC: "x", sx.USER_OFFLINE: "y"}) == sx.USER_EXEC
 
 
-def test_repli_signale_avant_provisionnement(caplog):
-    sx._R5_SIGNALE = False
-    with caplog.at_level("WARNING"):
-        assert sx.compte_code_non_fiable(False, creds={sx.USER_OFFLINE: "y"}) == sx.USER_OFFLINE
+def test_refus_signale_avant_provisionnement(caplog, monkeypatch):
+    """SEC-COF-017 (17/12) : avant provisionnement, plus de repli sur USER_OFFLINE (il LIT le coffre) : refus nomme."""
+    monkeypatch.setattr(sx, "_R5_SIGNALE", False)
+    with caplog.at_level("WARNING"), pytest.raises(sx.CompteExecIndisponible):
+        sx.compte_code_non_fiable(False, creds={sx.USER_OFFLINE: "y"})
     assert "R5_COMPTE_EXEC_ABSENT" in caplog.text
 
 
@@ -97,6 +98,33 @@ def test_ajout_cible_sans_identifiants_lisibles_ne_touche_rien(monkeypatch):
         raise OSError("dpapi")
     assert setup.ajouter_compte_exec(lire_creds=_illisible) == 1
     assert journal == []
+
+
+def test_option_refuser_secrets_ne_fait_que_le_deny(monkeypatch):
+    """SEC-COF-019 (17/12) : geste owner CIBLE -- poser le DENY de LaForgeSbxExec sur les secrets sans compte, sans mot
+    de passe, sans pare-feu ni passe icacls recursive (--compte-exec et --acls-only en faisaient bien plus)."""
+    if sys.platform != "win32":
+        pytest.skip("chemin Windows")
+    journal = []
+    for nom in ("ensure_user", "ensure_trusted_user", "ensure_group", "ensure_trusted_group", "grant_batch_logon",
+                "save_creds", "refuser_secrets_au_compte_exec", "set_firewall", "set_acls", "set_trusted_acls",
+                "verrouiller_creds", "status", "sortie_ollama", "proteger_artefacts_de_confiance",
+                "preparer_conteneur_si_actif", "ajouter_compte_exec", "afficher_deny_secrets"):
+        monkeypatch.setattr(setup, nom, lambda *a, _n=nom, **k: journal.append(_n) or 0, raising=False)
+    monkeypatch.setattr(setup, "is_admin", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["forge_sandbox_setup.py", "--refuser-secrets"])
+    assert setup.main() == 0
+    assert journal == ["refuser_secrets_au_compte_exec", "afficher_deny_secrets"]
+
+
+def test_option_refuser_secrets_exige_l_admin(monkeypatch):
+    if sys.platform != "win32":
+        pytest.skip("chemin Windows")
+    appels = []
+    monkeypatch.setattr(setup, "refuser_secrets_au_compte_exec", lambda: appels.append(1))
+    monkeypatch.setattr(setup, "is_admin", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["forge_sandbox_setup.py", "--refuser-secrets"])
+    assert setup.main() == 1 and appels == []
 
 
 def test_provisionnement_complet_enregistre_les_identifiants_avant_les_passes_acl(monkeypatch):

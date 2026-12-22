@@ -33,7 +33,15 @@ sys.path.insert(0, str(ROOT / 'tools'))
 # =============================================================================
 
 def _src(module: str) -> str:
-    return (APP / f"{module}.py").read_text(encoding='utf-8', errors='ignore')
+    """Source d'un module app/, SHIM COMPRIS : si `app/<module>.py` delegue a un paquet (`forge_collab_modes`
+    -> `app/collab_modes/`, shim du 25/04), on lit aussi le paquet. Sans cela les gardes de source lisaient le
+    seul shim de 6 lignes et rougissaient alors que l'implementation porte bien les motifs (rouge preexistant
+    17/12, 6 tests TestCollabModes)."""
+    texte = (APP / f"{module}.py").read_text(encoding='utf-8', errors='ignore')
+    paquet = APP / module.removeprefix("forge_")
+    if "shim" in texte.lower() and paquet.is_dir():
+        texte += "\n".join(f.read_text(encoding='utf-8', errors='ignore') for f in sorted(paquet.rglob("*.py")))
+    return texte
 
 
 def _ast_ok(module: str) -> bool:
@@ -550,7 +558,8 @@ class TestCollabModes:
 
     def test_cline_blind_instruction(self):
         assert 'blind_instruction' in self.src
-        assert 'zero RAG' in self.src or 'blind_rag' in self.src.lower()
+        # « sans RAG » : formulation du paquet collab_modes/mode_cline.py (meme garantie : phase ACT aveugle).
+        assert 'zero RAG' in self.src or 'blind_rag' in self.src.lower() or 'sans RAG' in self.src
 
     def test_wait_for_agent_exists(self):
         assert 'async def _wait_for_agent' in self.src

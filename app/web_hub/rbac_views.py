@@ -92,8 +92,9 @@ async def api_list_entities():
     try:
         return {"entities": _fusion(_mod().list_mappings(), _registre())}
     except Exception as e:
+        from app.web_hub import erreur_publique
         logger.exception("rbac list failed")
-        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e, "Erreur RBAC")}, status_code=500)
 
 
 @router.get("/api/rbac/entities/{entity_id}")
@@ -123,10 +124,12 @@ async def api_set_entity(entity_id: str, request: Request):
         )
         return r
     except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
+        from app.web_hub import erreur_publique
+        raise HTTPException(status_code=422, detail=erreur_publique(e, "Paramètres invalides"))
     except Exception as e:
+        from app.web_hub import erreur_publique
         logger.exception("rbac set failed")
-        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e, "Erreur RBAC")}, status_code=500)
 
 
 @router.post("/api/rbac/entities")
@@ -160,10 +163,12 @@ async def api_create_entity(request: Request):
             reason=(body.get("reason") or "")[:300],
         )
     except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
+        from app.web_hub import erreur_publique
+        raise HTTPException(status_code=422, detail=erreur_publique(e, "Paramètres invalides"))
     except Exception as e:
+        from app.web_hub import erreur_publique
         logger.exception("rbac create failed")
-        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e, "Erreur RBAC")}, status_code=500)
 
 
 @router.get("/api/rbac/audit")
@@ -172,7 +177,8 @@ async def api_audit(limit: int = 50):
     try:
         return {"log": _mod().audit_log(limit=limit)}
     except Exception as e:
-        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+        from app.web_hub import erreur_publique
+        return JSONResponse({"error": erreur_publique(e, "Erreur RBAC")}, status_code=500)
 
 
 # ── HTML view ───────────────────────────────────────────────────────────────
@@ -266,6 +272,14 @@ function ringClass(r){
   return 'ring-' + r;
 }
 
+/* XSS stockee (CodeQL/tri 19/12) : tout texte venu de l'API (base forge_entities, journal d'audit) passe par esc
+   avant innerHTML ; guillemets encodes pour les valeurs placees en attribut (data-id, data-save...). */
+function esc(s){
+  const d = document.createElement('div');
+  d.textContent = (s === null || s === undefined) ? '' : String(s);
+  return d.innerHTML.replace(/"/g, '&quot;');
+}
+
 async function load(){
   const r = await fetch('/api/rbac/entities', {credentials:'same-origin'});
   if(!r.ok){ document.getElementById('msg').innerHTML =
@@ -282,17 +296,17 @@ async function load(){
        « — » + raison, jamais une zone inventee. */
     const edit = e.en_base !== false;
     tr.innerHTML = `
-      <td><code>${e.entity_id}</code></td>
-      <td>${e.entity_type}</td>
-      <td><span class="ring ${ringClass(e.ring_level)}">R${e.ring_level}</span></td>
-      <td>${edit ? `<select data-id="${e.entity_id}">${sel}</select>`
+      <td><code>${esc(e.entity_id)}</code></td>
+      <td>${esc(e.entity_type)}</td>
+      <td><span class="ring ${esc(ringClass(e.ring_level))}">R${esc(e.ring_level)}</span></td>
+      <td>${edit ? `<select data-id="${esc(e.entity_id)}">${sel}</select>`
                  : '<span title="registre seul : pas de ligne forge_entities">— (registre seul)</span>'}</td>
-      <td><span class="os-user">${acc.os_user||'-'}</span></td>
-      <td><span class="os-group">${acc.os_group||'-'}</span></td>
-      <td>${e.surface||'—'}</td>
-      <td>${e.channel||'—'}</td>
-      <td>${edit ? `<input type="text" placeholder="raison" data-reason="${e.entity_id}">` : ''}</td>
-      <td>${edit ? `<button data-save="${e.entity_id}">Save</button>` : ''}</td>`;
+      <td><span class="os-user">${esc(acc.os_user||'-')}</span></td>
+      <td><span class="os-group">${esc(acc.os_group||'-')}</span></td>
+      <td>${esc(e.surface||'—')}</td>
+      <td>${esc(e.channel||'—')}</td>
+      <td>${edit ? `<input type="text" placeholder="raison" data-reason="${esc(e.entity_id)}">` : ''}</td>
+      <td>${edit ? `<button data-save="${esc(e.entity_id)}">Save</button>` : ''}</td>`;
     tb.appendChild(tr);
   }
   document.querySelectorAll('[data-save]').forEach(btn=>{
@@ -346,12 +360,12 @@ async function loadAudit(){
     const ts = new Date(e.ts*1000).toISOString().slice(0,19).replace('T',' ');
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>${ts}</td>
-      <td><code>${e.entity_id}</code></td>
-      <td>${e.actor}</td>
-      <td>${e.old?.zone||'-'}</td>
-      <td>${e.new?.zone||'-'}</td>
-      <td>${(e.reason||'').slice(0,80)}</td>`;
+      <td>${esc(ts)}</td>
+      <td><code>${esc(e.entity_id)}</code></td>
+      <td>${esc(e.actor)}</td>
+      <td>${esc(e.old?.zone||'-')}</td>
+      <td>${esc(e.new?.zone||'-')}</td>
+      <td>${esc((e.reason||'').slice(0,80))}</td>`;
     tb.appendChild(tr);
   }
 }

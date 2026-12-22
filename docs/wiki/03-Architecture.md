@@ -3,8 +3,8 @@ type: guide
 title: 03 — Architecture overview
 status: deprecated
 resource: repo://docs/wiki/03-Architecture.md
-generated: {by: forge_wiki_modules@e7f2d98d9366e17366e53a08de679bdb4ee0560b, at: 2026-09-22T13:02:47+00:00}
-empreinte: c0ed7ee41491f907
+generated: {by: forge_wiki_modules@bdf3c89cd8b847dc70bc86f214ae493f1d6a4136, at: 2026-09-22T13:02:47+00:00}
+empreinte: 7a114730c47e9b2d
 ---
 
 # 03 — Architecture overview
@@ -131,7 +131,7 @@ complexity + token budget. Zero LLM in the arbitrage. Inspired by Marcus.
 29 providers, routed by use-case + free-tier preference :
 
 ```
-prompt → forge_dt_router → use_case → cascade chain → vault key check
+prompt → forge_llm_router_dt.route_with_dt → use_case → cascade chain → vault key check
                                           ↓
                                        quota check
                                           ↓

@@ -516,6 +516,8 @@ def afferent_sqlite(producteur: str, table: str, pos: dict,
                     plafond: int = 5000) -> tuple[list, str]:
     """Afference sur une table. Progresse par `rowid`, qui est l'ordre d'INSERTION —
     et non par l'horodatage, qui peut etre non monotone (mesure : hub_blackbox)."""
+    if table not in _TABLES_SQLITE_AUTORISEES:
+        raise ValueError("table SQLite non declaree dans AFFERENCES : %r" % (table,))
     chemin = _ROOT / "RAG" / "embeddings.db"
     if not chemin.exists():
         return [], "base absente"
@@ -568,6 +570,7 @@ AFFERENCES = {
     "actes_agents": ("jsonl", "logs/actes_agents.jsonl"),
     "mcp_clients": ("jsonl", "sandbox/logs/mcp_clients.jsonl"),
 }
+_TABLES_SQLITE_AUTORISEES = frozenset(cible for genre, cible in AFFERENCES.values() if genre == "sqlite")
 
 
 def collecter(journal: Path | None = None) -> dict:

@@ -121,7 +121,8 @@ def render_organs() -> str:
         # chaque affichage : 1,83 s mesuree par appel.
         m = M.manifest(persist=False)
     except Exception as e:  # noqa: BLE001 - le manifest ne doit jamais casser la page
-        return f"<p class='lf-status lf-status--err'>manifest indisponible : {_e(e)}</p>"
+        from app.web_hub import erreur_publique
+        return f"<p class='lf-status lf-status--err'>{_e(erreur_publique(e, 'manifest indisponible'))}</p>"
 
     r = m.get("resume", {})
     # « Degrades » en tete apres les nouveautes : un service qui tient son port

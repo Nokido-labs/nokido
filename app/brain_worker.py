@@ -1034,13 +1034,16 @@ class SshManager:
             import asyncssh as _assh
 
             s = self._settings
-            kh = str(Path.home() / ".ssh" / "known_hosts")
+            # owner 19/12 : plus de repli sur known_hosts=None quand ~/.ssh/known_hosts manque -- epinglage TOFU.
+            from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
+            kh = await _ssh_epingle(s["host"], s.get("port") or 22)
             self._conn = await _assh.connect(
                 s["host"],
                 port=s["port"],
                 username=s["user"],
                 client_keys=[s["key_path"]],
-                known_hosts=kh if Path(kh).exists() else None,
+                known_hosts=kh,
             )
             self._connected = True
             logger.info(f"[SSH] connecté → {s['host']}")
@@ -1106,6 +1109,32 @@ class SshManager:
 # =============================================================================
 
 
+SERVICES_TOML = Path(__file__).resolve().parents[1] / "proxy_deno" / "core" / "services.toml"
+
+
+def _politique_demarrage(services_toml: Path | None = None) -> tuple[bool, str]:
+    """Politique de demarrage lue dans services.toml (service NokidoBrainWorker), bibliotheque standard seule.
+
+    Meme verdict que forge_startup._brain_worker_autorise (NR d'egalite) ; ce module tourne aussi sous un
+    environnement sans nokido_agent (ryzen-ai), d'ou une lecture autonome. disabled -> refus ; absent,
+    illisible ou non declare -> ILLISIBLE, refus. Aucune echappatoire : reactiver = editer services.toml.
+    """
+    import tomllib
+
+    chemin = services_toml or SERVICES_TOML
+    try:
+        with open(chemin, "rb") as fh:
+            donnees = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return False, f"ILLISIBLE : politique services.toml non lue ({type(exc).__name__})"
+    for svc in donnees.get("service", []) or []:
+        if isinstance(svc, dict) and svc.get("name") == "NokidoBrainWorker":
+            if svc.get("disabled"):
+                return False, "NokidoBrainWorker disabled dans services.toml"
+            return True, "NokidoBrainWorker actif dans services.toml"
+    return False, "ILLISIBLE : NokidoBrainWorker non declare dans services.toml"
+
+
 class BrainService:
     """
     Boucle ZMQ REP — répond TOUJOURS immédiatement, jamais bloquant.
@@ -1130,6 +1159,12 @@ class BrainService:
 
     def start(self) -> None:
         """Start."""
+        # Cartographie ZMQ P1 (ecarts 1 et 3) : :5557/:5558 n'ont ni authentification ni autorisation
+        # (ssh_run, surgery_sync, shutdown) et plusieurs lanceurs ignorent services.toml. Le garde vit donc ICI.
+        _ok_politique, _motif_politique = _politique_demarrage()
+        if not _ok_politique:
+            logger.error("[BrainService] demarrage refuse : %s", _motif_politique)
+            sys.exit(3)
         try:
             import zmq
         except ImportError:

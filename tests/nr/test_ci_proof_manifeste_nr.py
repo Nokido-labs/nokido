@@ -31,7 +31,8 @@ def _m(**kw):
                 process_state="CAPTURED", certification_state="SUITE_COMPLETE",
                 test_plan_hash="p", ci_contract_hash="c",
                 environment_fingerprint="e",
-                dependency_lock_hash="lockhash", dependency_match="CONFORME")
+                dependency_lock_hash="lockhash", dependency_match="CONFORME",
+                execution_id="run-1")
     base.update(kw)
     return fcp.manifeste(**base)
 
@@ -298,3 +299,291 @@ def test_le_manifeste_relu_reste_certifiable(tmp_path):
     relu, motif = fcp.lire(cible)
     assert relu is not None, motif
     assert fcp.certifie(relu)[0]
+
+
+# ───────── LOT C2 + correctif (17/12) : PROV-GIT/REGLE/EXEC/TEMPS/FILI/LOCKH/ETAT ─────────
+# Correctif de revue : (1) ci_local GENERE execution_id quand NOKIDO_EXECUTION_ID manque ; (2) schema 3 : les preuves
+# schema 2 (d'avant execution_id requis) restent certifiables, toute NOUVELLE signature exige execution_id ;
+# (3) `hash_lock` (v1) est GELE -- l'empreinte du lock actuel ne bouge pas -- l'integrite (--hash=, index) est une
+# empreinte VERSIONNEE a part (`hash_lock_v2`, champ `dependency_lock_hash_v2`).
+
+import subprocess  # noqa: E402
+import uuid  # noqa: E402
+
+SHA40 = "805a17b721217f14db35aa44907c501e8f876a27"
+MACHINE = {"os": "Windows 11", "arch": "AMD64", "modele_cpu": "Ryzen", "processeur": "x86"}
+
+
+def _cl():
+    return importlib.import_module("ci_local")
+
+
+def _fcl():
+    return importlib.import_module("forge_ci_lock")
+
+
+def _charge(**kw):
+    m = _m(**kw)
+    return fcp.charge_signee(m, b"{}", "INCHANGE", maintenant=1_700_000_000)
+
+
+def _ecrire_reel(monkeypatch, tmp_path, ctx=None, **kw):
+    """Point d'entree REEL de la CI locale : `ci_local._ecrire_ci_proof`."""
+    cl = _cl()
+    monkeypatch.delenv("NOKIDO_PROOF_DIR", raising=False)
+    monkeypatch.setattr(cl, "_PROOF_DIR", str(tmp_path))
+    monkeypatch.setattr(cl, "_ETAT_SUITE", "SUITE_COMPLETE")
+    cl._ecrire_ci_proof("CAPTURED", ctx=ctx or {"proof_root": "/w", "head": "e5ab874eb3afeb55", "entrees": 0},
+                        target_sha="e5ab874eb3afeb55", **kw)
+    return json.loads((tmp_path / "ci_proof.json").read_text(encoding="utf-8"))
+
+
+def _legacy_schema2(**kw):
+    """Une preuve telle que l'ecrivait le manifeste AVANT ce lot : schema 2, execution_id None, sans les champs neufs."""
+    m = _m(execution_id=None, target_sha=SHA40[:12], observed_head=SHA40, contexte_reprise_hash="ctx", **kw)
+    for k in ("observed_parents", "materials", "dependency_lock_hash_v2"):
+        m.pop(k, None)
+    m["schema_version"] = 2
+    return m
+
+
+def _depose(racine, nom, m):
+    d = racine / nom / "artefacts"
+    d.mkdir(parents=True)
+    (d / "ci_proof.json").write_text(json.dumps(m), encoding="utf-8")
+    return d
+
+
+# ── PROV-GIT-001 ──
+def test_PROV_GIT_arbre_et_parents_sont_dans_la_charge_signee():
+    c = _charge(observed_tree="t" * 40, observed_parents=["p" * 40, "q" * 40])
+    assert c["git_tree"] == "t" * 40 and c["parents"] == ["p" * 40, "q" * 40]
+    assert _charge(observed_tree="t" * 40, observed_parents=["z" * 40])["parents"] != c["parents"]
+    assert _charge()["parents"] is None, "absent = None, jamais une liste vide qui dirait 'racine'"
+
+
+def _git(depot, *args):
+    r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                       cwd=str(depot), capture_output=True, text=True, errors="replace")
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_PROV_GIT_ci_local_mesure_les_parents_et_les_ecrit(monkeypatch, tmp_path):
+    """Alimente par ci_local REELLEMENT : capture_depuis_worktree lit HEAD^@ ; le manifeste les porte."""
+    depot = tmp_path / "depot"
+    depot.mkdir()
+    _git(depot, "init", "-q")
+    (depot / "a.txt").write_text("a", encoding="utf-8")
+    _git(depot, "add", "a.txt")
+    _git(depot, "commit", "-q", "-m", "racine")
+    racine_sha = _git(depot, "rev-parse", "HEAD")
+    _git(depot, "checkout", "-q", "--detach")
+    ok, motif, ctx = _cl().capture_depuis_worktree(depot, target_sha=racine_sha)
+    assert ctx["parents"] == [], "commit racine : liste vide MESUREE (%s)" % motif
+    _git(depot, "checkout", "-q", "-")
+    (depot / "b.txt").write_text("b", encoding="utf-8")
+    _git(depot, "add", "b.txt")
+    _git(depot, "commit", "-q", "-m", "fils")
+    fils = _git(depot, "rev-parse", "HEAD")
+    _git(depot, "checkout", "-q", "--detach")
+    ok, motif, ctx = _cl().capture_depuis_worktree(depot, target_sha=fils)
+    assert ok, motif
+    assert ctx["parents"] == [racine_sha]
+    sortie = tmp_path / "preuve"
+    sortie.mkdir()
+    m = _ecrire_reel(monkeypatch, sortie, ctx=dict(ctx, head="e5ab874eb3afeb55"), execution_id="x")
+    assert m["observed_parents"] == [racine_sha]
+    # Negatif : ctx sans parents (avant capture) -> None, jamais [] (qui dirait « commit racine »).
+    sortie2 = tmp_path / "preuve2"
+    sortie2.mkdir()
+    assert _ecrire_reel(monkeypatch, sortie2, execution_id="x")["observed_parents"] is None
+
+
+# ── PROV-TEMPS-001 ──
+def test_PROV_TEMPS_horodatage_UTC_dans_le_contenu_signe():
+    assert _charge()["horodatage_utc"] == "2023-11-14T22:13:20Z"
+    assert _charge()["iat"] == 1_700_000_000
+
+
+def _signataire():
+    sys.path.insert(0, str(ROOT))
+    from app import forge_signature_hub as S
+    coffre = {}
+    return S.obtenir_signataire(nom_cle="hub-c2", tpm=False, lire=coffre.get, ecrire=coffre.__setitem__)
+
+
+def test_PROV_GIT_TEMPS_FILI_LOCKH_portes_par_la_VRAIE_signature(tmp_path):
+    """Point d'entree reel : signer() (juge certifie() NON double) -> JWS -> verifier_signature()."""
+    mat = [{"uri": "ci_reference", "digest": {"sha256": "a" * 64}}]
+    m = _m(observed_tree="t" * 40, observed_parents=["p" * 40], materials=mat, dependency_lock_hash_v2="V")
+    p = tmp_path / "ci_proof.json"
+    p.write_text(json.dumps(m), encoding="utf-8")
+    s = _signataire()
+    jwks = {s.kid: s.jwk_publique()}
+    jeton, motif = fcp.signer(p, s, arbre="INCHANGE", maintenant=1_700_000_000)
+    assert jeton and motif is None, motif
+    charge, motif = fcp.verifier_signature(p, jeton, jwks)
+    assert motif is None, motif
+    assert charge["git_tree"] == "t" * 40 and charge["parents"] == ["p" * 40]
+    assert charge["materials"] == mat and charge["dependency_lock_hash_v2"] == "V"
+    assert charge["horodatage_utc"] == "2023-11-14T22:13:20Z" and charge["execution_id"] == "run-1"
+    # TEMPS negatif : un autre instant de signature donne un autre horodatage signe.
+    jeton2, _ = fcp.signer(p, s, arbre="INCHANGE", maintenant=1_700_000_060)
+    assert fcp.verifier_signature(p, jeton2, jwks)[0]["horodatage_utc"] == "2023-11-14T22:14:20Z"
+
+
+# ── PROV-FILI-001 ──
+def test_PROV_FILI_materials_cite_les_attestations_amont():
+    mat = [{"uri": "ci_reference", "digest": {"sha256": "a" * 64}}]
+    assert _charge(materials=mat)["materials"] == mat
+    assert _charge()["materials"] == []
+
+
+# ── PROV-EXEC-001 ──
+def test_PROV_EXEC_identifiant_nul_refuse_en_schema_courant():
+    assert fcp.SCHEMA == 3
+    ok, motif = fcp.certifie(_m(execution_id=None))
+    assert not ok and "execution_id" in motif
+    assert fcp.certifie(_m(execution_id="run-1"))[0]
+
+
+def test_PROV_EXEC_ci_local_genere_un_uuid4_sans_la_variable(monkeypatch, tmp_path):
+    """Correctif (1) : une CI locale sans NOKIDO_EXECUTION_ID ne produit plus une preuve NON certifiable."""
+    monkeypatch.delenv("NOKIDO_EXECUTION_ID", raising=False)
+    monkeypatch.setattr(_cl(), "_EXECUTION_ID_LOCAL", None)
+    m = _ecrire_reel(monkeypatch, tmp_path)
+    eid = m["execution_id"]
+    assert eid and str(uuid.UUID(eid, version=4)) == eid, eid
+    ok, motif = fcp.certifie(m)
+    assert ok or "execution_id" not in motif, motif
+    # Un run = un identifiant : un second manifeste du meme process garde le meme.
+    assert _ecrire_reel(monkeypatch, tmp_path)["execution_id"] == eid
+    assert "NOKIDO_EXECUTION_ID" not in __import__("os").environ, \
+        "jamais pose dans l'environnement : la variable bascule basetemp en mode preuve"
+
+
+def test_PROV_EXEC_identifiant_fourni_garde(monkeypatch, tmp_path):
+    monkeypatch.setenv("NOKIDO_EXECUTION_ID", "ci-reference-env")
+    assert _ecrire_reel(monkeypatch, tmp_path)["execution_id"] == "ci-reference-env"
+    assert _ecrire_reel(monkeypatch, tmp_path, execution_id="arg-1")["execution_id"] == "arg-1"
+
+
+# ── Non-retroactivite (correctif 2) ──
+def test_NONRETRO_preuve_schema2_sans_execution_id_reste_promue(monkeypatch, tmp_path):
+    dp = importlib.import_module("dist_promotion")
+    monkeypatch.setattr(dp, "_signature", lambda p, sha, octets: (True, "doublure"))
+    m = _legacy_schema2()
+    assert m["non_couvert"] == [] and m["execution_id"] is None
+    d = _depose(tmp_path, "ci-reference-ancienne", m)
+    assert dp.certifications(SHA40, racine=tmp_path) == [d]
+
+
+def test_NONRETRO_schema3_sans_execution_id_n_est_pas_promue(monkeypatch, tmp_path, capsys):
+    dp = importlib.import_module("dist_promotion")
+    monkeypatch.setattr(dp, "_signature", lambda p, sha, octets: (True, "doublure"))
+    m = _m(execution_id=None, target_sha=SHA40[:12], observed_head=SHA40, contexte_reprise_hash="ctx")
+    _depose(tmp_path, "ci-reference-neuve", m)
+    assert dp.certifications(SHA40, racine=tmp_path) == []
+    assert "execution_id" in capsys.readouterr().out
+    for schema in (1, 4):
+        m2 = _legacy_schema2()
+        m2["schema_version"] = schema
+        assert not fcp.certifie(m2)[0], "schema %s inconnu : refuse" % schema
+
+
+def test_NONRETRO_aucune_NOUVELLE_signature_sans_execution_id(tmp_path):
+    """Regle datee par le code : schema 2 reste LU (preuves deja signees), jamais plus SIGNE sans identifiant."""
+    p = tmp_path / "ci_proof.json"
+    p.write_text(json.dumps(_legacy_schema2()), encoding="utf-8")
+    assert fcp.certifie(json.loads(p.read_text(encoding="utf-8")))[0]
+    jeton, motif = fcp.signer(p, signataire=None, arbre="INCHANGE")
+    assert jeton is None and "execution_id" in motif
+
+
+# ── PROV-REGLE-001 ──
+def test_PROV_REGLE_le_contrat_couvre_le_lock_et_chaque_juge():
+    cl = _cl()
+    for f in ("tools/forge_ci_lock.py", "tools/dist_promotion.py", "tools/forge_ci_proof.py"):
+        assert f in cl._CONTRAT_CI, f
+    empreinte, illisibles = fcp.hash_contrat([ROOT / c for c in cl._CONTRAT_CI], racine=ROOT)
+    assert illisibles == []
+    sans = fcp.hash_contrat([ROOT / c for c in cl._CONTRAT_CI if c != "tools/forge_ci_lock.py"], racine=ROOT)[0]
+    assert sans != empreinte, "le juge du lock fait partie de la regle hachee"
+
+
+# ── PROV-LOCKH-001 (correctif 3 : empreinte versionnee) ──
+def _v1_formule(lock):
+    """La formule d'AVANT ce lot, recopiee : elle prouve que `hash_lock` n'a pas bouge."""
+    import hashlib
+    brut = json.dumps({"paquets": lock.get("paquets") or {}, "racines": sorted(lock.get("racines") or ())},
+                      sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(brut.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("nom", ["requirements-ci.lock", "requirements.nokido_py314.lock"])
+def test_PROV_LOCKH_empreinte_v1_du_lock_actuel_inchangee(nom):
+    fcl = _fcl()
+    lock, motif = fcl.lire_lock(ROOT / nom)
+    assert lock is not None, motif
+    assert any(lock["hashes"].values()), "le lock actuel porte des --hash= : sinon ce NR ne prouverait rien"
+    assert fcl.hash_lock(lock) == _v1_formule(lock), "hash_lock GELE : les preuves existantes restent CONFORMES"
+    assert fcl.hash_lock_v2(lock) != fcl.hash_lock(lock)
+
+
+def test_PROV_LOCKH_v2_change_si_hash_ou_index_change_v1_non():
+    fcl = _fcl()
+    base = {"paquets": {"a": "1"}, "racines": ["a"], "hashes": {"a": ["h" * 64]}, "extra_index": []}
+    h0 = fcl.hash_lock_v2(base)
+    assert fcl.hash_lock_v2({**base, "hashes": {"a": ["i" * 64]}}) != h0
+    assert fcl.hash_lock_v2({**base, "extra_index": ["https://x"]}) != h0
+    assert fcl.hash_lock_v2({**base, "hashes": {"a": ["h" * 64]}}) == h0
+    assert fcl.hash_lock({**base, "hashes": {"a": ["i" * 64]}}) == fcl.hash_lock(base), "v1 gele"
+
+
+def test_PROV_LOCKH_ci_local_ecrit_les_deux_empreintes(monkeypatch, tmp_path):
+    cl, fcl = _cl(), _fcl()
+    m = _ecrire_reel(monkeypatch, tmp_path, execution_id="x")
+    lock, _ = fcl.lire_lock(cl._lock_juge())
+    assert m["dependency_lock_hash"] == _v1_formule(lock)
+    assert m["dependency_lock_hash_v2"] == fcl.hash_lock_v2(lock)
+    sha, attendu, _ = cl._attendu_reprise("HEAD")
+    assert sha and attendu["lock_v2"] == fcl.hash_lock_v2(lock) and attendu["lock"] == _v1_formule(lock)
+
+
+def _att(**kw):
+    a = {"plan": "p", "contrat": "c", "lock": "lockhash", "lock_v2": "V", "match": "CONFORME",
+         "substrat": dict(MACHINE), "contexte": "ctx", "tree": None}
+    a.update(kw)
+    return a
+
+
+def test_PROV_LOCKH_reprise_juge_l_empreinte_v2():
+    m = _m(target_sha=SHA40[:12], observed_head=SHA40, substrat=dict(MACHINE), contexte_reprise_hash="ctx",
+           dependency_lock_hash_v2="V")
+    assert fcp.reprenable(m, SHA40, _att()) == (True, "")
+    ok, motif = fcp.reprenable(m, SHA40, _att(lock_v2="W"))
+    assert not ok and "dependency_lock_hash_v2" in motif
+    # schema 3 sans v2 face a un repreneur qui la mesure : refus (jamais « pas de champ, donc pareil »)
+    m3 = _m(target_sha=SHA40[:12], observed_head=SHA40, substrat=dict(MACHINE), contexte_reprise_hash="ctx")
+    assert not fcp.reprenable(m3, SHA40, _att())[0]
+    # schema 2 (avant le lot) : jugee par v1 seule, non retroactif
+    legacy = _legacy_schema2(substrat=dict(MACHINE))
+    assert fcp.reprenable(legacy, SHA40, _att()) == (True, "")
+
+
+# ── PROV-ETAT-001 ──
+def test_PROV_ETAT_certifie_rejuge_dependency_match():
+    assert fcp.certifie(_m())[0]
+    ok, motif = fcp.certifie(_m(extra={"dependances": {"ecarts": {"x": {}}, "manquants": []}}))
+    assert not ok and "dependency_match" in motif
+    assert not fcp.certifie(_m(extra={"dependances": {"manquants": ["y"]}}))[0]
+
+
+def test_PROV_ETAT_la_promotion_ecarte_la_preuve_contradictoire(monkeypatch, tmp_path):
+    dp = importlib.import_module("dist_promotion")
+    monkeypatch.setattr(dp, "_signature", lambda p, sha, octets: (True, "doublure"))
+    bonne = _m(target_sha=SHA40[:12], observed_head=SHA40, contexte_reprise_hash="ctx")
+    d = _depose(tmp_path, "ci-reference-a", bonne)
+    _depose(tmp_path, "ci-reference-b", dict(bonne, extra={"dependances": {"ecarts": {"x": {}}}}))
+    assert dp.certifications(SHA40, racine=tmp_path) == [d]

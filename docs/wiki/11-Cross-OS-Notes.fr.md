@@ -3,7 +3,7 @@ type: guide
 title: 11 — Notes multi-OS
 status: deprecated
 resource: repo://docs/wiki/11-Cross-OS-Notes.fr.md
-generated: {by: forge_wiki_modules@e7f2d98d9366e17366e53a08de679bdb4ee0560b, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@bdf3c89cd8b847dc70bc86f214ae493f1d6a4136, at: 2026-09-22T13:02:47+00:00}
 empreinte: d29e79e405260cde
 ---
 

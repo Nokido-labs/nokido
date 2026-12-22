@@ -97,6 +97,29 @@ def _statique(agent: str) -> str:
 _TRANSITION_DITE = {"locale": False}
 
 
+#: Comptes du code et de l'entree non fiables (app/forge_sandbox_exec : USER_ONLINE, USER_OFFLINE, USER_EXEC).
+_COMPTES_BAC = ("laforgesbxonline", "laforgesbxoffline", "laforgesbxexec")
+
+
+def _compte_du_processus() -> str:
+    """Nom du compte du JETON de ce processus (jamais USERNAME : l'environnement ment sous runAs). Leve si illisible."""
+    if os.name == "nt":
+        import win32api
+        return str(win32api.GetUserName())
+    import pwd
+    return pwd.getpwuid(os.geteuid()).pw_name
+
+
+def _principal_non_fiable() -> bool:
+    """SEC-COF-020 : processus sous un compte de bac -> True ; compte illisible -> True (aucun credential permanent
+    pour une identite inconnue). NR tests/nr/test_jeton_pour_sans_repli_statique_bac_nr.py."""
+    try:
+        nom = _compte_du_processus().rsplit("\\", 1)[-1].strip().lower()
+    except Exception:  # noqa: BLE001 -- illisible : on ne remet pas le statique
+        return True
+    return nom in _COMPTES_BAC or nom.startswith("nokido-sbx")
+
+
 def _sous_system() -> bool:
     """Le process tourne-t-il sous SYSTEM ? SID du JETON du process, jamais `USERNAME`.
     Illisible -> False : on ne suppose jamais SYSTEM, la voie du hub reste sure."""
@@ -405,6 +428,16 @@ def jeton_pour(agent: str) -> str:
             return injecte
         if _ETAT.get(cle, {}).get("mode") == "INJECTE_EXPIRE":
             return ""
+        # SEC-COF-003/013 (owner 17/12, DENY du coffre aux comptes du bac) : un principal de bac ne TENTE plus de lire
+        # le credential statique -- l'ACL le refuse, et le service vit du seul jeton injecte par le lanceur.
+        if _principal_non_fiable():
+            _ETAT[cle] = {
+                "mode": "REFUS_STATIQUE_NON_FIABLE",
+                "motif": ("aucun jeton injecte et principal de bac : coffre ni lu ni tente (DENY SEC-COF-003/013) ; "
+                          "le lanceur doit injecter le jeton court"),
+                "ts": time.time(),
+            }
+            return ""
         if repli_bloque():
             _ETAT[cle] = {
                 "mode": "SUJET_INJECTE",
@@ -427,6 +460,17 @@ def jeton_pour(agent: str) -> str:
                           "motif": "jeton a bail, expirable et revocable",
                           "ts": time.time()}
             return court
+
+        # SEC-COF-020 (17/12) : un principal NON FIABLE (compte de bac, ou compte illisible) n'obtient JAMAIS le
+        # credential permanent quand l'echange echoue -- il ne s'authentifie pas, et c'est dit.
+        if _principal_non_fiable():
+            _ETAT[cle] = {
+                "mode": "REFUS_STATIQUE_NON_FIABLE",
+                "motif": ("echange impossible (bail %ss) et principal de bac : credential PERMANENT refuse "
+                          "(SEC-COF-020)" % round(reste)),
+                "ts": time.time(),
+            }
+            return ""
 
         # REPLI DECLARE : le credential long part sur le fil. C'est une
         # degradation, elle est nommee, et `etat()` la rapporte -- de sorte

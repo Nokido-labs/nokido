@@ -18,6 +18,7 @@ Logging vers sandbox/bridge.log
 import asyncio, json, logging, os, sys, time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Mapping
 
 _APP_DIR = Path(__file__).resolve().parent
 _ROOT_DIR = _APP_DIR.parent
@@ -48,6 +49,57 @@ logger.info("mcp imports OK")
 
 server = Server("LaForge-Bridge")
 _AGENT = os.environ.get("LAFORGE_AGENT", os.environ.get("LAFORGE_MODE", "UNKNOWN"))
+
+
+def _lookup_agent_ring(agent: str, identities_path: Path | None = None) -> tuple[int, bool]:
+    """Retourne (ring_derive, trouve_dans_registre) depuis config/agent_identities.json."""
+    path = identities_path or (_ROOT_DIR / "config" / "agent_identities.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        agents = data.get("agents", {})
+        if agent in agents and "ring" in agents[agent]:
+            return int(agents[agent]["ring"]), True
+        agent_low = agent.lower()
+        for entry in agents.values():
+            aliases = [str(a).lower() for a in entry.get("aliases", [])]
+            if agent_low in aliases and "ring" in entry:
+                return int(entry["ring"]), True
+    except Exception:
+        pass
+    return 4, False
+
+
+def _calc_ring(
+    env: Mapping[str, str],
+    agent: str | None = None,
+    identities_path: Path | None = None,
+) -> tuple[int, int, str]:
+    """Calcule (ring_applique, ring_cible, motif) pour mcp_bridge (IDN-RBAC-003)."""
+    eff_agent = agent if agent is not None else env.get("LAFORGE_AGENT", env.get("LAFORGE_MODE", "UNKNOWN"))
+    ring_derive, found = _lookup_agent_ring(eff_agent, identities_path=identities_path)
+    arme = str(env.get("NOKIDO_IDN_RBAC_003_ARME", "")).strip().lower() in ("1", "true", "yes", "on")
+    if found:
+        return (ring_derive if arme else 2), ring_derive, "identite_trouvee"
+    ring_applique = ring_derive if arme else 2
+    return ring_applique, ring_derive, "identite_absente"
+
+
+def _resolve_ring(
+    env: Mapping[str, str] | None = None,
+    agent: str | None = None,
+    identities_path: Path | None = None,
+) -> int:
+    """Retourne le ring effectif et journalise en mode observation si l'identite est absente."""
+    eff_env = os.environ if env is None else env
+    eff_agent = _AGENT if agent is None else agent
+    ring_applique, ring_cible, motif = _calc_ring(eff_env, agent=eff_agent, identities_path=identities_path)
+    if motif == "identite_absente" and ring_applique != ring_cible:
+        logger.warning(
+            "[IDN-RBAC-003 observation] aurait derive ring %d au lieu de 2 : agent=%s",
+            ring_cible,
+            eff_agent,
+        )
+    return ring_applique
 
 _MODE_INSTRUCTIONS = {
     "CLINE_PLAN": "Tu es l'architecte Nokido. Analyse, propose, planifie. Ne modifie pas les fichiers.",
@@ -534,7 +586,8 @@ async def handle_call_tool(name, arguments) -> list:
             sys.path.insert(0, str(_APP_DIR))
             from nokido_agent.app.forge_mcp_registry import _reg
 
-            res = await _reg.dispatch(name, args, _AGENT, 2)
+            ring = _resolve_ring(os.environ, agent=_AGENT)
+            res = await _reg.dispatch(name, args, _AGENT, ring)
 
         else:
             res = f"Outil inconnu: {name}"

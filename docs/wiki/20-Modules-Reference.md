@@ -1631,7 +1631,6 @@ can use without reading the implementation.
 | `app/forge_contract_net.py` | Élection de worker style Contract-Net (switchboard backlog) | `collect_bids`, `elect_worker` | 123 |
 | `app/forge_conv_indexer.py` | Indexation conversations CLI (Claude, Gemini, AGY, Codex) dans RAG Transforme les sessions JSONL/JSON des CLIs en chunks RAG searchables | `racines_couvertes`, `fichiers_couverts`, `tours_epures`, `moelle` *(+27)* | 1780 |
 | `app/forge_dspy_router.py` | DSPy Signatures pour rendus structures | `signature_call` | 191 |
-| `app/forge_dt_router.py` | DT router: SpikeRouter SNN -> cognitive pipeline hookup | `DTResult`, `dt_route` | 75 |
 | `app/forge_frugal_cascade.py` | Cascade LLM small→large pattern FrugalGPT (Chen et al. 2023) | `cascade`, `main` | 371 |
 | `app/forge_jwt_router.py` | Middleware JWT HS256 + routage par aud 4 piliers de sécurité : 1 | `has_perm`, `forge_frame_token`, `verify_frame_token`, `jwt_routing_middleware` *(+1)* | 218 |
 | `app/forge_litellm_router.py` | Façade litellm.Router (PR-C switchboard) | `build_model_list`, `build_router`, `get_router` | 99 |
@@ -1879,7 +1878,6 @@ can use without reading the implementation.
 | `tools/forge_claude_desktop_sync.py` | IaC Claude Desktop (MCP + mode dev), 100% fichier (headless) | `chemin_config_claude_desktop`, `sync_mcp`, `apply_dev_keys`, `main` | 121 |
 | `tools/forge_cross_fs.py` | Skill cross_platform_fs Permet de déplacer/copier des fichiers entre l'hôte Windows et les environnements isolés (Docker, WSL) | `copy_to_docker`, `copy_from_docker`, `copy_to_wsl` | 84 |
 | `tools/forge_demo_netcfg_topology.py` | Playwright headed sur netcfg-agent :7500 | `main` | 86 |
-| `tools/forge_dt_router_wire.py` | Wire Nokido DT router decisions to Deno nervous system | `DTRouterWire`, `mock_routing_decision` | 157 |
 | `tools/forge_faiss_sidecar.py` | P1 hub_concurrency : vector-search en PROCESS SÉPARÉ | `load_index`, `serve`, `search_remote`, `classer_echec_dense` *(+4)* | 299 |
 | `tools/forge_freebox.py` | client Freebox OS souverain (LAN pur, zero cloud) | `FreeboxError`, `pair`, `session`, `cmd_status` *(+9)* | 340 |
 | `tools/forge_gemini_models_sync.py` | Confronte les modeles Gemini declares dans le routeur a ceux qui EXISTENT | `modeles_declares`, `catalogue`, `confronter`, `essayer` *(+1)* | 161 |
@@ -2022,7 +2020,6 @@ the next generation.
 | `app/forge_autonomous_orchestrator.py` | `DAGNode`, `DAGGraph`, `DAGBuilder`, `OneMCPMultiplexer` | 498 |
 | `app/forge_knowledge_harvester.py` | `KnowledgeEntry`, `ReasoningExtractor`, `TemplateGenerator`, `SilentBenchmark` | 487 |
 | `app/forge_ingestion_pipeline.py` | `parse_gitingest_file`, `filter_files`, `compute_centrality`, `score_files` | 485 |
-| `app/forge_ghost_router.py` | `detect_task`, `GhostRouter`, `get_router`, `ghost_generate` | 481 |
 | `app/forge_logging.py` | `ecrire_sans_bloquer`, `debug_log`, `PoseNonBloquante`, `installer_logging_non_bloquant` | 475 |
 | `app/forge_unified_discovery.py` | `refine_and_anchor`, `unified_discovery` | 470 |
 | `app/forge_auto_pilot.py` | `MMapReader`, `AutoPilot`, `start_autopilot`, `stop_autopilot` | 469 |
@@ -2249,7 +2246,6 @@ the next generation.
 | `app/netcfg/visio.py` | `VisioParser` | 86 |
 | `app/web_hub/forms/task_form.py` | `render_task_form` | 86 |
 | `tools/backfill_intent.py` | `log`, `embed`, `main` | 86 |
-| `app/forge_failsafe_router.py` | `FailsafeRouter` | 85 |
 | `app/forge_handler_network.py` | — | 85 |
 | `tools/rotate_snapshots.py` | `log` | 85 |
 | `app/stress_test_firewall.py` | `run_red_team_test` | 84 |

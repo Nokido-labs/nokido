@@ -1132,8 +1132,6 @@ Eine separate kommerzielle Lizenz ist für Anwendungsfälle verfügbar, die nich
 * White-Label-Distributionen;
 * proprietärer eingebetteter Implementierungen.
 
-Siehe [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
-
 Sie benötigen **keine** kommerzielle Lizenz, nur um Nokido privat oder intern unter der AGPL zu nutzen.
 
 ## Software und Modelle von Drittanbietern
@@ -1286,7 +1284,6 @@ Die Hardware-Roadmap folgt explizit diesem Fortschritt.
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1308,7 +1305,7 @@ Dieser Organismus existiert noch nicht vollständig. Doch mehrere Organe sind be
 
 **AGPLv3-or-later** · Kommerzielle Lizenzierung verfügbar
 
-Siehe [`LICENSE`](../../LICENSE) und [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
+Siehe [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

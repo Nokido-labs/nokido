@@ -20,6 +20,11 @@ Importez depuis ce module plutôt que forge_handlers pour ce domaine.
 import re
 import asyncio
 import logging
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # annotations seulement (19/12, ruff F821 en mode isole)
+    from textual.app import App
 from rich.markup import escape
 from nokido_agent.app.forge_logging import debug_log
 from app.core.settings import get_app_attr as _g

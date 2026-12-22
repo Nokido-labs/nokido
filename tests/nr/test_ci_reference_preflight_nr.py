@@ -98,6 +98,43 @@ def test_certifiable_lance_l_etage_complet_avec_env_lock_et_racine(tmp_path, v):
     assert "NOKIDO_CI_TURBO_XDIST" not in env
 
 
+@pytest.mark.parametrize("pre_vol", [[], ["--pre-vol"]])
+def test_env_isole_non_pret_refuse_avant_tout_etage(tmp_path, capsys, pre_vol):
+    """22/12 : lock neuf, env isole jamais construit, deux CI vertes non signables. Le refus vient AVANT la suite."""
+    appels, ex = _faux("REJEU_CERTIFIABLE_SI_ENV_LOCK_CONFORME")
+    rc = C.main(["--sha", SHA, "--dossier", str(tmp_path), *pre_vol], executer=ex, preflight_actif=True,
+                env_isole=lambda _s: (False, "env isole ABSENT"))
+    assert rc == 11 and _etages(appels) == [] and "env isole ABSENT" in capsys.readouterr().out
+
+
+def test_env_isole_pret_laisse_passer(tmp_path):
+    appels, ex = _faux("REJEU_CERTIFIABLE_SI_ENV_LOCK_CONFORME")
+    rc = C.main(["--sha", SHA, "--dossier", str(tmp_path)], executer=ex, preflight_actif=True,
+                env_isole=lambda _s: (True, "CONFORME"))
+    assert rc == 0 and len(_etages(appels)) == 1
+
+
+def test_env_isole_pret_trois_etats_sur_le_vrai_lock(tmp_path):
+    """Absent, divergent, conforme : juge par le vrai lire_lock / cle_env / reconcilier."""
+    import forge_ci_lock as K
+    octets = (ROOT / C.LOCK_JUGE).read_bytes()
+    lock, _m = K.lire_lock(ROOT / C.LOCK_JUGE)
+
+    def juge(relever, lire=lambda _s: octets):
+        return C._env_isole_pret(SHA, racine=tmp_path, lire_au_sha=lire, relever=relever)
+
+    ok, motif = juge(None)
+    assert not ok and "ABSENT" in motif
+    exe = tmp_path / K.cle_env(lock, "%d.%d.%d" % sys.version_info[:3]) / (
+        "Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    assert juge(lambda *_a: {})[0] is False
+    assert juge(lambda *_a: 1 / 0)[1].startswith("env isole NON MESURE")
+    assert juge(None, lire=lambda _s: None)[0] is False
+    assert juge(lambda *_a: dict(lock["paquets"]))[0] is True
+
+
 def test_preflight_apres_changelog_avant_etage(tmp_path):
     _rc, appels = _lancer(tmp_path, "REJEU_CERTIFIABLE")
     noms = ["changelog" if "forge_changelog.py" in " ".join(c) else "pre" if "--preflight" in c else "etage"

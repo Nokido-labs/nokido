@@ -207,6 +207,93 @@ class ErrorManager:
         raise last_error
 
 
+# --- Epinglage TOFU des cles d'hote SSH (decision owner 19/12 ; CodeQL py/paramiko-missing-host-key-validation) ---
+# Avant : 7 asyncssh.connect(known_hosts=None) + 3 paramiko AutoAddPolicy + 1 repli sur None : AUCUNE cle d'hote
+# verifiee, un homme du milieu recevait les identifiants. Desormais : premier contact = cle lue puis EPINGLEE (journal
+# WARNING) ; ensuite verification STRICTE, une cle differente fait ECHOUER la connexion (asyncssh HostKeyNotVerifiable,
+# paramiko BadHostKeyException). Le code ne remplace jamais une entree : un changement legitime se traite a la main.
+# Fichier dans le profil du compte qui se connecte (LOCALAPPDATA), jamais dans un dossier ecrit par le bac.
+# Surcharge : LAFORGE_SSH_KNOWN_HOSTS. Cliquet : tests/nr/test_ssh_cle_hote_epinglee_nr.py.
+_SSH_VERROU_EPINGLE = __import__("threading").Lock()
+
+
+def ssh_fichier_known_hosts():
+    import os
+    from pathlib import Path
+
+    env = os.environ.get("LAFORGE_SSH_KNOWN_HOSTS")
+    if env:
+        return Path(env)
+    return Path(os.environ.get("LOCALAPPDATA") or str(Path.home())) / "Nokido" / "ssh_known_hosts"
+
+
+def ssh_nom_hote(host, port=22) -> str:
+    """Forme OpenSSH : `host` sur le port 22, `[host]:port` sinon (lue telle quelle par asyncssh et paramiko)."""
+    port = int(port or 22)
+    return str(host) if port == 22 else "[%s]:%d" % (host, port)
+
+
+def ssh_entree_presente(chemin, nom: str) -> bool:
+    if not chemin.exists():
+        return False
+    for ligne in chemin.read_text(encoding="utf-8", errors="replace").splitlines():
+        ligne = ligne.strip()
+        if ligne and not ligne.startswith("#") and nom in ligne.split()[0].split(","):
+            return True
+    return False
+
+
+def ssh_epingler_ligne(chemin, nom: str, cle_openssh: str) -> bool:
+    """Ajoute `nom type base64`. Rend False sans rien ecrire si l'hote est deja epingle : une cle DIFFERENTE ne
+    remplace jamais l'ancienne, c'est la verification stricte qui doit alors echouer."""
+    morceaux = cle_openssh.strip().split()
+    if len(morceaux) < 2:
+        raise ValueError("cle d'hote illisible : 'type base64' attendu")
+    with _SSH_VERROU_EPINGLE:
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        if ssh_entree_presente(chemin, nom):
+            return False
+        with chemin.open("a", encoding="utf-8") as f:
+            f.write("%s %s %s\n" % (nom, morceaux[0], morceaux[1]))
+    logger.warning("SSH premier contact : cle %s de %s epinglee (TOFU) dans %s", morceaux[0], nom, chemin)
+    return True
+
+
+async def ssh_known_hosts_epingle(host, port=22) -> str:
+    """Valeur de asyncssh.connect(known_hosts=...) : chemin du fichier, apres epinglage au premier contact.
+    Cle illisible au premier contact = ECHEC (fail-closed), jamais de repli sur known_hosts=None."""
+    import asyncssh as _assh
+
+    chemin = ssh_fichier_known_hosts()
+    nom = ssh_nom_hote(host, port)
+    if not ssh_entree_presente(chemin, nom):
+        cle = await _assh.get_server_host_key(host, int(port or 22))
+        if cle is None:
+            raise ConnectionError("cle d'hote SSH illisible pour %s : connexion refusee (aucun repli sans "
+                                  "verification)" % nom)
+        ssh_epingler_ligne(chemin, nom, cle.export_public_key("openssh").decode("ascii"))
+    return str(chemin)
+
+
+def ssh_configurer_paramiko(client):
+    """Remplace set_missing_host_key_policy(AutoAddPolicy()) : charge le fichier epingle, epingle un hote inconnu
+    au premier contact ; une cle connue qui change leve BadHostKeyException (comportement natif de paramiko)."""
+    import paramiko
+
+    chemin = ssh_fichier_known_hosts()
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    chemin.touch(exist_ok=True)
+    client.load_host_keys(str(chemin))
+
+    class _PolitiqueTofu(paramiko.MissingHostKeyPolicy):
+        def missing_host_key(self, cl, hostname, key):
+            ssh_epingler_ligne(chemin, hostname, "%s %s" % (key.get_name(), key.get_base64()))
+            cl.get_host_keys().add(hostname, key.get_name(), key)
+
+    client.set_missing_host_key_policy(_PolitiqueTofu())
+    return chemin
+
+
 class SSHManager:
     """Gère la connexion SSH et l'exécution de commandes avec retry."""
 
@@ -232,7 +319,7 @@ class SSHManager:
                 port=settings.ssh_port,
                 username=settings.ssh_user,
                 client_keys=[str(settings.private_key_path)],
-                known_hosts=None,
+                known_hosts=await ssh_known_hosts_epingle(settings.ssh_host, settings.ssh_port),
             )
             try:
                 r = await self._connection.run("uname -s 2>/dev/null || echo UNKNOWN")
@@ -445,6 +532,8 @@ class OrchestratorManager:
 
         return await _fh(
             self,
+            user_input,
+            raw_input,
             _push_context=self._push_context,
             _execute_routing_plan=self._execute_routing_plan,
             _enrich_rag=self._enrich_rag,

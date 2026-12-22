@@ -2593,7 +2593,9 @@ def _fin_bloc_texte(lignes: list, s: int) -> int:
     commentaires // retires) ; sans accolade, l'instruction s'arrete a la ligne qui la termine."""
     prof, vu = 0, False
     for j in range(s, min(len(lignes), s + 2000)):
-        l = re.sub(r"//.*$", "", re.sub(r"(['\"`])(?:\\.|(?!\1).)*\1", "''", lignes[j]))
+        # ReDoS (CodeQL py/redos, 19/12) : `\\.` et `.` se recouvraient sur l'antislash -> retour arriere
+        # exponentiel sur une ligne JS hostile ; `[^\\]` rend les deux branches disjointes.
+        l = re.sub(r"//.*$", "", re.sub(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", "''", lignes[j]))
         for c in l:
             if c == "{":
                 prof, vu = prof + 1, True
@@ -5530,8 +5532,24 @@ def _nodes_du_job(conn, job_id: str):
         return None
 
 
+_WATCH_JOBS_COLS: frozenset[str] = frozenset({
+    "theme",
+    "idea_id",
+    "keywords_json",
+    "search_results_json",
+    "refined_json",
+    "n_ingested",
+    "n_stored",
+    "agent",
+    "error",
+})
+
+
 def _update_job(conn, job_id: str, step: str, status: str, **kwargs) -> None:
     """Met à jour l'état d'un job + broadcast SSE."""
+    for k in kwargs:
+        if k not in _WATCH_JOBS_COLS:
+            raise ValueError(f"[watch] colonne watch_jobs non autorisee : {k!r}")
     now = datetime.now(tz=timezone.utc).isoformat()
     sets = ["step=?", "status=?", "updated_at=?"]
     vals = [step, status, now]
@@ -5589,13 +5607,19 @@ def _llm_local(prompt: str, timeout: int = 180) -> str:
     # Opt-in cascade FrugalGPT via env flag
     if _o.environ.get("LAFORGE_USE_FRUGAL") == "1":
         try:
-            from nokido_agent.app.forge_frugal_cascade import cascade as _frugal
+            from nokido_agent.app.forge_llm_router import router_call
+            from nokido_agent.app.forge_share_policy import SwarmRequestContext
 
-            r = _frugal(prompt, use_case="general", max_tokens=600)
-            if r.get("response"):
-                return r["response"]
+            r = router_call(
+                prompt,
+                "general",
+                600,
+                context=SwarmRequestContext(provenance="forge_watch_agent:_llm_local"),
+            )
+            if r.get("text"):
+                return r["text"]
         except Exception as e:
-            logger.debug(f"frugal cascade KO: {e}, fallback legacy chain")
+            logger.debug(f"router_call KO: {e}, fallback legacy chain")
     try:
         from nokido_agent.app.forge_secrets import get_secret  # type: ignore
     except Exception:

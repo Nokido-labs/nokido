@@ -17,11 +17,14 @@ __FORGE_COLOR__ = "Observabilite/Trace"
 ILLISIBLE = "ILLISIBLE"
 #: Etats emis par proxy_deno/core/supervisor.ts (status = "...").
 ETATS_CONNUS = frozenset({"running", "sleeping", "stopped", "starting", "restarting",
-                          "degraded", "quarantine", "disabled"})
+                          "degraded", "quarantine", "disabled",
+                          # 18/12 : ressource explicitement absente, bloque jusqu'a rearmement explicite
+                          "blocked"})
 #: Etats qui sont une alerte meme pour un organe non essentiel.
-ETATS_ALERTE = frozenset({"degraded", "quarantine"})
+# 18/12 (revue owner) : `blocked` (ressource absente) ne remplit pas sa fonction : alerte, et KO s'il est essentiel.
+ETATS_ALERTE = frozenset({"degraded", "quarantine", "blocked"})
 #: Etats ou un organe ESSENTIEL ne remplit pas sa fonction.
-ETATS_ESSENTIEL_KO = frozenset({"stopped", "degraded", "quarantine", "restarting", "starting"})
+ETATS_ESSENTIEL_KO = frozenset({"stopped", "degraded", "quarantine", "restarting", "starting", "blocked"})
 
 
 def _texte(v, borne: int = 160):

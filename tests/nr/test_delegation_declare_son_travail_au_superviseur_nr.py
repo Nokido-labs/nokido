@@ -109,4 +109,5 @@ def test_opencode_declare_son_travail_pendant_le_tour(tmp_path, monkeypatch):
 def test_agy_et_harness_passent_par_le_meme_battement():
     import inspect
     for fn in (T._delegate_to_agy, T._delegate_to_codex, T._delegate_to_vibe):
-        assert "_battement_delegation(" in inspect.getsource(fn), fn.__name__
+        assert "_battement_delegation(" in "".join(   # 20/12 : voie enveloppee (948841519), corps dans _corps
+            inspect.getsource(getattr(T, n)) for n in (fn.__name__, fn.__name__ + "_corps") if hasattr(T, n)), fn.__name__

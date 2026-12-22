@@ -106,8 +106,9 @@ async def _demander(cle: str, etat: str) -> JSONResponse:
         # SYNCHRONE et parle au superviseur : hors de la boucle, sinon le portail gele.
         detail = await asyncio.to_thread(_agir)
     except Exception as exc:  # noqa: BLE001 — on NOMME ce qui a empeche d'agir
-        log.warning("service %s -> %s : %s", cle, etat, type(exc).__name__)
-        return JSONResponse({"ok": False, "error": "%s : %s" % (type(exc).__name__, exc)},
+        from app.web_hub import erreur_publique
+        log.warning("service %s -> %s : %s", str(cle).replace("\r", "\\r").replace("\n", "\\n"), etat, type(exc).__name__)
+        return JSONResponse({"ok": False, "error": erreur_publique(exc, "Erreur service")},
                             status_code=502)
 
     # REQUESTED != ACHIEVED. On ne dit pas « demarre » : le superviseur peut expirer en
@@ -125,7 +126,7 @@ async def _demander(cle: str, etat: str) -> JSONResponse:
 
 @router.post("/api/services/{cle}/start")
 async def api_start(cle: str) -> JSONResponse:
-    log.info("service a la demande : demarrage demande pour %s", cle)
+    log.info("service a la demande : demarrage demande pour %s", str(cle).replace("\r", "\\r").replace("\n", "\\n"))
     return await _demander(cle, "running")
 
 
@@ -136,7 +137,7 @@ async def api_stop(cle: str) -> JSONResponse:
     Sans ce verbe, la seule facon de rendre les 4,3 Go serait un redemarrage complet --
     et l'ecran proposerait une action sans retour.
     """
-    log.info("service a la demande : arret demande pour %s", cle)
+    log.info("service a la demande : arret demande pour %s", str(cle).replace("\r", "\\r").replace("\n", "\\n"))
     return await _demander(cle, "stopped")
 
 

@@ -88,17 +88,25 @@ class RAGVectorSource:
         self.expected_dim = expected_dim
 
     def load(self):
+        if isinstance(self.max_nodes, bool):
+            raise ValueError(f"max_nodes invalide : {self.max_nodes!r}")
+        limit_val = int(self.max_nodes)
+        if limit_val < 0:
+            raise ValueError(f"max_nodes negatif refuse : {limit_val}")
         conn = sqlite3.connect(str(self.db_path))
-        cur = conn.cursor()
-        q = "SELECT id, text, source, domain, embedding FROM rag_chunks WHERE embedding IS NOT NULL"
-        p = []
-        if self.domain_filter:
-            q += " AND domain = ?"
-            p.append(self.domain_filter)
-        q += f" LIMIT {self.max_nodes}"
-        cur.execute(q, p)
-        rows = cur.fetchall()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            q = "SELECT id, text, source, domain, embedding FROM rag_chunks WHERE embedding IS NOT NULL"
+            p = []
+            if self.domain_filter:
+                q += " AND domain = ?"
+                p.append(self.domain_filter)
+            q += " LIMIT ?"
+            p.append(limit_val)
+            cur.execute(q, p)
+            rows = cur.fetchall()
+        finally:
+            conn.close()
         nodes, vecs = [], []
         skipped_dim = 0
         for eid, text, src, dom, emb_raw in rows:

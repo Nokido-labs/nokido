@@ -147,6 +147,116 @@ def test_depot_git_hors_racines_refuse(
     assert appels == []
 
 
+# --- REL-PR-001 (dérogation owner 18/12) : action hub bot_publier_par_pr --------------------------------
+
+
+def _gh_pr(appels: list, reponse: dict | None = None):
+    return types.SimpleNamespace(
+        GitHubAppError=gha.GitHubAppError,
+        GitHubAppGuardError=gha.GitHubAppGuardError,
+        HeadDivergedError=gha.HeadDivergedError,
+        PrivateKeyUnreadableError=gha.PrivateKeyUnreadableError,
+        GitHubAppAPIError=gha.GitHubAppAPIError,
+        publier_par_pr=lambda *a, **kw: appels.append((a, kw))
+        or dict(reponse or {"merged": False, "verdict": "EN_ATTENTE_CONTROLES", "pr_number": 7}),
+        publier_arbre_signe=lambda *a, **kw: appels.append(("DIRECT", a)) or {},
+    )
+
+
+def _racine_git(tmp_path: Path) -> Path:
+    import subprocess
+
+    racine = tmp_path / "racine"
+    racine.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=racine, check=True, capture_output=True)
+    return racine.resolve()
+
+
+def _args_pr(depot_git: Path, **kw) -> dict:
+    a = {
+        "action": "bot_publier_par_pr",
+        "role": "publieur",
+        "depot": "Nokido-labs/nokido",
+        "branche": "main",
+        "depot_git": str(depot_git),
+        "sha_local": "1" * 40,
+        "message": "release",
+        "controles_requis": ["ci"],
+        "merge_method": "merge",
+    }
+    a.update(kw)
+    return a
+
+
+def _reg_pr(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, appels: list):
+    _installer_faux_nokido_agent(monkeypatch, True)
+    monkeypatch.setattr(fmr, "_module_github_app", lambda: _gh_pr(appels))
+    monkeypatch.setattr(fmr, "_module_oauth_route", lambda: for_mod)
+    reg = _creer_registry_minimal()
+    reg.root = _racine_git(tmp_path)
+    return reg
+
+
+def test_bot_publier_par_pr_route_vers_publier_par_pr_en_mode_pr(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    appels: list = []
+    reg = _reg_pr(monkeypatch, tmp_path, appels)
+    rep = json.loads(asyncio.run(reg.handle_github(_args_pr(reg.root), agent="owner", ring=0)))
+    assert rep["ok"] is True and rep["action"] == "bot_publier_par_pr", rep
+    assert rep["verdict"] == "EN_ATTENTE_CONTROLES"
+    assert len(appels) == 1 and appels[0][0] != "DIRECT"
+    a, kw = appels[0]
+    assert a[1] == "main" and kw["via_pr"] is True and kw["role"] == "publieur"
+    assert kw["controles_requis"] == ["ci"] and kw["merge_method"] == "merge"
+
+
+@pytest.mark.parametrize("controles", [None, "ci", {"ci": True}])
+def test_bot_publier_par_pr_controles_non_liste_400(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, controles):
+    appels: list = []
+    reg = _reg_pr(monkeypatch, tmp_path, appels)
+    rep = json.loads(asyncio.run(reg.handle_github(_args_pr(reg.root, controles_requis=controles), agent="owner", ring=0)))
+    assert rep["ok"] is False and rep["status"] == 400 and appels == []
+
+
+def test_bot_publier_par_pr_depot_git_hors_racines_403(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    appels: list = []
+    reg = _reg_pr(monkeypatch, tmp_path, appels)
+    hors = tmp_path / "depot_externe"
+    hors.mkdir()
+    rep = json.loads(asyncio.run(reg.handle_github(_args_pr(hors), agent="owner", ring=0)))
+    assert rep["ok"] is False and rep["status"] == 403 and appels == []
+
+
+@pytest.mark.parametrize(
+    "branche,admise",
+    [("main", True), ("bot/pr-main-1234abcd", True), ("bot/pr-other-1234abcd", False),
+     ("bot/pr-", False), ("feature/x", False), ("tache/x", False)],
+)
+def test_portee_publieur_vraie_config_bot_pr_main_seulement(branche: str, admise: bool):
+    """config/nokido_bot.json RÉELLE : le publieur n'écrit que main et bot/pr-main-* (motif de publier_par_pr)."""
+    if admise:
+        assert gha.verifier_cible("publieur", "Nokido-labs/nokido", branche) == "publieur"
+    else:
+        with pytest.raises(gha.GitHubAppGuardError):
+            gha.verifier_cible("publieur", "Nokido-labs/nokido", branche)
+
+
+@pytest.mark.parametrize("action", ["bot_commit", "bot_ref", "bot_publier_arbre", "bot_release_notes",
+                                    "bot_publier_par_pr"])
+def test_toute_action_bot_du_schema_atteint_le_handler_bot(monkeypatch: pytest.MonkeyPatch, action: str):
+    """18/12 : handle_github ne routait que 3 actions ; bot_release_notes (déclaré au schéma) tombait dans la
+    branche API classique (« repo requis »). Sa NR appelait _handle_github_bot directement et masquait le trou."""
+    reg = _creer_registry_minimal()
+    vus: list = []
+
+    async def _faux(args, agent, ring):
+        vus.append(args["action"])
+        return "ROUTE"
+
+    monkeypatch.setattr(reg, "_handle_github_bot", _faux)
+    assert asyncio.run(reg.handle_github({"action": action}, agent="owner", ring=0)) == "ROUTE"
+    assert vus == [action]
+
+
 def test_schema_github_declare_actions_bot_et_champs():
     src = (_RACINE / "app" / "forge_mcp_registry.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
@@ -164,7 +274,8 @@ def test_schema_github_declare_actions_bot_et_champs():
     assert schema_github is not None
     inp = schema_github["inputSchema"]
     props = inp["properties"]
-    assert props["action"]["enum"] == ["bot_commit", "bot_ref", "bot_publier_arbre"]
+    assert props["action"]["enum"] == ["bot_commit", "bot_ref", "bot_publier_arbre", "bot_release_notes",
+                                       "bot_publier_par_pr"]
     for champ in (
         "role",
         "depot",
@@ -178,6 +289,8 @@ def test_schema_github_declare_actions_bot_et_champs():
         "depot_git",
         "sha_local",
         "github_url",
+        "controles_requis",
+        "merge_method",
     ):
         assert champ in props
     assert "repo" not in inp.get("required", [])

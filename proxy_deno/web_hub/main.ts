@@ -39,7 +39,27 @@ console.log(`  PERSIST=${PERSIST_DIR}`);
 // ──────────────────────────────────────────────────────────────────────
 // Helpers
 // ──────────────────────────────────────────────────────────────────────
+// CodeQL js/stack-trace-exposure (public, 19/12) : une reponse 5xx ne porte jamais le message d'une exception ;
+// le champ `error` devient un identifiant de trace, le message reste dans le journal serveur. Les 4xx gardent
+// leurs messages voulus (route inconnue, champ manquant) ; une 4xx issue d'une exception passe par erreurClient.
+function erreurClient(e: unknown): string {
+  return e instanceof Error ? `${e.name} (requete invalide)` : "requete invalide";
+}
+
+function erreurServeur(e: unknown): Record<string, unknown> {
+  const trace = crypto.randomUUID().slice(0, 12);
+  console.error(`[erreur] trace=${trace} ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+  return { error: "erreur interne", trace };
+}
+
 function jsonResp(data: unknown, status = 200): Response {
+  if (status >= 500 && data && typeof data === "object" && typeof (data as Record<string, unknown>).error === "string"
+      && !("trace" in (data as Record<string, unknown>))) {
+    const d = data as Record<string, unknown>;
+    const trace = crypto.randomUUID().slice(0, 12);
+    console.error(`[erreur] trace=${trace} status=${status} ${d.error}`);
+    data = { ...d, error: "erreur interne", trace };
+  }
   return new Response(JSON.stringify(data), {
     status,
     headers: { "Content-Type": "application/json" },
@@ -202,7 +222,7 @@ async function handleRequest(req: Request): Promise<Response> {
       });
       return jsonResp(result);
     } catch (e) {
-      return jsonResp({ error: String(e) }, 500);
+      return jsonResp(erreurServeur(e), 500);
     }
   }
 
@@ -215,7 +235,7 @@ async function handleRequest(req: Request): Promise<Response> {
       });
       return jsonResp(result);
     } catch (e) {
-      return jsonResp({ error: String(e) }, 500);
+      return jsonResp(erreurServeur(e), 500);
     }
   }
 
@@ -255,7 +275,7 @@ async function handleRequest(req: Request): Promise<Response> {
       const evt = publishEvent(body.channel ?? "default", body.payload ?? {}, body.source ?? "deno_webhub");
       return jsonResp({ ok: true, event: evt });
     } catch (e) {
-      return jsonResp({ ok: false, error: String(e) }, 400);
+      return jsonResp({ ok: false, error: erreurClient(e) }, 400);
     }
   }
 
@@ -313,7 +333,7 @@ async function handleRequest(req: Request): Promise<Response> {
       return jsonResp({ ok: true, return_value: result ?? null,
                         duration_ms: Date.now() - t0, func: funcName });
     } catch (e) {
-      return jsonResp({ ok: false, error: String(e), duration_ms: Date.now() - t0 }, 500);
+      return jsonResp({ ok: false, ...erreurServeur(e), duration_ms: Date.now() - t0 }, 500);
     }
   }
 
@@ -351,7 +371,7 @@ Deno.serve({ port: PORT, hostname: "127.0.0.1" }, async (req) => {
     console.log(`[${req.method}] ${url.pathname} ${resp.status} ${dt}ms`);
     return resp;
   } catch (e) {
-    console.error(`[ERR] ${url.pathname} ${e}`);
-    return jsonResp({ error: String(e) }, 500);
+    console.error(`[ERR] ${url.pathname}`);
+    return jsonResp(erreurServeur(e), 500);
   }
 });

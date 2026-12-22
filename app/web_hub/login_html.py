@@ -10,6 +10,8 @@ Contraintes :
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 
 _LOGIN_HTML = """<!doctype html>
 <html lang="fr"><head>
@@ -88,17 +90,33 @@ _LOGIN_HTML = """<!doctype html>
 """
 
 
+def _safe_redirect_path(redirect_to: str | None) -> str:
+    """N'admet qu'un chemin local commencant par un unique '/' sans scheme ni backslash."""
+    if not isinstance(redirect_to, str) or not redirect_to:
+        return "/"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in redirect_to):
+        return "/"
+    if redirect_to == "/":
+        return "/"
+    if not redirect_to.startswith("/") or redirect_to[1] in ("/", "\\"):
+        return "/"
+    parsed = urlsplit(redirect_to)
+    if parsed.scheme or parsed.netloc:
+        return "/"
+    return redirect_to
+
+
 def render_login(version: str, error: str = "", redirect_to: str = "/") -> str:
     import html as _h
 
     err_html = ""
     if error:
-        err_html = f'<div class="err">{_h.escape(error)}</div>'
-    safe_redirect = redirect_to if redirect_to.startswith("/") else "/"
+        err_html = f'<div class="err">{_h.escape(error, quote=True)}</div>'
+    safe_redirect = _safe_redirect_path(redirect_to)
     return (
         _LOGIN_HTML.replace("__ERROR__", err_html)
-        .replace("__VERSION__", _h.escape(version))
-        .replace("__REDIRECT__", _h.escape(safe_redirect))
+        .replace("__VERSION__", _h.escape(version, quote=True))
+        .replace("__REDIRECT__", _h.escape(safe_redirect, quote=True))
     )
 
 

@@ -19,6 +19,11 @@ services:
     image: nokido:latest
     container_name: laforge-hub
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # read_only disabled: writes to /app/data, __pycache__, /tmp without dedicated tmpfs/volume
     ports:
       - "127.0.0.1:8766:8766"
     volumes:
@@ -46,6 +51,11 @@ services:
     image: nokido:latest
     container_name: laforge-webhub
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # read_only disabled: writes to __pycache__ and /tmp without dedicated tmpfs
     ports:
       - "127.0.0.1:7400:7400"
     volumes:
@@ -66,6 +76,12 @@ services:
     image: ollama/ollama:0.40.22@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
     container_name: laforge-ollama
     restart: unless-stopped
+    # user: root (image officielle sans utilisateur dedie)
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # read_only disabled: ollama writes models in /root/.ollama (volume ollama-models) and temp files in /tmp
     ports:
       - "127.0.0.1:11434:11434"
     volumes:
@@ -90,6 +106,11 @@ services:
     image: laforge-ml:latest
     container_name: laforge-brain-worker
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # read_only disabled: writes HF/torch caches and __pycache__ outside declared volumes
     ports:
       - "127.0.0.1:5557:5557"
     volumes:
@@ -113,6 +134,11 @@ services:
     image: netcfg-agent-mcp:latest
     container_name: laforge-netcfg-mcp
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # read_only disabled: no volume declared for netcfg data/logs/__pycache__
     ports:
       - "127.0.0.1:8767:8767"
     profiles:

@@ -1,0 +1,15 @@
+# Justifications humaines OpenVEX 0.2 pour les vulnerabilites connues des dependances de Nokido.
+#
+# Format :
+# [vulnerabilities."CVE-2026-XXXX"]
+# status = "not_affected" # | "affected" | "fixed" | "under_investigation"
+# justification = "vulnerable_code_not_in_execute_path" # obligatoire si not_affected :
+#   component_not_present | vulnerable_code_not_present |
+#   vulnerable_code_not_in_execute_path |
+#   vulnerable_code_cannot_be_controlled_by_adversary |
+#   inline_mitigations_already_exist
+# proof = "app/module.py:123" # pointeur de preuve (fichier:ligne ou NR)
+# impact_statement = "Explication concise."
+# action_statement = "Action requise si affected."
+
+[vulnerabilities]

@@ -123,9 +123,10 @@ def export_sanitized(output_path: Path, max_chunks: int = 10000, domain_filter: 
         return {"error": "DB missing"}
 
     con = sqlite3.connect(str(DB), timeout=10)
-    where = f"WHERE domain='{domain_filter}'" if domain_filter else ""
+    where = "WHERE domain=?" if domain_filter else ""
+    params = (domain_filter, max_chunks) if domain_filter else (max_chunks,)
     rows = con.execute(
-        f"SELECT id, text, source, domain, ingested_at, embedding_model FROM rag_chunks {where} LIMIT ?", (max_chunks,)
+        f"SELECT id, text, source, domain, ingested_at, embedding_model FROM rag_chunks {where} LIMIT ?", params
     ).fetchall()
     con.close()
 

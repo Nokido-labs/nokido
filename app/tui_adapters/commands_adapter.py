@@ -37,17 +37,12 @@ SUPERVISOR = "http://127.0.0.1:8765"
 
 
 def _hub_token() -> str:
-    import os as _os
+    try:
+        from nokido_agent.app.forge_secrets import get_secret
 
-    tok = _os.environ.get("FORGE_MCP_TOKEN", "")
-    if tok:
-        return tok
-    env = ROOT / "Nokido.env"
-    if env.exists():
-        for line in env.read_text(errors="ignore").splitlines():
-            if line.startswith("FORGE_MCP_TOKEN="):
-                return line.split("=", 1)[1].strip()
-    return ""
+        return get_secret("FORGE_MCP_TOKEN") or ""
+    except Exception:
+        return ""
 
 
 def _hub_call(name: str, arguments: dict, timeout: float = 30.0) -> dict:

@@ -40,7 +40,8 @@ def _interdire_appels_directs(monkeypatch):
         appels["n"] += 1
         raise AssertionError("appel direct alors que le routeur a repondu")
 
-    monkeypatch.setattr(fc, "_call_llm", _interdit)
+    # 16/12 : `_call_llm` RETIRE du module (chemin direct supprime le 15/12) ; raising=False garde la sentinelle.
+    monkeypatch.setattr(fc, "_call_llm", _interdit, raising=False)
     return appels
 
 
@@ -98,9 +99,14 @@ def test_routeur_indisponible_replie_en_le_NOMMANT(monkeypatch):
     mod.get_router = _boum
     monkeypatch.setitem(sys.modules, "forge_llm_router", mod)
     monkeypatch.setitem(sys.modules, "nokido_agent.app.forge_llm_router", mod)
-    # Ici l'ancien chemin a le droit de servir : c'est le SEUL cas.
-    monkeypatch.setattr(fc, "_call_llm", lambda *_a, **_kw: "repli direct")
+    # 15/12 (doctrine owner « degrade, jamais en securite ») : l'ancien chemin direct contournait toutes les gardes
+    # du routeur, y compris quand une garde refusait en levant. Il ne sert PLUS : echec NOMME, aucun envoi.
+    appels = []
+    # 16/12 : `_call_llm` a ete RETIRE du module (chemin direct supprime) ; raising=False garde la sentinelle si
+    # quelqu'un le reintroduit, sans casser le test tant qu'il n'existe pas.
+    monkeypatch.setattr(fc, "_call_llm", lambda *_a, **_kw: appels.append(1) or "repli direct", raising=False)
 
     r = fc.cascade("un prompt")
     assert "routeur indisponible" in r["route"]
-    assert r["response"] == "repli direct"
+    assert r["response"] is None
+    assert appels == [], "appel cloud direct sans les gardes du routeur"

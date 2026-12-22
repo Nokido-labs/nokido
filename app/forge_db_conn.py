@@ -36,7 +36,9 @@ VARIABLES ENV
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
+import re
 import sqlite3
 from typing import Optional
 from nokido_agent.app.forge_secrets import get_secret
@@ -98,6 +100,26 @@ def resolve_key(key: Optional[str] = None) -> Optional[str]:
     if key:
         return key
     return get_secret("LAFORGE_DB_KEY") or None
+
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _cle_hex(key: str) -> str:
+    """
+    Valide et normalise une passphrase SQLCipher en 64 hex (SHA-256 si besoin).
+
+    Rejete toute cle contenant un caractere de controle (NUL, newline...)
+    -> ValueError sans jamais exposer la cle brute dans le message. Une cle
+    deja 64 hex est passee telle quelle ; sinon on la hache (deterministe).
+    """
+    if not isinstance(key, str) or not key:
+        raise ValueError("cle SQLCipher absente")
+    if "\x00" in key or "\n" in key or "\r" in key:
+        raise ValueError("cle SQLCipher refusee (caractere de controle)")
+    if _HEX64.fullmatch(key):
+        return key
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 def db_engine(db_path: str, key: Optional[str] = None) -> str:
@@ -169,6 +191,19 @@ def _audit_db_access(db_path: str, direction: str, engine: str) -> None:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_db_conn.py', 168, exc_info=True)
 
 
+def valider_cle_sqlcipher(key: object) -> str:
+    """Valide une passphrase SQLCipher sans modifier sa sémantique et échappe les apostrophes.
+
+    Rejette (fail-closed, message générique sans exposer la clé) toute valeur non-str,
+    vide, ou contenant un octet NUL ou un caractère de contrôle (< 0x20 ou == 0x7F).
+    """
+    if not isinstance(key, str) or not key:
+        raise ValueError("clé SQLCipher invalide")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in key):
+        raise ValueError("clé SQLCipher invalide")
+    return key.replace("'", "''")
+
+
 def get_db(
     db_path: str,
     *,
@@ -185,7 +220,14 @@ def get_db(
     `readonly` ouvre en URI mode=ro (la DB doit exister).
     """
     db_path = os.path.realpath(db_path)  # symlink C:->V: : écrire via C: échoue (-wal en dir read-only)
-    resolved = resolve_key(key)
+    if key is not None:
+        safe = valider_cle_sqlcipher(key)
+        resolved = resolve_key(key)
+        if resolved is not None:
+            safe = valider_cle_sqlcipher(resolved)
+    else:
+        resolved = resolve_key(None)
+        safe = valider_cle_sqlcipher(resolved) if resolved is not None else None
     use_cipher = is_sqlcipher_available() and resolved is not None
 
     if readonly:
@@ -200,8 +242,6 @@ def get_db(
         from sqlcipher3 import dbapi2 as sqlcipher
 
         conn = sqlcipher.connect(uri, **connect_args)
-        # Échapper les quotes simples dans la passphrase pour PRAGMA key='...'
-        safe = resolved.replace("'", "''")
         conn.execute(f"PRAGMA key='{safe}'")
         # Sanity : force le déchiffrement de l'en-tête; lève si mauvaise clé.
         conn.execute("PRAGMA cipher_version")

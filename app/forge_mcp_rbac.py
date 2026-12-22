@@ -102,6 +102,9 @@ _TOOL_REQUIRED_RING: dict[str, int] = {
     "blackboard_read_zone": int(IntegrityRing.UNTRUSTED),
     "get_file_skeleton": int(IntegrityRing.UNTRUSTED),
     "get_function_dependencies": int(IntegrityRing.UNTRUSTED),
+    # 16/12 (derogation owner, IDN-RBAC-004) : recon locale lecture seule, plafond ancien mesure = 4
+    # (job_e33b315a05be) ; non declaree, elle aurait ete refusee a TOUS les rings une fois 004 arme.
+    "forge_deep_explore": int(IntegrityRing.UNTRUSTED),
     "forge_stats": int(IntegrityRing.UNTRUSTED),
     "biblio": int(IntegrityRing.UNTRUSTED),
     "web_search": int(IntegrityRing.UNTRUSTED),
@@ -182,10 +185,71 @@ _TOOL_REQUIRED_RING: dict[str, int] = {
 }
 
 
+# IDN-RBAC-002 (15/12, recensement docs/audits/RECENSEMENT_OUTILS_ROUTES_IDN_RBAC_002_2026-12-15.md) : outils ROUTES par
+# `dispatch` sans handle_<nom>, admis par `permissive_unknown`. Plafonds proposes, en OBSERVATION (choix owner) : le
+# refus qu'ils DONNERAIENT est journalise, rien n'est bloque. Les gardes locaux de dispatch divergent par endroits
+# (nokido_ensure_service : 4 dans _TOOL_MIN_RING, <= 2 dans son garde) : armer seulement apres mesure.
+_ROUTED_REQUIRED_RING: dict = {
+    "nokido_ensure_service": 2,
+    "forge_deep_explore": 4,
+    "forge_spawn_swarm": 2,
+    "forge_trigger_audit": 2,
+    "oracle_python_repl": 3,
+    "forge_call_dynamic": 2,
+    "forge_list_dynamic_tools": 2,
+}
+_PREFIX_REQUIRED_RING: tuple = (("dyn_", 2), ("docker_", 2), ("netcfg_", 3), ("exegol_", 1), ("ctf_", 1))
+
+
+def ring_requis_route(tool_name: str) -> Optional[int]:
+    """Plafond IDN-RBAC-002 d'un outil route (nom exact, puis prefixe) ; None = aucune regle connue."""
+    if tool_name in _ROUTED_REQUIRED_RING:
+        return _ROUTED_REQUIRED_RING[tool_name]
+    for prefixe, requis in _PREFIX_REQUIRED_RING:
+        if tool_name.startswith(prefixe):
+            return requis
+    return None
+
+
+# IDN-RBAC-006 (matrice identite), choix owner 15/12 « geler l'effectif actuel » + « observation d'abord » :
+# valeur unique par outil = min(_TOOL_REQUIRED_RING, registre._get_ring_needed sans args), generee depuis le code vivant
+# (C:/tmp/generer_rbac006_gele.py, job_1170f334181a ; egalite 96/96 avec la table f2f175d6b, job_a139132e14f3).
+# Jamais plus permissive que _TOOL_REQUIRED_RING (NR). Observation : verdict inchange, refus potentiel journalise.
+# Arme (NOKIDO_IDN_RBAC_006_ARME) : ring requis = min(actuel, gele). Les cas par action (agy_config write...) restent
+# juges par le registre en aval ; base et registre deriveront de cette table dans un lot suivant.
+_RING_GELE_IDN_RBAC_006: dict[str, int] = {
+    "absorb_rfc_knowledge": 2, "acp": 1, "agent_debate": 2, "agent_recv": 2, "agent_send": 2, "agy_add_dir": 2,
+    "agy_config": 3, "agy_run": 2, "alertes": 2, "ask": 3, "ask_agent": 1, "ask_claude": 2,
+    "ask_gemini": 2, "auto_ingest": 2, "auto_test": 2, "biblio": 3, "blackboard_propose_fact": 2, "blackboard_read_zone": 2,
+    "browser": 2, "bundle": 2, "bundle_read": 2, "conseiller": 2, "crawl": 3, "cross_platform_fs": 2,
+    "delegate_to_local_scout": 2, "docker_action": 2, "emit_telemetry": 2, "event": 2, "event_fetch_archived": 2, "event_history": 2,
+    # 17/12 (choix owner « geler a 2 ») : event etait gele a 0 alors que la base forge_tools rend 2 (job_1a0b7bd2b008,
+    # changement de base non trace par git, auteur INCONNU) ; BUS-C01 (573c00e2c) fait publier les agents sur le bus.
+    # 2 reste plus strict que _TOOL_REQUIRED_RING (3).
+    # 17/12 : IDN-RBAC-004 (e5d8381c9) a declare forge_deep_explore au plafond 4 sans le geler ici ; effectif vivant
+    # mesure = min(4, base forge_tools 4) = 4 (job_1a0b7bd2b008) : aucun acces change.
+    "forge_deep_explore": 4,
+    "event_publish": 2, "execute": 2, "forge_stats": 2, "formes": 2, "get_file_skeleton": 2, "get_function_dependencies": 2,
+    "get_mode": 2, "github": 2, "governed_edit": 3, "graph_cve_propagate": 2, "graph_edge_score": 2, "graph_ppr": 2,
+    "hub": 3, "index_result": 1, "introspect": 2, "list_providers": 2, "loop_orchestrate": 2, "manage_forge_lifecycle": 1,
+    "md": 2, "memory": 2, "netcfg": 2, "notify": 3, "orchestrate": 2, "plan": 2,
+    "poll": 3, "ps_agent": 2, "ps_run": 2, "query": 2, "query_documentation": 2, "query_json": 2,
+    "query_local_json": 2, "quota_model": 2, "quota_report": 2, "quota_status": 2, "rag": 3, "react_orchestrate": 2,
+    "read": 3, "read_function_body": 2, "research_agent": 3, "route_dt": 2, "route_task": 3, "run": 2,
+    "search_local_file": 2, "search_recent": 2, "secret": 1, "set_mode": 0, "skill": 3, "task": 3,
+    "task_assign": 2, "task_claim": 2, "task_result": 2, "task_status": 2, "tool_scope": 2, "trigger_autonomous_evolution": 1,
+    "trusted_script": 1, "web_search": 3, "web_search_rag": 2, "whoami": 2, "write": 2,
+}
+
+
 def check_tool_capability(
-    tool_name: str, agent: Optional[str], ring: int, permissive_unknown: bool = True
+    tool_name: str, agent: Optional[str], ring: int, permissive_unknown: bool = False
 ) -> tuple[bool, str]:
     """Verifie si agent (ring N) peut invoquer tool_name.
+
+    IDN-RBAC-001 (15/12) : un outil ABSENT de `_TOOL_REQUIRED_RING` est REFUSE par defaut. Seul un appelant qui
+    decide explicitement (`permissive_unknown=True`, aujourd'hui `dispatch` pour les outils routes -- IDN-RBAC-002)
+    l'admet. Mesure avant bascule : `dispatch` etait le seul appelant de production et passe deja le parametre.
 
     Convention Nokido : ring INFERIEUR = PLUS de droits.
     Autorise si agent_ring <= required_ring (max admis pour le tool).
@@ -206,8 +270,19 @@ def check_tool_capability(
     required = _TOOL_REQUIRED_RING.get(tool_name)
     if required is None:
         if permissive_unknown:
+            _obs = ring_requis_route(tool_name)
+            if _obs is not None and int(ring) > _obs:
+                logger.warning("[IDN-RBAC-002 observation] aurait refuse : outil=%s ring=%s plafond=%s agent=%s",
+                               tool_name, ring, _obs, agent)
             return True, "tool_unmapped_permissive_default"
         return False, f"tool '{tool_name}' not in RBAC mapping"
+    gele = _RING_GELE_IDN_RBAC_006.get(tool_name)
+    if gele is not None and int(gele) < int(required):
+        if os.getenv("NOKIDO_IDN_RBAC_006_ARME"):
+            required = int(gele)
+        elif int(gele) < int(ring) <= int(required):
+            logger.warning("[IDN-RBAC-006 observation] aurait refuse : outil=%s ring=%s gele=%s actuel=%s agent=%s",
+                           tool_name, ring, gele, required, agent)
     if int(ring) <= int(required):
         return True, "ring_sufficient"
     reason = f"insufficient ring (got {ring}, max {required}) for tool '{tool_name}' agent={agent}"

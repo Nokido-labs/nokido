@@ -3,8 +3,8 @@ type: guide
 title: 05 — Providers LLM
 status: stable
 resource: repo://docs/wiki/05-LLM-Providers.fr.md
-generated: {by: forge_wiki_modules@e7f2d98d9366e17366e53a08de679bdb4ee0560b, at: 2026-09-22T13:02:47+00:00}
-empreinte: 9ad776c065a0bd5c
+generated: {by: forge_wiki_modules@bdf3c89cd8b847dc70bc86f214ae493f1d6a4136, at: 2026-09-22T13:02:47+00:00}
+empreinte: cc639433f1427d64
 ---
 
 # 05 — Providers LLM
@@ -84,7 +84,7 @@ La cascade est configurée dans `app/forge_provider_specs.py::PROVIDER_SPECS` et
 
 Quand tu appelles `ask(provider="auto", ...)`, le router :
 
-1. Détecte le *use_case* depuis le prompt (heuristique + `forge_dt_router`).
+1. Détecte le *use_case* depuis le prompt (`forge_llm_router_dt.route_with_dt`).
 2. Construit une chaîne cascade pour ce use_case (local → free → payant).
 3. Pour chaque provider :
    - Skip si quota > 80% (`forge_provider_quota.should_skip`).

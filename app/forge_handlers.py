@@ -1,15 +1,19 @@
 """Fournit a la TUI Nokido des handlers @commande, le routage des requetes et l'arret.
 
 Definit _handle_mode, _handle_role, _handle_mem, _check_ollama_models,
-process_user_input, run_collaboration, run_comite, get_remote_context, on_unmount,
-do_scan, do_scan_basic ; re-exporte _handle_proxy, _handle_loop, _handle_audit,
+process_user_input, run_collaboration, run_comite, get_remote_context, on_unmount ; re-exporte _handle_proxy, _handle_loop, _handle_audit,
 handle_evolve... depuis forge_handler_*. Chaque handler recoit l'app en argument.
 Effets : appels Ollama (ollama_parallel, ollama_call, GET ollama_tags_url) ;
 on_unmount tue les processus enfants (taskkill ou SIGTERM). Appele par Nokido.py,
-forge_core_models.py, forge_commands.py. Attention : _handle_rag y est un stub vide,
-et des noms utilises (chat, agents, debug_log) ne sont pas definis ici.
+forge_core_models.py, forge_commands.py. Attention : _handle_rag y est un stub vide.
+19/12 : plus aucun nom indefini (ruff --isolated F821 a 0, cliquet test_f821_fichiers_exclus_assainis_nr).
 """
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # annotation seulement (19/12, ruff F821 en mode isole)
+    from textual.app import ComposeResult
 
 # Imports oublies, mesures le 2026-09-08 : chacun etait une NameError qui
 # attendait que son chemin soit emprunte (datetime.now() L174, sys.platform
@@ -133,6 +137,9 @@ async def _handle_loop(app: object, args: str) -> None:
 
         # Auto-indexation avant de démarrer
         await app._index_self_in_rag()
+
+        # 19/12 (ruff F821) : nom jamais importe ici -> `@loop` levait NameError apres l'auto-indexation.
+        from nokido_agent.app.forge_code import ImprovementOrchestrator
 
         orchestrator = ImprovementOrchestrator(
             forge_context.get_settings().ollama_url,
@@ -481,125 +488,12 @@ async def _handle_role(app: object, args: str) -> None:
         )
 
 
-async def do_scan(_subnet: object = None) -> None:
-    """Do scan.
-
-    Args:
-        _subnet: Description.
-    """
-    _rag = _g_rag()
-    try:
-        nd = NetworkDiscovery(_subnet)
-        # snif.py expose run() synchrone → on_thread pour ne pas bloquer
-        import asyncio as _aio
-
-        if hasattr(nd, "run_async"):
-            devs = await nd.run_async(inject_rag=_rag)
-        elif hasattr(nd, "scan_async"):
-            devs = await nd.scan_async()
-        elif hasattr(nd, "run_subnet"):
-            devs = await _aio.to_thread(nd.run_subnet)
-        elif hasattr(nd, "run"):
-            # méthode synchrone → thread pour ne pas bloquer l'event loop
-            devs = await _aio.to_thread(nd.run)
-        elif hasattr(nd, "scan"):
-            devs = await _aio.to_thread(nd.scan)
-        else:
-            meths = [m for m in dir(nd) if not m.startswith("_")]
-            raise AttributeError(f"NetworkDiscovery : aucune méthode de scan trouvée. Disponibles : {meths}")
-        chat.write(f"[green]✅ {len(devs)} appareil(s) sur {_subnet} :[/]")
-        for d in devs:
-            ip = d.get("ip", "?")
-            host = d.get("hostname") or ""
-            os_ = d.get("os") or ""
-            pts = ", ".join(str(p) for p in (d.get("ports") or [])[:6])
-            protos = ", ".join(d.get("protocols") or [])
-            line = f"  [bold]{ip:<16}[/]"
-            if host:
-                line += f" [dim]{host[:20]}[/]"
-            if os_:
-                line += f" · [#79c0ff]{os_[:30]}[/]"
-            if pts:
-                line += f" · ports:[cyan]{pts}[/]"
-            if protos:
-                line += f" · [#8b949e]{protos}[/]"
-            chat.write(line)
-        # Afficher la topologie si NetworkX disponible
-        topo = nd.topology_summary()
-        if topo:
-            chat.write(f"[bold]Topologie ({len(topo)} nœuds) :[/]")
-            for node in topo[:8]:
-                neighbors = ", ".join(node["neighbors"][:4])
-                chat.write(f"  [dim]{node['node']:<16}[/] ↔ {neighbors or 'isolé'}")
-            if len(topo) > 8:
-                chat.write(f"  [dim]… +{len(topo) - 8} nœuds[/]")
-            chat.write("[dim]Résultats injectés dans le RAG ✅[/]")
-        debug_log("SECU", "@scan", "Terminé", {"subnet": _subnet, "count": len(devs)})
-    except Exception as _e:
-        chat.write(f"[red]❌ Scan: {escape(str(_e))}[/]")
+# `do_scan` (copie morte) RETIREE le 2026-12-19 : `chat` y etait un nom libre (ruff F821, fermeture coupee de sa
+# commande @scan) et aucun code de production ne l'appelait ; seule sert la fermeture de forge_at_dispatch.handle_at_scan.
 
 
-async def do_scan_basic(_subnet: object = None) -> object:
-    """Do scan basic.
-
-    Args:
-        _subnet: Description.
-    """
-    import ipaddress, socket as _sock, concurrent.futures as _cf
-
-    try:
-        net = ipaddress.ip_network(_subnet, strict=False)
-    except ValueError:
-        chat.write(f"[red]❌ Subnet invalide : {_subnet}[/]")
-        return
-    PORTS = [21, 22, 23, 25, 80, 443, 445, 3306, 3389, 8080, 8443, 8888, 161]
-    TIMEOUT = 0.08  # 80ms — suffisant sur LAN
-
-    def _probe(ip_s: object) -> object:
-        """Probe.
-
-        Args:
-            ip_s: Description.
-        """
-        open_p, hostname = [], ""
-        for p in PORTS:
-            try:
-                s = _sock.socket()
-                s.settimeout(TIMEOUT)
-                if s.connect_ex((ip_s, p)) == 0:
-                    open_p.append(p)
-                s.close()
-            except Exception:
-                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_handlers.py', 578, exc_info=True)
-        if open_p:  # DNS seulement si hôte actif
-            try:
-                hostname = _sock.gethostbyaddr(ip_s)[0]
-            except Exception:
-                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_handlers.py', 583, exc_info=True)
-        return ip_s, hostname, open_p
-
-    hosts = [str(h) for h in list(net.hosts())[:254]]
-    chat.write(f"[dim]  Sonde {len(hosts)} hôtes ({len(PORTS)} ports, timeout={int(TIMEOUT * 1000)}ms)…[/]")
-    found = []
-    loop = asyncio.get_event_loop()
-    with _cf.ThreadPoolExecutor(max_workers=128) as ex:
-        for ip_s, host, ports in await loop.run_in_executor(None, lambda: list(ex.map(_probe, hosts))):
-            if ports:
-                found.append((ip_s, host, ports))
-    if found:
-        chat.write(f"[green]✅ {len(found)} hôte(s) actif(s) :[/]")
-        for ip_s, host, ports in sorted(found, key=lambda x: list(map(int, x[0].split(".")))):
-            svc = {22: "SSH", 23: "Telnet", 80: "HTTP", 443: "HTTPS", 445: "SMB", 3389: "RDP", 3306: "MySQL", 21: "FTP"}
-            line = f"  [bold]{ip_s:<16}[/]"
-            if host:
-                line += f" [dim]{host[:25]}[/]"
-            line += (
-                " · " + "[cyan]" + ", ".join(f"{p}({svc.get(p, '')})" if p in svc else str(p) for p in ports) + "[/]"
-            )
-            chat.write(line)
-    else:
-        chat.write(f"[dim]Aucun hôte actif détecté sur {_subnet}[/]")
-    debug_log("SECU", "@scan", "Terminé (basique)", {"subnet": _subnet, "count": len(found)})
+# `do_scan_basic` (copie morte) RETIREE le 2026-12-19 : `chat` y etait un nom libre (ruff F821) et aucun code de
+# production ne l'appelait ; seules servent les fermetures locales de forge_at_dispatch et forge_dispatch_network.
 
 
 # _validate_suggestion_async — voir forge_handler_rag.py
@@ -855,10 +749,19 @@ async def process_user_input(
     self,
     user_input: str,
     raw_input: Optional[str] = None,
+    *,
+    agents,
+    _push_context,
+    _execute_routing_plan,
+    _enrich_rag,
 ) -> Tuple[str, str, Optional[str]]:
     """
     Pipeline de routage complet avec logs à chaque étape.
     Retourne (response, agent_type_used, cmd_to_inject).
+
+    19/12 (ruff F821) : `agents` et les trois methodes etaient lues comme des GLOBAUX inexistants alors que
+    forge_core_models les passait en arguments nommes non declares -> TypeError puis NameError a chaque appel.
+    Elles sont desormais des dependances injectees, nommees, obligatoires.
 
     raw_input : la demande brute de l'utilisateur, sans les injections de
     contexte [CONTEXTE CIBLE] ni [RÉSULTATS WEB]. Si None, on tente de
@@ -1122,27 +1025,16 @@ async def on_unmount(app: object) -> None:
     try:
         pid = os.getpid()
         if sys.platform == "win32":
-            # Tuer les enfants SEULEMENT, pas le parent
-            # wmic donne la liste des enfants d'un PID
-            import subprocess
+            # Tuer les enfants SEULEMENT, pas le parent. Avant le 15/12 : `wmic` (absent de Windows 11 26xxx, la liste
+            # revenait vide sans un mot) puis `os.system("taskkill ...")`, un shell deguise (audit z.ai v2, A30-6).
+            import psutil
 
-            result = subprocess.run(
-                f"wmic process where (ParentProcessId={pid}) get ProcessId /format:list",
-                capture_output=True,
-                text=True,
-                shell=True,
-                timeout=5,
-            errors="replace")
-            for line in result.stdout.strip().split("\n"):
-                line = line.strip()
-                if line.startswith("ProcessId="):
-                    child_pid = line.split("=")[1].strip()
-                    if child_pid and child_pid.isdigit():
-                        try:
-                            os.system(f"taskkill /F /T /PID {child_pid} >nul 2>&1")
-                            logger.debug(f"[shutdown] killed child PID {child_pid}")
-                        except Exception:
-                            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_handlers.py', 1150, exc_info=True)
+            for enfant in psutil.Process(pid).children(recursive=True):
+                try:
+                    enfant.kill()
+                    logger.debug(f"[shutdown] killed child PID {enfant.pid}")
+                except psutil.Error:
+                    __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_handlers.py', 1136, exc_info=True)
         else:
             # Unix : envoyer SIGTERM aux enfants via le process group
             import signal

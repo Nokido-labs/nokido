@@ -9,6 +9,7 @@ from __future__ import annotations
 
 __FORGE_COLOR__ = "interface/ui_swarm : graphe agents -> taches de l'essaim (tasks.db, vis-network)"
 
+import html
 from pathlib import Path
 
 ICI = Path(__file__).resolve().parent
@@ -45,8 +46,9 @@ def graphe_taches(lignes, borne: int = BORNE) -> dict:
             nodes.append({"id": "agent:" + agent, "label": agent, "groupe": "agent", "shape": "box"})
         statut = str(statut or "?")
         nid = "tache:" + str(tid)
+        titre = html.escape("%s [%s]\n%s" % (tid, statut, str(desc or "")[:200]), quote=True)
         nodes.append({"id": nid, "label": str(tid)[:22], "groupe": "item", "statut": statut,
                       "color": COULEURS.get(statut, COULEUR_INCONNUE),
-                      "title": "%s [%s]\n%s" % (tid, statut, str(desc or "")[:200])})
+                      "title": titre})
         edges.append({"from": "agent:" + agent, "to": nid})
     return {"nodes": nodes, "edges": edges, "libelle": "taches", "ecartees": max(0, len(lignes) - len(gardees))}

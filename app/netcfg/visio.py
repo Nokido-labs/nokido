@@ -1,7 +1,38 @@
+import os
 import zipfile
 import lxml.etree as ET
 from pathlib import Path
 from typing import List, Dict, Any
+
+# Page XML lue au plus (zip a forte compression = bombe) ; module-level pour le NR.
+PAGE_MAX_OCTETS = 20 * 1024 * 1024
+
+
+def _parseur_xml_sur():
+    """Parseur sans entites externes, sans DTD ni reseau (XXE), sans arbre geant."""
+    return ET.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+
+
+def dossier_visio_autorise() -> str:
+    """Seul dossier d'ou une requete HTTP peut faire lire un .vsdx (env LAFORGE_NETCFG_VISIO_DIR)."""
+    defaut = Path(__file__).resolve().parent.parent.parent / "Template visio"
+    return os.path.realpath(os.environ.get("LAFORGE_NETCFG_VISIO_DIR") or str(defaut))
+
+
+def chemin_visio_admis(brut: str) -> str:
+    """Chemin .vsdx confine au dossier autorise (relatif = contre ce dossier), sinon ValueError.
+
+    Barriere de path-injection (CodeQL py/path-injection) : realpath puis prefixe du
+    dossier + separateur ; le message ne renvoie jamais le chemin recu."""
+    base = dossier_visio_autorise()
+    if not isinstance(brut, str) or not brut or "\x00" in brut:
+        raise ValueError("chemin Visio refuse")
+    candidat = os.path.realpath(os.path.join(base, brut))
+    if not candidat.startswith(base + os.sep):
+        raise ValueError("chemin Visio refuse : hors du dossier autorise")
+    if not candidat.lower().endswith(".vsdx"):
+        raise ValueError("chemin Visio refuse : suffixe .vsdx attendu")
+    return candidat
 
 
 class VisioParser:
@@ -31,16 +62,18 @@ class VisioParser:
                 # Les propriétés sont souvent dans visio/pages/_rels/page1.xml.rels
                 # ou directement dans les Data de la shape.
 
-                try:
-                    page_content = z.read("visio/pages/page1.xml")
-                except KeyError:
+                nom_page = "visio/pages/page1.xml"
+                if nom_page not in z.namelist():
                     # Tenter de lister pour trouver le bon chemin si différent
                     pages = [f for f in z.namelist() if f.startswith("visio/pages/page") and f.endswith(".xml")]
                     if not pages:
                         raise ValueError("Aucune page trouvée dans le fichier VSDX")
-                    page_content = z.read(pages[0])
+                    nom_page = pages[0]
+                if z.getinfo(nom_page).file_size > PAGE_MAX_OCTETS:
+                    raise ValueError("page Visio trop grosse")
+                page_content = z.read(nom_page)
 
-                root = ET.fromstring(page_content)
+                root = ET.fromstring(page_content, parser=_parseur_xml_sur())
 
                 # Namespace Visio
                 ns = {"v": "http://schemas.microsoft.com/office/visio/2012/main"}

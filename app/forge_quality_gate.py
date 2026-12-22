@@ -72,10 +72,18 @@ class QualityGate:
                 [sys.executable, "-m", "pylint", file_path, "--score=y"], capture_output=True, text=True, timeout=30
             , errors="replace")
             m = re.search(r"rated at (-?\d+\.?\d*)/10", r.stdout or "")
-            if m is None:
+            # 16/12 : pylint force la note a 0 des qu'un message FATAL (F0xxx) sort -- analyse impossible, pas
+            # qualite nulle (forge_llm_router : 9.26 hors commit, « 0.0/10 » au gate). Fatal -> ILLISIBLE, ligne citee.
+            # NR test_quality_gate_fatal_illisible_nr.py.
+            fatals = [l.strip() for l in (r.stdout or "").splitlines() if re.search(r": F\d{4}:", l)]
+            if fatals:
+                illisibles.append(f"pylint ILLISIBLE (fatal) : {fatals[0][:200]}")
+            elif m is None:
                 illisibles.append(f"pylint ILLISIBLE (rc={r.returncode}) : {_extrait(r)}")
             elif float(m.group(1)) < self.min_pylint:
-                errors.append(f"pylint {float(m.group(1)):.1f}/10 < {self.min_pylint}")
+                # 17/12 : note BRUTE de pylint ; « :.1f » affichait « 7.0/10 < 7.0 » pour 6.96 (NR test_quality_gate_affichage_score_brut_nr)
+                _note = f"{float(m.group(1)):.2f}"  # 6.96 -> « 6.96 », 5.00 -> « 5.0 » (forme lue par les NR existants)
+                errors.append(f"pylint {_note[:-1] if _note.endswith('0') else _note}/10 < {self.min_pylint}")
         except subprocess.TimeoutExpired:
             illisibles.append("pylint ILLISIBLE : delai de 30 s depasse")
 

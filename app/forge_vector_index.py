@@ -133,6 +133,7 @@ class VectorIndex:
         Retourne le nombre de vecteurs indexés.
         """
         t0 = time.perf_counter()
+        limit_val = int(limit) if limit else None
         conn = sqlite3.connect(str(self._db), timeout=60)
         conn.execute("PRAGMA cache_size=-32000")
 
@@ -152,16 +153,18 @@ class VectorIndex:
             where += f" AND domain IN ({ph})"
             params.extend(domains)
         q = f"SELECT id, embedding FROM rag_chunks WHERE {where}"
-        if limit:
-            q += f" LIMIT {limit}"
+        q_params = list(params)
+        if limit_val:
+            q += " LIMIT ?"
+            q_params.append(limit_val)
 
         # COMBIEN, avant de reserver. Ce COUNT coute 1,9 s mesure sur la base reelle :
         # payer 1,9 s pour ne pas materialiser 4,7 Go d'objets Python est un bon change.
         n_attendu = int(
             conn.execute(f"SELECT COUNT(*) FROM rag_chunks WHERE {where}",
                          params).fetchone()[0] or 0)
-        if limit:
-            n_attendu = min(n_attendu, int(limit))
+        if limit_val:
+            n_attendu = min(n_attendu, limit_val)
         if not n_attendu:
             conn.close()
             logger.warning("VectorIndex.load: aucun vecteur trouvé")
@@ -176,7 +179,7 @@ class VectorIndex:
         # Le curseur est parcouru PARESSEUSEMENT : a aucun moment la base entiere
         # n'est en memoire. Les vecteurs ecartes sont COMPTES, d'ou un decompte reel
         # `i` qui peut finir sous `n_attendu`.
-        for chunk_id, blob in conn.execute(q, params):
+        for chunk_id, blob in conn.execute(q, q_params):
             if i >= n_attendu:
                 break
             if not isinstance(blob, (bytes, bytearray, memoryview)):

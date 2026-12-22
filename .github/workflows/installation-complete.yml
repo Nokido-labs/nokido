@@ -36,6 +36,30 @@ jobs:
   # par l'importeur. Brouillon absent = repetition ROUGE, jamais un repli silencieux sur un vieux pack.
   # Seul job en `contents: write` : l'API ne montre un brouillon qu'a qui peut pousser. Il ne fait que LIRE la release
   # et le pyproject (checkout clairseme), sans executer de code du depot.
+  # OSPS-BR-01.01 (19/12, decision owner) : les deux entrees LIBRES du dispatch sont validees par liste blanche AVANT
+  # tout usage. `paquet` part vers pip : sans garde, une spec `git+https://...` ou un autre paquet s'installerait.
+  # Valeurs lues par l'environnement, jamais interpolees dans le script.
+  entrees:
+    name: Validation des entrees
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Liste blanche paquet / pack_version
+        env:
+          SPEC_PAQUET: ${{ inputs.paquet }}
+          PACK_VERSION: ${{ inputs.pack_version }}
+        run: |
+          set -eu
+          if [ -n "$SPEC_PAQUET" ] && [ "$SPEC_PAQUET" != "construire" ] \
+             && ! printf '%s' "$SPEC_PAQUET" | grep -Eq '^nokido-agent(\[[a-z0-9_,-]+\])?(==[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.+-]*)?)?$'; then
+            echo "::error::entree paquet refusee : 'construire' ou nokido-agent[extras]==X.Y.Z seulement"; exit 1
+          fi
+          if [ -n "$PACK_VERSION" ] && ! printf '%s' "$PACK_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.+-]*)?$'; then
+            echo "::error::entree pack_version refusee : X.Y.Z seulement"; exit 1
+          fi
+          echo "entrees valides"
+
   pack-candidat:
     name: Pack candidat (release brouillon)
     if: github.event_name == 'push'
@@ -79,9 +103,9 @@ jobs:
 
   installation:
     name: Installation complete ${{ matrix.os }}
-    needs: [pack-candidat]
+    needs: [entrees, pack-candidat]
     # dispatch (livrables PUBLIES) : pack-candidat est saute ; repetition : il doit avoir reussi
-    if: ${{ always() && (needs.pack-candidat.result == 'success' || needs.pack-candidat.result == 'skipped') }}
+    if: ${{ always() && needs.entrees.result == 'success' && (needs.pack-candidat.result == 'success' || needs.pack-candidat.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     strategy:
@@ -195,8 +219,8 @@ jobs:
   # desinstallation et residus. Le clone ne sert qu'a fournir le script : cwd et PYTHONPATH l'excluent du parcours.
   paquet:
     name: Parcours paquet ${{ matrix.os }}
-    needs: [pack-candidat]
-    if: ${{ always() && (needs.pack-candidat.result == 'success' || needs.pack-candidat.result == 'skipped') }}
+    needs: [entrees, pack-candidat]
+    if: ${{ always() && needs.entrees.result == 'success' && (needs.pack-candidat.result == 'success' || needs.pack-candidat.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:

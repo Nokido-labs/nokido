@@ -63,7 +63,8 @@ def client_auth_on(monkeypatch, admin_token):
     from app.web_hub.jti_cache import revocation_cache
     login_rate_limiter._by_ip.clear()  # noqa: SLF001
     revocation_cache.clear()
-    return TestClient(app)
+    # Garde CSRF du portail (46bb0d227) : les ecritures (logout) exigent la meme origine.
+    return TestClient(app, headers={"Origin": "http://testserver"})
 
 
 # -------------------------------------------------------------------

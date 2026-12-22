@@ -990,6 +990,86 @@ def history(limit: int = 20) -> list[dict]:
         con.close()
 
 
+def auditer_chaine_attestations(
+    attestations: dict,
+    *,
+    jwks: dict | None = None,
+    requises: tuple[str, ...] = ("E2", "E3", "E4", "E5", "E6"),
+    fichiers_contenu: dict[str, bytes] | None = None,
+    algorithmes_autorises: tuple[str, ...] = ("ES256",),
+) -> dict:
+    """PROV-LIVR-001 (Pas 8) : signale tout maillon manquant, non signe ou contredit par le contenu reel."""
+    import hashlib
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+
+    findings: list[dict] = []
+    att_map = attestations or {}
+    for etape in requises:
+        item = att_map.get(etape)
+        if not item:
+            findings.append({
+                "kind": "attestation_manquante",
+                "target": str(etape),
+                "severity": "high",
+                "detail": f"maillon {etape} absent de la chaine d'attestations",
+            })
+            continue
+        stmt = item
+        if isinstance(item, dict) and "payloadType" in item and "signatures" in item:
+            if not jwks:
+                findings.append({
+                    "kind": "attestation_non_verifiable",
+                    "target": str(etape),
+                    "severity": "high",
+                    "detail": f"maillon {etape} : aucune cle publique (jwks) fournie pour verifier DSSE",
+                })
+                continue
+            stmt_verif, motif = sh.verifier_dsse(
+                item,
+                jwks,
+                payload_type_attendu=sh.DSSE_PAYLOAD_TYPE_INTOTO,
+                algorithmes_autorises=algorithmes_autorises,
+            )
+            if motif or not isinstance(stmt_verif, dict):
+                findings.append({
+                    "kind": "attestation_signature_invalide",
+                    "target": str(etape),
+                    "severity": "high",
+                    "detail": f"maillon {etape} : signature DSSE refusee ({motif})",
+                })
+                continue
+            stmt = stmt_verif
+        pred = stmt.get("predicate") if isinstance(stmt, dict) else None
+        if etape == "E2" and isinstance(pred, dict):
+            ex = str(pred.get("agent_executant") or "").strip().lower()
+            integ = str(pred.get("agent_integrateur") or "").strip().lower()
+            if not ex or not integ or ex == integ:
+                findings.append({
+                    "kind": "attestation_auto_validee",
+                    "target": str(etape),
+                    "severity": "high",
+                    "detail": "maillon E2 (delivery) auto-valide : executant == integrateur",
+                })
+        if fichiers_contenu is not None and isinstance(stmt, dict):
+            for suj in (stmt.get("subject") or []):
+                nom = suj.get("name") if isinstance(suj, dict) else None
+                att_sha = ((suj.get("digest") or {}).get("sha256")) if isinstance(suj, dict) else None
+                if nom in fichiers_contenu and att_sha:
+                    reel = hashlib.sha256(fichiers_contenu[nom]).hexdigest()
+                    if reel != att_sha:
+                        findings.append({
+                            "kind": "attestation_contredite_contenu",
+                            "target": f"{etape}:{nom}",
+                            "severity": "high",
+                            "detail": (f"maillon {etape} ({nom}) contredit par le contenu reel : "
+                                       f"atteste {att_sha[:12]}, observe {reel[:12]}"),
+                        })
+    return {"ok": not findings, "findings": findings, "count": len(findings)}
+
+
 def _main() -> int:
     ap = argparse.ArgumentParser(description="Integrite de livraison (declare vs reel)")
     ap.add_argument("--scan", action="store_true")

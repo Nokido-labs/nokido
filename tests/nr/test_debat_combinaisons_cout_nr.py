@@ -35,7 +35,7 @@ def _preflight(*eligibles) -> dict:
 SPECS = {
     "libre": {"tier": "free", "cost_usd_per_1m_in": 0.0, "cost_usd_per_1m_out": 0.0},
     "maison": {"tier": "local", "cost_usd_per_1m_in": 0.0, "cost_usd_per_1m_out": 0.0},
-    "payant": {"tier": "paid_api", "cost_usd_per_1m_in": 2.0, "cost_usd_per_1m_out": 10.0, "model": "gros-1"},
+    "payant": {"tier": "paid_api", "cost_usd_per_1m_in": 2.0, "cost_usd_per_1m_out": 10.0, "model": "gros-1"},  # gitleaks:allow
     "abonne": {"tier": "subscription_quota", "cost_usd_per_1m_in": 0.0, "cost_usd_per_1m_out": 0.0},
     "sans_prix": {"tier": "paid_api"},
 }

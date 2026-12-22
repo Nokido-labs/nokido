@@ -230,7 +230,14 @@ def test_sans_env_comportement_inchange(monkeypatch):
     try:
         assert len(FakePopen.instances) == 1
         pop = FakePopen.instances[0]
-        assert pop.kwargs.get("env") is None
+        # SEC-CMP-001 (e4e5d3876) : en mode `enforce` (defaut) l'enfant recoit la LISTE BLANCHE, jamais os.environ
+        # entier ; hors enforce, aucun env n'est impose (comportement d'origine).
+        if CLI.mode_env_delegue() == "enforce":
+            env = pop.kwargs.get("env")
+            assert isinstance(env, dict) and env is not os.environ
+            assert set(env) <= set(os.environ) | {"PYTHONIOENCODING", "PYTHONUTF8"}
+        else:
+            assert pop.kwargs.get("env") is None
         assert dict(os.environ) == copie_avant
     finally:
         client.close()

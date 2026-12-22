@@ -349,7 +349,7 @@ async def health() -> dict:
             out["ok"] = False
     except Exception as e:
         out["checks"]["hub"] = {"ok": False, "latency_ms": None,
-                                "error": f"{type(e).__name__}: {e}"[:120]}
+                                "error": type(e).__name__}  # CodeQL 271 : type seul, jamais le texte
         out["ok"] = False
 
     # Logs frais
@@ -383,17 +383,11 @@ async def list_tools() -> dict:
         return {"ok": True, "data": result}
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout,
             httpx.PoolTimeout, ConnectionError, TimeoutError) as e:
-        # DEPENDANCE INJOIGNABLE != DEFAUT DU PORTAIL. Mesure 2026-09-06 : la CI a rougi
-        # sur `/mcp_lab/api/tools -> 502` pendant une coupure PASSAGERE du hub, alors que
-        # cette page etait saine -- le gate a lu « erreur serveur » la ou il fallait lire
-        # « amont muet ». Le corps distingue deja un service on-demand eteint (503,
-        # legitime) d'une panne (500+) : une dependance absente releve de la meme
-        # famille. Le 502 reste pour ce qui EST une panne de passerelle : le hub a
-        # repondu, mais mal.
-        raise HTTPException(503, f"hub injoignable ({type(e).__name__}: {e}) -- "
-                                 f"dependance absente, pas un defaut de cette page")
+        from app.web_hub import erreur_publique
+        raise HTTPException(503, erreur_publique(e, "hub injoignable (dependance absente)"))
     except Exception as e:
-        raise HTTPException(502, f"hub tools/list failed: {type(e).__name__}: {e}")
+        from app.web_hub import erreur_publique
+        raise HTTPException(502, erreur_publique(e, "hub tools/list failed"))
 
 
 @router.get("/api/form/{tool}", response_class=HTMLResponse)
@@ -419,7 +413,8 @@ async def tool_form(tool: str):
         html = render_form_html(_re.sub(r"\W", "_", tool), spec.get("inputSchema") or {}, action="#")
         return HTMLResponse(html)
     except Exception as e:
-        return HTMLResponse(f'<p class="nk-console-err">form err: {_echap(str(e))}</p>', status_code=500)
+        from app.web_hub import erreur_publique
+        return HTMLResponse(f'<p class="nk-console-err">{_echap(erreur_publique(e, "form err"))}</p>', status_code=500)
 
 
 @router.post("/api/invoke", response_model=InvokeResponse)
@@ -447,6 +442,7 @@ async def invoke(body: InvokeRequest) -> InvokeResponse:
                 error=err,
             )
         except Exception as e:
+            from app.web_hub import erreur_publique
             return InvokeResponse(
                 ok=False,
                 transport=body.transport,
@@ -454,7 +450,7 @@ async def invoke(body: InvokeRequest) -> InvokeResponse:
                 request={"intended_tool": body.tool, "arguments": body.arguments},
                 response=None,
                 latency_ms=0.0,
-                error=f"{type(e).__name__}: {str(e)[:200]}",
+                error=erreur_publique(e, "Erreur invocation"),
             )
     elif body.transport == "stdio":
         raise HTTPException(501, "transport=stdio non implemente (Phase 2)")

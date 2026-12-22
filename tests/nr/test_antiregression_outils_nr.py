@@ -25,6 +25,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 # ── forge_hollow_sentinel : le nom reste, le corps est parti ─────────────────
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def _fn(code: str):
     return ast.parse(code).body[0]
 

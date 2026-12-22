@@ -1128,6 +1128,32 @@ def consommation_slot(agent: str, tache: str | None = None, fenetre_s: float = 8
     return res
 
 
+def admission_slot(agent: str, etat_quota: str = "inconnu", plafond_appels: int | None = None,
+                   fenetre_s: float = 3600.0, base: str | None = None) -> dict[str, Any]:
+    """Admission d'un slot : ADMIS / REFUSE / INCONNU (l'inconnu ne fabrique ni admission ni refus).
+
+    `etat_quota` = etat mesure de la surface (ex. `_fetch_agy_models_quota` : ok | quota_reached | autre = inconnu).
+    `second_slot_soutenable` : True/False SEULEMENT si quota ok, consommation lisible ET `plafond_appels`
+    (appels/fenetre) fourni ; la conso doit laisser de la place pour un 2e slot (appels*2 <= plafond) ; sinon "UNKNOWN".
+    """
+    conso = consommation_slot(agent, fenetre_s=fenetre_s, base=base)
+    res: dict[str, Any] = {"agent": str(agent or "").upper(), "etat_quota": etat_quota, "consommation": conso}
+    if etat_quota == "quota_reached":
+        res.update(etat="REFUSE", second_slot_soutenable=False, raison="quota atteint (mesure)")
+    elif etat_quota != "ok":
+        res.update(etat="INCONNU", second_slot_soutenable="UNKNOWN", raison="etat quota non mesure")
+    elif not conso.get("ok"):
+        res.update(etat="INCONNU", second_slot_soutenable="UNKNOWN", raison="consommation illisible")
+    else:
+        res["etat"] = "ADMIS"
+        if plafond_appels is None:
+            res.update(second_slot_soutenable="UNKNOWN", raison="aucun plafond mesure")
+        else:
+            res.update(second_slot_soutenable=int(conso.get("appels", 0)) * 2 <= int(plafond_appels),
+                       raison="appels %s/%s sur %.0f s" % (conso.get("appels"), plafond_appels, fenetre_s))
+    return res
+
+
 def plan_consommation_slot(base: str | None = None) -> str:
     """Plan SQLite de la lecture par slot (avec tache) : preuve qu'elle passe par l'index, sans balayage."""
     conn = _connexion_lecture(_base_slot(base))

@@ -61,5 +61,6 @@ def test_sous_la_borne_rien_n_est_ajoute():
 def test_agy_et_codex_passent_par_la_borne_dite():
     src_agy = inspect.getsource(T._delegate_to_agy)
     assert "_borne_dite(desc, 29000" in src_agy and "desc[:29000]" not in src_agy
-    src_codex = inspect.getsource(T._delegate_to_codex)
+    src_codex = "".join(inspect.getsource(getattr(T, n)) for n in ("_delegate_to_codex", "_delegate_to_codex_corps")
+                        if hasattr(T, n))   # 20/12 : voie enveloppee (948841519), corps dans _corps
     assert "_borne_dite(desc, 29000" in src_codex and "desc[:29000]" not in src_codex

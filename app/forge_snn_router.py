@@ -284,7 +284,15 @@ class SNNRouter:
         p = Path(path or MODEL_PATH)
         if not p.exists():
             return False
-        blob = torch.load(str(p), weights_only=False)
+        # weights_only=True (18/12) : le blob n'est fait que d'un state_dict et de primitives ; l'artefact reel
+        # models/snn_router.pt se charge en restreint (job_83b9a93bd41f). Un fichier qui exigerait le depicklage
+        # complet est IGNORE (repli : etage SNN inactif), jamais execute.
+        import pickle
+        try:
+            blob = torch.load(str(p), weights_only=True)
+        except pickle.UnpicklingError as e:
+            logger.warning(f"[SNNRouter] modele ignore : chargement restreint refuse ({str(e)[:160]})")
+            return False
         if blob.get("feature_dim") != self.feature_dim:
             # Un modele entraine sur un autre espace de features rend des taux
             # qui ne veulent rien dire : refuser, ne pas "adapter".

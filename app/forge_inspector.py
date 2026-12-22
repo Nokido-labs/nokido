@@ -326,15 +326,13 @@ def _heal_ports(ports: dict):
             _body = json.dumps(
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "netcfg_ping", "arguments": {}}}
             ).encode()
-            _env = ROOT / "Nokido.env"
-            _tok = ""
             try:
-                for _ln in _env.read_text(errors="ignore").splitlines():
-                    if _ln.startswith("FORGE_MCP_TOKEN="):
-                        _tok = _ln.split("=", 1)[1].strip()
-                        break
-            except:
+                from nokido_agent.app.forge_secrets import get_secret
+
+                _tok = get_secret("FORGE_MCP_TOKEN") or ""
+            except Exception:
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_inspector.py', 353, exc_info=True)
+                _tok = ""
             _req = _ur.Request(
                 "http://127.0.0.1:8766/mcp",
                 data=_body,

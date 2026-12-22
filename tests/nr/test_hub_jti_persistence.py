@@ -322,7 +322,8 @@ class TestEnvDisable:
             r = client.post("/auth/login",
                             data={"admin_token": "env-disable-test-token"})
             assert r.status_code == 200
-            r = client.post("/auth/logout")
+            # Garde CSRF du portail (46bb0d227) : une ecriture exige la meme origine.
+            r = client.post("/auth/logout", headers={"Origin": "http://testserver"})
             assert r.status_code == 200
         # Aucune DB n'a ete creee (car persist desactivee)
         assert not os.path.exists(tmp_db)
@@ -345,7 +346,7 @@ class TestEnvDisable:
                             data={"admin_token": "env-default-test-token"})
             assert r.status_code == 200
             token = r.json()["token"]
-            r = client.post("/auth/logout")
+            r = client.post("/auth/logout", headers={"Origin": "http://testserver"})
             assert r.status_code == 200
             # Laisse le worker flusher
             time.sleep(0.3)

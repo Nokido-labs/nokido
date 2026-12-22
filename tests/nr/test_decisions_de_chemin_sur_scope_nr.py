@@ -27,6 +27,7 @@ EXCEPTIONS = {
     ("tools/nokido_mcp_proxy.py", "log_line = f"),
     ("tools/nokido_hub.py", "la ROUTE manquait a la signature"),
     ("tools/nokido_hub.py", "et non `request.url.path`"),
+    ("tools/nokido_hub.py", "jamais `request.url.path`"),   # commentaire qui rappelle la regle (CVE-2026-48710)
     ("tools/forge_bridge_oauth.py", "plutot que `url.path`"),
 }
 MOTIF = re.compile(r"\b(request|req|requete)\.url\.path\b")

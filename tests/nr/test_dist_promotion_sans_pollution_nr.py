@@ -43,6 +43,31 @@ def test_l_audit_ci_reference_reste_vert_apres_les_gardes_dist_promotion(tmp_pat
     assert p.returncode == 0 and not rouges, "pollution d'ordre : %s" % rouges[:6]
 
 
+_REPETITION = r'''
+import sys, types
+racine = sys.argv[1]
+sys.path[:] = [racine + "/tools"] + [p for p in sys.path if p and not p.replace("\\", "/").rstrip("/").endswith("Nokido")]
+import dist_promotion as DP
+DP.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+DP.auditer_snapshot = lambda essai: {"ok": True, "bloquants": [], "avertis": [], "illisibles": []}
+purges = []
+sys.modules["tools.forge_release_chaine"] = types.SimpleNamespace(
+    purger_dossiers_release=lambda base, prefixe, succes: purges.append((prefixe, succes)))
+rc = DP.repetition("0.0.1", "abc", essai=sys.argv[2])
+print("RC", rc, "PURGES", purges)
+'''
+
+
+@pytest.mark.timeout(90)
+def test_repetition_lancee_en_script_finit_son_menage(tmp_path):
+    """22/12 (job_a961fe8248ab) : lance en script, sys.path ne porte que tools/ -- `from app...` levait
+    ModuleNotFoundError APRES une repetition reussie, rc=1 a tort."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    p = subprocess.run([sys.executable, "-c", _REPETITION, str(RACINE), str(tmp_path / "essai")], cwd=str(tmp_path),
+                       env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=80)
+    assert "RC 0 PURGES [('dist_promo_', True)]" in p.stdout, (p.stdout + p.stderr)[-900:]
+
+
 def test_module_rend_l_entree_sys_modules():
     """Garde structurelle : _module() restaure l'entree precedente apres exec_module."""
     src = (RACINE / POLLUEUR).read_text(encoding="utf-8")

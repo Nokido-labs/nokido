@@ -9,6 +9,8 @@ test_results.txt
 debug_path.txt
 
 # Env & secrets
+.env
+.env.*
 LaForge.env
 *.env
 !LaForge.env.example
@@ -543,3 +545,18 @@ sandbox/enquetes/effecteur_etat.json
 # de l'owner (fuite dans le depot publie) ; regenerables, jamais suivies.
 app/build_cython/
 app/tmp_analyze_handlers.py
+# 17/12 (OSPS-QA-05, decision owner) : binaires sans lecteur desindexes, gardes sur disque.
+# Manifeste docs/ci/MANIFESTE_BINAIRES_SUIVIS_2026-12-17.md. Chemins exacts, jamais de regle sur sandbox/.
+sandbox/db_schema_data.pkl
+sandbox/sites_ciphers.pkl
+sandbox/table_meta.pkl
+sandbox/perf_history/rca_jepa_train_py312_baseline_20260529T071433.prof
+sandbox/perf_history/rca_jepa_train_py314_gil_20260529T071443.prof
+# 17/12 (OSPS-QA-05.01, decision owner) : executables generes, plus versionnes.
+# health_embedded.wasm : regenere par `spin build` (components/spin.toml) ; health_poc.wasm :
+# compile_wat.py a la demande ; demo.wasm + demo.js : sortie Emscripten sans source ni lecteur.
+components/health_embedded.wasm
+sandbox/spin_pilot/health_embedded.wasm
+sandbox/spin_pilot/health_poc.wasm
+sandbox/demo.wasm
+sandbox/demo.js
