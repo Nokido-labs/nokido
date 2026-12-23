@@ -1066,11 +1066,12 @@ def _organisme():
         (RUNTIME / "organisme.json").write_text(json.dumps(b, ensure_ascii=False, indent=1), encoding="utf-8")
         ko = {n: (s["etat"], s["raison"][:160]) for n, s in b["services"].items()
               if s["etat"] not in ("TOURNE", "ENDORMI", "PROPRE_AU_POSTE")}
-        return "MESURE", {"actifs_declares": len(actifs), "compte": b["compte"], "ram_go": b["ram_go"],
+        # `ne_tournent_pas` d'abord : le journal coupe le detail a 300 caracteres et perdait les NOMS (23/12).
+        return "MESURE", {"ne_tournent_pas": ko, "actifs_declares": len(actifs), "compte": b["compte"],
+                          "ram_go": b["ram_go"],
                           "superviseur": b["superviseur"], "vars_machine": b["vars_machine"],
                           **({"comptes_rc": comptes[0], "amorcage_rc": amorce[0], "tache_rc": tache[0]}
-                             if systeme or racine else {}),
-                          "ne_tournent_pas": ko}
+                             if systeme or racine else {})}
     finally:
         if systeme:
             sh([sys.executable, "tools/install_boot_hook.py", "--arreter"], timeout=180)

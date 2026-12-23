@@ -37,8 +37,8 @@ def test_la_consigne_ne_fige_pas_un_nom_de_serveur():
 
 
 def test_chemins_hors_bac_nommes():
-    desc = (r"Lis C:\tmp\laforge_jobs\x.py puis %s\app\forge_ssot.py et %USERPROFILE%/.gemini/settings.json ; "
-            r"source github:cheaper-inference/OmniRoute") % WD
+    desc = (r"Lis C:\tmp\laforge_jobs\x.py puis @WD@\app\forge_ssot.py et %USERPROFILE%/.gemini/settings.json ; "
+            r"source github:cheaper-inference/OmniRoute").replace("@WD@", str(WD))
     hors = T._chemins_hors_bac(desc, WD)
     assert any(".gemini" in h for h in hors)
     assert not any("forge_ssot" in h for h in hors)

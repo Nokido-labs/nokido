@@ -60,6 +60,23 @@ def test_la_provenance_est_declaree():
         assert "repli" in ENVS_PROVENANCE.lower()
 
 
+def test_chemins_generises_du_dist_sont_developpes_ou_refuses(tmp_path, monkeypatch):
+    """23/12 : la copie publique porte des chemins en %NOM% ; lus tels quels, aucun interpreteur n'existait."""
+    import forge_wheel_probe_monthly as W
+    toml = tmp_path / "proxy_deno" / "core" / "services.toml"
+    toml.parent.mkdir(parents=True)
+    pc = "%"  # assemble : un marqueur entier serait pris pour une donnee generisee
+    toml.write_text("".join('%s = "%sNR_PROFIL%s/%s"\n' % (n, pc, pc, f) for n, f in
+                            (("PYTHON", "a.exe"), ("PY314", "b.exe"), ("PY314T", "c.exe"))), encoding="utf-8")
+    monkeypatch.setattr(W, "ROOT", tmp_path)
+    monkeypatch.setenv("NR_PROFIL", str(tmp_path))
+    chemins, _ = W._envs_depuis_services_toml()
+    assert Path(chemins["py314_gil"]) == tmp_path / "b.exe"
+    monkeypatch.delenv("NR_PROFIL")
+    chemins, motif = W._envs_depuis_services_toml()
+    assert chemins == {} and "sans valeur" in motif
+
+
 def test_le_repli_expanduser_reste_disponible():
     assert set(_envs_par_expanduser()) == {"py312_base", "py314_gil", "py314t_nogil"}
 

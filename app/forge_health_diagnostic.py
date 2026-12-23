@@ -1164,6 +1164,10 @@ def _interpreteur_laforge_present(declare: str | None = None) -> bool | None:
             if parent.name.lower() == "miniforge3":
                 candidats.append(parent / "python.exe")
                 break
+    if not candidats:
+        # Installation sans miniforge3 (runner public, Python systeme) : l'interpreteur qui porte cette ligne EST celui
+        # de Nokido. Le dire absent retirait 20 points au score en permanence (23/12).
+        candidats.append(courant)
     candidats.append(Path.home() / "miniforge3" / "python.exe")
 
     indetermine = False

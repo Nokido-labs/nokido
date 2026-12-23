@@ -216,7 +216,7 @@ def test_le_temoin_REDIGE_avant_de_stocker():
     m = _mod()
     assert hasattr(m, "rediger")
     sale = ("pip install git+https://x-access-token:%s@github.com/user/nokido.git "
-            "a echoue dans %USERPROFILE%\\AppData\\Local" % _FAUX_PAT)
+            "a echoue dans " % _FAUX_PAT + "%USERPROFILE%\\AppData\\Local")
     propre = m.rediger(sale)
     assert _FAUX_PAT not in propre
     assert "x-access-token" not in propre
@@ -228,7 +228,7 @@ def test_le_temoin_REDIGE_avant_de_stocker():
 def test_le_stderr_brut_n_est_JAMAIS_persiste():
     t = _mod().construire(_obs(install={
         "result": "FAIL", "phase": "download",
-        "stderr": "token=%s dans %USERPROFILE%\\x" % _FAUX_PAT}))
+        "stderr": "token=%s dans " % _FAUX_PAT + "%USERPROFILE%\\x"}))
     plat = repr(t)
     assert _FAUX_PAT not in plat
     assert "user" not in plat

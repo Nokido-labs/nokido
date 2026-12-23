@@ -28,6 +28,7 @@ __FORGE_COLOR__ = "infra/config : pose les composants natifs epingles (llama.cpp
 
 import argparse
 import hashlib
+import http.client
 import importlib.util
 import os
 import platform
@@ -35,7 +36,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -134,12 +137,52 @@ def composant(cid: str, pack: str = "local-llm") -> dict:
     raise LookupError("%s absent de %s.toml (non epingle)" % (cid, pack))
 
 
+ESSAIS_TELECHARGEMENT = 6
+DELAI_LECTURE_S = 120
+
+
+def _recevoir(c: dict, dest: Path) -> None:
+    """Recoit l'archive dans `<dest>.partiel`, REPREND ou la connexion s'est coupee, puis renomme.
+
+    Mesure du 2026-12-23 (Installation complete, Windows) : Ollama coupe a 964 Mo sur 1 459 Mo, et `urlretrieve`
+    perdait toute l'installation. Essais bornes ; un serveur qui ignore `Range` (200) fait repartir de zero.
+    """
+    partiel = dest.with_name(dest.name + ".partiel")
+    partiel.unlink(missing_ok=True)   # un reste d'une autre version ne se melange pas a celle-ci
+    recu, cause = 0, "aucune erreur, flux clos trop tot"
+    for essai in range(ESSAIS_TELECHARGEMENT):
+        if essai:
+            time.sleep(min(2 ** essai, 30))
+        req = urllib.request.Request(c["url"], headers={"Range": "bytes=%d-" % recu} if recu else {})
+        try:
+            with urllib.request.urlopen(req, timeout=DELAI_LECTURE_S) as r:
+                reprise = recu > 0 and getattr(r, "status", None) == 206
+                with open(partiel, "ab" if reprise else "wb") as fh:
+                    while bloc := r.read(1 << 20):
+                        fh.write(bloc)
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code not in (408, 416, 429):
+                raise                 # 403, 404 : reessayer n'y changera rien
+            if e.code == 416:
+                partiel.unlink(missing_ok=True)
+            cause = "HTTP %d" % e.code
+        except (OSError, http.client.HTTPException) as e:
+            cause = "%s: %s" % (type(e).__name__, str(e)[:160])
+        recu = partiel.stat().st_size if partiel.is_file() else 0
+        if recu >= c["taille"]:
+            os.replace(partiel, dest)   # la somme et la taille exacte sont jugees par `telecharger`
+            return
+    partiel.unlink(missing_ok=True)
+    raise OSError("telechargement incomplet de %s : %d octets sur %d apres %d essais (%s)"
+                  % (c["id"], recu, c["taille"], ESSAIS_TELECHARGEMENT, cause))
+
+
 def telecharger(c: dict, dossier: Path = DL) -> Path:
     """Telecharge (en flux, sur disque) puis REFUSE toute somme ou taille differente du manifeste."""
     dest = dossier / Path(c["url"]).name
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not (dest.is_file() and dest.stat().st_size == c["taille"]):
-        urllib.request.urlretrieve(c["url"], dest)
+        _recevoir(c, dest)
     h = hashlib.sha256()
     with open(dest, "rb") as fh:
         for b in iter(lambda: fh.read(1 << 22), b""):

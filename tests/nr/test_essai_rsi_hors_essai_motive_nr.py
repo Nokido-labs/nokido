@@ -14,13 +14,17 @@ for _p in (ROOT, ROOT / "tools"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import datetime  # noqa: E402
+
 import forge_rsi_adaptateur_routage as rsi
 
 CLASSE = rsi.ESSAI_PROSPECTIF["classe"]
 
 
 def _tirer(desc, journal):
+    # heure FIXEE dans la fenetre de l'essai : avec l'horloge du poste, ces tests tombaient a sa cloture (24/12, 00 h)
     return rsi.tirer_affectation_prospective(desc, {}, journal=journal, suspendu=lambda b: False,
+                                             maintenant=datetime.datetime(2026, 12, 10, 12, 0),
                                              classe_de=lambda d: CLASSE, alea=0)
 
 

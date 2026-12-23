@@ -583,7 +583,8 @@ CLASSES_NATIF = {".md": "doc", ".py": "code", ".toml": "config", ".yaml": "confi
                  ".json": "config", ".txt": "doc"}
 # tests = bruit pour le RAG ; .agents = copie de docs/skills ; docs/i18n (choix owner 1/11) = traductions qui dupliquent
 # l'anglais x 7 et passaient devant la doc d'installation (rag_direct rouge sur 3 OS depuis v0.20.15)
-EXCLUS_NATIF = ("tests/", ".agents/", ".github/", "docs/i18n/")
+# 23/12 : le banc d'acceptation porte la question du juge et l'ancien nom du paquet ; indexe, il sortait en tete.
+EXCLUS_NATIF = ("tests/", ".agents/", ".github/", "docs/i18n/", "tools/forge_install_acceptance.py")
 TAILLE_MAX_NATIF = 512_000                          # au-dela : compte « trop_gros » et LISTE, jamais tronque
 ESSENTIELS = ("README.md", "CHANGELOG.md", "docs/ARCHITECTURE.md", "RULES_SHARED.md", "SECURITY.md",
               "CONTRIBUTING.md", "MANIFESTO.md")

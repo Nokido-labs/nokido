@@ -27,10 +27,13 @@ BLOQUES = [
     "app/_internal/_sandbox_at.py", "app/_internal/_sandbox_at_real.py",
     # geste 6 (audit Z.ai verifie, 8/11) : scripts ponctuels et reliquat orphelin
     "tools/_patch_bridge.py", "tools/_grant_deep_explore.py", ".secrets.baseline",
+    # decision owner 23/12 : l'anonymisation y ecrit `@user`, le compte GitHub d'un tiers designe comme relecteur
+    ".github/CODEOWNERS",
 ]
 PUBLIES = [
     ".agents/skills/forge-core/SKILL.md", "README.md", "app/forge_hub_handlers.py", "app/_internal/__init__.py",
     "app/forge_git_egress.py", "docs/wiki/Home.md", "tools/forge_patch_audit.py", "tools/forge_secrets_cli.py",
+    ".github/workflows/suite-pure.yml",
 ]
 
 

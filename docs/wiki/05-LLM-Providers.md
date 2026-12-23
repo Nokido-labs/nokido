@@ -3,7 +3,7 @@ type: guide
 title: 05 — LLM providers
 status: stable
 resource: repo://docs/wiki/05-LLM-Providers.md
-generated: {by: forge_wiki_modules@9aa578552fadcc2cd04d06146e21f100ed5811f8, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@f9d4b7a75a27eb4682e7ebd5177c04f7656bed34, at: 2026-09-22T13:02:47+00:00}
 empreinte: 6cc984f8063fc08f
 ---
 

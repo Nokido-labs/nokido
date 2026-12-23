@@ -3,7 +3,7 @@ type: guide
 title: 12 — Pile cognitive AMI
 status: deprecated
 resource: repo://docs/wiki/12-AMI-Cognitive-Stack.fr.md
-generated: {by: forge_wiki_modules@9aa578552fadcc2cd04d06146e21f100ed5811f8, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@f9d4b7a75a27eb4682e7ebd5177c04f7656bed34, at: 2026-09-22T13:02:47+00:00}
 empreinte: e15c7cf0b3945f32
 ---
 

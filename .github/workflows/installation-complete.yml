@@ -334,6 +334,13 @@ jobs:
           NOKIDO_RUNTIME: ${{ github.workspace }}/_runtime
           PYTHONUTF8: "1"
         run: python tools/forge_install_acceptance.py --organisme
+      # Mesure du 2026-12-23 : le superviseur est un service root, ses journaux sont illisibles pour le compte du
+      # runner, et upload-artifact tombait en EACCES en perdant AUSSI le rapport. Machine jetable, lecture seule.
+      - name: Journaux du superviseur lisibles (Linux, macOS)
+        if: always() && runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [ -d logs/supervisor ]; then sudo chmod -R a+rX logs/supervisor; fi
       - name: Rapport et journaux
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

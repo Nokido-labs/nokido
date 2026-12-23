@@ -7,7 +7,7 @@ and `AGENTS.md`).
 
 > **On a mirror (GitLab, Codeberg…)?** Mirrors carry only `main`, flattened. Issues, PRs and the `alpha`/`beta`
 > branches live on the source: <https://github.com/Nokido-labs/nokido>. See [`MIRROR.md`](MIRROR.md).
-> Commit message convention: [`docs/COMMIT_MESSAGES.md`](docs/COMMIT_MESSAGES.md) (this file prevails on everything else).
+> Commit message convention: `docs/COMMIT_MESSAGES.md` (non publié) (this file prevails on everything else).
 > Want to become a reviewer or maintainer? The path is in [`GOVERNANCE.md`](GOVERNANCE.md): Nokido is looking for its
 > second maintainer.
 
@@ -193,7 +193,7 @@ Use the GitHub issue templates :
 Nokido ships under a **dual-licensing model** :
 
 - [**AGPLv3-or-later**](LICENSE) — the default, free / open-source.
-- [**Commercial License**](docs/archive/COMMERCIAL.md) — for proprietary / closed-
+- **Commercial License** (non publié) — for proprietary / closed-
   source / SaaS use cases where AGPLv3 doesn't fit.
 
 For the maintainer to be able to offer commercial licenses to companies

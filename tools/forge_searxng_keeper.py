@@ -166,13 +166,31 @@ def _outgoing_timeouts() -> tuple[float, float]:
 
 def _sid_owner_settings() -> str | None:
     """SID du compte owner (profil qui contient le depot, ProfileList) : Docker Desktop lit le bind mount sous ce
-    compte (docs/ci/LECTEURS_SEARXNG_20dec.md). Illisible = None (jamais deduit d'un nom)."""
+    compte (docs/ci/LECTEURS_SEARXNG_20dec.md). Illisible = None (jamais deduit d'un nom).
+
+    23/12, depot hors de tout profil (D:\\nokido) : proprietaire MESURE du dossier du depot, puis compte de CE
+    processus, et seulement un compte UTILISATEUR. Aucun acces neuf : le proprietaire du dossier en controle deja
+    l'ACL, le compte du processus est deja lecteur. Ce repli ne vaut pas pour la quarantaine des pairs."""
     try:
         try:
             from nokido_agent.tools.forge_pair_quarantaine import _sid_owner
+            from nokido_agent.tools.forge_runas_launcher import _proprietaire
+            from nokido_agent.tools.forge_sandbox_setup import sid_processus_courant
         except ImportError:
             from tools.forge_pair_quarantaine import _sid_owner
-        return _sid_owner()
+            from tools.forge_runas_launcher import _proprietaire
+            from tools.forge_sandbox_setup import sid_processus_courant
+        sid = _sid_owner()
+        if sid:
+            return sid
+        for source, lire in (("proprietaire du dossier", lambda: _proprietaire(Path(__file__).resolve().parents[1])),
+                             ("compte du processus", sid_processus_courant)):
+            sid = lire()
+            # S-1-5-21 = compte local ou de domaine, S-1-12-1 = compte Entra ; ni SYSTEM, ni groupe integre
+            if sid and sid.startswith(("S-1-5-21-", "S-1-12-1-")):
+                _log(f"depot hors de tout profil Windows : lecteur de settings.yml = {source}")
+                return sid
+        return None
     except Exception as e:  # noqa: BLE001 -- illisible, dit par l'appelant
         _log(f"SID owner illisible ({type(e).__name__})")
         return None

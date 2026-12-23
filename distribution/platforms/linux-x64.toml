@@ -33,8 +33,8 @@ id = "installeur"
 description = "Installeur linux en une commande"
 source = "depot"
 chemin = "install.sh"
-sha256 = "c98a79137cd094d3c817b1bf4e084dc52ec8edf642d20c335ed270d7749afc97"
-taille = 23313
+sha256 = "c0b7f09366ead5f04bcf08fe4f215ed2187970958436c1ac7c341719b9d71da1"
+taille = 23526
 licence = "AGPL-3.0-or-later"
 obligatoire = true
 

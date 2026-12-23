@@ -8818,7 +8818,7 @@ class ToolRegistry:
                 from nokido_agent.tools.forge_task_executor import servir_consignes_a_l_assignation as _servir
             except ImportError:
                 from forge_task_executor import servir_consignes_a_l_assignation as _servir
-            desc, _err_consigne = _servir(desc)
+            desc, _err_consigne = await asyncio.to_thread(_servir, desc)
             if _err_consigne:
                 return _j.dumps({"ok": False, "error": _err_consigne})
         intent = args.get("intent", "task_assign")

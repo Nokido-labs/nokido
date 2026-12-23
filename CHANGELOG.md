@@ -2,6 +2,37 @@
 
 Provenance : les SHA cités sont ceux du dépôt privé de développement (MIRROR.md).
 
+<!-- changelog: 9aa578552..f9d4b7a75 -->
+## 2026-12-24 — alpha `9aa578552..f9d4b7a75` (21 commits)
+
+### Nouveautés
+- **ci** : ecarts publics nommes par test, avec raison, sans effet en prive (`b2de41b31`)
+- **ci** : liste publiee des 185 tests ecartes de la copie publique, une raison chacun (`2c37cfce3`)
+
+### Corrections
+- **diag** : une seule sonde par port et par passage de /diag (`87af44b29`)
+- **ci** : suite portable par lots, un test bloque ne cache plus les suivants (`ba70f40ed`)
+- **ci** : une PR vers main est jugee sur le resultat reel de la suite pure (`48ca54fa7`)
+- **dist** : refuser un marqueur d'anonymisation qui casse un format Python (`5c48e619d`)
+- **installeurs** : plus d'adresse privee par defaut, empreintes publiees justes (`0a3cf6904`)
+- **searxng** : settings.yml ecrit aussi quand le depot est hors de C:/Users (`0edfff35e`)
+- **dist** : llms-full.txt regenere apres la reecriture du README public (`8d5ddf0ed`)
+- **dist** : docs/INDEX.md public ne liste que les documents publies (`67bcc860b`)
+- **wheel-probe** : variables %NOM% de services.toml developpees (`03857a011`)
+- **dist** : derives fideles a la politique publique, liens vers documents non publies delies (`1802bc617`)
+- **hub** : un argument ecrit ou execute trop long est refuse, plus jamais coupe (`34ce40a99`)
+- **suite** : 18 echecs vus seulement sur le runner GitHub, un accueil hub trop strict (`a49803b0a`)
+- **hub** : le git grep des consignes quitte la boucle asyncio de handle_task_assign (`646911e7b`)
+- **dist** : CODEOWNERS n'est plus publie, l'anonymisation y designait le compte d'un tiers (`08a7cb33b`)
+- **install** : un telechargement coupe reprend ou il s'est arrete, essais bornes (`ed0f4af07`)
+- **pack** : le banc d'acceptation sort du pack, il repondait a sa propre question (`6fca7fa28`)
+- **ci** : plafond de suite-pure a 180 min, journaux root lisibles avant l'artefact, services en echec nommes (`81d1f6b11`)
+
+### Maintenance
+- **release** : 0.23.3 (`396d4d555`)
+- **rsi** : heure fixee, cinq tests tombaient a la cloture de l'essai le 24/12 a 00 h (`bcecc49ad`)
+
+
 <!-- changelog: 9751c3aa6..6c1ab1cb6 -->
 ## 2026-12-23 — alpha `9751c3aa6..6c1ab1cb6` (1 commit)
 

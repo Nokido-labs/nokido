@@ -64,7 +64,9 @@ def generer() -> dict[str, str]:
     lignes_llms.append("## Points d'entrée")
     lignes_llms.append("")
     for nom, chemin in liens:
-        lignes_llms.append("- [%s](%s)" % (nom, chemin))
+        # 23/12 : la copie publiee renvoyait vers docs/INDEX.md, ecarte de la publication
+        if (ROOT / chemin).is_file():
+            lignes_llms.append("- [%s](%s)" % (nom, chemin))
     lignes_llms.append("")
     llms = "\n".join(lignes_llms)
 

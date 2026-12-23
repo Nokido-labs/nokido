@@ -18,6 +18,7 @@ __FORGE_COLOR__ = "infra/ci : suite pure portable sur runner heberge (second obs
 import argparse
 import ast
 import json
+import os
 import subprocess
 import sys
 import time
@@ -30,6 +31,10 @@ POSTE_REQUIS = ROOT / "config" / "suite_pure_poste_requis.txt"
 # la politique de publication (module prive, blocked_paths) est DIT, avec sa raison ; seul un absent SANS raison
 # rend la suite incomplete (run public 49577664939 : absents=29 -> SUITE_INCOMPLETE par construction).
 RETRAITS_PUBLICATION = ROOT / "tests" / "nr" / "_retraits_publication.txt"
+# Decision owner 23/12 : un test que la publication rend injouable (donnee anonymisee, fichier prive) est ecarte par son
+# NOM (`fichier::test  # raison`), dans la copie publique SEULEMENT ; il reste joue par la CI privee.
+ECARTS_PUBLICS = ROOT / "config" / "suite_pure_ecarts_publics.txt"
+TAILLE_LOT = 100
 
 
 def classer_absents(absents: list, retraits: dict) -> tuple[dict, list]:
@@ -76,12 +81,38 @@ def lire_poste_requis(chemin: Path = POSTE_REQUIS) -> dict:
     return out
 
 
+def ecarts_publics() -> dict:
+    """{fichier::test: raison} dans la copie publique (reconnue a `_retraits_publication.txt`), {} ailleurs. Refuse un
+    fichier entier, un test disparu, et un nom PREFIXE d'un autre : `--deselect` filtre par prefixe, il le cacherait."""
+    if not RETRAITS_PUBLICATION.exists():
+        return {}
+    ecarts = lire_poste_requis(ECARTS_PUBLICS)
+    for e in ecarts:
+        fichier, _, nom = e.partition("::")
+        nom = nom.split("::")[-1]
+        if not nom:
+            raise SystemExit("%s : ecart a nommer fichier::test (%s)" % (ECARTS_PUBLICS.name, e))
+        if not (ROOT / fichier).exists():
+            continue                        # fichier retire par la publication : deja DIT par ses retraits
+        noms = {n.name for n in ast.walk(ast.parse((ROOT / fichier).read_text(encoding="utf-8-sig")))
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        if nom not in noms:
+            raise SystemExit("%s : ecart perime, test absent (%s)" % (ECARTS_PUBLICS.name, e))
+        caches = sorted(x for x in noms if x.startswith(nom) and x != nom)
+        if caches:
+            raise SystemExit("%s : %s cacherait aussi %s" % (ECARTS_PUBLICS.name, e, ", ".join(caches)))
+    return ecarts
+
+
 def lancer(tests: list, junit: Path, base: Path, timeout_s: int) -> int:
     liste = junit.with_suffix(".args.txt")
-    liste.write_text("\n".join(tests) + "\n", encoding="utf-8")     # fichier @ : pas de WinError 206
+    ecartes = ["--deselect=%s" % e for e in ecarts_publics() if e.partition("::")[0] in tests]
+    liste.write_text("\n".join(tests + ecartes) + "\n", encoding="utf-8")     # fichier @ : pas de WinError 206
     cmd = [sys.executable, "-m", "pytest", "@%s" % liste, "-q", "--tb=short", "-p", "no:cacheprovider",
            "--basetemp=%s" % base, "--junitxml=%s" % junit, "--capture=no", "--timeout=%d" % timeout_s]
-    return subprocess.call(cmd, cwd=ROOT)
+    # CI-PROOF-BASETEMP, comme ci_local : sans cette declaration, le garde de ci_local juge le tmp_path des tests hors du
+    # temporaire et refuse d'ecrire la preuve (16 echecs vus seulement sur le runner public, 23/12).
+    return subprocess.call(cmd, cwd=ROOT, env=dict(os.environ, NOKIDO_PYTEST_BASETEMP=str(base)))
 
 
 def lire_junit(junit: Path) -> dict | None:
@@ -98,6 +129,27 @@ def lire_junit(junit: Path) -> dict | None:
     return tot
 
 
+def jouer_principal(tests: list, sortie: Path, timeout_s: int, taille: int = TAILLE_LOT) -> dict:
+    """{bloc: {rc, junit}} du bloc principal, joue par lots. Un Timeout (methode thread) tue pytest avant son JUnit : en
+    un seul bloc il cachait tous les tests suivants (run public 51357118044). Un lot mort est rejoue fichier par fichier
+    pour NOMMER le coupable et executer les autres ; il reste sans preuve, donc rouge, meme si chacun passe seul."""
+    def jouer(nom: str, lot: list, cle: str) -> dict:
+        junit = sortie / ("pytest_%s_junit.xml" % nom)
+        junit.unlink(missing_ok=True)       # un JUnit d'un passage precedent ne prouve rien
+        return {cle: {"rc": lancer(lot, junit, sortie / ("bt_%s" % nom), timeout_s), "junit": lire_junit(junit)}}
+
+    blocs: dict = {}
+    lots = [tests[i:i + taille] for i in range(0, len(tests), taille)]
+    for n, lot in enumerate(lots, 1):
+        cle = "principal %d/%d" % (n, len(lots))
+        blocs.update(jouer("pur_%d" % n, lot, cle))
+        if blocs[cle]["junit"] is None:
+            print("[preuve-portable] LOT MORT %s : %d fichiers rejoues un par un" % (cle, len(lot)), flush=True)
+            for k, t in enumerate(lot, 1):
+                blocs.update(jouer("pur_%d_%d" % (n, k), [t], t))
+    return blocs
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sortie", required=True)
@@ -108,17 +160,17 @@ def main(argv=None) -> int:
     sortie.mkdir(parents=True, exist_ok=True)
     pure, isoles = lire_listes()
     ecartes = lire_poste_requis()
+    publics = ecarts_publics()
     presents = [t for t in pure if (ROOT / t).exists()]
     absents = [t for t in pure if not (ROOT / t).exists()]       # retires du depot public : DITS
     retires_dits, absents_non_dits = classer_absents(absents, lire_poste_requis(RETRAITS_PUBLICATION))
     principal = [t for t in presents if t not in isoles and t not in ecartes]
     blocs = [t for t in presents if t in isoles and t not in ecartes]
     rapport = {"declares": len(pure), "absents_du_depot": absents, "retires_publication": retires_dits,
-               "absents_non_dits": absents_non_dits, "ecartes_poste": ecartes,
+               "absents_non_dits": absents_non_dits, "ecartes_poste": ecartes, "ecarts_publics": publics,
                "principal": len(principal), "isoles": len(blocs), "blocs": {}}
     t0 = time.time()
-    rc = lancer(principal, sortie / "pytest_pur_junit.xml", sortie / "bt", a.timeout)
-    rapport["blocs"]["principal"] = {"rc": rc, "junit": lire_junit(sortie / "pytest_pur_junit.xml")}
+    rapport["blocs"].update(jouer_principal(principal, sortie, a.timeout))
     for i, t in enumerate(blocs, 1):
         j = sortie / ("pytest_isole_%d_junit.xml" % i)
         rapport["blocs"][t] = {"rc": lancer([t], j, sortie / ("bt%d" % i), a.timeout), "junit": lire_junit(j)}
@@ -130,11 +182,14 @@ def main(argv=None) -> int:
     (sortie / "rapport_suite_pure.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1),
                                                     encoding="utf-8")
     print("[preuve-portable] executes=%d skipped=%d echecs=%d erreurs=%d blocs_sans_preuve=%d absents=%d "
-          "(dont retires_publication=%d) ecartes_poste=%d etat=%s" % (
+          "(dont retires_publication=%d) ecartes_poste=%d ecarts_publics=%d etat=%s" % (
               tot["tests"] - tot["skipped"], tot["skipped"], tot["failures"], tot["errors"], len(sans_preuve),
-              len(absents), len(retires_dits), len(ecartes), etat))
+              len(absents), len(retires_dits), len(ecartes), len(publics), etat))
     for t in absents_non_dits:
         print("[preuve-portable] ABSENT SANS RAISON : %s" % t)
+    for k, v in rapport["blocs"].items():
+        if v["junit"] is None or v["junit"]["failures"] or v["junit"]["errors"]:
+            print("[preuve-portable] ROUGE %s : %s" % (k, v["junit"] or "SANS PREUVE (pytest tue)"))
     vert = etat == "SUITE_COMPLETE" and not tot["failures"] and not tot["errors"]
     return 0 if (vert or a.observation) else 1
 
