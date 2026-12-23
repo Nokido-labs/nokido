@@ -36,6 +36,8 @@ def test_consigne_choisit_un_modele_de_l_abonnement(monkeypatch):
     assert te._modele_agy("taille: M\nmodele_agy: gemini-4-neon-high\n") == "gemini-4-neon-high"
     assert te._modele_agy("taille: L\nmodele_agy: claude-opus-5-5-medium\n") == "claude-opus-5-5-medium"
     assert te._modele_agy("taille: L\nmodele_agy: gemini-pro-orchestrator-neon\n") == "gemini-pro-orchestrator-neon"
+    # 15/12 (owner, sortie `agy models` collee : Orchestrator (Carbon) = gemini-pro-orchestrator) : mode orchestrateur
+    assert te._modele_agy("taille: L\nmodele_agy: gemini-pro-orchestrator\n") == "gemini-pro-orchestrator"
 
 
 def test_consigne_indisponible_retombe_sur_la_table(monkeypatch):
@@ -48,6 +50,8 @@ def test_consigne_hors_liste_abonnement_ignoree(monkeypatch):
     # 3.8-flash-medium : inconnu de l'abonnement (agy_job_fa6b5412) ; argon : jamais par defaut ni par consigne ici
     assert te._modele_agy("taille: M\nmodele_agy: gemini-3.8-flash-medium\n") == "gemini-4-hydrogen-low"
     assert te._modele_agy("taille: M\nmodele_agy: gemini-4-argon-high\n") == "gemini-4-hydrogen-low"
+    # 15/12 : l'Orchestrator ARGON reste exclu (Argon vide les tokens), meme liste par `agy models`
+    assert te._modele_agy("taille: L\nmodele_agy: gemini-pro-orchestrator-argon\n") != "gemini-pro-orchestrator-argon"
 
 
 def test_services_toml_ne_force_plus_l_executeur_abonnement():

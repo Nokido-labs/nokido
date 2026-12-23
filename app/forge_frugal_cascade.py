@@ -36,116 +36,6 @@ logger = logging.getLogger("frugal_cascade")
 ROOT = Path(__file__).resolve().parent.parent
 
 
-# --- Tiers config ---
-
-TIER_LOCAL_SMALL = {
-    "name": "local_qwen_7b",
-    "url": f"http://127.0.0.1:{os.environ.get('LAFORGE_LLAMACPP_PORT', '8091')}/v1/chat/completions",
-    "model": "qwen2.5-coder-7b",
-    "key_env": None,
-    "timeout": 30,
-    "cost_per_1k": 0.0,
-}
-TIER_CLOUD_SMALL = {
-    "name": "cerebras_gpt_oss_120b",
-    "url": "https://api.cerebras.ai/v1/chat/completions",
-    "model": "gpt-oss-120b",
-    "key_env": "CEREBRAS_API_KEY",
-    "timeout": 20,
-    "cost_per_1k": 0.0,  # free tier
-}
-TIER_CLOUD_MEDIUM = {
-    "name": "groq_llama_3.3_70b",
-    "url": "https://api.groq.com/openai/v1/chat/completions",
-    "model": "llama-3.3-70b-versatile",
-    "key_env": "GROQ_API_KEY",
-    "timeout": 25,
-    "cost_per_1k": 0.0,  # free tier 30 req/min
-}
-TIER_CLOUD_LARGE = {
-    "name": "mistral_large",
-    "url": "https://api.mistral.ai/v1/chat/completions",
-    "model": "mistral-large-latest",
-    "key_env": "MISTRAL_API_KEY",
-    "timeout": 40,
-    "cost_per_1k": 0.0,  # free tier
-}
-
-CASCADE_BY_USE_CASE = {
-    "general": [TIER_CLOUD_SMALL, TIER_CLOUD_MEDIUM, TIER_CLOUD_LARGE],
-    "code": [TIER_LOCAL_SMALL, TIER_CLOUD_SMALL, TIER_CLOUD_MEDIUM],
-    "reasoning": [TIER_CLOUD_SMALL, TIER_CLOUD_LARGE],
-    "fast": [TIER_LOCAL_SMALL, TIER_CLOUD_SMALL],
-}
-
-# Confidence thresholds for ESCALATION (lower = escalate)
-CONFIDENCE_THRESHOLD = float(os.environ.get("FRUGAL_CONFIDENCE_THRESHOLD", "0.6"))
-
-
-def _get_secret(name: str) -> str:
-    try:
-        import sys
-
-        sys.path.insert(0, str(ROOT))
-        from nokido_agent.app.forge_secrets import get_secret
-
-        return get_secret(name) or os.environ.get(name, "")
-    except Exception:
-        return os.environ.get(name, "")
-
-
-def _call_llm(tier: dict, prompt: str, max_tokens: int = 600,
-              motifs: dict | None = None) -> str | None:
-    """OpenAI-compat call. Returns text or None on failure.
-
-    `motifs` (optionnel, defaut None = comportement inchange pour les appelants
-    existants) recoit la RAISON de l'echec, par nom de tier.
-
-    Mesure 2026-08-30 : ce `None` couvrait TROIS causes indiscernables -- aucune
-    cle, reponse sans `choices`, et exception reseau/HTTP -- dont la seule trace
-    partait en `logger.debug`, donc invisible en production. Consequence concrete :
-    les widgets generes de la GUI servaient leur repli et personne ne pouvait dire
-    si c'etait un quota, une cle absente ou un 401. Un echec qui ne se nomme pas
-    ne se repare pas.
-    """
-    def _echec(raison: str) -> None:
-        if motifs is not None:
-            motifs[tier["name"]] = raison
-        return None
-
-    key = ""
-    if tier.get("key_env"):
-        key = _get_secret(tier["key_env"])
-        if not key:
-            return _echec("aucune cle : %s absent du coffre ET de l'environnement"
-                          % tier["key_env"])
-    body = json.dumps(
-        {
-            "model": tier["model"],
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": max_tokens,
-            "temperature": 0.2,
-        }
-    ).encode()
-    headers = {"Content-Type": "application/json", "User-Agent": "LaForge-Frugal"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    try:
-        req = urllib.request.Request(tier["url"], data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=tier["timeout"]) as r:
-            data = json.loads(r.read())
-        choices = data.get("choices", [])
-        if not choices:
-            return _echec("reponse HTTP sans champ choices")
-        msg = choices[0].get("message", {})
-        # gpt-oss returns "reasoning" sometimes instead of "content"
-        texte = (msg.get("content") or msg.get("reasoning") or "").strip() or None
-        return texte if texte else _echec("choices present mais contenu vide")
-    except Exception as e:
-        logger.debug(f"{tier['name']} KO: {e}")
-        return _echec("%s: %s" % (type(e).__name__, str(e)[:120]))
-
-
 def _heuristic_confidence(text: str, prompt: str) -> float:
     """Score 0-1 confidence based on output coherence heuristics.
 
@@ -201,35 +91,6 @@ def _heuristic_confidence(text: str, prompt: str) -> float:
     return max(0.0, min(1.0, score))
 
 
-def _ask_self_confidence(tier: dict, prompt: str, response: str) -> float | None:
-    """Optional : ask LLM itself for confidence score. Costly, use only at last tier.
-
-    Rend None quand le juge n'a PAS pu noter : juge muet, reponse sans nombre, valeur
-    illisible. Ces trois cas rendaient 0.5, c'est-a-dire une note MOYENNE — un echec
-    de mesure deguise en mesure, qui se moyennait ensuite dans la confiance retenue et
-    DECIDAIT donc de l'escalade. Meme famille que le troisieme etat de la confiance
-    d'intuition (cf. tests/nr/test_confiance_troisieme_etat_nr.py).
-    """
-    judge_prompt = (
-        f"Prompt original: {prompt[:500]}\n\n"
-        f"Reponse generee: {response[:800]}\n\n"
-        "Note la confiance (0.0 to 1.0) que cette reponse repond correctement au prompt. "
-        "Format : juste le nombre decimal."
-    )
-    raw = _call_llm(tier, judge_prompt, max_tokens=20)
-    if not raw:
-        return None
-    m = re.search(r"(\d+\.?\d*)", raw)
-    if not m:
-        return None
-    try:
-        return max(0.0, min(1.0, float(m.group(1))))
-    except Exception as e:  # noqa: BLE001 — valeur illisible : UNKNOWN, mais NOMME
-        logger.info("[frugal] note du juge illisible (%s: %s) sur %r — confiance INCONNUE",
-                    type(e).__name__, str(e)[:60], m.group(1)[:20])
-        return None
-
-
 def cascade(
     prompt: str,
     use_case: str = "general",
@@ -256,10 +117,7 @@ def cascade(
             "escalated": bool,
         }
     """
-    threshold = confidence_threshold if confidence_threshold is not None else CONFIDENCE_THRESHOLD
-    tiers = CASCADE_BY_USE_CASE.get(use_case, CASCADE_BY_USE_CASE["general"])
     t_start = time.time()
-    tried = []
     motifs: dict = {}
     final = {
         "response": None,
@@ -312,45 +170,14 @@ def cascade(
             type(e).__name__, str(e)[:70])
         motifs["_routeur"] = final["route"]
         logger.warning("[frugal] %s", final["route"])
-
-    for i, tier in enumerate(tiers):
-        tried.append(tier["name"])
-        response = _call_llm(tier, prompt, max_tokens=max_tokens, motifs=motifs)
-        if not response:
-            continue
-        conf = _heuristic_confidence(response, prompt)
-        logger.debug(f"tier={tier['name']} conf_heur={conf:.2f}")
-        # Last tier : optionally self-judge
-        if i == len(tiers) - 1 and self_judge_at_last:
-            sj = _ask_self_confidence(tier, prompt, response)
-            if sj is None:
-                # Le juge n'a pas pu noter. Moyenner une note absente reviendrait a
-                # tirer la confiance vers 0.5 sans aucune mesure ; on garde donc
-                # l'heuristique seule et on DIT que le second avis manque.
-                motifs["_self_judge"] = "juge du dernier tier sans note lisible"
-                logger.info("[frugal] self-judge INDISPONIBLE : confiance heuristique seule")
-            else:
-                conf = (conf + sj) / 2
-        if conf >= threshold or i == len(tiers) - 1:
-            final.update(
-                {
-                    "response": response,
-                    "model_used": tier["name"],
-                    "confidence": round(conf, 3),
-                    "escalated": i > 0,
-                }
-            )
-            break
-        logger.info(f"escalate from {tier['name']} (conf={conf:.2f} < {threshold})")
-
-    final["tiers_tried"] = tried
-    # RAISON de chaque tier qui n'a pas repondu, par nom. Sans elle, un echec
-    # complet de cascade se lit « aucun modele n'a repondu » sans jamais dire
-    # POURQUOI -- et les trois causes (cle absente, quota, panne reseau) appellent
-    # trois remedes differents.
-    final["echecs"] = motifs
-    final["latency_ms"] = round((time.time() - t_start) * 1000, 1)
-    return final
+        # FAIL-CLOSED (15/12, doctrine owner « degrade, jamais en securite ») : ce `except` attrape AUSSI une garde du
+        # routeur qui refuse en levant (pre_flight, DLP, SecretGuard) ; les appels directs ci-dessous partaient alors
+        # SANS aucune garde, le refus devenait un envoi en clair. Routeur indisponible = echec NOMME, aucun envoi.
+        # NR tests/nr/test_frugal_cascade_ferme_sans_routeur_nr.py. Migration des appelants : B90-1 lot 3.
+        final["route"] += " -- REFUSE : aucun appel cloud direct sans les gardes du routeur"
+        final["echecs"] = motifs
+        final["latency_ms"] = round((time.time() - t_start) * 1000, 1)
+        return final
 
 
 def main():

@@ -56,7 +56,7 @@ def test_construit_une_fois_puis_reutilise(tmp_path):
 def test_env_conforme_ne_bloque_pas_la_certification(tmp_path):
     r = _assurer(tmp_path, _Lanceur())
     m = fcp.manifeste("a" * 40, "CAPTURED", "SUITE_COMPLETE", "p", "c", {}, observed_head="a" * 40,
-                      dependency_lock_hash=r["lock_hash"], dependency_match=r["match"])
+                      dependency_lock_hash=r["lock_hash"], dependency_match=r["match"], execution_id="x")
     _ok, motif = fcp.certifie(m)
     assert "environnement" not in motif and "lock" not in motif
 
@@ -65,7 +65,7 @@ def test_paquet_divergent_est_non_certifiant_et_nomme(tmp_path):
     r = _assurer(tmp_path, _Lanceur(derive={"rich": "14.3.3"}))
     assert r["match"] == "DIVERGENT" and "rich" in r["details"]["ecarts"]
     m = fcp.manifeste("a" * 40, "CAPTURED", "SUITE_COMPLETE", "p", "c", {}, observed_head="a" * 40,
-                      dependency_lock_hash=r["lock_hash"], dependency_match=r["match"])
+                      dependency_lock_hash=r["lock_hash"], dependency_match=r["match"], execution_id="x")
     ok, motif = fcp.certifie(m)
     assert not ok and "DIVERGENT" in motif
 

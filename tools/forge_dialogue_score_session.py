@@ -140,12 +140,19 @@ def _score_source(score_fn, path, turns, wm, label):
     start = int(wm.get(sid, 0))
     try:
         outs = score_fn(turns, start_index=start, require_next=True)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 -- 19/12 : avale en silence, la panne se lisait comme « rien de nouveau »
+        motif = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+        wm["_scoreur_illisible"] = {"motif": motif, "source": sid,
+                                    "ts": __import__("time").strftime("%Y-%m-%dT%H:%M:%S")}
+        print(f"[dialogue_score] {sid}: scoreur ILLISIBLE ({motif}) -- watermark non avance")
         return
     n = len(turns)
     new_wm = n if turns[-1][0] == "user" else max(0, n - 1)
     wm[sid] = max(start, new_wm)
-    print(f"[dialogue_score] {sid}: {len(outs)} nouveaux échanges scorés (wm={wm[sid]}/{n})")
+    # 19/12 (owner, enquete contexte ; NR test_hooks_muets_sans_perte_nr) : « 0 nouveaux » revenait 115 fois par
+    # session sans rien apprendre a personne ; il ne parle que s'il a score quelque chose.
+    if outs:
+        print(f"[dialogue_score] {sid}: {len(outs)} nouveaux échanges scorés (wm={wm[sid]}/{n})")
 
 
 def main() -> int:

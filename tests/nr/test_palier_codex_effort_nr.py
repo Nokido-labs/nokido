@@ -15,13 +15,12 @@ for _p in (str(RACINE), str(RACINE / "tools"), str(RACINE / "app")):
 import forge_palier_effort as pe  # noqa: E402
 
 
-def test_codex_effort_par_taille():
-    s = pe.resoudre("codex", "S")
-    l = pe.resoudre("codex", "L")
-    assert s["effort"] == "low" and l["effort"] == "high"
-    assert "model_reasoning_effort" in s["drapeau_effort"] and s["drapeau_effort"].startswith("-c ")
+def test_codex_modele_par_taille_sans_effort():
+    """20/12 (owner) : Codex Free sans effort ; deux modeles joignables (models_cache.json 20/12)."""
+    s, m, l = (pe.resoudre("codex", t) for t in "SML")
+    assert (s["modele"], m["modele"], l["modele"]) == ("gpt-5.6-luna", "gpt-6-luna", "gpt-6-luna")
+    assert not s["effort"] and not m["effort"] and not l["effort"]
 
 
-def test_codex_fournisseur_openai_et_modele_du_profil():
+def test_codex_fournisseur_openai():
     assert pe.FOURNISSEUR["codex"] == "openai"
-    assert pe.TABLE["codex"]["M"][0] is None

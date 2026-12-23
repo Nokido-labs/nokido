@@ -101,9 +101,9 @@ def test_genres_sains_et_classification(caplog):
 
 def test_interrupteur_absent_aucun_refus(monkeypatch, tmp_path):
     journal, _bloquant = _setup_bac(monkeypatch, tmp_path)
-    monkeypatch.setenv("FORGE_TOKEN_CLAUDE", "factice-id")
-    monkeypatch.setenv("GITHUB_TOKEN", "factice-gh")
-    monkeypatch.setenv("GROQ_API_KEY", "factice-llm")
+    monkeypatch.setenv("FORGE_TOKEN_CLAUDE", "factice-id")  # gitleaks:allow
+    monkeypatch.setenv("GITHUB_TOKEN", "factice-gh")  # gitleaks:allow
+    monkeypatch.setenv("GROQ_API_KEY", "factice-llm")  # gitleaks:allow
 
     _verifier_factice("FORGE_TOKEN_CLAUDE", "factice-id")
     _verifier_factice("GITHUB_TOKEN", "factice-gh")
@@ -206,7 +206,7 @@ def test_etat_journal_reserves_compte_genre_module_compte(monkeypatch, tmp_path)
 
 def test_echec_secret_different_n_imprime_pas_valeur(monkeypatch, tmp_path, capsys):
     _setup_bac(monkeypatch, tmp_path)
-    monkeypatch.setenv("GROQ_API_KEY", "factice-secret-marqueur-42")
+    monkeypatch.setenv("GROQ_API_KEY", "factice-secret-marqueur-42")  # gitleaks:allow
 
     with pytest.raises(pytest.fail.Exception) as exc_info:
         _verifier_factice("GROQ_API_KEY", "attendu-different")

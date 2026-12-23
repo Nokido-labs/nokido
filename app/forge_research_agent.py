@@ -233,8 +233,8 @@ def _fetch_brut(url):
         # Blocs <style> retires AVANT le retrait des balises (preuve chemin reel 26/09 : l'article DGM en
         # /html/ commencait par « /* Banner pre-dismissal ... */ html[data-banner-dismissed] ... » -- du CSS
         # ingere comme texte, a chaque page).
-        html = re.sub(r"<style\b.*?</style>", " ", html, flags=re.DOTALL | re.IGNORECASE)
-        html = re.sub(r"<[^>]+>", " ", re.sub(r"<script.*?</script>", "", html, flags=re.DOTALL | re.IGNORECASE))
+        html = re.sub(r"<style\b.*?</style[^>]*>", " ", html, flags=re.DOTALL | re.IGNORECASE)
+        html = re.sub(r"<[^>]+>", " ", re.sub(r"<script\b.*?</script[^>]*>", "", html, flags=re.DOTALL | re.IGNORECASE))
         # 2026-09-12 : `[:6000]` coupait le contenu RECUPERE, a la source, avant
         # tout traitement — invisible en aval puisque le chunker redecoupe ce qui
         # reste. Meme famille que les trois bornes a 4000 de forge_web.

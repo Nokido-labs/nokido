@@ -51,15 +51,7 @@ HUB_URL = os.environ.get("FORGE_HUB_URL", "http://127.0.0.1:8766/mcp")
 def load_token() -> str:
     from nokido_agent.app.forge_secrets import get_secret  # coffre d'abord, env en dernier repli (16/10)
 
-    tok = get_secret("FORGE_MCP_TOKEN") or ""
-    if tok:
-        return tok
-    env = ROOT / "Nokido.env"
-    if env.exists():
-        for line in env.read_text(errors="ignore").splitlines():
-            if line.startswith("FORGE_MCP_TOKEN="):
-                return line.split("=", 1)[1].strip()
-    return ""
+    return get_secret("FORGE_MCP_TOKEN") or ""
 
 
 def call(

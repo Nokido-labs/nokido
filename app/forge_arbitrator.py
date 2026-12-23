@@ -138,23 +138,6 @@ def evaluate_confidence(
     ring: int = 1,
     expected_format: str = "text",  # "text" | "json" | "code"
 ) -> ConfidenceReport:
-    # Essai d'utiliser forge_metacognition_gate.ConfidenceScorer (source de vérité)
-    try:
-        from nokido_agent.app.forge_metacognition_gate import ConfidenceScorer as _GateScorer
-
-        _gs = _GateScorer()
-        _silo = _gs.score(response)
-        # Mapper SiloScore → ConfidenceReport
-        if ring == 0:
-            return ConfidenceReport(False, 0, ["ring=0 — cloud interdit"], True, "local")
-        needs = _silo.final_score < 0.60
-        score = int((1 - _silo.final_score) * 6)  # 0-6 normalisé
-        level = "claude" if score >= 4 else ("litellm" if score >= 2 else "local")
-        return ConfidenceReport(
-            needs, score, [f"gate_score={_silo.final_score:.2f}", f"hedging={_silo.hedging_count}"], False, level
-        )
-    except Exception:
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_arbitrator.py', 156, exc_info=True)
     """
     Évalue si la réponse locale nécessite une escalade.
 
@@ -217,6 +200,21 @@ def evaluate_confidence(
         if not any(kw in response for kw in ["def ", "class ", "import ", "```"]):
             score += 1
             reasons.append("code attendu mais non trouvé")
+
+    # ── Porte métacognitive : SIGNAL additif, jamais un remplaçant ────────────
+    # Avant le 17/12 elle REMPLACAIT l'heuristique des qu'elle etait importable : bonne reponse courte escaladee
+    # (0.55 < 0.60) et expected_format ignore (NR test_arbitre_porte_signal_additif_nr). Elle pese +1 sous 0.60.
+    try:
+        from nokido_agent.app.forge_metacognition_gate import ConfidenceScorer as _GateScorer
+
+        _silo = _GateScorer().score(response)
+        reasons.append(f"gate_score={_silo.final_score:.2f}")
+        reasons.append(f"hedging={_silo.hedging_count}")
+        if _silo.final_score < 0.60:
+            score += 1
+    except Exception as exc:  # porte absente ou en erreur : l'heuristique decide seule, et on le DIT
+        reasons.append(f"porte ILLISIBLE ({type(exc).__name__}) -- heuristique seule")
+        __import__("logging").getLogger(__name__).debug("porte metacognitive illisible", exc_info=True)
 
     # ── Niveau d'escalade ─────────────────────────────────────────────────────
     if score >= 4:

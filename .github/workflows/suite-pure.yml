@@ -15,6 +15,10 @@ name: Suite pure (runner heberge)
 on:
   push:
     branches: ["main", "essai/**"]
+  # REL-PR-002 (18/12) : controle exige avant la fusion d'une PR de release (bot/pr-main-*). `pull_request`, jamais
+  # `pull_request_target` : le code d'une PR ne recoit ni secrets ni jeton en ecriture.
+  pull_request:
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:

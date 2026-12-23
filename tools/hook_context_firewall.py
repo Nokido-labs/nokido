@@ -19,8 +19,12 @@ Mecanisme CONSTATE le 5/11 sur une commande reelle (100 -> 60 lignes) : pour Bas
 La forme `{"text", "isError"}` affirmee ici jusqu'au 5/11 sur la foi d'un findstr est
 IGNOREE sans erreur : le hook emettait, rien ne changeait. Elle ne reste que pour un
 evenement `tool_output` que ce runtime n'envoie pas. Pour MCP, `updatedMCPToolOutput` :
-EFFET NON CONSTATE (test refuse par le budget de volume). Un echec Bash ne declenche
-pas PostToolUse (mesure) : il n'est donc jamais reecrit ici.
+EFFET CONSTATE le 19/12 (sonde headless isolee, --restricted + --settings, nonce aleatoire
+hors prompt recopie par le modele ; C:\\tmp\\sonde_firewall\\verdict.txt) : MCP read (forme
+`[{"type","text"}]`) ET Read natif (`updatedToolOutput`, forme `{"type", "file": {"filePath",
+"content", "numLines", "startLine", "totalLines"}}`) sont reecrits ; temoins intacts. Un echec
+(Bash comme Read) passe par PostToolUseFailure, pas PostToolUse : il n'est jamais reecrit ici.
+Le matcher vivant reste Bash|PowerShell|run : l'etendre est une decision owner.
 
 LE DANGER EST LE MECANISME LUI-MEME. Un firewall qui coupe la ligne qui
 comptait fabrique du faux calme -- et le faux calme ne se detecte pas. Trois

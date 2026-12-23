@@ -351,7 +351,10 @@ class ContextLedger:
         now_iso = datetime.now(timezone.utc).isoformat()
 
         _reactive = ", active = 1, superseded_by = NULL" if reactiver else ""
+        sha_avant = None
         with sqlite3.connect(str(self.db_path), timeout=10.0) as conn:
+            _row = conn.execute("SELECT sha256 FROM context_ledger WHERE uri = ?", (uri,)).fetchone()
+            sha_avant = _row[0] if _row else None
             conn.execute("""
                 INSERT INTO context_ledger (
                     uri, sha256, taille, essence, access_count, valid_until, superseded_by, active, meta, created_at
@@ -366,6 +369,7 @@ class ContextLedger:
 
             conn.execute("DELETE FROM context_fts WHERE uri = ?", (uri,))
             conn.execute("INSERT INTO context_fts (uri, essence) VALUES (?, ?)", (uri, essence_courte))
+            _emettre = sha_avant is not None and sha_avant != sha
 
             conn.execute("DELETE FROM context_arcs WHERE (src = ? OR dst = ?) AND type = 'meme_tache'", (uri, uri))
             task_id = meta.get("task_id") if isinstance(meta, dict) else None
@@ -389,6 +393,20 @@ class ContextLedger:
                     )
 
             conn.commit()
+
+        if _emettre:
+            # E-005 (matrice bus) : l'etat (UPSERT) remplace, le CHANGEMENT est un fait ajoute au journal du corps.
+            try:
+                try:
+                    from nokido_agent.app.forge_critical_events import journaliser as _journaliser
+                except ImportError:
+                    from forge_critical_events import journaliser as _journaliser
+                _tache = meta.get("task_id") if isinstance(meta, dict) else None
+                _journaliser("LEDGER_SHA_CHANGED", "forge_context_ledger", {"avant": sha_avant, "apres": sha},
+                             target_id=uri, execution_id=str(_tache) if _tache else None)
+            except Exception as e:  # noqa: BLE001 -- l'etat est ecrit ; le fait perdu est DIT, jamais tu
+                logger.error("[ledger] LEDGER_SHA_CHANGED NON emis pour %s (%s) : le journal du corps ignore "
+                             "ce changement de version", uri, type(e).__name__)
 
         return {
             "uri": uri,
@@ -430,7 +448,7 @@ class ContextLedger:
                          "app.forge_sovereign_membrane", "forge_sovereign_membrane"):
             try:
                 _mod = __import__(_nom_mod, fromlist=["fichiers_prives"])
-                _fichiers_prives = getattr(_mod, "fichiers_prives")
+                _fichiers_prives = _mod.fichiers_prives
                 break
             except (ImportError, AttributeError):  # muet-ok : chaine d'import ; aucune -> fail-closed plus bas, dit
                 continue

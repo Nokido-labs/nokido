@@ -56,8 +56,9 @@ def _preflight() -> dict:
     try:
         return _debat().preflight_providers()
     except Exception as e:  # noqa: BLE001
+        from app.web_hub import erreur_publique
         log.warning("preflight providers illisible : %s", e)
-        return {"lisible": False, "raison": "%s: %s" % (type(e).__name__, str(e)[:160]),
+        return {"lisible": False, "raison": erreur_publique(e, "preflight providers illisible"),
                 "eligibles": [], "detail": []}
 
 
@@ -121,8 +122,9 @@ async def api_debate_options():
         prix = _prix([p["provider"] for p in parts])
         propose = D.combinaisons(pf, prix)
     except Exception as e:  # noqa: BLE001
+        from app.web_hub import erreur_publique
         log.warning("combinaisons de debat indisponibles : %s", e)
-        propose["raison"] = "%s: %s" % (type(e).__name__, str(e)[:160])
+        propose["raison"] = erreur_publique(e, "Combinaisons de débat indisponibles")
     return JSONResponse({"source": SOURCE_MESURE, "lisible": bool(pf.get("lisible")),
                          "raison": pf.get("raison"), "participants": parts, "roles": roles,
                          "tours": {"min": TOURS_MIN, "max": TOURS_MAX}, "arrets": arrets,

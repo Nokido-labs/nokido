@@ -229,8 +229,8 @@ def _call_gemini_api(model: str, prompt: str, timeout: int = 60) -> str | None:
         return None
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent?key={API_KEY}"
-    )
+        f"{model}:generateContent"
+    )  # cle en en-tete x-goog-api-key, jamais dans l'URL -- NR test_cle_api_hors_url_nr
     payload = json.dumps(
         {
             "contents": [{"parts": [{"text": prompt[:MAX_CHARS]}]}],
@@ -241,7 +241,8 @@ def _call_gemini_api(model: str, prompt: str, timeout: int = 60) -> str | None:
             ],
         }
     ).encode()
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url, data=payload,
+                                 headers={"Content-Type": "application/json", "x-goog-api-key": API_KEY})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             resp = json.loads(r.read())

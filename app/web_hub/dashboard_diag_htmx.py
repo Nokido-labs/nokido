@@ -48,7 +48,8 @@ def _diag_partial() -> str:
         d = _diagnose()
         faits = _faits()
     except Exception as e:
-        return htmx_alert(f"diag KO: {e}", "error")
+        from app.web_hub import erreur_publique
+        return htmx_alert(erreur_publique(e, "diag KO"), "error")
 
     from app.web_hub.diag_causes import ROUGES, STATUTS, classer_statut, emetteur
 

@@ -397,7 +397,10 @@ def _propager_env(nouvelles: dict, presentes=None, poser=None) -> list:
                         pass
         except Exception as exc:  # noqa: BLE001
             # ILLISIBLE n'est pas ABSENT : on le dit, avec le geste qui rattrape.
-            return ["  HKCU ILLISIBLE (%s) -- lancer forge_provision_clients.py --apply en session owner"
+            # 16/12 : `forge_provision_clients.py --apply` est FERME depuis le 3/11 (plus aucun jeton en
+            # variable d'environnement) ; l'ancien conseil renvoyait vers un geste qui ne fait plus rien.
+            return ["  HKCU ILLISIBLE (%s) -- relire HKCU\\Environment en session owner : aucune variable "
+                    "ne devrait porter de jeton depuis le 3/11 (clients HTTP en OAuth, ponts stdio au coffre)"
                     % type(exc).__name__]
     if poser is None:
         from forge_provision_clients import _poser_env_utilisateur as poser
@@ -416,13 +419,20 @@ def execute(keys: list[str]):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     replacements: dict[str, str] = {}
     nouvelles: dict[str, str] = {}
+    echecs: list[str] = []
     for k in keys:
         old = vault.get(k)
         if not old:
             print("SKIP %s : absent du vault (rien à roter sous ce nom)" % k)
             continue
         new = _secrets.token_hex(32)
-        set_secret(k, new)
+        if not set_secret(k, new):
+            # 16/12 : FORGE_MCP_TOKEN refuse (coffre reserve, ecriture sous SYSTEM) etait affiche ROTATED ;
+            # l'ancienne valeur restait au coffre et acceptee par le hub. Ecriture refusee = ECHEC, rien a remplacer.
+            print("ECHEC vault %s : ecriture refusee, valeur INCHANGEE (%s) -- nom reserve ? "
+                  "relancer sous SYSTEM" % (k, fp(old)))
+            echecs.append(k)
+            continue
         replacements[old] = new
         nouvelles[k] = new
         print("ROTATED vault %s : %s -> %s" % (k, fp(old), fp(new)))
@@ -430,6 +440,8 @@ def execute(keys: list[str]):
     if not replacements:
         print("Aucune rotation effectuée.")
         return 1
+    if echecs:
+        print("ATTENTION : %d cle(s) NON rotee(s) : %s" % (len(echecs), ", ".join(echecs)))
 
     for f in CONFIG_FILES:
         st, toks = _scan_text(f)
@@ -462,7 +474,7 @@ def execute(keys: list[str]):
    ouverte garde l'ancienne clé en mémoire => 401 (mesuré 19/07).
 5. Supprimer les .bak-rot-* une fois la bascule validée (ils portent l'ANCIENNE
    valeur — inoffensive après rotation, mais autant nettoyer).""")
-    return 0
+    return 2 if echecs else 0
 
 
 # Cle du coffre ATTENDUE par fichier client : sert a REMETTRE un jeton hub perime

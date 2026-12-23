@@ -134,7 +134,132 @@ def top_k(scores: dict[str, float], k: int = 10) -> list[tuple[str, float]]:
     return sorted(scores.items(), key=lambda x: x[1], reverse=True)[:k]
 
 
-def voisinage_module(seed: str, k: int = 20) -> dict:
+_LIMITE_FRAGMENTS_GERME = 50
+_LIMITE_ARETES_PAR_FRAGMENT = 50
+_PLAFOND_FRAGMENTS_S = 1.0
+
+
+def _extraire_module_forge(source: str | None) -> str | None:
+    if not source:
+        return None
+    nom = str(source).strip().replace("\\", "/").rsplit("/", 1)[-1]
+    if nom.endswith(".py"):
+        nom = nom[:-3]
+    if nom.startswith("forge_") and nom.isidentifier():
+        return nom
+    return None
+
+
+def _fragments_lies_pour_module(germe: str, db_path: str | None, k: int = 20) -> tuple[list[dict], str | None]:
+    """Relie `germe` aux modules `forge_*` via `rag_chunks` et `rag_graph_edges` (lecture seule, borne)."""
+    import sqlite3  # noqa: PLC0415
+    import time  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    if not db_path:
+        return [], "base rag non configuree (db_path=None)"
+    p = Path(db_path)
+    if not p.is_file():
+        return [], f"base rag absente ({p.name})"
+
+    t0 = time.monotonic()
+    try:
+        uri = p.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=0.5)
+    except (sqlite3.Error, OSError) as exc:
+        return [], f"base rag illisible ou verrouillee ({type(exc).__name__})"
+
+    try:
+        formes = (
+            f"app/{germe}.py",
+            f"app\\{germe}.py",
+            f"{germe}.py",
+            germe,
+            f"tools/{germe}.py",
+            f"tools\\{germe}.py",
+        )
+        frag_ids: list[str] = []
+        vus_frags: set[str] = set()
+        for src_cand in formes:
+            if time.monotonic() - t0 > _PLAFOND_FRAGMENTS_S:
+                return [], "plafond de temps depasse lors de la recherche des fragments"
+            rows = conn.execute(
+                "SELECT id FROM rag_chunks WHERE source = ? LIMIT ?",
+                (src_cand, _LIMITE_FRAGMENTS_GERME),
+            ).fetchall()
+            for (fid,) in rows:
+                if fid and fid not in vus_frags:
+                    vus_frags.add(fid)
+                    frag_ids.append(fid)
+                    if len(frag_ids) >= _LIMITE_FRAGMENTS_GERME:
+                        break
+            if len(frag_ids) >= _LIMITE_FRAGMENTS_GERME:
+                break
+
+        if not frag_ids:
+            return [], "aucun fragment indexe pour ce module"
+
+        voisins_scores: dict[str, dict] = {}
+        depasse = False
+        for fid in frag_ids:
+            if time.monotonic() - t0 > _PLAFOND_FRAGMENTS_S:
+                depasse = True
+                break
+            aretes_sortantes = conn.execute(
+                "SELECT dst, rel_type, weight FROM rag_graph_edges WHERE src = ? LIMIT ?",
+                (fid, _LIMITE_ARETES_PAR_FRAGMENT),
+            ).fetchall()
+            aretes_entrantes = conn.execute(
+                "SELECT src, rel_type, weight FROM rag_graph_edges WHERE dst = ? LIMIT ?",
+                (fid, _LIMITE_ARETES_PAR_FRAGMENT),
+            ).fetchall()
+            for nid, rel_type, weight in (*aretes_sortantes, *aretes_entrantes):
+                if not nid or nid in vus_frags:
+                    continue
+                if time.monotonic() - t0 > _PLAFOND_FRAGMENTS_S:
+                    depasse = True
+                    break
+                row_src = conn.execute(
+                    "SELECT source FROM rag_chunks WHERE id = ? LIMIT 1",
+                    (nid,),
+                ).fetchone()
+                if not row_src:
+                    continue
+                mod = _extraire_module_forge(row_src[0])
+                if not mod or mod == germe:
+                    continue
+                entry = voisins_scores.setdefault(mod, {"weight": 0.0, "edges": 0, "rel_types": set()})
+                entry["weight"] += float(weight or 1.0)
+                entry["edges"] += 1
+                if rel_type:
+                    entry["rel_types"].add(str(rel_type))
+            if depasse:
+                break
+
+        if not voisins_scores:
+            if depasse:
+                return [], "plafond de temps depasse avant decouverte de voisins"
+            return [], "aucun module forge_* lie dans rag_graph_edges"
+
+        classes = sorted(voisins_scores.items(), key=lambda kv: (-kv[1]["weight"], kv[0]))[:k]
+        resultat = [
+            {
+                "module": mod,
+                "weight": round(info["weight"], 4),
+                "edges": info["edges"],
+                "rel_types": sorted(info["rel_types"]),
+            }
+            for mod, info in classes
+        ]
+        motif = "plafond de temps depasse (resultats partiels)" if depasse else None
+        return resultat, motif
+    except (sqlite3.Error, OSError) as exc:
+        return [], f"erreur lecture base rag ({type(exc).__name__})"
+    finally:
+        conn.close()
+
+
+def voisinage_module(seed: str, k: int = 20, db_path: str | None = None) -> dict:
     """Les modules lies a `seed` dans le graphe d'IMPORTS (amont + aval), ou le MOTIF de leur absence.
 
     19/11 : l'outil MCP `graph_ppr` promettait « Module de depart » et ne rendait que le germe (0 voisin sur 12 appels
@@ -156,10 +281,27 @@ def voisinage_module(seed: str, k: int = 20) -> dict:
         return dict(vide, motif="forge_introspect illisible (%s)" % type(exc).__name__)
     v = _voisinage([germe], non_consulte, k=k) or {}
     graphe = v.get("graphe") or {}
+    # GRC-007 cablage (16/12) : la livraison etait INERTE (db_path=None -> « non configuree », personne ne le passait).
+    # Defaut = source unique forge_db_path.db_path() ; illisible -> dit, jamais un vide muet.
+    frags_motif_base = None
+    if db_path is None:
+        try:
+            from nokido_agent.app.forge_db_path import db_path as _db_path  # noqa: PLC0415
+            db_path = str(_db_path())
+        except Exception as exc:  # noqa: BLE001
+            frags_motif_base = "base rag illisible (%s)" % type(exc).__name__
+    if frags_motif_base:
+        frags_lies, frags_motif = [], frags_motif_base
+    else:
+        frags_lies, frags_motif = _fragments_lies_pour_module(germe, db_path, k=k)
     if not v.get("seeds"):
         raisons = "; ".join(str(n.get("raison")) for n in non_consulte
                             if isinstance(n, dict) and "angle mort" not in str(n.get("organe")))
-        return dict(vide, graphe=graphe, motif=raisons or "germe absent du graphe d'imports")
+        res_absent = dict(vide, graphe=graphe, motif=raisons or "germe absent du graphe d'imports",
+                          fragments_lies=frags_lies)
+        if frags_motif:
+            res_absent["fragments_lies_motif"] = frags_motif
+        return res_absent
     import os  # noqa: PLC0415
 
     # 19/11 : UNE marche dans les deux sens (`proches`) atteint les modules freres. ETEINTE PAR DEFAUT apres contre-
@@ -185,6 +327,9 @@ def voisinage_module(seed: str, k: int = 20) -> dict:
                  "top_nodes": [{"node": n, "score": round(c["score"], 4), "sens": "+".join(c["sens"])} for n, c in top]}
     if not rendu["top_nodes"]:
         rendu["motif"] = "module isole : aucun import forge_* entrant ni sortant dans le graphe"
+    rendu["fragments_lies"] = frags_lies
+    if frags_motif:
+        rendu["fragments_lies_motif"] = frags_motif
     return rendu
 
 

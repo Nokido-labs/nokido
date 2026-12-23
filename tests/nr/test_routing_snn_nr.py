@@ -27,6 +27,10 @@ import forge_snn_router as sr  # noqa: E402
 # ── contrat de decision ─────────────────────────────────────────────────────
 
 
+# Peut etre le premier du bloc a charger torch : au-dela de 30 s, bloc CI tue (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def test_marge_vient_des_alternatives_pas_d_un_champ_libre():
     d = rd.RoutingDecision(route="provider", provider="claude", confidence=0.9,
                            alternatives=[("claude", 0.90), ("groq", 0.20)],

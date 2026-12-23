@@ -238,7 +238,7 @@ def _inject_env(cli: str, env: dict) -> None:
             val = ""
         if val:
             env[var] = val
-            print(f"[env] {var} <- coffre ({len(val)} car)", flush=True)
+            print(f"[env] {var} <- coffre", flush=True)  # ni valeur ni longueur : la taille d'un secret est une indication
         else:
             print(f"[env] {var} ABSENT du coffre — le CLI le signalera", flush=True)
 

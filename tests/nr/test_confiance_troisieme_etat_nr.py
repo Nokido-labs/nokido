@@ -149,9 +149,23 @@ def test_candidat_unique_n_elague_pas_le_planner(monkeypatch):
 # casse, aucun nombre trouve. 0.5 est une valeur MOYENNE, pas UNKNOWN, et elle est
 # moyennee dans la confiance retenue : un echec de mesure DECIDE.
 
+import pytest  # noqa: E402
+
+
+def _fc_avec_juge():
+    """`_ask_self_confidence` et `_call_llm` ont ete RETIRES comme code mort (e286cb13f, integre via merge gate) : plus
+    aucun chemin ne rend une confiance moyenne sur echec de mesure. S'ils reviennent, ces trois NR rejouent leur
+    contrat ; tant qu'ils sont absents, le skip le DIT (jamais un vert muet)."""
+    import forge_frugal_cascade as FC
+
+    if not hasattr(FC, "_ask_self_confidence"):
+        pytest.skip("forge_frugal_cascade._ask_self_confidence retire (e286cb13f) : contrat sans objet")
+    return FC
+
+
 def test_juge_muet_ne_rend_pas_une_confiance_moyenne(monkeypatch):
     """Un juge qui n'a pas repondu n'a pas mesure 0.5 : il n'a rien mesure."""
-    import forge_frugal_cascade as FC
+    FC = _fc_avec_juge()
 
     monkeypatch.setattr(FC, "_call_llm", lambda *a, **k: "")
     assert FC._ask_self_confidence({"name": "t"}, "p", "r") is None
@@ -159,7 +173,7 @@ def test_juge_muet_ne_rend_pas_une_confiance_moyenne(monkeypatch):
 
 def test_juge_illisible_ne_rend_pas_une_confiance_moyenne(monkeypatch):
     """Une reponse sans nombre est ILLISIBLE, pas moyenne."""
-    import forge_frugal_cascade as FC
+    FC = _fc_avec_juge()
 
     monkeypatch.setattr(FC, "_call_llm", lambda *a, **k: "je prefere ne pas noter")
     assert FC._ask_self_confidence({"name": "t"}, "p", "r") is None
@@ -167,7 +181,7 @@ def test_juge_illisible_ne_rend_pas_une_confiance_moyenne(monkeypatch):
 
 def test_juge_lisible_rend_sa_note(monkeypatch):
     """Le chemin nominal reste intact : un nombre lu est une mesure."""
-    import forge_frugal_cascade as FC
+    FC = _fc_avec_juge()
 
     monkeypatch.setattr(FC, "_call_llm", lambda *a, **k: "0.82")
     assert FC._ask_self_confidence({"name": "t"}, "p", "r") == 0.82

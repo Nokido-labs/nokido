@@ -28,8 +28,10 @@ from __future__ import annotations
 __FORGE_COLOR__ = "memoire/coffre-obsidian"
 
 import ast
+import calendar
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -60,6 +62,9 @@ INDEX_E = Path(os.environ.get("NOKIDO_VEILLE_INDEX") or "H:/nokido_veille_index.
 GENERE = "provenance: generated"
 MARQUEUR_V1 = "genere_par: forge_coffre_obsidian"
 _RE_HASH = re.compile(r"^(?:# )?source_hash: (\w+)$", re.M)
+_RE_GENERATED_AT = re.compile(r"^generated_at:\s*(\S+)\s*$", re.M)
+SEUIL_FRAICHEUR_JOURS = 7
+FICHIER_FRAICHEUR = ".fraicheur.json"
 
 
 def slug(texte: str) -> str:
@@ -208,7 +213,7 @@ def etat_preuve(ch: str, lies: list[str], junits: list[dict], source_sha: str) -
     if not lies:
         return res
     res["etat"] = "DECLARED"
-    courant = _git(["rev-parse", f"HEAD:{ch}"]) or _git(["hash-object", ch])
+    courant = _git(["hash-object", ch]) or _git(["rev-parse", f"HEAD:{ch}"])
     res["current_blob_sha"] = courant or "UNKNOWN"
     if source_sha in ETATS_SANS_SHA:
         return res  # module non suivi / absent : jamais VERIFIED
@@ -347,9 +352,20 @@ def plan(junits: list[dict] | None = None) -> tuple[dict[str, str], dict]:
             ch, oid = chemins.get(m, ""), ids[m]
             stem = Path(m).stem
             if not ch:
+                corps_absent = (
+                    f"# {stem}\n\n`ILLISIBLE`\n\n"
+                    f"## Mission\n\nunknown\n\n"
+                    f"## Responsabilités\n\n{f'Organe : {org}' if org else 'unknown'}\n\n"
+                    f"## Fonctionnement\n\nunknown\n\n"
+                    f"## Relations\n\nunknown\n\n"
+                    f"## Modules\n\nunknown (fichier introuvable dans app/, tools/ ou la racine)\n\n"
+                    f"## Contrats\n\nunknown\n\n"
+                    f"## Défaillances connues\n\nunknown\n\n"
+                    f"## Preuves\n\nunknown"
+                )
                 notes[f"10_organes/{oid}.md"] = note(
                     oid, "organe", "ILLISIBLE", ["module", slug(org)],
-                    f"# {stem}\n\n`ILLISIBLE`\n\n(fichier introuvable dans app/, tools/ ou la racine)", [("organe", moc)],
+                    corps_absent, [("organe", moc)],
                     source_sha="SOURCE_ABSENTE")
                 continue
             # un [[x]] d'une docstring n'est pas un lien du coffre : neutralise
@@ -357,15 +373,44 @@ def plan(junits: list[dict] | None = None) -> tuple[dict[str, str], dict]:
             sigs, imp = _api_publique(ROOT / ch)
             teste = [t for t, jet in tests.items() if stem in jet]
             preuves_utiles.update(teste)
-            corps = (f"# {stem}\n\n`{ch}`\n\n## Mission\n\n{mission or '(pas de docstring)'}\n\n## Points d'entree\n\n"
-                     + ("\n".join(f"- `{s}`" for s in sigs) or "(aucun symbole public)")
-                     + "\n\n## Contrats / preuves\n\n"
-                     + ("\n".join(f"- `tests/nr/{t}.py`" for t in teste) or "(aucun NR ne nomme ce module)"))
             rels = [("organe", moc)] + [("importe", par_stem[i]) for i in sorted(imp)
                                         if i in par_stem and par_stem[i] != oid]
             rels += [("teste_par", f"nr_{slug(t)}") for t in teste]
             ssha = etat_source(ch, shas)
             pr = etat_preuve(ch, teste, junits or [], ssha)
+            imports_verifies = [par_stem[i] for i in sorted(imp) if i in par_stem and par_stem[i] != oid]
+            resume_rels = []
+            if org:
+                resume_rels.append(f"- organe : `{org}`")
+            if imports_verifies:
+                resume_rels.append(f"- imports : {len(imports_verifies)} module(s) suivi(s)")
+            if teste:
+                resume_rels.append(f"- preuves liees : {len(teste)} NR")
+            if pr["etat"] == "VERIFIED":
+                sec_preuves = (
+                    f"- statut : `VERIFIED`\n"
+                    f"- commit : `{pr.get('verified_commit_sha', 'UNKNOWN')}`\n"
+                    f"- verified_at : `{pr.get('verified_at', 'UNKNOWN')}`\n"
+                    f"- verified_by : {', '.join(pr.get('verified_by', [])) or 'unknown'}"
+                )
+            elif pr["etat"] != "UNKNOWN":
+                sec_preuves = f"- statut : `{pr['etat']}`"
+            else:
+                sec_preuves = "unknown"
+            corps = (
+                f"# {stem}\n\n`{ch}`\n\n"
+                f"## Mission\n\n{mission or 'unknown'}\n\n"
+                f"## Responsabilités\n\n{f'Organe : {org}' if org else 'unknown'}\n\n"
+                f"## Fonctionnement\n\n"
+                + ("\n".join(f"- `{s}`" for s in sigs) or "unknown")
+                + "\n\n## Relations\n\n"
+                + ("\n".join(resume_rels) or "unknown")
+                + f"\n\n## Modules\n\n- `{ch}`"
+                + "\n\n## Contrats\n\n"
+                + ("\n".join(f"- `tests/nr/{t}.py`" for t in teste) or "unknown")
+                + "\n\n## Défaillances connues\n\nunknown"
+                + f"\n\n## Preuves\n\n{sec_preuves}"
+            )
             notes[f"10_organes/{oid}.md"] = note(
                 oid, "organe", ch, ["module", slug(org)], corps, rels, source_sha=ssha,
                 evidence_status=pr["etat"], preuve=pr)
@@ -520,6 +565,84 @@ def _purger_v1(coffre: Path, ecrire: bool) -> int:
     return n
 
 
+def _parse_iso_utc(ts: str) -> float | None:
+    """Parse un horodatage UTC ISO (%Y-%m-%dT%H:%MZ ou %Y-%m-%dT%H:%M:%SZ) en epoch secondes."""
+    for fmt in ("%Y-%m-%dT%H:%MZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return float(calendar.timegm(time.strptime(ts.strip(), fmt)))
+        except (ValueError, TypeError):  # muet-ok : format suivant essaye ; aucun format -> None, dit par l'appelant
+            continue
+    return None
+
+
+def verifier_fraicheur(coffre: Path, *, seuil_jours: float = SEUIL_FRAICHEUR_JOURS,
+                       maintenant: float | None = None) -> dict:
+    """Controle l'age de la derniere generation du coffre ; signale PERIME au-dela de seuil_jours."""
+    if not coffre.anchor or not Path(coffre.anchor).exists() or not coffre.is_dir():
+        return {"ok": False, "etat": "ILLISIBLE", "perime": True, "age_jours": None,
+                "seuil_jours": seuil_jours, "alerte": f"coffre illisible : {coffre}"}
+    candidats: list[tuple[float, str]] = []
+    temoin = coffre / FICHIER_FRAICHEUR
+    if temoin.is_file():
+        try:
+            data = json.loads(temoin.read_text(encoding="utf-8"))
+            ts_str = str(data.get("generated_at") or "")
+            ts_val = _parse_iso_utc(ts_str)
+            if ts_val is not None:
+                candidats.append((ts_val, ts_str))
+        except (OSError, ValueError, TypeError) as exc:
+            # temoin illisible : repli sur les generated_at des notes, mais l'ecart est DIT (jamais muet)
+            logging.getLogger(__name__).warning("temoin de fraicheur illisible %s : %s", temoin, type(exc).__name__)
+    for sous in ("00_mocs", "10_organes", "20_veille", "40_preuves"):
+        d = coffre / sous
+        if not d.is_dir():
+            continue
+        for p in d.glob("*.md"):
+            txt = _lire(p) or ""
+            if GENERE not in txt.split("\n---", 1)[0]:
+                continue
+            m = _RE_GENERATED_AT.search(txt)
+            if m:
+                ts_val = _parse_iso_utc(m.group(1))
+                if ts_val is not None:
+                    candidats.append((ts_val, m.group(1)))
+    if not candidats:
+        return {"ok": False, "etat": "ABSENT", "perime": True, "age_jours": None,
+                "seuil_jours": seuil_jours, "alerte": "aucun horodatage generated_at trouve dans le coffre"}
+    last_ts, last_iso = max(candidats, key=lambda x: x[0])
+    ref = float(maintenant) if maintenant is not None else time.time()
+    age_jours = round(max(0.0, (ref - last_ts) / 86400.0), 3)
+    if age_jours > seuil_jours:
+        alerte = f"coffre Obsidian PERIME : {age_jours} j > seuil {seuil_jours} j ({last_iso})"
+        logging.getLogger(__name__).warning("%s", alerte)
+        return {"ok": False, "etat": "PERIME", "perime": True, "age_jours": age_jours,
+                "seuil_jours": seuil_jours, "derniere_generation": last_iso, "alerte": alerte}
+    return {"ok": True, "etat": "FRAIS", "perime": False, "age_jours": age_jours,
+            "seuil_jours": seuil_jours, "derniere_generation": last_iso, "alerte": ""}
+
+
+def verifier_liens_post_generation(coffre: Path) -> dict:
+    """Controle post-generation sur disque : verifie 0 lien mort dans les notes generees."""
+    notes_disk: dict[str, str] = {}
+    fiches_disk: dict[str, str] = {}
+    cibles_disk: set[str] = set()
+    for sous in ("00_mocs", "10_organes", "20_veille", "40_preuves"):
+        d = coffre / sous
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob("*.md")):
+            cibles_disk.add(p.stem)
+            notes_disk[f"{sous}/{p.name}"] = _lire(p) or ""
+        for p in sorted(d.glob("*.base")):
+            cibles_disk.add(p.name)
+    mem_dir = coffre / "30_memoire"
+    if mem_dir.is_dir():
+        for p in sorted(mem_dir.glob("*.md")):
+            cibles_disk.add(p.stem)
+            fiches_disk[p.stem] = _lire(p) or ""
+    return classer_liens(notes_disk, fiches_disk, cibles_disk)
+
+
 def generer(coffre: Path, ecrire: bool, purger_v1: bool = False, junits: list[dict] | None = None) -> dict:
     if not coffre.anchor or not Path(coffre.anchor).exists():
         return {"ok": False, "etat": "ILLISIBLE", "raison": f"volume absent : {coffre.anchor}"}
@@ -562,13 +685,31 @@ def generer(coffre: Path, ecrire: bool, purger_v1: bool = False, junits: list[di
         manif_p.parent.mkdir(parents=True, exist_ok=True)
         manif_p.write_text(json.dumps(manif, indent=0), encoding="utf-8")
         (coffre / "90_owner").mkdir(parents=True, exist_ok=True)
+        (coffre / FICHIER_FRAICHEUR).write_text(
+            json.dumps({"generated_at": maintenant, "head_sha": _git(["rev-parse", "HEAD"]) or "UNKNOWN"},
+                       ensure_ascii=False),
+            encoding="utf-8")
     purges = _purger_v1(coffre, ecrire) if purger_v1 else 0
-    return {"ok": True, "coffre": str(coffre), "ecrit": ecrire, "notes": cpt, "memoire": mem,
-            "memoire_source": str(MEMOIRE) if MEMOIRE.is_dir() else "ILLISIBLE", "v1_purgees": purges, **info}
+    post_liens = verifier_liens_post_generation(coffre) if ecrire else {"liens_morts": []}
+    morts_post = len(post_liens["liens_morts"])
+    ok_liens = info["liens_morts"] == 0 and morts_post == 0
+    fraicheur = verifier_fraicheur(coffre) if coffre.is_dir() else {"ok": False, "etat": "ABSENT", "perime": True}
+    res = {"ok": ok_liens, "coffre": str(coffre), "ecrit": ecrire, "notes": cpt, "memoire": mem,
+           "memoire_source": str(MEMOIRE) if MEMOIRE.is_dir() else "ILLISIBLE", "v1_purgees": purges,
+           "liens_morts_post": morts_post, "liens_morts_post_exemples": post_liens["liens_morts"][:10],
+           "fraicheur": fraicheur, **info}
+    if not ok_liens:
+        res["etat"] = "LIENS_MORTS"
+    return res
 
 
 def main(argv: list[str]) -> int:
     coffre = Path(argv[argv.index("--coffre") + 1]) if "--coffre" in argv else COFFRE
+    if "--verifier-fraicheur" in argv:
+        seuil = float(argv[argv.index("--seuil-jours") + 1]) if "--seuil-jours" in argv else SEUIL_FRAICHEUR_JOURS
+        res = verifier_fraicheur(coffre, seuil_jours=seuil)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
     if "--generer" not in argv and "--compter" not in argv:
         print(__doc__)
         return 2

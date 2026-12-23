@@ -12,11 +12,10 @@ def test_calculate_tests_hash_non_empty():
     assert h != ""
     assert len(h) == 64  # SHA-256 is 64 hex characters
 
-def test_calculate_tests_hash_changes_on_modification():
+def test_calculate_tests_hash_changes_on_modification(tmp_path):
     import hashlib
     import os
-    import tempfile
-    
+
     def mock_calc_hash(test_dir_path: Path) -> str:
         hasher = hashlib.sha256()
         for root, _, files in os.walk(test_dir_path):
@@ -27,24 +26,20 @@ def test_calculate_tests_hash_changes_on_modification():
                     hasher.update(fp.read_bytes())
         return hasher.hexdigest()
 
-    # Création dossier de tests factice dans sandbox (writable)
-    sandbox_dir = ROOT / "sandbox"
-    sandbox_dir.mkdir(exist_ok=True)
-    
-    with tempfile.TemporaryDirectory(dir=str(sandbox_dir)) as tmpdir:
-        fake_tests = Path(tmpdir) / "tests"
-        fake_tests.mkdir()
-        
-        # 1. Dossier vide
-        h1 = mock_calc_hash(fake_tests)
-        
-        # 2. Ajout d'un test
-        test1 = fake_tests / "test_a.py"
-        test1.write_text("def test_ok(): assert True")
-        h2 = mock_calc_hash(fake_tests)
-        assert h1 != h2
-        
-        # 3. Modification du test
-        test1.write_text("def test_ok(): assert False")
-        h3 = mock_calc_hash(fake_tests)
-        assert h2 != h3
+    # Dossier de tests factice sous tmp_path (CI-HERM-ETAT-001, 17/12 : plus d'ecriture dans le vrai sandbox/)
+    fake_tests = tmp_path / "tests"
+    fake_tests.mkdir()
+
+    # 1. Dossier vide
+    h1 = mock_calc_hash(fake_tests)
+
+    # 2. Ajout d'un test
+    test1 = fake_tests / "test_a.py"
+    test1.write_text("def test_ok(): assert True")
+    h2 = mock_calc_hash(fake_tests)
+    assert h1 != h2
+
+    # 3. Modification du test
+    test1.write_text("def test_ok(): assert False")
+    h3 = mock_calc_hash(fake_tests)
+    assert h2 != h3

@@ -194,7 +194,9 @@ def analyser(entrees) -> dict:
             continue
         if t == "attachment":
             att = e.get("attachment") or {}
-            rendu = "".join(r.get("content", "") for r in (e.get("rendered") or []) if isinstance(r, dict))
+            # 19/12 (NR test_contexte_rendu_liste_nr) : `rendered[].content` peut etre une LISTE de blocs
+            # (TypeError en mesure owner du 19/12) -- meme normalisation que les autres contenus
+            rendu = "".join(_texte_de(r.get("content")) for r in (e.get("rendered") or []) if isinstance(r, dict))
             if att.get("type") in _HOOK_TYPES or att.get("hookEvent"):
                 evt = att.get("hookEvent") or att.get("hookName") or "?"
                 contenus = _contenus_hook(att)
@@ -387,7 +389,10 @@ def lister_outils_mcp(config: Path, serveur: str | None = None) -> list[dict]:
     if srv.get("headers"):
         h.update(srv["headers"])
     if srv.get("headersHelper"):
-        sortie = subprocess.run(srv["headersHelper"], shell=True, capture_output=True, text=True,
+        import shlex
+        helper = srv["headersHelper"]
+        argv = helper if isinstance(helper, list) else shlex.split(helper)
+        sortie = subprocess.run(argv, capture_output=True, text=True,
                                 errors="replace", timeout=30).stdout
         h.update(json.loads(sortie))
 

@@ -21,6 +21,12 @@ DOSSIERS = ("app", "tools")
 SOCLE = Path(__file__).with_name("imports_morts_socle.json")
 
 
+import pytest  # noqa: E402
+
+# Timeout 180 s (CI b466f5329 du 20/12) : 20 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
 def _noms_module(fichier: Path):
     """(noms de niveau module, incertain) -- None si illisible."""
     try:

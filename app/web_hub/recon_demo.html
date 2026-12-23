@@ -78,7 +78,22 @@ const TOK = document.querySelector('meta[name="laforge-bearer"]')?.content
 const OUT = document.getElementById("out");
 const conn = document.getElementById("conn");
 function setStage(i, s){ const d=document.querySelector(`#st${i} .dot`); if(d) d.className="dot "+(s||""); }
-function log(line, cls){ OUT.innerHTML += "\n" + (cls?`<span class="${cls}">${line}</span>`:line); OUT.scrollTop=OUT.scrollHeight; }
+const ALLOWED_LOG_CLS = new Set(["ok", "warn", "err", "target"]);
+function appendOut(text, cls) {
+  if (cls && ALLOWED_LOG_CLS.has(cls)) {
+    const span = document.createElement("span");
+    span.className = cls;
+    span.textContent = text;
+    OUT.appendChild(span);
+  } else {
+    OUT.appendChild(document.createTextNode(text));
+  }
+}
+function log(line, cls){
+  OUT.appendChild(document.createTextNode("\n"));
+  appendOut(String(line ?? ""), cls);
+  OUT.scrollTop = OUT.scrollHeight;
+}
 
 function handle(ev){
   if(ev.topic && ev.topic!=="recon" && ev.kind!=="connected") return;
@@ -86,7 +101,10 @@ function handle(ev){
   switch(ev.kind){
     case "connected": conn.textContent="connecté"; conn.className="conn on"; break;
     case "recon_start":
-      OUT.innerHTML = `<span class="ok">[start]</span> objectif : <span class="target">${d.objective||""}</span>`;
+      OUT.replaceChildren();
+      appendOut("[start]", "ok");
+      OUT.appendChild(document.createTextNode(" objectif : "));
+      appendOut(String(d.objective || ""), "target");
       [0,1,2,3,4].forEach(i=>setStage(i,"")); setStage(0,"live"); setStage(1,"live");
       log("[run] research_agent en cours (SearXNG → LLM → RAG)…", "warn");
       break;
@@ -111,7 +129,9 @@ function handle(ev){
       setStage(3,"done"); setStage(4,"done");
       break;
     case "recon_done":
-      log("\n<span class='ok'>[done] recon terminé · findings ancrés dans le RAG</span>");
+      OUT.appendChild(document.createTextNode("\n\n"));
+      appendOut("[done] recon terminé · findings ancrés dans le RAG", "ok");
+      OUT.scrollTop = OUT.scrollHeight;
       break;
   }
 }

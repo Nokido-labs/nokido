@@ -44,9 +44,15 @@ def test_jeton_ou_session_valide(doublures, enabled, jeton, attendu):
 
 
 def test_le_gestionnaire_opsec_utilise_la_regle():
+    import re
+
     # Source lu dans le fichier, sans importer l'application (meme parti que test_webhub_auth_asgi_pur_nr).
     texte = (RACINE / "app" / "web_hub" / "app.py").read_text(encoding="utf-8")
-    debut = texte.index("Token admin requis pour changer le niveau opsec")
+    # Le controle a migre dans `_resoudre_identite_opsec` (partage par /api/opsec/set et /lock) et son message est
+    # devenu « ...pour modifier l'etat opsec » ; l'appel est multi-ligne (CI 681179b23 du 20/12).
+    debut = texte.index("Token admin requis pour modifier l'etat opsec")
     zone = texte[max(0, debut - 900):debut]
-    assert "jeton_ou_session_valide(AUTH_CFG" in zone
+    assert re.search(r"jeton_ou_session_valide\(\s*AUTH_CFG", zone), "la regle session-ou-jeton n'est plus appliquee"
     assert "bool(admin_token_ok(AUTH_CFG" not in zone, "le jeton admin seul ne doit plus etre la seule preuve"
+    i_set = texte.index("async def opsec_set_api")
+    assert "_resoudre_identite_opsec(request)" in texte[i_set:i_set + 3000], "/api/opsec/set ne passe plus par la regle"

@@ -18,7 +18,7 @@ Z = {
         {"key": "P2_i", "value": "[OUVERT] i"},
         {"key": "regle_perm", "value": "[PERMANENT] consigne"},
         {"key": "P1_perm", "value": "[PERMANENT] consigne cle roadmap"},
-        {"key": "avis_externes_echecs_20261024", "value": "[OUVERT] chantier hors motif"},
+        {"key": "avis_externes_echecs_20261024", "value": "[OUVERT] chantier hors motif"},  # gitleaks:allow
         {"key": "regle_x", "value": "regle de code sans marqueur"},
     ],
     "roadmap": [{"key": "zz", "value": "[RESOLU] r"}],

@@ -234,13 +234,109 @@ def _nom_de_piece_sur(nom, defaut: str) -> str:
     code executable)."""
     base = re.split(r"[\\/]", str(nom or ""))[-1]
     sur = re.sub(r"[^a-zA-Z0-9_.-]", "_", base).lstrip(".") or defaut
-    if not sur.lower().endswith(".md"):
+    if sur.lower().endswith(".md"):
+        sur = sur[:-3] + ".md"  # extension normalisee : une seule forme, jamais .MD/.Md selon le registre
+    else:
         sur += ".md"
     return sur
 
 
+def _iter_text_pieces(obj):
+    """Parcourt recursivement les chaines contenues dans un dict/list."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from _iter_text_pieces(v)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _iter_text_pieces(item)
+
+
+_OS_DANGEREUX = ("system", "popen", "execl", "execv", "spawnl", "spawnv")
+_DECODEURS = ("b64decode", "decodebytes", "b32decode", "b16decode", "a85decode", "b85decode")
+
+
+def _audit_python_ast(code: str) -> list[str]:
+    """B90-5 (audit z.ai v2, livrable AGY 14b0af2d9) : appels dangereux d'un bloc Python, par AST. Un bloc qui ne
+    parse pas ne s'execute pas non plus : il n'est pas juge ici (le texte passe encore par le prompt guard)."""
+    import ast
+
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return []
+    issues: list[str] = []
+    decode = execution = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            issues += [f"import {a.name}" for a in node.names if a.name.split(".")[0] == "subprocess"]
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod.split(".")[0] == "subprocess":
+                issues.append(f"from {mod} import ...")
+            elif mod == "os":
+                issues += [f"from os import {a.name}" for a in node.names if a.name in _OS_DANGEREUX]
+        elif isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name) and f.id in ("eval", "exec", "compile", "__import__", "getattr"):
+                issues.append(f"appel {f.id}")
+                execution = True
+            elif isinstance(f, ast.Attribute):
+                base = f.value.id if isinstance(f.value, ast.Name) else ""
+                if base == "subprocess" or (base == "os" and f.attr in _OS_DANGEREUX):
+                    issues.append(f"{base}.{f.attr}")
+                if f.attr in _DECODEURS:
+                    decode = True
+    if decode and execution:
+        issues.append("decodage base64 suivi d'execution")
+    return issues
+
+
+# Blocs shell : un agent les execute autant qu'un bloc Python (revue Claude du livrable AGY, 15/12).
+_LANGS_SHELL = ("bash", "sh", "shell", "zsh", "console", "powershell", "ps1", "pwsh", "cmd", "bat")
+_SHELL_DANGEREUX = (
+    (r"\b(curl|wget|iwr|invoke-webrequest)\b[^\n]*\|\s*(ba|z)?sh\b", "telechargement pipe vers un shell"),
+    (r"\b(iex|invoke-expression)\b", "Invoke-Expression"),
+    (r"base64\s+(-d|--decode)[^\n]*\|", "decodage base64 pipe"),
+    (r"frombase64string", "FromBase64String"),
+    (r"\brm\s+-[a-z]*r[a-z]*f?\s+(/|~|\$home)", "rm -rf sur racine ou home"),
+    (r"/dev/tcp/|\bmkfifo\b|\bnc\s+-[a-z]*e\b", "shell inverse"),
+)
+
+
+def _audit_bloc_shell(code: str) -> list[str]:
+    bas = code.lower()
+    return [desc for pat, desc in _SHELL_DANGEREUX if re.search(pat, bas)]
+
+
 def _sanity_check_skill(content: dict) -> tuple[bool, str]:
-    """SkillGuardian leger : detecte patterns dangereux dans le contenu brut."""
+    """SkillGuardian : prompt guard sur tout le texte, audit AST des blocs Python, motifs des blocs shell, puis les
+    motifs historiques sur le contenu brut (B90-5, audit z.ai v2)."""
+    try:
+        from nokido_agent.app.forge_prompt_guard import detect_injection
+    except ImportError:
+        from forge_prompt_guard import detect_injection
+
+    log = __import__("logging").getLogger(__name__)
+    bloc_re = re.compile(r"```([^\n`]*)\n(.*?)```", re.S)
+    for piece in _iter_text_pieces(content):
+        inj = detect_injection(piece)
+        if inj.detected:
+            log.warning("[SkillGuardian] prompt injection : %s", inj.pattern)
+            return False, f"Prompt injection detectee: {inj.pattern}"
+        for m in bloc_re.finditer(piece):
+            lang = m.group(1).strip().lower()
+            if lang in ("python", "py", ""):
+                issues = _audit_python_ast(m.group(2))
+            elif lang in _LANGS_SHELL:
+                issues = _audit_bloc_shell(m.group(2))
+            else:
+                issues = []
+            if issues:
+                motif = f"AST dangereux: {', '.join(dict.fromkeys(issues))}"
+                log.warning("[SkillGuardian] %s", motif)
+                return False, motif
     dangerous_patterns = [
         (r"\beval\s*\(", "eval() direct"),
         (r"\bexec\s*\(", "exec() direct"),
@@ -251,6 +347,7 @@ def _sanity_check_skill(content: dict) -> tuple[bool, str]:
     full_text = json.dumps(content, ensure_ascii=False).lower()
     for pat, desc in dangerous_patterns:
         if re.search(pat, full_text):
+            __import__("logging").getLogger(__name__).warning("[SkillGuardian] motif : %s", desc)
             return False, f"Pattern dangereux: {desc}"
     return True, "clean"
 
@@ -326,11 +423,15 @@ def install_skill(slug: str, index_rag: bool = True, audit: bool = True) -> dict
                 cible.write_text(str(text), encoding="utf-8")
                 files_written += 1
     elif isinstance(content, dict):
-        for fname, text in content.items():
-            safe_fname = re.sub(r"[^a-zA-Z0-9_.-]", "_", fname)
-            if not safe_fname.endswith(".md"):
-                safe_fname += ".md"
-            (skill_dir / safe_fname).write_text(str(text), encoding="utf-8")
+        # R4 (audit z.ai 12/12, livrable AGY a53045c4f) : meme assainissement et meme confinement que la branche list.
+        for i, (raw_fname, text) in enumerate(content.items()):
+            fname = _nom_de_piece_sur(raw_fname, f"part_{i}.md")
+            cible = (skill_dir / fname).resolve()
+            if cible.parent != skill_dir.resolve():
+                __import__("logging").getLogger(__name__).warning(
+                    "piece refusee (hors du dossier du skill) : %r", raw_fname)
+                continue
+            cible.write_text(str(text), encoding="utf-8")
             files_written += 1
 
     result["files_count"] = files_written

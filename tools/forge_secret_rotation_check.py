@@ -259,8 +259,11 @@ def _sonder(typ, valeur, timeout=12):
     if mode == "token":
         # Jeton extrait d'une URL `scheme://user:JETON@hote`.
         valeur = valeur.split("://", 1)[-1].split(":", 1)[-1].rstrip("@")
-    req = urllib.request.Request(url + ("?key=" + valeur if mode == "query" else ""))
-    if mode == "bearer":
+    req = urllib.request.Request(url)
+    if mode == "query":
+        # Google (Gemini) : en-tete x-goog-api-key, jamais la cle dans l'URL -- NR test_cle_api_hors_url_nr
+        req.add_header("x-goog-api-key", valeur)
+    elif mode == "bearer":
         req.add_header("Authorization", "Bearer " + valeur)
     elif mode == "token":
         req.add_header("Authorization", "token " + valeur)

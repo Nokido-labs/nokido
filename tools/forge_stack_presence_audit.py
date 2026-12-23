@@ -206,7 +206,7 @@ def probe_bm25() -> dict:
     out: dict = {"capability": "BM25 (rank_bm25 + fusion RRF)"}
     out["lib_rank_bm25"] = _spec("rank_bm25")
     out["engine"] = _markers("app/forge_rag_engine.py",
-                             ("BM25Okapi", "LAFORGE_BM25_MAX_CHUNKS", "rrf", "rerank"))
+                             ("BM25Okapi", "LAFORGE_BM25_MAX_CHUNKS", "rrf", "rerank"))  # gitleaks:allow
     out["verdict"] = "PRESENT" if out["lib_rank_bm25"] else "ABSENT (lib manquante)"
     return out
 

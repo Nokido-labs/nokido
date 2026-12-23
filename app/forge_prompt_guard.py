@@ -453,6 +453,9 @@ def admis_a_l_ingestion(source: str, texte: str) -> bool:
         return True
     try:
         verdict = analyser_contenu_tiers(texte or "")
+        regle = _detect_malicious_text_rule(texte or "")
+        if regle and verdict.get("ok", True):
+            verdict = {"ok": False, "motif": "injection detectee (motif %r, position 0)" % regle}
     except Exception as e:  # noqa: BLE001 -- garde en panne : on n'ingere pas a l'aveugle, et c'est DIT
         verdict = {"ok": False, "motif": "garde en panne (%s)" % type(e).__name__}
     if verdict["ok"]:
@@ -542,6 +545,25 @@ def _descriptor_str_is_url_or_path(value: str) -> bool:
     return False
 
 
+def _detect_malicious_text_rule(text: str) -> str | None:
+    """Retourne la regle textuelle detectee, ou None pour un texte sain."""
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        verdict = detect_injection(text)
+        if verdict.detected:
+            return verdict.pattern or "injection"
+    except Exception:  # noqa: BLE001
+        return "garde en panne"
+    try:
+        verdict = analyser_contenu_tiers(text)
+        if not verdict.get("ok", True):
+            return str(verdict.get("motif", "contenu tiers suspect"))[:160]
+    except Exception:  # noqa: BLE001
+        return "garde en panne"
+    return None
+
+
 def _scan_descriptor(obj, in_properties: bool = False):
     """Parcours recursif. Rend (malveillant: bool, raison: str)."""
     if isinstance(obj, dict):
@@ -601,6 +623,8 @@ def is_malicious_descriptor(descriptor) -> bool:
 
     Regles deterministes, 0 appel reseau. Le descripteur original n'est pas mute.
     """
+    if isinstance(descriptor, str):
+        return _detect_malicious_text_rule(descriptor) is not None
     if not isinstance(descriptor, dict):
         return False
 

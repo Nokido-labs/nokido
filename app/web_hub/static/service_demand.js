@@ -206,6 +206,16 @@
     start: startLeaseController
   };
 
+  function cibleSure(brut) {
+    if (!brut) return "";
+    try {
+      var u = new URL(brut, window.location.href);
+      return (u.protocol === "http:" || u.protocol === "https:") ? u.href : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
   function initServiceWaitPage() {
     var root = document.getElementById("nk-service-demand");
     if (!root) return;
@@ -213,7 +223,9 @@
     root.setAttribute("data-lease-init", "1");
 
     var slug = root.getAttribute("data-slug") || "";
-    var target = root.getAttribute("data-target") || "";
+    // CodeQL js/xss-through-dom (19/12) : la cible part dans href et location.replace ; seuls les schemas http(s)
+    // passent (tout autre schema d'URL pourrait executer du code). Cible refusee = "".
+    var target = cibleSure(root.getAttribute("data-target") || "");
     var proxied = root.getAttribute("data-proxied") === "true";
     var available = root.getAttribute("data-available") !== "false";
     if (!slug || !available) return;

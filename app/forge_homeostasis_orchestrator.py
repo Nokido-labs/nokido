@@ -93,11 +93,23 @@ _WATCHDOG_BUDGET = int(os.environ.get("LAFORGE_WATCHDOG_BUDGET", "3"))
 _WATCHDOG_QUARANTAINE_S = float(os.environ.get("LAFORGE_WATCHDOG_QUARANTAINE_S", "21600"))
 
 
+ETAT_ILLISIBLE = "__etat_illisible__"
+
+
 def _watchdog_etat_lire() -> dict:
+    """Etat des quarantaines du watchdog. Fichier ABSENT = premier tour, etat neuf. Fichier
+    present mais illisible (JSON casse, acces refuse, I/O) = ILLISIBLE, jamais neuf : repartir
+    de zero effacerait echecs, cooldowns et quarantaines (revue externe 18/12, verifiee sur
+    alpha fb47eb0c1). L'appelant s'abstient alors de relancer et n'ecrase pas le fichier."""
     try:
-        return json.loads(_WATCHDOG_ETAT.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — premier tour ou etat illisible : on repart neuf
+        etat = json.loads(_WATCHDOG_ETAT.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
+    except Exception as e:  # noqa: BLE001
+        return {ETAT_ILLISIBLE: f"{type(e).__name__}: {str(e)[:120]}"}
+    if not isinstance(etat, dict):
+        return {ETAT_ILLISIBLE: f"racine {type(etat).__name__}, dict attendu"}
+    return etat
 
 
 def _watchdog_etat_ecrire(etat: dict) -> None:
@@ -156,9 +168,28 @@ def _load_state() -> dict:
     if not STATE_FILE.exists():
         return {"tick_count": 0, "started_at": time.time()}
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {"tick_count": 0, "started_at": time.time()}
+        st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(st, dict):
+            return st
+        motif = f"racine {type(st).__name__}, dict attendu"
+    except Exception as e:  # noqa: BLE001
+        motif = f"{type(e).__name__}: {str(e)[:120]}"
+    # Illisible n'est pas absent : l'etat est MIS DE COTE (jamais ecrase en silence) et le
+    # redemarrage a zero est DIT dans l'etat neuf (revue externe 18/12).
+    try:
+        STATE_FILE.replace(STATE_FILE.with_name(
+            "%s.illisible.%s" % (STATE_FILE.name, time.strftime("%Y%m%dT%H%M%S"))))
+    except Exception as e:  # noqa: BLE001
+        motif += f" ; mise de cote impossible ({type(e).__name__})"
+    return {"tick_count": 0, "started_at": time.time(), "etat_precedent_illisible": motif}
+
+
+# Une phase abandonnee sur TIMEOUT garde son thread (non tuable s'il est bloque en C). Sans
+# registre, le tick suivant en lancait une SECONDE : doublons concurrents de sante, ingestion,
+# consolidation (revue externe 18/12, verifiee sur alpha fb47eb0c1). Une phase vivante n'est
+# pas relancee ; son resultat tardif est rendu a la reprise.
+_PHASES_EN_VOL: dict = {}
+_PHASES_VERROU = __import__("threading").Lock()
 
 
 def _save_state(state: dict) -> None:
@@ -175,23 +206,44 @@ def _safe_call(fn_name: str, fn, timeout_s: float = 90.0) -> dict:
     l'essentiel = la boucle continue de réguler autour de l'organe coincé."""
     import threading
 
-    box: dict = {}
+    tardif = None
+    with _PHASES_VERROU:
+        prec = _PHASES_EN_VOL.get(fn_name)
+        if prec is not None:
+            if prec["thread"].is_alive():
+                age = time.time() - prec["debut"]
+                return {"ok": False, "en_vol": True,
+                        "err": f"EN_VOL depuis {age:.0f}s (execution precedente non terminee, pas de doublon)"}
+            if prec.get("abandonnee"):
+                tardif = prec["box"].get("result", prec["box"].get("err"))
+            _PHASES_EN_VOL.pop(fn_name, None)
 
-    def _runner() -> None:
-        try:
-            box["result"] = fn()
-        except Exception as e:  # noqa: BLE001
-            box["err"] = f"{type(e).__name__}: {str(e)[:160]}"
+        box: dict = {}
 
-    t = threading.Thread(target=_runner, name=f"phase_{fn_name}", daemon=True)
-    t.start()
+        def _runner() -> None:
+            try:
+                box["result"] = fn()
+            except Exception as e:  # noqa: BLE001
+                box["err"] = f"{type(e).__name__}: {str(e)[:160]}"
+
+        t = threading.Thread(target=_runner, name=f"phase_{fn_name}", daemon=True)
+        entree = {"thread": t, "debut": time.time(), "box": box, "abandonnee": False}
+        _PHASES_EN_VOL[fn_name] = entree
+        t.start()
     t.join(timeout_s)
     if t.is_alive():
-        print(f"  [homeo] phase {fn_name} TIMEOUT >{timeout_s:.0f}s -> abandonnee (tick continue)", flush=True)
+        entree["abandonnee"] = True
+        print(f"  [homeo] phase {fn_name} TIMEOUT >{timeout_s:.0f}s -> abandonnee (tick continue, "
+              f"pas relancee tant qu'elle vit)", flush=True)
         return {"ok": False, "err": f"TIMEOUT >{timeout_s:.0f}s", "timeout": True}
-    if "err" in box:
-        return {"ok": False, "err": box["err"]}
-    return {"ok": True, "result": box.get("result")}
+    with _PHASES_VERROU:
+        if _PHASES_EN_VOL.get(fn_name) is entree:
+            _PHASES_EN_VOL.pop(fn_name, None)
+    out = ({"ok": False, "err": box["err"]} if "err" in box
+           else {"ok": True, "result": box.get("result")})
+    if tardif is not None:
+        out["resultat_tardif_precedent"] = tardif
+    return out
 
 
 class FlowRegulator:
@@ -354,6 +406,12 @@ def _watchdog_daemons() -> dict:
     etat = _watchdog_etat_lire()
     results: dict[str, str] = {}
     now = time.time()
+    if ETAT_ILLISIBLE in etat:
+        # S'ABSTENIR : sans l'etat des quarantaines, une relance pourrait viser un daemon qui
+        # devait rester en quarantaine. Rien n'est relance, le fichier n'est pas ecrase.
+        motif = etat[ETAT_ILLISIBLE]
+        print(f"  [homeo] watchdog : etat ILLISIBLE ({motif}) -> aucune relance", flush=True)
+        return {d["name"]: f"abstention:etat ILLISIBLE ({motif})" for d in DAEMON_WATCHDOGS}
 
     for d in DAEMON_WATCHDOGS:
         name = d["name"]

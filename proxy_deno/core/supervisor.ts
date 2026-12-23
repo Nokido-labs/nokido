@@ -32,7 +32,7 @@ import {
   NOYAU_PROFIL_LEGER,
   planDeBoot,
 } from "./supervisor_repos.ts";
-import { decideRespawn, disabledCourant } from "./supervisor_respawn.ts";
+import { decideRespawn, disabledCourant, seuilRelanceBattement } from "./supervisor_respawn.ts";
 import { attendreLiberationPort, decisionWake, reverifierPort, type SondesPort } from "./supervisor_port.ts";
 
 const ROOT = resolve(Deno.cwd());
@@ -40,6 +40,31 @@ const LOG_DIR = join(ROOT, "logs", "supervisor");
 const CODES_SORTIE = chargerCodesSortie(
   join(ROOT, "config", "codes_sortie_organes.json"),
 );
+// 18/12 (decision owner) : un service bloque sur ressource absente ne repart que sur rearmement explicite.
+import { autoriserDemarrage, type Blocage, sortieDeSommeilOrdonne, type SommeilOrdonne } from "./supervisor_exit.ts";
+// 18/12 (decisions owner) : le blocage SURVIT au superviseur (evenements de cycle de vie dans le journal des ordres,
+// rejoues au boot) ; banc de redemarrage reel isole (port de controle surchargeable, mode banc verrouille).
+import {
+  type EtatBlocages,
+  evenementBloque,
+  evenementRearme,
+  evenementResolution,
+  type EvenementCycle,
+  nouveauRejeu,
+  serialiser,
+} from "./supervisor_cycle_vie.ts";
+import { MARQUEUR_BANC, PORT_CONTROLE_PRODUCTION, resoudrePortControle, verifierModeBanc } from "./supervisor_banc.ts";
+// Absent = 8765 ; invalide = le superviseur s'ARRETE ici (jamais de repli silencieux sur le port de production).
+const CTRL_PORT = resoudrePortControle(Deno.env.get("LAFORGE_SUPERVISOR_CTRL_PORT"), PORT_CONTROLE_PRODUCTION);
+// Mode banc : seulement sur un port de test ET dans une racine marquee ; coupe coffre, hub, GC, reaper et boucles,
+// GARDE le chemin du cycle de vie (sortie 72, blocage, rejeu, garde de demarrage, rearmement).
+const MODE_BANC = verifierModeBanc(Deno.env.get("LAFORGE_SUPERVISOR_TEST_MODE"), CTRL_PORT, () => {
+  try {
+    return Deno.statSync(join(ROOT, MARQUEUR_BANC)).isFile;
+  } catch {
+    return false;
+  }
+});
 
 // Phase 28+ (2026-05-25) — load Nokido.env au boot. Sans ca, FORGE_MCP_TOKEN/
 // LAFORGE_JWT_SECRET dans la session PS user ne se propagent PAS au service
@@ -263,7 +288,7 @@ print(json.dumps({"valeurs": out, "erreur": err}))
 }
 const _VAULT_BILAN: { charges: string[]; absents: string[]; erreur: string | null } =
   { charges: [], absents: [], erreur: null };
-const _N_VAULT_LOADED = _loadVaultToEnv();
+const _N_VAULT_LOADED = MODE_BANC.actif ? 0 : _loadVaultToEnv(); // mode banc : jamais le coffre reel
 const PY314 = "%USERPROFILE%/miniforge3/envs/laforge_py314/python.exe";
 const PY312_RYZEN = "%USERPROFILE%/miniforge3/envs/ryzen-ai-final/python.exe";
 const DENO_EXE = "%USERPROFILE%/.deno/bin/deno.exe";
@@ -273,7 +298,6 @@ const MODEL_7B =
   "D:/ollama/models/blobs/sha256-60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463";
 const DRAFT_1B =
   "D:/ollama/models/blobs/sha256-29d8c98fa6b098e200069bfb88b9508dc3e85586d20cba59f8dda9a808165104";
-const CTRL_PORT = 8765;
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 // Attente BORNEE de la liberation du port apres kill du detenteur (04/12). 800 ms fixes ne suffisaient pas : le
@@ -336,6 +360,11 @@ function tierFor(def: ServiceDef): HeartbeatTier {
 // par defaut ; applique seulement avec HEARTBEAT_MAX_S_ENFORCE=1, apres mesure du bruit des observations.
 const _HB_MAX_ENFORCE = Deno.env.get("HEARTBEAT_MAX_S_ENFORCE") === "1";
 const _hbMaxVus = new Set<string>();
+
+/** Ordre de sommeil de CE processus (pid) et de CETTE generation (lastStartMs), pose juste avant l'arret. */
+function noterSommeilOrdonne(st: ServiceState): void {
+  st.sommeilOrdonne = { pid: st.proc?.pid ?? st.pid ?? null, generation: st.lastStartMs };
+}
 // Circuit breaker rapide (Phase 6 reflexe spinal). Si un service exit
 // QUICK_FAIL_COUNT fois consecutivement en moins de QUICK_FAIL_THRESHOLD_S
 // chacune, on declenche une quarantine immediate de QUICK_QUARANTINE_MS
@@ -803,6 +832,9 @@ type ServiceStatus =
   // vivant cinq heures) ou `stopped` (faux, le process tourne). Le terme est
   // celui deja employe par `HeartbeatSnapshot.health`.
   | "degraded"
+  // 18/12 (decision owner) : sortie RESSOURCE_ABSENTE (binaire introuvable). Erreur PERMANENTE : ni relance ni
+  // quarantaine ; ne repart que sur rearmement explicite (startService(state, rearme)). Pas sain, pas UNKNOWN.
+  | "blocked"
   | "restarting"
   | "sleeping"
   | "disabled"
@@ -831,6 +863,11 @@ interface ServiceState {
   // driver GPU AMD (TDR cascade). Cap absolu en plus du backoff exponentiel.
   restartHistory: number[];
   quarantineUntilMs: number;
+  // 18/12 : pose par une sortie RESSOURCE_ABSENTE ; leve UNIQUEMENT par un rearmement explicite (startService).
+  bloque?: (Blocage & { sequence: number | null }) | null;
+  // 18/12 (decision owner) : ordre de sommeil note JUSTE AVANT l'arret ; la sortie n'est SOMMEIL que si pid et
+  // generation correspondent (sortieDeSommeilOrdonne), jamais par proximite temporelle.
+  sommeilOrdonne?: SommeilOrdonne | null;
   // SOMMEIL VOULU (17/10) : echeance d'un POST /supervisor/sleep ; le reveil RAM ne le leve pas avant.
   sommeilVouluJusquaMs?: number;
   // Dernier demarrage DEMANDE (/service/start, /wake) : une demande explicite vaut intention.
@@ -873,6 +910,7 @@ let _dernierHubHealthFails = 0;
 function _compteService(def: ServiceDef): string {
   if (def.runAs === "sandbox-online") return "LaForgeSbxOnline";
   if (def.runAs === "sandbox-offline") return "LaForgeSbxOffline";
+  if (def.runAs === "trusted") return "LaForgeTrusted"; // SEC-COF-016 : jamais affiche SYSTEM
   if (def.runAs === "interactive") {
     return Deno.env.get("LAFORGE_INTERACTIVE_USER") || "interactive";
   }
@@ -947,6 +985,77 @@ function _assurerAclLectureRegistre(chemin: string) {
  * (meme structure que /supervisor/status lu par forge_port_reconcile._supervisor_ports).
  * Appele a chaque lancement et a chaque fin de service (startService) ainsi qu'au tick de sante.
  */
+// ── Cycle de vie persistant (decisions owner 18/12) ─────────────────────────────────────────────────────────────
+// Evenements ecrits dans le journal des ordres, DISTINCTS des ordres HTTP. Ecriture durable (sync) ; un evenement
+// non persiste est CRITIQUE : blocage garde en memoire, rearmement REFUSE.
+let _sequenceCycle = 0;
+let _etatBlocages: EtatBlocages | "NON_REJOUE" = "NON_REJOUE";
+let _anomaliesBlocages: string[] = [];
+let _suspensionGlobale = false; // rejeu ILLISIBLE : perimetre non borne, demarrages automatiques suspendus
+const _blocagesRejoues = new Map<string, Blocage & { sequence: number | null }>();
+
+function ecrireEvenementCycle(e: EvenementCycle): boolean {
+  try {
+    const octets = new TextEncoder().encode(serialiser(e) + "\n");
+    const f = Deno.openSync(join(ROOT, "sandbox", "supervisor_ordres.jsonl"), { append: true, create: true, write: true });
+    try {
+      let ecrits = 0;
+      while (ecrits < octets.length) ecrits += f.writeSync(octets.subarray(ecrits));
+      f.syncSync();
+    } finally {
+      f.close();
+    }
+    return true;
+  } catch (err) {
+    log(`CRITIQUE : evenement ${e.event} ${e.service} NON persiste (${err})`);
+    return false;
+  }
+}
+
+/** Rejeu INTEGRAL en flux du journal, AVANT tout demarrage (vagues, deps, reveils, echeances, reconciliation). */
+async function restaurerBlocages(): Promise<void> {
+  const debut = Date.now();
+  const r = nouveauRejeu();
+  let finSansCoupure = true;
+  let lecture: string | null = null;
+  try {
+    const f = await Deno.open(join(ROOT, "sandbox", "supervisor_ordres.jsonl"), { read: true });
+    let reste = "";
+    for await (const morceau of f.readable.pipeThrough(new TextDecoderStream())) {
+      const parts = (reste + morceau).split("\n");
+      reste = parts.pop() ?? "";
+      for (const l of parts) r.pousser(l);
+    }
+    if (reste.length) {
+      r.pousser(reste);
+      finSansCoupure = false;
+    }
+  } catch (e) {
+    if (!(e instanceof Deno.errors.NotFound)) lecture = String(e);
+  }
+  const etat = r.terminer(finSansCoupure);
+  _sequenceCycle = etat.derniereSequence;
+  _anomaliesBlocages = etat.anomalies.slice(-50);
+  _etatBlocages = lecture ? "ILLISIBLE" : etat.etat;
+  if (lecture) _anomaliesBlocages.push(`journal illisible : ${lecture}`);
+  _suspensionGlobale = _etatBlocages === "ILLISIBLE";
+  for (const [nom, b] of etat.bloques) {
+    const bloc = { motif: b.motif, depuis: b.depuis, sequence: b.motif === "REPLAY_UNCERTAIN" ? null : b.sequence };
+    _blocagesRejoues.set(nom, bloc);
+    const st = states.get(nom);
+    if (st) {
+      st.bloque = bloc;
+      st.status = "blocked";
+    }
+  }
+  log(
+    `Blocages restaures : ${_etatBlocages} (${etat.bloques.size} service(s) : ${[...etat.bloques.keys()].join(", ") || "aucun"}) ` +
+      `en ${Date.now() - debut} ms, sequence ${_sequenceCycle}` +
+      (_suspensionGlobale ? " -- SUSPENSION des demarrages automatiques, resolution explicite requise" : ""),
+  );
+  publierRegistreSuperviseur();
+}
+
 function publierRegistreSuperviseur() {
   try {
     const svc = construireRegistreServices();
@@ -959,6 +1068,7 @@ function publierRegistreSuperviseur() {
       heure: ts(),
       supervisor_pid: Deno.pid,
       profile: PROFIL,
+      blocages: { etat: _etatBlocages, suspension: _suspensionGlobale, anomalies: _anomaliesBlocages.slice(-10) },
       hub_healthy: _dernierHubHealthy,
       hub_health_fails: _dernierHubHealthFails,
       degraded_essential: degradedEssential,
@@ -1308,6 +1418,7 @@ async function enforcePool(keepName: string) {
     const st = states.get(def.name);
     if (!st || st.status !== "running") continue;
     log(`[LLM-POOL] sleeping ${def.name} to free GPU for ${keepName}`);
+    noterSommeilOrdonne(st);
     if (def.type === "provider") await stopProvider(st);
     else {try {
         st.proc?.kill("SIGTERM");
@@ -1439,8 +1550,37 @@ function differerPortTenu(state: ServiceState, motif: string) {
     });
 }
 
-async function startService(state: ServiceState) {
+async function startService(state: ServiceState, rearme?: string, agentRearme?: string) {
   const { def } = state;
+  // 18/12 (decision owner, condition 6) : un service BLOQUE (ressource absente) ne repart jamais en silence.
+  // Tous les demarrages passent ici (dependance, phase, reveil, echeance, reconciliation) ; seules les routes
+  // explicites (service/start, wake, restart) portent `rearme`. Le rearmement est PERSISTE avant de lever le blocage.
+  if (state.bloque === undefined && _blocagesRejoues.has(def.name)) state.bloque = _blocagesRejoues.get(def.name)!;
+  const retenu = state.bloque ?? (_suspensionGlobale ? { motif: "REPLAY_ILLISIBLE", depuis: "boot", sequence: null } : null);
+  if (retenu) {
+    if (!autoriserDemarrage(retenu, rearme)) {
+      state.status = "blocked";
+      publierRegistreSuperviseur();
+      log(
+        `${def.name}: demarrage REFUSE -- bloque (${retenu.motif}) depuis ${retenu.depuis} ; rearmement explicite requis (POST /supervisor/service/start, wake ou restart)`,
+      );
+      return;
+    }
+    const seq = _sequenceCycle + 1;
+    const agent = agentRearme ?? "?";
+    if (!ecrireEvenementCycle(evenementRearme(def.name, seq, new Date().toISOString(), rearme!, agent, retenu.sequence))) {
+      state.status = "blocked";
+      publierRegistreSuperviseur();
+      log(`${def.name}: rearmement REFUSE -- evenement SERVICE_REARMED non persiste, blocage maintenu`);
+      return;
+    }
+    _sequenceCycle = seq;
+    log(
+      `${def.name}: REARMEMENT EXPLICITE par ${rearme} (agent ${agent}, sequence ${seq}, leve ${retenu.sequence ?? "-"} : ${retenu.motif} depuis ${retenu.depuis})`,
+    );
+    state.bloque = null;
+    _blocagesRejoues.delete(def.name);
+  }
   if (state.status === "sleeping") return;
   // Tout demarrage qui passe ce garde vient d'une demande (route, circadien, dep) : le repos est leve, sinon un
   // drapeau perime soustrairait plus tard ce service au reveil RAM apres un delestage.
@@ -1651,8 +1791,8 @@ async function startService(state: ServiceState) {
 
 // Resource manager gate — query hub :8766 /api/resource/should_spawn.
   // Fail-open: hub down or non-2xx → allow spawn (preserves current behavior).
-  // Skipped for essential services (always start, even under pressure).
-  if (!def.essential) {
+  // Skipped for essential services (always start, even under pressure). Mode banc : jamais le hub reel.
+  if (!def.essential && !MODE_BANC.actif) {
     try {
       const gateUrl =
         `http://127.0.0.1:8766/api/resource/should_spawn?name=${encodeURIComponent(def.name)}`;
@@ -1850,11 +1990,14 @@ async function startService(state: ServiceState) {
       ])
       : Promise.resolve([]);
 
+    const generationLancement = state.lastStartMs; // generation de CE processus, pour le lien causal du sommeil
     proc.status.then(async (s) => {
       const elapsedMs = Date.now() - state.lastStartMs;
       const elapsed = Math.round(elapsedMs / 1000);
+      const sommeil = state.proc === proc && sortieDeSommeilOrdonne(state.sommeilOrdonne, proc.pid, generationLancement);
       log(
-        `${def.name}: exited code=${s.code} after ${elapsed}s (restart #${state.restartCount})`,
+        `${def.name}: exited code=${s.code} after ${elapsed}s (restart #${state.restartCount})` +
+          (sommeil ? ` -- SOMMEIL ordonne (pid ${proc.pid}, generation ${generationLancement}), pas une panne` : ""),
       );
       // Laisser les deux drains finir AVANT de fermer : c'est tout le correctif.
       // Les dernieres lignes d'un service qui meurt sont justement celles qui
@@ -1881,6 +2024,15 @@ async function startService(state: ServiceState) {
       state.heure = ts();
       publierRegistreSuperviseur();
 
+      // 18/12 (decision owner) : sortie causee par un sommeil ORDONNE (meme pid, meme generation) : ni echec rapide,
+      // ni relance, ni panne. Sans ce lien prouve, la sortie suit le chemin commun (un exit spontane reste une panne).
+      if (sommeil) {
+        state.sommeilOrdonne = null;
+        state.quickFailCount = 0;
+        return;
+      }
+      state.sommeilOrdonne = null; // ordre perime : il ne couvre jamais une sortie ulterieure
+
       const classification = classerSortie(
         s.code,
         elapsedMs,
@@ -1901,6 +2053,28 @@ async function startService(state: ServiceState) {
         publierRegistreSuperviseur();
         log(
           `${def.name}: prothese retiree (code ${CODES_SORTIE.PROTHESE_RETIREE}) -- organe endormi, reveil a la demande, pas de relance`,
+        );
+        return;
+      }
+      // 18/12 (decision owner) : ressource EXPLICITEMENT absente = erreur PERMANENTE (RESOURCE_UNAVAILABLE).
+      // Ni echec rapide, ni relance, ni quarantaine : BLOQUE jusqu'a un rearmement explicite. Mesure 17/12 :
+      // NokidoOpenAITunnel relance 118 fois, exit 2 en 0 s, binaire introuvable.
+      if (classification === "ressource_absente") {
+        state.quickFailCount = 0;
+        const seqBloc = _sequenceCycle + 1;
+        const persiste = ecrireEvenementCycle(
+          evenementBloque(def.name, seqBloc, new Date().toISOString(), "RESOURCE_UNAVAILABLE", `exit:${s.code}`),
+        );
+        if (persiste) _sequenceCycle = seqBloc; // pas de trou de sequence si l'ecriture echoue
+        state.bloque = {
+          motif: `ressource_absente (code ${CODES_SORTIE.RESSOURCE_ABSENTE})${persiste ? "" : " NON PERSISTE"}`,
+          depuis: ts(),
+          sequence: persiste ? seqBloc : null,
+        };
+        state.status = "blocked";
+        publierRegistreSuperviseur();
+        log(
+          `${def.name}: RESSOURCE ABSENTE (code ${CODES_SORTIE.RESSOURCE_ABSENTE}) -- erreur permanente, BLOQUE : ni relance ni quarantaine ; rearmement explicite requis`,
         );
         return;
       }
@@ -2331,6 +2505,7 @@ async function resourceLoop() {
             `rss ${ko === null ? "ILLISIBLE" : Math.round(ko / 1024) + " Mo"})`,
         );
         if (ko !== null) _rssKoAuSommeil.set(state.def.name, ko);
+        noterSommeilOrdonne(state);
         if (state.def.name.startsWith("NokidoTaskExecutor") && state.pid) {
           const arbre = _tuerArbre(state.pid);
           if (!arbre) state.proc?.kill("SIGTERM");
@@ -2426,6 +2601,7 @@ async function resourceLoop() {
               continue;
             }
             log(`GPU quarantine sleep ${name}`);
+            noterSommeilOrdonne(state);
             const ko = state.pid ? _rssKoParPid.get(state.pid) : undefined;
             if (ko) _rssKoAuSommeil.set(name, ko);
             state.proc.kill("SIGTERM");
@@ -3118,8 +3294,30 @@ async function handleCtrl(req: Request): Promise<Response> {
     state.status = "stopped";
     state.backoffIdx = 0;
     state.demarreSurDemandeMs = Date.now();
-    startService(state);
+    startService(state, "POST /supervisor/service/start", req.headers.get("laforge-agent-name") ?? "?");
     return jsonResp({ ok: true, starting: name });
+  }
+  // 18/12 (decision owner) : resolution EXPLICITE d'un rejeu ILLISIBLE ou incertain. Persistee avant d'agir ; les
+  // blocages PROUVES restent.
+  if (p === "/supervisor/blocages/resoudre" && req.method === "POST") {
+    const agent = req.headers.get("laforge-agent-name") ?? "?";
+    const seq = _sequenceCycle + 1;
+    if (!ecrireEvenementCycle(evenementResolution(seq, new Date().toISOString(), "POST /supervisor/blocages/resoudre", agent))) {
+      return jsonResp({ ok: false, error: "resolution non persistee" }, 500);
+    }
+    _sequenceCycle = seq;
+    _suspensionGlobale = false;
+    for (const [n, b] of [..._blocagesRejoues]) if (b.motif === "REPLAY_UNCERTAIN") _blocagesRejoues.delete(n);
+    for (const st of states.values()) {
+      if (st.bloque?.motif === "REPLAY_UNCERTAIN") {
+        st.bloque = null;
+        if (st.status === "blocked") st.status = "stopped";
+      }
+    }
+    _etatBlocages = "OK";
+    log(`RESOLUTION EXPLICITE des blocages par ${agent} (sequence ${seq})`);
+    publierRegistreSuperviseur();
+    return jsonResp({ ok: true, sequence: seq, blocages: [..._blocagesRejoues.keys()] });
   }
 
   // Generic service stop: utile pour kill propre via supervisor (au lieu
@@ -3286,7 +3484,7 @@ async function handleCtrl(req: Request): Promise<Response> {
           return jsonResp({ ok: false, action: "restart", name, motif, def_refreshed: defRefreshed });
         }
       }
-      await startService(state);
+      await startService(state, "POST /supervisor/restart", req.headers.get("laforge-agent-name") ?? "?");
       return jsonResp({ ok: true, action: "restart", name, def_refreshed: defRefreshed });
     }
     if (action === "sleep") {
@@ -3296,10 +3494,12 @@ async function handleCtrl(req: Request): Promise<Response> {
       // (attempt 1) » -- la sortie lisait encore running, comptait un redemarrage (restarts 0->1, historique de
       // quarantaine) et armait une relance que seul le statut pose ensuite rendait sans effet.
       state.status = "sleeping";
+      noterSommeilOrdonne(state);
       const arretRes = await arreterVraiment(state.proc, state.pid, 5000, estLanceur);
       if (arretRes === "SURVIT") {
         log(`${name}: sommeil REFUSE, pid ${state.pid} survit a l'arret`);
         state.status = "running";
+        state.sommeilOrdonne = null; // un exit ulterieur spontane redevient une panne
         return jsonResp({ ok: false, action: "sleep", survit: state.pid });
       }
       // SOMMEIL VOULU (17/10) : le reveil RAM ne le leve pas avant l'echeance (`?ttl_s=`, 60 s a 6 h, defaut 1 h).
@@ -3312,7 +3512,9 @@ async function handleCtrl(req: Request): Promise<Response> {
       state.sommeilVouluJusquaMs = 0; // une intention leve le sommeil voulu
       state.demarreSurDemandeMs = Date.now();
       state.repos = false; // ... et le repos (budget de repos, owner 23/11)
-      const decision = decisionWake(state.status, state.proc?.pid ?? state.pid);
+      // 18/12 : un wake explicite d'un service bloque vaut rearmement : decisionWake("blocked") demarre, startService
+      // persiste SERVICE_REARMED avant de lever le blocage (banc reel : la conversion en "stopped" ne lancait rien).
+      const decision = decisionWake(state.bloque ? "blocked" : state.status, state.proc?.pid ?? state.pid);
       let motif = decision.motif;
       if (decision.demarrer) {
         const etaitDegraded = state.status === "degraded"; // sleeping/quarantine gardent leur reponse d'avant
@@ -3326,7 +3528,7 @@ async function handleCtrl(req: Request): Promise<Response> {
         state.quarantineUntilMs = 0;
         state.motifRefus = undefined;
         await delay(600);
-        await startService(state);
+        await startService(state, "POST /supervisor/wake", req.headers.get("laforge-agent-name") ?? "?");
         // startService modifie le statut : relu sans le retrecissement de type pose plus haut.
         const apres = state.status as ServiceStatus;
         if (etaitDegraded && !state.pid && apres !== "running") {
@@ -3651,9 +3853,11 @@ function appliquerEcheances(): void {
     void (async () => {
       try {
         s.status = "sleeping"; // intention posee AVANT l'arret (meme regle que la route sleep)
+        noterSommeilOrdonne(s);
         const r = await arreterVraiment(s.proc, s.pid, 5000, s.def.runAs === "interactive");
         if (r === "SURVIT") {
           s.status = "running";
+          s.sommeilOrdonne = null;
           log(`${n}: retour au sommeil REFUSE, pid ${s.pid} survit a l'arret`);
           return;
         }
@@ -3723,21 +3927,19 @@ async function heartbeatLoopForTier(tierName: "fast" | "normal" | "slow") {
         if (snap) {
           state.heartbeat = snap;
           const _maxDecl = state.def.heartbeat_max_s;
-          const _seuil = _maxDecl && _HB_MAX_ENFORCE ? _maxDecl : tier.stale_restart_s;
+          // 18/12 (decision owner) : max(tier, declare) -- le tier ne tue plus un cycle long declare. Le sens inverse
+          // (declare plus court que le tier) reste OBSERVE seulement : aucune relance plus precoce sans preuve.
+          const _seuil = seuilRelanceBattement(tier.stale_restart_s, _maxDecl, _HB_MAX_ENFORCE);
           if (_maxDecl && !_HB_MAX_ENFORCE && state.status === "running") {
             const _plusTot = snap.stale_s >= _maxDecl && snap.stale_s < tier.stale_restart_s;
-            const _plusTard = snap.stale_s >= tier.stale_restart_s && snap.stale_s < _maxDecl;
-            const _cle = state.def.name + (_plusTot ? ":tot" : ":tard");
-            if ((_plusTot || _plusTard) && !_hbMaxVus.has(_cle)) {
+            const _cle = state.def.name + ":tot";
+            if (_plusTot && !_hbMaxVus.has(_cle)) {
               _hbMaxVus.add(_cle);
               log(
-                _plusTot
-                  ? `${state.def.name}: [observation heartbeat_max_s] pouls perime ${snap.stale_s}s >= declare ${_maxDecl}s -- SERAIT relance (tier=${tierName} attend ${tier.stale_restart_s}s)`
-                  : `${state.def.name}: [observation heartbeat_max_s] relance par le tier a ${tier.stale_restart_s}s ALORS QUE le service declare ${_maxDecl}s -- cycle long tue ?`,
+                `${state.def.name}: [observation heartbeat_max_s] pouls perime ${snap.stale_s}s >= declare ${_maxDecl}s -- SERAIT relance (tier=${tierName} attend ${tier.stale_restart_s}s)`,
               );
             } else if (snap.stale_s < Math.min(_maxDecl, tier.stale_restart_s)) {
-              _hbMaxVus.delete(state.def.name + ":tot");
-              _hbMaxVus.delete(state.def.name + ":tard");
+              _hbMaxVus.delete(_cle);
             }
           }
           if (
@@ -3801,7 +4003,7 @@ async function heartbeatLoopForTier(tierName: "fast" | "normal" | "slow") {
                 );
               }
               log(
-                `${state.def.name}: heartbeat stale ${snap.stale_s}s >= ${_seuil}s (tier=${tierName}${_maxDecl && _HB_MAX_ENFORCE ? ", heartbeat_max_s" : ""}) — process frozen, restarting`,
+                `${state.def.name}: heartbeat stale ${snap.stale_s}s >= ${_seuil}s (tier=${tierName}${_seuil !== tier.stale_restart_s ? `, heartbeat_max_s ${_maxDecl}s` : ""}) — process frozen, restarting`,
               );
               try {
                 state.proc.kill("SIGTERM");
@@ -4133,12 +4335,15 @@ async function main() {
     Deno.exit(0);
   }
 
-  // PID GC: nettoyer les pidfiles stales AVANT tout spawn (incident 2026-05-25).
+  if (MODE_BANC.actif) {
+    log(`MODE BANC : racine ${ROOT}, port :${CTRL_PORT} -- coffre, hub, PID GC, reaper et boucles COUPES`);
+  }
+  // PID GC: nettoyer les pidfiles stales AVANT tout spawn (incident 2026-05-25). Mode banc : jamais.
   // Sandbox a accumule 14 .pid files orphelins (PIDs morts depuis avril) qui
   // bloquaient les daemons sur "Another instance already running". Le script
   // valide via psutil.cmdline match — pas seulement OpenProcess (false positive
   // sur PIDs recycles inaccessibles).
-  try {
+  if (!MODE_BANC.actif) try {
     const pidGcStart = Date.now();
     const pidGc = await new Deno.Command(MINIFORGE, {
       args: [join(ROOT, "tools/forge_pid_gc.py")],
@@ -4160,7 +4365,7 @@ async function main() {
   // multi_llm x3 -> pression -> coma). Reaper = table rase a chaque boot.
   // DRY-RUN tant que "--arm" absent : on observe les candidats dans CE log au
   // prochain boot, puis on ajoute "--arm". Cf tools/forge_orphan_reaper.py.
-  try {
+  if (!MODE_BANC.actif) try {
     const reapStart = Date.now();
     const reap = await new Deno.Command(MINIFORGE, {
       args: [join(ROOT, "tools/forge_orphan_reaper.py")], // + "--arm" apres validation
@@ -4173,6 +4378,10 @@ async function main() {
   } catch (e) {
     log(`Orphan reaper failed (continuing): ${e}`);
   }
+
+  // 18/12 (decision owner) : blocages restaures AVANT le bind (aucune route ne demarre un service avant), avant
+  // les boucles (reconciliation, reveils, echeances) et avant les vagues.
+  await restaurerBlocages();
 
   // Race-safe : une autre instance peut avoir gagné le bind entre le guard
   // ci-dessus et ici. AddrInUse → sortie propre (PAS un crash uncaught), pour
@@ -4188,12 +4397,14 @@ async function main() {
   }
   log(`Control API: http://127.0.0.1:${CTRL_PORT}/supervisor/status`);
 
-  superviseBoucle("resourceLoop", resourceLoop);
-  superviseBoucle("circadianLoop", circadianLoop);
-  superviseBoucle("hbLoop fast", () => heartbeatLoopForTier("fast"));
-  superviseBoucle("hbLoop normal", () => heartbeatLoopForTier("normal"));
-  superviseBoucle("hbLoop slow", () => heartbeatLoopForTier("slow"));
-  superviseBoucle("healthSurfaceLoop", healthSurfaceLoop);
+  if (!MODE_BANC.actif) { // mode banc : aucune boucle (hub, circadien, sondes, reconciliation)
+    superviseBoucle("resourceLoop", resourceLoop);
+    superviseBoucle("circadianLoop", circadianLoop);
+    superviseBoucle("hbLoop fast", () => heartbeatLoopForTier("fast"));
+    superviseBoucle("hbLoop normal", () => heartbeatLoopForTier("normal"));
+    superviseBoucle("hbLoop slow", () => heartbeatLoopForTier("slow"));
+    superviseBoucle("healthSurfaceLoop", healthSurfaceLoop);
+  }
 
   // ── SEQUENÇAGE DE BOOT EN VAGUES ──────────────────────────────────────
   const maxWave = Math.max(...SERVICES.map((s) => s.wave || 1));

@@ -12,6 +12,8 @@ Toute donnee est mesuree depuis logs/ ; absente = « — » + raison, jamais de 
 """
 from __future__ import annotations
 
+import asyncio
+from collections import deque
 import html
 import os
 import re
@@ -40,6 +42,9 @@ LISTE_LIMITE_DEFAUT = 100
 LISTE_LIMITE_PLAFOND = 500
 FENETRE_DEFAUT = 60
 FENETRE_PLAFOND = 200
+FENETRE_OFFSET_PLAFOND = 10_000
+FENETRE_MAX_OCTETS = 512 * 1024
+FENETRE_MAX_LIGNE_OCTETS = 8192
 # 24/11 : 20 Mo -> 1 Mo. Mesure : logs/ = 12 626 fichiers, 209 Mo relus a CHAQUE affichage (6,4 s puis 12 s ;
 # sonde N10 : /reports RENDU_FIGE). Au-dela, « — » ; la lecture fenetree du fichier reste disponible.
 COMPTE_MAX_OCTETS = 1024 * 1024
@@ -153,7 +158,7 @@ def _lister() -> dict[str, Any]:
 async def api_liste(categorie: str = "", q: str = "", offset: int = 0, limit: int = 0) -> JSONResponse:
     """Sans parametre : tout (contrat historique). Avec `categorie`, `q` (sous-chaine du nom),
     `offset` ou `limit` : sous-ensemble du plus recent au plus ancien, plus `total_filtre` exact."""
-    d = _lister()
+    d = await asyncio.to_thread(_lister)
     categorie, q = str(categorie or ""), str(q or "").strip().lower()
     offset, limit = max(0, int(offset or 0)), int(limit or 0)
     if not (categorie or q or offset or limit):
@@ -168,37 +173,145 @@ async def api_liste(categorie: str = "", q: str = "", offset: int = 0, limit: in
     return JSONResponse(d)
 
 
-@router.get("/api/reports/fenetre")
-async def api_fenetre(chemin: str, offset: int = 0, limit: int = FENETRE_DEFAUT) -> JSONResponse:
-    """Lignes offset+1 .. offset+limit (1-based). Jamais le fichier entier."""
+def _lire_ligne_bornee(f, max_ligne: int, restant: int) -> tuple[str | None, int, bool]:
+    """Lit une ligne bornee en octets depuis `f` ; retourne (texte|None si EOF, octets_lus, tronquee)."""
+    if restant <= 0:
+        return None, 0, False
+    limite = min(max_ligne, restant)
+    raw = f.readline(limite)
+    if not raw:
+        return None, 0, False
+    lus = len(raw)
+    tronquee = False
+    if not raw.endswith(b"\n") and len(raw) == limite:
+        tronquee = True
+        while lus < restant:
+            morceau = f.readline(min(65536, restant - lus))
+            if not morceau:
+                break
+            lus += len(morceau)
+            if morceau.endswith(b"\n"):
+                break
+        texte = raw.decode("utf-8", errors="replace") + " ... [ligne tronquee]"
+    else:
+        texte = raw.rstrip(b"\r\n").decode("utf-8", errors="replace")
+    return texte, lus, tronquee
+
+
+def _lire_fenetre(
+    chemin: str,
+    offset: int = 0,
+    limit: int = FENETRE_DEFAUT,
+    depuis_fin: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Lecture bornee (octets, lignes et longueur de ligne) destinee a tourner hors boucle."""
     try:
         p = _resoudre(chemin)
     except ValueError:
-        return JSONResponse({"erreur": "chemin hors logs/"}, status_code=400)
+        return {"erreur": "chemin hors logs/"}, 400
     if not p.is_file():
-        return JSONResponse({"erreur": "fichier introuvable"}, status_code=404)
+        return {"erreur": "fichier introuvable"}, 404
     offset = max(0, int(offset))
+    if offset > FENETRE_OFFSET_PLAFOND:
+        return {"erreur": "offset hors borne (max %d)" % FENETRE_OFFSET_PLAFOND}, 400
     limit = max(1, min(int(limit), FENETRE_PLAFOND))
+
     lignes: list[dict[str, Any]] = []
     vu = 0
     a_suite = False
+    tronque = False
+    octets_lus = 0
+
     try:
-        with open(p, "r", encoding="utf-8", errors="replace") as f:
-            for i, ligne in enumerate(f, start=1):
-                vu = i
-                if i <= offset:
+        if depuis_fin:
+            taille = p.stat().st_size
+            depart = max(0, taille - FENETRE_MAX_OCTETS)
+            tronque = depart > 0
+            tampon: deque[tuple[int, str]] = deque(maxlen=offset + limit + 1)
+            with open(p, "rb") as f:
+                if depart > 0:
+                    f.seek(depart)
+                    # Ecarte la premiere ligne potentiellement coupee au milieu
+                    discard = f.readline(FENETRE_MAX_OCTETS)
+                    octets_lus += len(discard)
+                idx = 0
+                while octets_lus < FENETRE_MAX_OCTETS:
+                    texte, lus, ligne_tronq = _lire_ligne_bornee(
+                        f, FENETRE_MAX_LIGNE_OCTETS, FENETRE_MAX_OCTETS - octets_lus
+                    )
+                    if texte is None:
+                        break
+                    octets_lus += lus
+                    tronque = tronque or ligne_tronq
+                    idx += 1
+                    tampon.append((idx, texte))
+            toutes = list(tampon)
+            fin = len(toutes) - offset if offset else len(toutes)
+            debut = max(0, fin - limit)
+            sel = toutes[debut:max(0, fin)]
+            lignes = [{"numero": num, "texte": txt} for num, txt in sel]
+            vu = idx
+            a_suite = tronque or debut > 0
+            return {
+                "chemin": "logs/" + p.name,
+                "nom": p.name,
+                "offset": offset,
+                "limit": limit,
+                "total_lignes": vu,
+                "total_exact": not tronque,
+                "a_suite": a_suite,
+                "tronque": tronque,
+                "depuis_fin": True,
+                "lignes": lignes,
+            }, 200
+
+        with open(p, "rb") as f:
+            while True:
+                restant = FENETRE_MAX_OCTETS - octets_lus
+                if restant <= 0:
+                    if f.read(1):
+                        a_suite = True
+                        tronque = True
+                    break
+                texte, lus, ligne_tronq = _lire_ligne_bornee(f, FENETRE_MAX_LIGNE_OCTETS, restant)
+                if texte is None:
+                    break
+                octets_lus += lus
+                tronque = tronque or ligne_tronq
+                vu += 1
+                if vu <= offset:
                     continue
-                if i > offset + limit:
+                if vu > offset + limit:
                     a_suite = True
                     break
-                lignes.append({"numero": i, "texte": ligne.rstrip("\r\n")})
+                lignes.append({"numero": vu, "texte": texte})
     except OSError as exc:
-        return JSONResponse({"erreur": "lecture impossible (%s)" % type(exc).__name__},
-                            status_code=500)
-    # total_lignes : exact si le fichier a ete lu jusqu'au bout, sinon borne basse (>= vu).
-    return JSONResponse({"chemin": "logs/" + p.name, "nom": p.name, "offset": offset,
-                         "limit": limit, "total_lignes": vu, "total_exact": not a_suite,
-                         "a_suite": a_suite, "lignes": lignes})
+        return {"erreur": "lecture impossible (%s)" % type(exc).__name__}, 500
+
+    # total_lignes : exact si le fichier a ete lu jusqu'au bout sans troncature.
+    return {
+        "chemin": "logs/" + p.name,
+        "nom": p.name,
+        "offset": offset,
+        "limit": limit,
+        "total_lignes": vu,
+        "total_exact": not a_suite and not tronque,
+        "a_suite": a_suite,
+        "tronque": tronque,
+        "lignes": lignes,
+    }, 200
+
+
+@router.get("/api/reports/fenetre")
+async def api_fenetre(
+    chemin: str,
+    offset: int = 0,
+    limit: int = FENETRE_DEFAUT,
+    depuis_fin: bool = False,
+) -> JSONResponse:
+    """Lignes offset+1 .. offset+limit (1-based) ou fenetre depuis la fin. Execution hors boucle."""
+    payload, code = await asyncio.to_thread(_lire_fenetre, chemin, offset, limit, depuis_fin)
+    return JSONResponse(payload, status_code=code)
 
 
 def _e(t: Any) -> str:

@@ -1,0 +1,33 @@
+name: Feature request
+description: Describe the use case first, then the change you have in mind.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Anti-duplication is the project's first reflex: please search existing issues and Discussions first.
+        Open questions and early ideas fit better in Discussions.
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: How it could work. Name the modules you think it touches, if you know them.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: sensitive
+    attributes:
+      label: Security-sensitive areas
+      description: Firewall, membrane, vault, RBAC rings, sandboxing or network egress need a separate `security` issue (see CONTRIBUTING).
+      options:
+        - label: This request touches a security-sensitive area

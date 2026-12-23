@@ -81,6 +81,8 @@ def _word_count(text: str) -> int:
 #   distincts font `INSERT INTO agent_messages` -- il n'existe AUCUN poseur
 #   commun ou brancher une validation. Et `validate(channel, payload)` ne recoit
 #   NI expediteur NI destinataire : il ne POUVAIT pas juger l'identite.
+#   [PERIME 2026-12-16] -> point unique `ecrire_message` (ccbcea890), tous les
+#   sites migres (645a6c1e2, cliquet a 0) ; constat ci-dessus = historique.
 #
 #   Consequence : `agt_agt_gemini` (DOUBLE prefixe `agt_`) a accumule
 #   25 messages, `ANTIGRAVITY` 11 `pending` vieux de 89 jours pendant que
@@ -373,6 +375,204 @@ def verifier_sceau(payload: Any, sceau: Any) -> Dict[str, Any]:
     except Exception as e:  # noqa: BLE001 - fail-open
         return {"intact": None, "code": "M2M_SCEAU_INCONNU",
                 "note": "verif-error: %s" % str(e)[:80]}
+
+
+# ---------------------------------------------------------------------------
+# Origine SIGNEE (lot 2 noyau de confiance, spec docs/gouvernance/SPEC_M2M_ORIGINE_SIGNEE_2026-12-16.md).
+# JWS compact ES256 par agent, verifie AVANT persistance ; crypto = forge_signature_hub (aucune recopie) ;
+# cles = forge_agent_keys.cles_acceptees (liste blanche : revoque = aucune cle) ; anti-rejeu persiste (m2m_jti).
+# NR : tests/nr/test_m2m_origine_signee_nr.py
+# ---------------------------------------------------------------------------
+TYP_M2M = "nokido-m2m+jwt"
+ENVELOPPE_TTL_MAX_S = 300
+MARGE_HORLOGE_S = 30
+_CLAIMS_ENVELOPPE = ("iss", "aud", "iat", "exp", "jti", "instance_id", "generation", "content_fingerprint")
+
+
+def empreinte_payload(payload: Any) -> str:
+    """SHA-256 hex COMPLET des octets RFC 8785 du payload (IDN-M2M-004)."""
+    import hashlib
+    from forge_mcp_registry import canonique_rfc8785
+    return hashlib.sha256(canonique_rfc8785(payload)).hexdigest()
+
+
+def signer_enveloppe(*, payload: Any, iss: str, aud: str, instance_id: str, generation: int, signataire: Any,
+                     maintenant: "float | None" = None, ttl_s: int = ENVELOPPE_TTL_MAX_S,
+                     jti: "str | None" = None) -> str:
+    """Enveloppe JWS ES256 (typ nokido-m2m+jwt) du message de `iss` pour `aud` (IDN-M2M-001/002)."""
+    import time as _t
+    import uuid as _u
+    import forge_signature_hub as _fsh
+    iat = int(_t.time() if maintenant is None else maintenant)
+    claims = {"iss": iss, "aud": aud, "iat": iat, "exp": iat + int(ttl_s), "jti": jti or _u.uuid4().hex,
+              "instance_id": instance_id, "generation": int(generation),
+              "content_fingerprint": empreinte_payload(payload)}
+    return _fsh.emettre_jws(claims, signataire, typ=TYP_M2M)
+
+
+def _jwks_du_registre(iss: str) -> Dict[str, Any]:
+    import forge_agent_keys as _fak
+    return {c["jkt"]: c["public_key"] for c in _fak.cles_acceptees(iss) if c.get("jkt") and c.get("public_key")}
+
+
+def _refus_enveloppe(code: str, motif: str) -> Dict[str, Any]:
+    return {"ok": False, "code": code, "motif": motif[:200], "claims": None}
+
+
+def verifier_enveloppe(jeton: str, *, payload: Any, from_agent: str, to_agent: str, conn: Any,
+                       maintenant: "float | None" = None, jwks: "Dict[str, Any] | None" = None,
+                       valider: bool = True) -> Dict[str, Any]:
+    """Verifie l'enveloppe AVANT persistance (IDN-M2M-003/005..008). FAIL-CLOSED : toute exception refuse.
+    `valider=False` : l'appelant tient la transaction (ecrire_message valider=False) ; le jti est ecrit sans commit,
+    il sera valide AVEC le message (audit Cloudflare 18/12, F-3d49f19e02 : un commit ici coupait sa transaction)."""
+    import time as _t
+    try:
+        import forge_signature_hub as _fsh
+        if jwks is None:
+            iss_declare = str(from_agent or "")
+            jwks = _jwks_du_registre(iss_declare)
+            if not jwks:
+                return _refus_enveloppe("M2M_ERR_CLE_INCONNUE_OU_REVOQUEE",
+                                        "aucune cle ACTIVE pour %s" % iss_declare)
+        claims, motif = _fsh.verifier_jws(jeton, jwks, typ_attendu=TYP_M2M)
+        if claims is None:
+            return _refus_enveloppe("M2M_ERR_SIGNATURE", str(motif))
+        manquants = [k for k in _CLAIMS_ENVELOPPE if k not in claims]
+        if manquants:
+            return _refus_enveloppe("M2M_ERR_ENVELOPPE", "claims absents : %s" % ",".join(manquants))
+        if claims["iss"] != from_agent:
+            return _refus_enveloppe("M2M_ERR_EMETTEUR", "iss %r != from_agent %r" % (claims["iss"], from_agent))
+        if claims["aud"] != to_agent:
+            return _refus_enveloppe("M2M_ERR_DESTINATAIRE", "aud %r != to_agent %r" % (claims["aud"], to_agent))
+        iat, exp = int(claims["iat"]), int(claims["exp"])
+        t = int(_t.time() if maintenant is None else maintenant)
+        if exp - iat > ENVELOPPE_TTL_MAX_S or exp < iat:
+            return _refus_enveloppe("M2M_ERR_TTL", "exp-iat=%d > %d" % (exp - iat, ENVELOPPE_TTL_MAX_S))
+        if iat > t + MARGE_HORLOGE_S:
+            return _refus_enveloppe("M2M_ERR_IAT_FUTUR", "iat %d > maintenant %d + marge" % (iat, t))
+        if t > exp + MARGE_HORLOGE_S:
+            return _refus_enveloppe("M2M_ERR_EXPIRE", "exp %d depasse" % exp)
+        if claims["content_fingerprint"] != empreinte_payload(payload):
+            return _refus_enveloppe("M2M_ERR_EMPREINTE", "payload altere")
+        conn.execute("CREATE TABLE IF NOT EXISTS m2m_jti (jti TEXT PRIMARY KEY, iss TEXT, exp INTEGER)")
+        conn.execute("DELETE FROM m2m_jti WHERE exp < ?", (t - ENVELOPPE_TTL_MAX_S - MARGE_HORLOGE_S,))
+        cur = conn.execute("INSERT OR IGNORE INTO m2m_jti(jti, iss, exp) VALUES(?,?,?)",
+                           (str(claims["jti"]), str(claims["iss"]), exp))
+        if valider:
+            conn.commit()
+        if cur.rowcount != 1:
+            return _refus_enveloppe("M2M_ERR_REJEU", "jti deja vu")
+        return {"ok": True, "code": None, "motif": None, "claims": claims}
+    except Exception as exc:  # noqa: BLE001 -- fail-closed (IDN-M2M-011)
+        return _refus_enveloppe("M2M_ERR_VERIFICATEUR", type(exc).__name__)
+
+
+def mode_origine(iss: "str | None" = None) -> str:
+    """Interrupteurs lus a CHAQUE appel : observe (defaut) | error. Valeur inconnue = observe, dite au journal.
+
+    IDN-M2M-011 : `error` d'abord PAR EMETTEUR (LAFORGE_M2M_ORIGINE_ERROR_ISS, liste a virgules, casse ignoree),
+    puis global (LAFORGE_M2M_ORIGINE_MODE). Mesure 16/12 : 4 emetteurs reels, 100 % non signes -- une bascule
+    globale couperait tout. NR tests/nr/test_m2m_mode_error_par_emetteur_nr.py
+    """
+    v = (os.environ.get("LAFORGE_M2M_ORIGINE_MODE") or "observe").strip().lower()
+    if v not in ("observe", "error"):
+        import logging as _lg
+        _lg.getLogger(__name__).warning("[m2m] LAFORGE_M2M_ORIGINE_MODE=%r inconnu : observe applique", v)
+        v = "observe"
+    if v == "error" or not iss:
+        return v
+    brut = [x.strip() for x in (os.environ.get("LAFORGE_M2M_ORIGINE_ERROR_ISS") or "").split(",") if x.strip()]
+    if not brut:
+        return "observe"
+    # Audit Cloudflare 18/12 (F-b23000df58) : comparer le nom BRUT laissait un alias du meme acteur (AGY pour
+    # ANTIGRAVITY) echapper au durcissement. On compare aussi les ACTEURS (acteur_de, champ universel du
+    # registre) ; registre illisible -> comparaison brute seule, jamais moins stricte qu'avant.
+    def _acteur(nom: str) -> str:
+        try:
+            return (acteur_de(nom) or "").strip().lower()
+        except Exception:  # noqa: BLE001
+            return ""
+    durcis = {x.lower() for x in brut} | {a for a in (_acteur(x) for x in brut) if a}
+    candidats = {str(iss).strip().lower(), _acteur(str(iss))} - {""}
+    return "error" if candidats & durcis else "observe"
+
+
+def _compter_verdict(conn: Any, iss: str, code: str, t: float) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS m2m_origine_taux (iss TEXT, code TEXT, n INTEGER, dernier REAL, "
+                 "PRIMARY KEY (iss, code))")
+    conn.execute("INSERT INTO m2m_origine_taux(iss, code, n, dernier) VALUES(?,?,1,?) "
+                 "ON CONFLICT(iss, code) DO UPDATE SET n = n + 1, dernier = excluded.dernier", (iss, code, t))
+
+
+def ecrire_message(conn: Any, *, id: str, from_agent: str, to_agent: str, method: str, payload: Any,
+                   status: str = "pending", correlation_id: "str | None" = None, result: "str | None" = None,
+                   created_at: "str | None" = None, enveloppe: "str | None" = None, mode: "str | None" = None,
+                   maintenant: "float | None" = None, jwks: "Dict[str, Any] | None" = None,
+                   doublon: str = "lever", valider: bool = True) -> Dict[str, Any]:
+    """POINT D'ECRITURE UNIQUE de agent_messages (IDN-M2M-009). Verifie l'origine AVANT d'ecrire (IDN-M2M-005) ;
+    `observe` ecrit et COMPTE le verdict par emetteur ; `error` n'ecrit qu'une enveloppe valide (IDN-M2M-011).
+    `valider=False` : l'appelant tient une TRANSACTION (ex. approbation de quarantaine : livrer + marquer le depot)
+    et la valide lui-meme -- un commit ici la couperait en deux (double livraison possible).
+    NR : tests/nr/test_m2m_point_ecriture_unique_nr.py"""
+    import time as _t
+    t = float(_t.time() if maintenant is None else maintenant)
+    mode = (mode or mode_origine(from_agent)).lower()
+    cles_dupliquees = False
+    if isinstance(payload, str):
+        texte = payload
+
+        def _sans_doublon(paires):
+            nonlocal cles_dupliquees
+            if len({k for k, _ in paires}) != len(paires):
+                cles_dupliquees = True
+            return dict(paires)
+        try:
+            objet = json.loads(payload, object_pairs_hook=_sans_doublon)
+        except ValueError:
+            objet = payload
+    else:
+        objet, texte = payload, json.dumps(payload, ensure_ascii=False)
+    if enveloppe and cles_dupliquees:
+        # Audit Cloudflare 18/12 (F-e1796b0d6b) : l'enveloppe signe l'objet PARSE (derniere cle gagnante) mais le
+        # texte BRUT est persiste ; un consommateur a l'autre semantique (premiere cle) agirait sur un objet que
+        # la signature ne couvre pas. Clefs dupliquees sous enveloppe = enveloppe non tenue pour valide.
+        verdict = "M2M_CLES_DUPLIQUEES"
+    elif enveloppe:
+        v = verifier_enveloppe(enveloppe, payload=objet, from_agent=from_agent, to_agent=to_agent, conn=conn,
+                               maintenant=t, jwks=jwks, valider=valider)
+        verdict = "OK" if v["ok"] else v["code"]
+    else:
+        verdict = "M2M_NON_SIGNE"
+    _compter_verdict(conn, str(from_agent or ""), verdict, t)
+    if mode == "error" and verdict != "OK":
+        if valider:
+            conn.commit()
+        return {"ecrit": False, "verdict": verdict, "mode": mode}
+    colonnes = {r[1] for r in conn.execute("PRAGMA table_info(agent_messages)")}
+    if "enveloppe" not in colonnes:
+        conn.execute("ALTER TABLE agent_messages ADD COLUMN enveloppe TEXT")
+        colonnes = colonnes | {"enveloppe"}
+    # doublon="ignorer" : semantique des sites INSERT OR IGNORE (11 au recensement 16/12), dite dans le retour ;
+    # defaut "lever" : un id existant leve IntegrityError, jamais ecrase ni avale en silence.
+    verbe = "INSERT OR IGNORE" if doublon == "ignorer" else "INSERT"
+    # Schemas d'agent_messages HETEROGENES (bases anciennes, bases de test sans `result`...) : n'ecrire que les
+    # colonnes PRESENTES ; une valeur non vide pour une colonne absente leve (jamais perdue en silence).
+    # Trou trouve par tests/nr/test_m2m_phase_ecrivains_nr.py apres migration du lot 1 (16/12).
+    valeurs = {"id": id, "from_agent": from_agent, "to_agent": to_agent, "correlation_id": correlation_id,
+               "method": method, "payload": texte, "result": result, "status": status,
+               "created_at": created_at or _t.strftime("%Y-%m-%d %H:%M:%S", _t.gmtime()),  # = datetime('now') UTC
+               "enveloppe": enveloppe if verdict == "OK" else None}
+    perdues = [k for k, v in valeurs.items() if k not in colonnes and v is not None and k != "created_at"]
+    if perdues:
+        raise ValueError("agent_messages sans colonne(s) %s : valeur non ecrite refusee" % ",".join(perdues))
+    cles = [k for k in valeurs if k in colonnes]
+    cur = conn.execute(verbe + " INTO agent_messages(%s) VALUES(%s)" % (",".join(cles), ",".join("?" * len(cles))),
+                       tuple(valeurs[k] for k in cles))
+    if valider:
+        conn.commit()
+    if cur.rowcount != 1:
+        return {"ecrit": False, "verdict": verdict, "mode": mode, "doublon": True}
+    return {"ecrit": True, "verdict": verdict, "mode": mode}
 
 
 def validate(channel: str, payload: Union[str, dict, None]) -> Dict[str, Any]:

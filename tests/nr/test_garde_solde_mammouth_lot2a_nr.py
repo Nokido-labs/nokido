@@ -34,7 +34,7 @@ def test_lire_depense_serveur_mammouth_200_persiste_source_key_info(tmp_path):
     t0 = datetime(2026, 11, 20, 14, 0, tzinfo=timezone.utc).timestamp()
 
     def lecteur_ok(url, en_tetes):
-        assert "/key/info?key=" in url
+        assert url.endswith("/key/info") and "key=" not in url  # cle en Bearer seul (mesure 20/12 job_7036d64b6e4c)
         assert en_tetes.get("Authorization") == f"Bearer {FAUSSE_CLE}"
         assert en_tetes.get("User-Agent") == "nokido-census/1"
         return 200, json.dumps({"key": FAUSSE_CLE, "info": {"spend": 0.1234, "max_budget": 2.0}})

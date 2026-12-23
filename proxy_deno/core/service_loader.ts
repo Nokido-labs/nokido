@@ -33,7 +33,7 @@ export interface ServiceDef {
   neverSleep?: boolean;
   /**
    * Route the service through forge_runas_launcher.py instead of spawning the
-   * cmd directly. Three modes :
+   * cmd directly. Four modes :
    *   - "sandbox-online"  : run as LaForgeSbxOnline (loopback + outbound OK)
    *   - "sandbox-offline" : run as LaForgeSbxOffline (loopback only, no net)
    *   - "interactive"     : run in the active console user session via
@@ -41,10 +41,15 @@ export interface ServiceDef {
    *                         Firefox, OAuth browser flows). Caller process
    *                         (supervisor / NSSM) needs SeTcbPrivilege
    *                         (LocalSystem has it by default).
-   * All three wrap the child in a Job Object with KILL_ON_JOB_CLOSE so a
+   *   - "trusted"         : run as LaForgeTrusted, the CONFIANCE principal
+   *                         already provisioned by forge_sandbox_setup.py
+   *                         (SEC-COF-016) ; creds absent/unreadable -> the
+   *                         launcher REFUSES, never falls back to a sandbox
+   *                         account nor interactive.
+   * All modes wrap the child in a Job Object with KILL_ON_JOB_CLOSE so a
    * supervisor restart cleans up children deterministically.
    */
-  runAs?: "sandbox-online" | "sandbox-offline" | "interactive";
+  runAs?: "sandbox-online" | "sandbox-offline" | "interactive" | "trusted";
   /**
    * Path (relative to ROOT) to a JSON heartbeat file the service writes.
    * Thresholds depend on heartbeat_tier (default "normal"). Convention
@@ -284,7 +289,7 @@ export function loadServices(
       if (s.neverSleep) svc.neverSleep = true;
       if (
         s.runAs === "sandbox-online" || s.runAs === "sandbox-offline" ||
-        s.runAs === "interactive"
+        s.runAs === "interactive" || s.runAs === "trusted"
       ) {
         svc.runAs = s.runAs;
       }

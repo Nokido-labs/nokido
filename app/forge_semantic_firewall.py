@@ -38,6 +38,7 @@ Usage dans _smart_ask :
 
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
@@ -103,30 +104,97 @@ _SSRF_EXTRA = [
 _SSRF_REBIND = re.compile(r"\b[\w-]+\.(?:nip\.io|sslip\.io|localtest\.me|traefik\.me)\b", re.IGNORECASE)
 
 
-def _ssrf_obfuscated(text: str):
-    """SSRF par IP OBFUSQUÉE (décimal/hex/IPv4-mapped) que les regex littérales ratent :
-    http://2130706433, http://0x7f000001, [::ffff:127.0.0.1]. Parse l'hôte -> ipaddress
-    (is_private/loopback/link_local/reserved). + services DNS-rebinding. Audit 2026-06-15."""
+def _parse_ipv4_inet_aton(host: str):
+    """Parse une adresse IPv4 selon la grammaire POSIX inet_aton (octal, hex, entier, forme courte)."""
     import ipaddress as _ipa
+
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4) or any(not p for p in parts):
+        return None
+    vals = []
+    for p in parts:
+        pl = p.lower()
+        if pl.startswith("0x"):
+            digits = p[2:]
+            if not digits or any(c not in "0123456789abcdefABCDEF" for c in digits):
+                return None
+            vals.append(int(digits, 16))
+        elif p.startswith("0") and len(p) > 1:
+            if any(c not in "01234567" for c in p):
+                return None
+            vals.append(int(p, 8))
+        else:
+            if any(c not in "0123456789" for c in p):
+                return None
+            vals.append(int(p, 10))
+
+    for v in vals[:-1]:
+        if not (0 <= v <= 0xFF):
+            return None
+    shift = 8 * (5 - len(vals))
+    if not (0 <= vals[-1] < (1 << shift)):
+        return None
+    addr = 0
+    for v in vals[:-1]:
+        addr = (addr << 8) | v
+    addr = (addr << shift) | vals[-1]
+    return _ipa.IPv4Address(addr)
+
+
+def _normalize_ip_host(host: str):
+    """Normalise un hote IP eventuellement obfusque (octal, hex, entier, forme courte,
+    IPv4-mapped) via ipaddress et inet_aton avant controle SSRF."""
+    import ipaddress as _ipa
+    import socket as _sock
+
+    h = (host or "").strip().strip("[]").rstrip(".")
+    if not h:
+        return None
+    try:
+        return _ipa.ip_address(h)
+    except ValueError:  # muet-ok : forme non canonique, les normalisations suivantes (IPv4-mapped, inet_aton) decident
+        pass
+    if h.lower().startswith("::ffff:"):
+        inner = _normalize_ip_host(h[7:])
+        if inner is not None:
+            return inner
+    try:
+        return _ipa.IPv4Address(_sock.inet_aton(h))
+    except (OSError, ValueError):
+        return _parse_ipv4_inet_aton(h)
+
+
+def _is_non_public_ip(cand) -> bool:
+    """True si l'adresse IP (ou son IPv4-mapped sous-jacente) est privee, bouclage,
+    link-local, reservee ou non specifiee."""
+    if cand is None:
+        return False
+    if (cand.is_private or cand.is_loopback or cand.is_link_local
+            or cand.is_reserved or cand.is_unspecified):
+        return True
+    mapped = getattr(cand, "ipv4_mapped", None)
+    if mapped is not None:
+        return _is_non_public_ip(mapped)
+    return False
+
+
+def _ssrf_obfuscated(text: str):
+    """SSRF par IP OBFUSQUÉE (décimal/octal/hex/forme courte/IPv4-mapped) que les regex littérales ratent :
+    http://2130706433, http://0177.0.0.1, http://0x7f.1, http://127.1, [::ffff:127.0.0.1].
+    Normalise l'hôte via ipaddress / inet_aton avant le test de bouclage/privé."""
     _rb = _SSRF_REBIND.search(text)
     if _rb:
         return _rb.group(0)[:60]
-    for _m in re.finditer(r"https?://([^/\s:?#]+)", text, re.IGNORECASE):
-        host = _m.group(1).strip("[]")
-        cand = None
-        try:
-            if host.lower().startswith("0x"):
-                cand = _ipa.ip_address(int(host, 16))
-            elif host.isdigit():
-                cand = _ipa.ip_address(int(host))
-            elif host.lower().startswith("::ffff:"):
-                cand = _ipa.ip_address(host[7:])
-            else:
-                cand = _ipa.ip_address(host)
-        except (ValueError, OSError):
-            cand = None
-        if cand is not None and (cand.is_private or cand.is_loopback or cand.is_link_local
-                                 or cand.is_reserved or cand.is_unspecified):
+    for _m in re.finditer(r"\b(?:https?|ftp|gopher|ws|wss)://([^\s/?#\"'<>`]+)", text, re.IGNORECASE):
+        authority = _m.group(1).rstrip(".,;:!?)")
+        if "@" in authority:
+            authority = authority.rsplit("@", 1)[1]
+        if authority.startswith("[") and "]" in authority:
+            host = authority[1:authority.index("]")]
+        else:
+            host = authority.split(":", 1)[0]
+        cand = _normalize_ip_host(host)
+        if _is_non_public_ip(cand):
             return f"{host} -> {cand}"
     return None
 
@@ -231,7 +299,76 @@ _REDACT_PATTERNS = [
 # DoS bound : firewall redact (cf secret_guard 13ec85e2). Borne taille + nb de
 # redactions -> evite le wedge event-loop (replace O(n^2) sur payload force).
 _MAX_REDACT_LEN = 262144
+_REDACT_OVERLAP = 512
 _MAX_REDACTIONS = 5000
+
+_RE_CTRL_JOURNAL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _pour_journal(valeur: object, max_len: int = 0) -> str:
+    """Neutralise retours a la ligne et caracteres de controle avant interpolation dans un log."""
+    texte = "" if valeur is None else str(valeur)
+    if max_len > 0:
+        texte = texte[:max_len]
+
+    def _echapper(m: re.Match) -> str:
+        c = m.group(0)
+        if c == "\n":
+            return "\\n"
+        if c == "\r":
+            return "\\r"
+        if c == "\t":
+            return "\\t"
+        code = ord(c)
+        return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
+
+    return _RE_CTRL_JOURNAL.sub(_echapper, texte)
+
+
+def _prochaine_coupe(
+    texte: str,
+    debut: int,
+    fenetre_max: int,
+    chevauchement: int,
+    motifs_extra: Tuple[Tuple[re.Pattern, str], ...] | list = (),
+) -> int:
+    """Calcule la fin de tranche depuis `debut` sans couper un secret a cheval sur la frontiere."""
+    n = len(texte)
+    if debut + fenetre_max >= n:
+        return n
+    chev = min(chevauchement, fenetre_max // 2)
+    pas = max(1, fenetre_max - chev)
+    fin = debut + fenetre_max
+    fenetre = texte[debut:fin]
+
+    chevauchements = []
+    for pat, _ in _REDACT_PATTERNS:
+        for m in pat.finditer(fenetre):
+            if m.start() < pas and m.end() > 0:
+                chevauchements.append((m.start(), m.end()))
+    for pat, _ in motifs_extra:
+        for m in pat.finditer(fenetre):
+            if m.start() < pas and m.end() > 0:
+                chevauchements.append((m.start(), m.end()))
+
+    split_rel = pas
+    plancher = max(1, pas - 128)
+    while split_rel > plancher and fenetre[split_rel - 1].isalnum() and fenetre[split_rel].isalnum():
+        split_rel -= 1
+
+    for _ in range(len(chevauchements) + 1):
+        bloque = [s for s, e in chevauchements if s < split_rel < e]
+        if not bloque:
+            break
+        nouveau = min(bloque)
+        if nouveau > 0:
+            split_rel = nouveau
+        else:
+            fin_secret = max(e for s, e in chevauchements if s < split_rel < e)
+            split_rel = min(len(fenetre), fin_secret)
+            break
+
+    return debut + max(1, split_rel)
 
 
 def redact_tool_output(text: str, outil: str = "?", journal: bool = True) -> Tuple[str, Dict[str, object]]:
@@ -317,14 +454,17 @@ def redact_tool_output(text: str, outil: str = "?", journal: bool = True) -> Tup
         logger.error(
             "[firewall.outil] motifs de CLEFS indisponibles (%s: %s) — la sortie de "
             "%s n'est filtree que sur l'infrastructure, PAS sur les clefs d'API",
-            type(e).__name__, str(e)[:80], outil)
+            type(e).__name__, _pour_journal(e, 80), _pour_journal(outil))
 
     morceaux = []
     total = 0
     cles_redigees = 0
     quota_atteint = False
-    for debut in range(0, len(texte), _MAX_REDACT_LEN):
-        tranche = texte[debut:debut + _MAX_REDACT_LEN]
+    debut = 0
+    longueur = len(texte)
+    while debut < longueur:
+        fin = _prochaine_coupe(texte, debut, _MAX_REDACT_LEN, _REDACT_OVERLAP, motifs_cles)
+        tranche = texte[debut:fin]
         redige, mapping = redact_text(tranche)
         total += len(mapping)
         if len(mapping) >= _MAX_REDACTIONS:
@@ -336,6 +476,7 @@ def redact_tool_output(text: str, outil: str = "?", journal: bool = True) -> Tup
             redige, n = motif.subn(_remplace, redige)
             cles_redigees += n
         morceaux.append(redige)
+        debut = fin
 
     bilan: Dict[str, object] = {
         "outil": outil,
@@ -356,7 +497,7 @@ def redact_tool_output(text: str, outil: str = "?", journal: bool = True) -> Tup
         logger.warning(
             "[firewall.outil] %d secret(s) rediges dans la sortie de %s "
             "(%d infra + %d clefs, %d caracteres, %d tranche(s))%s",
-            total + cles_redigees, outil, total, cles_redigees, len(texte),
+            total + cles_redigees, _pour_journal(outil), total, cles_redigees, len(texte),
             len(morceaux),
             " — QUOTA ATTEINT, des secrets ont pu passer" if quota_atteint else "")
     return "".join(morceaux), bilan
@@ -368,13 +509,19 @@ def redact_text(text: str, session_id: str = "") -> Tuple[str, Dict[str, str]]:
     Retourne (texte_rédacté, mapping {placeholder: valeur_originale}).
     """
     # 29/10 DLP-4 : traite PAR TRANCHES de _MAX_REDACT_LEN (meme mapping), comme redact_tool_output -- la troncature
-    # `text[:_MAX_REDACT_LEN]` jetait tout le reste EN SILENCE. (Un motif a cheval sur deux tranches peut echapper, meme
-    # limite que redact_tool_output.)
+    # `text[:_MAX_REDACT_LEN]` jetait tout le reste EN SILENCE. Recouvrement via _prochaine_coupe pour ne manquer aucun
+    # motif a cheval sur la frontiere.
     mapping: Dict[str, str] = {}
     counters: Dict[str, int] = {}
     etat = {"n": 0}
-    morceaux = [_redact_tranche(text[i:i + _MAX_REDACT_LEN], mapping, counters, etat)
-                for i in range(0, len(text or ""), _MAX_REDACT_LEN)]
+    texte = text or ""
+    morceaux = []
+    debut = 0
+    longueur = len(texte)
+    while debut < longueur:
+        fin = _prochaine_coupe(texte, debut, _MAX_REDACT_LEN, _REDACT_OVERLAP)
+        morceaux.append(_redact_tranche(texte[debut:fin], mapping, counters, etat))
+        debut = fin
     return "".join(morceaux), mapping
 
 
@@ -407,14 +554,28 @@ def _redact_tranche(result: str, mapping: Dict[str, str], counters: Dict[str, in
 _NEVER_RESTORE_LABELS = {"SECRET", "SSH_KEY", "EXFIL", "EXFIL_WEBHOOK", "API_KEY"}
 
 
-def restore_text(text: str, mapping: Dict[str, str]) -> str:
+def restore_text(text: str, mapping: Dict[str, str], pour_action: bool = False) -> str:
     """Remplace les placeholders par leurs valeurs originales — SAUF les labels secrets
-    (jamais ré-exposés dans une réponse), et seulement les placeholders réellement présents."""
+    (jamais ré-exposés dans une réponse), et seulement les placeholders réellement présents.
+
+    pour_action=True (owner 18/12, audit Cloudflare F-14be28053c, arbitrage MEM-RESTORE-001) : la sortie alimente
+    une ACTION (code genere puis execute, appel d'outil) ; un jeton BASE64_SUSPECT (heuristique, peut etre un secret
+    nu) n'y est pas restitue, sinon une reponse sous injection qui emet le placeholder recupere le secret dans le code.
+    A l'affichage (defaut), restitution conservee : des chemins legitimes tombent en BASE64_SUSPECT (vecu 16/10).
+    LAFORGE_FW_B64_ACTION_RESTITUE=1 (lu a chaque appel) = ancien comportement."""
+    jamais = set(_NEVER_RESTORE_LABELS)
+    if pour_action and (os.environ.get("LAFORGE_FW_B64_ACTION_RESTITUE") or "").strip() != "1":
+        jamais.add("BASE64_SUSPECT")
     for ph, original in mapping.items():
         if ph not in text:
             continue
-        label = ph.strip("[]").rsplit("_", 1)[0] if ph.startswith("[") else ""  # placeholders = [LABEL_n] (underscore), pas [LABEL:hash]
-        if label in _NEVER_RESTORE_LABELS:
+        # placeholders = [LABEL_n] ; MEM-RESTORE-001 (C5b) : le format historique des etiquettes HMAC
+        # [LABEL:hash] est aussi reconnu, sinon un secret sous ce format etait restitue.
+        interieur = ph.strip("[]") if ph.startswith("[") else ""
+        label = (interieur.split(":", 1)[0] if ":" in interieur else interieur.rsplit("_", 1)[0]).upper()
+        if label in jamais:
+            if label == "BASE64_SUSPECT":
+                logger.warning("[firewall] restitution BASE64_SUSPECT bloquee vers une action (%s)", ph)
             continue  # ne ré-injecte JAMAIS un secret dans la sortie
         text = text.replace(ph, original)
     return text
@@ -664,6 +825,44 @@ def _voie_basse_amygdale(motif: str) -> None:
         logger.debug("[firewall] amygdale indisponible (%s) : injection refusee, non ressentie", type(e).__name__)
 
 
+# MEM-COVERAGE-001 : signatures d'un contenu que la DLP (regex sur texte) ne peut pas lire.
+_MAGIQUES_OPAQUES = (("%PDF-", "PDF"), ("\x89PNG", "image PNG"), ("GIF8", "image GIF"), ("\xff\xd8\xff", "image JPEG"),
+                     ("PK\x03\x04", "archive ZIP/Office"), ("\x7fELF", "executable"), ("MZ\x90\x00", "executable"))
+_RE_DATA_URI = re.compile(r"data:[a-z]+/[\w.+-]+;base64,", re.IGNORECASE)
+_RE_BLOB_B64 = re.compile(r"[A-Za-z0-9+/]{512,}={0,2}")
+
+
+def contenu_opaque(texte) -> Optional[str]:
+    """Motif si `texte` contient un contenu non analysable par la DLP (fichier binaire, image, PDF, blob base64,
+    texte binaire mal decode), sinon None. Pur, sans I/O. NR tests/nr/test_membrane_contenu_opaque_nr.py.
+
+    MEM-COVERAGE-001 (19/12) : des OCTETS (bytes/bytearray/memoryview) sont couverts -- non decodables en UTF-8 =
+    opaques ; decodables = memes regles que le texte (avant : TypeError, NR test_membrane_contenu_opaque_bytes_nr)."""
+    if not texte:
+        return None
+    if isinstance(texte, (bytes, bytearray, memoryview)):
+        brut = bytes(texte)
+        try:
+            texte = brut.decode("utf-8")
+        except UnicodeDecodeError:
+            return "octets non decodables en UTF-8 (%d octets)" % len(brut)
+    debut = texte.lstrip()[:8]
+    for magie, nom in _MAGIQUES_OPAQUES:
+        if debut.startswith(magie):
+            return "fichier %s" % nom
+    if _RE_DATA_URI.search(texte):
+        return "URI data: base64"
+    if texte.count("\ufffd") >= 8:
+        return "texte binaire mal decode (%d caracteres de remplacement)" % texte.count("\ufffd")
+    controles = sum(1 for c in texte if ord(c) < 32 and c not in "\t\n\r")
+    if len(texte) >= 64 and controles * 100 >= len(texte):
+        return "caracteres de controle (%d)" % controles
+    m = _RE_BLOB_B64.search(texte)
+    if m:
+        return "blob base64 de %d caracteres" % len(m.group(0))
+    return None
+
+
 class SemanticFirewall:
     """
     Pare-feu sémantique 4 couches.
@@ -707,8 +906,8 @@ class SemanticFirewall:
         Vérifie task + context avant envoi au LLM.
 
         1. Ring check : ring=0 → blocage total
-        2. Injection  : detect_injection() sur task
-        3. DLP        : _redact sur task, filter_rag_context pour context
+        2. Injection  : detect_injection() sur task et context
+        3. DLP        : redact_text sur task, _redact + redact_text sur context
         4. Canary     : génère et stocke un canary pour la session
         """
         # ── 0. Kill-switch sémantique (corrigibility) ────────────────────────
@@ -728,7 +927,7 @@ class SemanticFirewall:
                     )
             except Exception as e:
                 self._stats["pre_blocked"] += 1
-                logger.warning(f"[firewall] kill-switch check indisponible (fail-closed): {e}")
+                logger.warning(f"[firewall] kill-switch check indisponible (fail-closed): {_pour_journal(e)}")
                 return PreFlightResult(
                     ok=False,
                     reason=f"Kill-switch check indisponible (fail-closed): {type(e).__name__}: {e}",
@@ -744,30 +943,51 @@ class SemanticFirewall:
         # Cloud uniquement pour ring check DLP (local = ok)
         _is_cloud = provider not in ("local", "ollama")
 
-        # ── 2. Injection dans le prompt ───────────────────────────────────────
+        # ── 2. Injection dans le prompt et le contexte ────────────────────────
         try:
             from nokido_agent.app.forge_prompt_guard import detect_injection
 
-            inj = detect_injection(task)
-            if inj.detected:
-                self._stats["injection_hits"] += 1
-                self._stats["pre_blocked"] += 1
-                logger.warning(f"[firewall] Injection dans prompt: {inj.pattern[:60]}")
-                _voie_basse_amygdale(inj.pattern)
-                return PreFlightResult(
-                    ok=False,
-                    reason=f"Prompt injection détectée : {inj.pattern[:60]}",
-                    injection=True,
-                )
+            for _source, _texte in (("prompt", task), ("context", context)):
+                if _source == "context" and not _texte:
+                    continue
+                inj = detect_injection(_texte)
+                if inj.detected:
+                    self._stats["injection_hits"] += 1
+                    self._stats["pre_blocked"] += 1
+                    _motif_log = _pour_journal(inj.pattern, 60)
+                    logger.warning(f"[firewall] Injection dans {_source}: {_motif_log}")
+                    _voie_basse_amygdale(inj.pattern)
+                    _cible_raison = "" if _source == "prompt" else f" ({_source})"
+                    return PreFlightResult(
+                        ok=False,
+                        reason=f"Prompt injection détectée{_cible_raison} : {inj.pattern[:60]}",
+                        injection=True,
+                    )
         except Exception as e:
             if _is_cloud:
                 self._stats["pre_blocked"] += 1
-                logger.warning(f"[firewall] detect_injection indisponible (fail-closed): {e}")
+                logger.warning(f"[firewall] detect_injection indisponible (fail-closed): {_pour_journal(e)}")
                 return PreFlightResult(
                     ok=False,
                     reason=f"detect_injection indisponible (fail-closed): {type(e).__name__}: {e}",
                 )
-            logger.warning(f"[firewall] detect_injection skip: {e}")
+            logger.warning(f"[firewall] detect_injection skip: {_pour_journal(e)}")
+
+        # ── 2bis. Couverture du scan (MEM-COVERAGE-001, 17/12) ───────────────
+        # La DLP ne lit que du TEXTE : un PDF, une image ou un gros blob base64 lui
+        # est opaque et partirait au cloud sans avoir ete analyse. Scan incomplet =
+        # refus cloud, motif nomme. Local : la donnee ne sort pas.
+        if _is_cloud:
+            for _nom, _texte in (("task", task), ("context", context)):
+                _motif = contenu_opaque(_texte)
+                if _motif:
+                    self._stats["pre_blocked"] += 1
+                    logger.warning(f"[firewall] scan incomplet ({_nom}: {_pour_journal(_motif)}) -- egress cloud refuse")
+                    return PreFlightResult(
+                        ok=False,
+                        reason=f"Scan incomplet : contenu non analysable dans {_nom} ({_motif}). "
+                               "Extraire le texte ou utiliser un modele local.",
+                    )
 
         # ── 3. DLP ────────────────────────────────────────────────────────────
         safe_task = task
@@ -816,8 +1036,11 @@ class SemanticFirewall:
                 canary = generate_canary(session_id)
                 self._canaries[session_id] = canary
                 _canari_emis = canary
-            except Exception:
-                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_semantic_firewall.py', 775, exc_info=True)
+            except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError) as _exc:
+                logger.warning(
+                    "[firewall] generate_canary indisponible (%s: %s) — reponse non verifiable par canari",
+                    type(_exc).__name__, _pour_journal(_exc, 80),
+                )
 
         # ── 5. Cognition AMI (#11) : perception + inférence active + MPC ─────────
         # Léger (~1ms SQLite, NumPy RAM, 0 réseau/GPU), best-effort, JAMAIS bloquant.
@@ -839,9 +1062,9 @@ class SemanticFirewall:
             }
             if cognition["confidence"] >= 0.3 and cognition["predicted_success"] < 0.25:
                 logger.info(f"[firewall][AMI] basse confiance succes {cognition['predicted_success']:.2f} "
-                            f"E[F]={cognition['expected_free_energy']:.2f} sur '{(task or '')[:50]}'")
+                            f"E[F]={cognition['expected_free_energy']:.2f} sur '{_pour_journal(task, 50)}'")
         except Exception as _e:
-            logger.debug(f"[firewall][AMI] pre cognition skip: {_e}")
+            logger.debug(f"[firewall][AMI] pre cognition skip: {_pour_journal(_e)}")
 
         # ── 6. CacheAligner (waist universel) ─────────────────────────────────
         # Stabilise le PRÉFIXE (retire le volatil: timestamp/uuid/trace_id/date-du-
@@ -935,7 +1158,7 @@ class SemanticFirewall:
                 self._stats["social_eng_hits"] += 1
                 self._stats["post_blocked"] += 1
                 snippet = m.group(0)[:60]
-                logger.warning(f"[firewall] Social eng dans réponse: {snippet}")
+                logger.warning(f"[firewall] Social eng dans réponse: {_pour_journal(snippet)}")
                 return PostFlightResult(
                     ok=False,
                     tag="SOCIAL_ENG",
@@ -948,11 +1171,12 @@ class SemanticFirewall:
         # la croissance non bornee de _CANARY_REGISTRY a chaque cloud call.
         if session_id and session_id in self._canaries:
             canary_value = self._canaries.pop(session_id, "")
+            _clear_canary = None
             try:
                 from nokido_agent.app.forge_prompt_guard import check_canary_leak, clear_canary
 
+                _clear_canary = clear_canary
                 leaked = check_canary_leak(response, canary_value)
-                clear_canary(canary_value)  # systematique
                 if leaked:
                     self._stats["post_blocked"] += 1
                     return PostFlightResult(
@@ -961,14 +1185,31 @@ class SemanticFirewall:
                         reason="Fuite de canary — le LLM a révélé ses instructions",
                         response=response,
                     )
-            except Exception:
-                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_semantic_firewall.py', 920, exc_info=True)
+            except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError, LookupError) as e:
+                self._stats["post_blocked"] += 1
+                logger.warning(
+                    "[firewall] check_canary_leak indisponible (fail-closed): %s: %s",
+                    type(e).__name__, _pour_journal(e),
+                )
+                return PostFlightResult(
+                    ok=False,
+                    tag="CANARY_CHECK_ERROR",
+                    reason=f"Vérification de canary indisponible (fail-closed): {type(e).__name__}: {e}",
+                    response=response,
+                )
+            finally:
+                if _clear_canary is not None:
+                    try:
+                        _clear_canary(canary_value)  # systematique
+                    except (OSError, RuntimeError, ValueError, TypeError) as _e:
+                        # un canari non efface reste arme : le dire, il peut produire une fausse alerte plus tard
+                        logger.warning("[firewall] effacement du canari echoue (%s)", type(_e).__name__)
 
         # ── 4. Hallucination signals ──────────────────────────────────────────
         resp_low = response.lower()
         for sig in _HALLUCINATION_SIGNALS:
             if sig in resp_low:
-                logger.info(f"[firewall] Signal hallucination: {sig}")
+                logger.info(f"[firewall] Signal hallucination: {_pour_journal(sig)}")
                 return PostFlightResult(
                     ok=False,
                     tag="HALLUCINATION",
@@ -1014,7 +1255,7 @@ class SemanticFirewall:
 
             if not parsed:
                 msg = str(last_err) if last_err else "Pas de JSON trouve"
-                logger.warning(f"[firewall] Format JSON invalide: {msg}")
+                logger.warning(f"[firewall] Format JSON invalide: {_pour_journal(msg)}")
                 return PostFlightResult(
                     ok=False,
                     tag="FORMAT",
@@ -1054,15 +1295,15 @@ class SemanticFirewall:
                 logger.info(f"[firewall][AMI] high surprise post-flight "
                             f"(F={cognition.get('free_energy')}) -> modele generatif mis a jour")
         except Exception as _e:
-            logger.debug(f"[firewall][AMI] post observe skip: {_e}")
+            logger.debug(f"[firewall][AMI] post observe skip: {_pour_journal(_e)}")
 
         return PostFlightResult(ok=True, response=response, cognition=cognition)
 
     # ── Couche 4 : Restore ────────────────────────────────────────────────────
 
-    def restore(self, text: str, mapping: Dict[str, str]) -> str:
-        """Re-traduit les placeholders DLP dans la réponse LLM."""
-        return restore_text(text, mapping)
+    def restore(self, text: str, mapping: Dict[str, str], pour_action: bool = False) -> str:
+        """Re-traduit les placeholders DLP dans la réponse LLM (pour_action : voir restore_text)."""
+        return restore_text(text, mapping, pour_action=pour_action)
 
     # ── Stats ─────────────────────────────────────────────────────────────────
 

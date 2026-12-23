@@ -99,11 +99,13 @@ def test_la_liste_appliquee_par_l_ecrivain_est_la_meme_source():
         encoding="utf-8", errors="replace")
     i = src.find("fail-closed sur la liste connue")
     assert i != -1, "le repli fail-closed de governed_write a disparu"
-    bloc = src[i: i + 1200]
+    bloc = src[i: i + 1800]
     # `+` exigeait un caractere AVANT le point : l'entree ".env" n'etait donc
     # jamais vue, et le test rapportait un trou qui n'existait pas. Defaut
     # d'INSTRUMENT, corrige le 2026-09-12.
-    replis = set(re.findall(r'"([^"]*\.(?:py|env))"', bloc))
+    # 18/12 (SEC-CMP-004) : entrees .json et DOSSIERS (finissant par `/`) ajoutees a CRITICAL_FILES ; la regex ne
+    # voyait que .py/.env -> elle aurait rapporte un trou inexistant (meme defaut d'instrument que le 12/09).
+    replis = set(re.findall(r'"([^"\s]*(?:\.(?:py|env|json)|/))"', bloc))
     assert replis, "repli introuvable dans le bloc"
     manquants = [c for c in S.CRITICAL_FILES
                  if c.lower() not in {r.lower() for r in replis}]

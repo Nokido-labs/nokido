@@ -27,6 +27,10 @@ from fastapi.testclient import TestClient  # noqa: E402
 CARTE = ROOT / "sandbox" / "workspace" / "organ_map_full.json"
 
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def _organe_de(module: str):
     try:
         carte = json.loads(CARTE.read_text(encoding="utf-8")).get("module_organ") or {}

@@ -51,8 +51,14 @@ def test_emettre_reste_possible_sur_demande(outil, monkeypatch):
     assert _lancer(outil, monkeypatch, "--check", "--emettre")
 
 
-def test_sans_mode_cible_l_emission_reste_le_defaut(outil, monkeypatch):
-    assert _lancer(outil, monkeypatch)
+def test_sans_drapeau_aucune_emission_par_defaut(outil, monkeypatch):
+    # 19/12 (CodeQL py/clear-text-storage-sensitive-data, public) : l'emission n'est PLUS le defaut sans mode cible ;
+    # les jetons en clair ne sortent que sur --emettre (test_provision_clients_emission_explicite_nr).
+    assert not _lancer(outil, monkeypatch)
+
+
+def test_emission_sur_drapeau_explicite(outil, monkeypatch):
+    assert _lancer(outil, monkeypatch, "--emettre")
 
 
 def test_dry_run_n_ecrit_rien(outil, monkeypatch):

@@ -9,6 +9,7 @@ DESARME ; (2) rien ne retenait ce que l'eviction endormait ; (3) le reveil appel
 absente du superviseur (404, cf. 93f3c5fac) -- la bonne est /service/start/<svc>.
 """
 # pylint: disable=protected-access,missing-function-docstring  # un NR de regulation exerce ses primitives privees
+import re
 import sys
 from pathlib import Path
 
@@ -89,4 +90,7 @@ def test_un_test_n_ecrit_jamais_le_vrai_registre(monkeypatch):
 
 def test_le_sampler_appelle_le_reveil_des_evinces_hamilton_arme_ou_non():
     src = (ROOT / "app" / "forge_resource_manager.py").read_text(encoding="utf-8")
-    assert "_reveiller_les_evinces(ram_pct)" in src, "aucun appelant : le reveil des evinces serait du code mort"
+    # 19/12 (ruff B023) : l'appel passe par un thread `target=_reveiller_les_evinces, args=(ram_pct,)`.
+    appele = ("_reveiller_les_evinces(ram_pct)" in src
+              or re.search(r"target=_reveiller_les_evinces,\s*args=\(ram_pct,\)", src))
+    assert appele, "aucun appelant : le reveil des evinces serait du code mort"

@@ -218,7 +218,7 @@ def _target_class(target: str) -> str:
 # ============================================================
 # Generative model : load priors (P(outcome|method, target_class))
 # ============================================================
-def get_prior(method: str, target: str = "") -> Dict[str, float]:
+def get_prior(method: str, target: str = "") -> Dict[str, Any]:  # target_class : str (pyright B90-3)
     """Récupère les priors apprises pour cette méthode+classe target.
 
     Lissage Beta(alpha, alpha) : p_success rendu = moyenne a posteriori

@@ -57,6 +57,8 @@ sys.path.insert(0, str(APP))
 
 # ── Qt backend — forcer PySide6 ────────────────────────────────────────────
 os.environ.setdefault("PYTEST_QT_API", "pyside6")
+import tempfile as _tempfile  # noqa: E402
+os.environ.setdefault("CI_PROOF_TMP", _tempfile.mkdtemp(prefix="ci_proof_"))
 
 # ── Offscreen si pas de display (CI, SSH, MCP) ─────────────────────────────
 # QT_QPA_PLATFORM=offscreen : rendu sans fenêtre visible
@@ -69,8 +71,15 @@ elif not os.environ.get("DISPLAY") and sys.platform != "win32":
 
 # ── Nokido.env ────────────────────────────────────────────────────────────
 _env = ROOT / "Nokido.env"
-if _env.exists():
-    for line in _env.read_text(encoding="utf-8").splitlines():
+try:
+    _env_lignes = _env.read_text(encoding="utf-8").splitlines() if _env.exists() else []
+except PermissionError:
+    # SEC-COF-003/013 (owner 17/12) : les comptes du bac sont REFUSES sur ce fichier ; la collecte ne doit pas en
+    # dependre (RC 4 sur toute la suite sous run_job, job_7ff99a124d53). Dit, jamais muet.
+    sys.stderr.write("[conftest] Nokido.env refuse a ce compte (DENY coffre du bac) : tests sans ses variables\n")
+    _env_lignes = []
+if _env_lignes:
+    for line in _env_lignes:
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, _, v = line.partition("=")

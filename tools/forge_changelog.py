@@ -52,9 +52,24 @@ RUBRIQUES = (
     ("Maintenance", ("refactor", "test", "tests", "chore", "ci", "build", "style")),
 )
 AUTRES = "Autres"
+# Meme texte que forge_dist_publish.NOTE_PROVENANCE_CHANGELOG (NR test_changelog_ligne_provenance_nr) : le
+# generateur la pose lui-meme, sinon le depot porte un CHANGELOG non conforme entre deux publications.
+NOTE_PROVENANCE = "les SHA cités sont ceux du dépôt privé de développement (MIRROR.md)"
 ENTETE = ("# Changelog\n\n"
           "Une section par push, générée par `tools/forge_changelog.py` à partir des messages de\n"
-          "commit (rien n'est reformulé). Le détail de chaque changement est dans son commit.\n")
+          "commit (rien n'est reformulé). Le détail de chaque changement est dans son commit.\n"
+          "Provenance : " + NOTE_PROVENANCE + ".\n\n")
+
+
+def _garantir_provenance(texte: str) -> str:
+    """Pose la ligne de provenance dans l'en-tete (avant le premier marqueur) si elle manque ; jamais doublee."""
+    if NOTE_PROVENANCE in texte:
+        return texte
+    ligne = "Provenance : " + NOTE_PROVENANCE + ".\n\n"
+    i = texte.find(MARQUEUR)
+    if i < 0:
+        return texte.rstrip("\n") + "\n\n" + ligne
+    return texte[:i] + ligne + texte[i:]
 
 
 def git(*args, racine: Path = ROOT) -> str | None:
@@ -164,6 +179,7 @@ def inserer(texte: str, section: str) -> tuple[str, bool]:
             return texte, retirees > 0
     if not texte.strip():
         texte = ENTETE
+    texte = _garantir_provenance(texte)
     i = texte.find(MARQUEUR)
     if i < 0:
         return texte.rstrip("\n") + "\n\n" + section, True

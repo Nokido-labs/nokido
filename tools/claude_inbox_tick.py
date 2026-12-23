@@ -744,6 +744,18 @@ LANGUE = ("[langue] Réponds en FRANÇAIS, accents compris : messages, questions
           "Le style abrégé du mode caveman s'écrit en français ; seuls les identifiants techniques restent tels quels.")
 
 
+_JOURS = ("lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim.")
+
+
+def _horloge(maintenant: "float | None" = None) -> str:
+    """Owner 08/12 puis 18/12 23 h 50 (« corrige ce pb d'horloge une fois pour toutes ») : l'agent DEVINAIT l'heure
+    (« 20 h 56, en retard » le 08/12 ; « 19/12 00 h 45 » le 18/12 a 23 h 50, dates fausses jusque dans les matrices).
+    La regle en memoire ne suffisait pas : l'heure locale vient du corps a CHAQUE message, jamais dedoublonnee."""
+    t = time.localtime(time.time() if maintenant is None else maintenant)
+    return "[horloge] %s %s locale -- seule source d'une heure ou d'une date dite (et job_status.started)" % (
+        _JOURS[t.tm_wday], time.strftime("%d/%m/%Y %H:%M", t))
+
+
 def main() -> None:
     _stdout_utf8()
     out: list[str] = []
@@ -754,6 +766,8 @@ def main() -> None:
     # memoire, tray et langue repartiraient a chaque sortie de code -- l'inverse de l'economie visee.
     if globals().get("_SOURCE") == "poll_event":  # absent (stdin vide, pas du JSON) = vrai tour
         return
+    # 0ter. HORLOGE : a chaque tour de l'owner, sans dedoublonnage (une heure d'il y a 40 min est fausse).
+    out.append(_horloge())
     # 1. SENSE d'abord (proprioception hub) — toujours, même sans inbox.
     try:
         s = _sans_repetition(_sense(), _SESSION_ID)

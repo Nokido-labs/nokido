@@ -16,12 +16,20 @@ fichier, pas de gate ring.
 """
 from __future__ import annotations
 
+from app.web_hub import erreur_publique
 import asyncio
+import ipaddress
 import json
+import os
+import shutil
+import socket
 import sqlite3
+import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Request
@@ -118,31 +126,15 @@ _REFLEX_LOG = Path(__file__).resolve().parents[2] / "sandbox" / "reflexion.jsonl
 
 
 def _hub_token() -> str:
-    """Credential de l'interface web vers le hub — le SIEN d'abord, le maitre en repli.
+    """Credential propre de l'interface web vers le hub (`FORGE_TOKEN_WEBHUB`).
 
     SOURCE UNIQUE des deux appelants : `mcp_lab` importe cette fonction, et ne
-    retombe sur sa copie locale que si l'import echoue. Corriger ici corrige les
-    deux, ce qui est le point : le defaut venait justement d'un credential
-    eparpille.
+    retombe sur sa copie locale que si l'import echoue.
 
-    REVUE DE SECURITE 2026-09-18. Cette fonction ne rendait que le jeton MAITRE,
-    pendant que les appels declarent `X-Agent-Name: WEBHUB`. Or le porteur du
-    maitre CONSERVE l'agent du header ET son ring (`via=master_token`) : c'est un
-    passe-partout d'identite. Tout appel d'outil passe par l'interface web
-    s'executait donc avec l'autorite du routeur, et non celle de l'utilisateur —
-    le CONFUSED DEPUTY ferme le 2026-09-02 pour OPENAI_PROXY et DENOHUBMCP.
-
-    L'interface web avait ete OUBLIEE par cette campagne. Mesure du 2026-09-18 :
-    `FORGE_TOKEN_DENOHUBMCP` et `FORGE_TOKEN_OPENAI_PROXY` etaient PRESENTS au
-    coffre, `FORGE_TOKEN_WEBHUB` ABSENT — et ce n'etait pas le filtre de ring qui
-    l'ecartait (`ring_max=3`, WEBHUB est ring 2), seulement un semis jamais
-    relance. Le jeton a ete seme le jour meme, et `config/agent_identities.json`
-    porte desormais sa regle de delegation (`ring_min_delegue: 1`).
-
-    LE REPLI EST VOULU, et il ne masque rien : sur une machine dont le coffre n'a
-    pas encore ce jeton, on garde le comportement d'avant plutot que de rendre
-    l'interface muette — mais on le DIT dans le journal, une fois, avec le geste
-    qui le corrige. Un repli silencieux se lirait comme un succes.
+    FAIL-CLOSED (audit 2026-12-18) : aucun repli sur le jeton maitre
+    `FORGE_MCP_TOKEN` (qui confererait l'autorite du routeur — confused deputy).
+    Si `FORGE_TOKEN_WEBHUB` est absent, retourne "" sans rien mettre en cache, et
+    les relais hub (`_call`, `_hub_post`, `ingest`) refusent explicitement.
     """
     if _TOKEN_CACHE["t"] is not None:
         return _TOKEN_CACHE["t"]
@@ -151,50 +143,31 @@ def _hub_token() -> str:
     # soit APRES cet appel -> NameError a chaque passage.
     try:
         from nokido_agent.app.forge_secrets import get_secret as _gs
-    except Exception:  # noqa: BLE001 — repli env, le fallback vault suit plus bas
+    except Exception:  # noqa: BLE001 — repli env
         _gs = os.environ.get
 
-    t = _gs("FORGE_TOKEN_WEBHUB") or ""
+    t = (_gs("FORGE_TOKEN_WEBHUB") or "").strip()
     if not t:
-        t = _gs("FORGE_MCP_TOKEN") or ""
-        if t:
-            try:
-                import logging as _lg
-                _lg.getLogger("forge.webhub").warning(
-                    "[identite] FORGE_TOKEN_WEBHUB absent du coffre : repli sur le "
-                    "jeton MAITRE, qui est un passe-partout d'identite. "
-                    "Consequence : les appels d'outils de l'interface portent "
-                    "l'autorite du routeur, pas celle de l'utilisateur. "
-                    "Geste : LAFORGE_PYTHON tools/forge_vault_seed_agent_tokens.py "
-                    "--generate-missing --from-registre --agents WEBHUB")
-            except Exception:  # noqa: BLE001
-                pass  # muet-ok : journaliser ne doit jamais casser l'authentification
-        # ON NE MET PAS EN CACHE UN RESULTAT DEGRADE.
-        #
-        # MESURE DU 2026-09-22, sur trafic reel. Le jeton propre a ete seme le
-        # 2026-09-18 (ce docstring le dit : « seme le jour meme »). Quatre jours
-        # plus tard, sur une fenetre d'audit homogene :
-        #
-        #     WEBHUB   master_token 4 378   token 1 072
-        #
-        # 80 % du trafic de l'interface portait encore le PASSE-PARTOUT alors
-        # que son credential propre etait PRESENT au coffre. La cause n'etait
-        # pas une cle manquante : c'etait CE CACHE. Un process demarre avant le
-        # semis avait fige le maitre et ne relisait plus jamais.
-        #
-        #     LE REPLI ETAIT JUSTE, SA MISE EN CACHE L'A RENDU DEFINITIF
-        #
-        # Meme faute que la fuite du 2026-09-21 (cle revoquee -> repli -> cache
-        # jamais purge) : cacher un resultat DEGRADE avec la meme duree qu'un
-        # resultat NOMINAL. Le repli reste une tolerance ; il cesse d'etre un
-        # etat permanent, et le service bascule des que la cle apparait -- sans
-        # redemarrage.
-        #
-        # Le coffre VIDE n'est pas cache non plus : une absence momentanee
-        # n'est pas une absence definitive.
-        return t
+        try:
+            import logging as _lg
+            _lg.getLogger("forge.webhub").warning(
+                "[identite] FORGE_TOKEN_WEBHUB absent du coffre : relais hub refuse "
+                "(aucun repli sur le jeton maitre). "
+                "Geste : LAFORGE_PYTHON tools/forge_vault_seed_agent_tokens.py "
+                "--generate-missing --from-registre --agents WEBHUB")
+        except Exception:  # noqa: BLE001
+            pass  # muet-ok : journaliser ne doit jamais casser le refus fail-closed
+        return ""
     _TOKEN_CACHE["t"] = t
     return t
+
+
+def _exiger_jeton_hub() -> str:
+    """Exige le jeton propre du portail (`FORGE_TOKEN_WEBHUB`), refuse sinon."""
+    tok = _hub_token()
+    if not tok:
+        raise PermissionError("FORGE_TOKEN_WEBHUB absent : relais hub refuse")
+    return tok
 
 
 async def _call(tool: str, arguments: dict | None = None, timeout: float = 120.0) -> dict:
@@ -209,12 +182,11 @@ async def _call(tool: str, arguments: dict | None = None, timeout: float = 120.0
     """
     payload = {"jsonrpc": "2.0", "id": str(uuid.uuid4())[:8],
                "method": "tools/call", "params": {"name": tool, "arguments": arguments or {}}}
+    _tok = _exiger_jeton_hub()
     headers = {"Content-Type": "application/json",
                "Accept": "application/json, text/event-stream",
-               "X-Agent-Name": "WEBHUB", "X-Transport": "web_hub/1.0"}
-    _tok = _hub_token()
-    if _tok:
-        headers["Authorization"] = f"Bearer {_tok}"
+               "X-Agent-Name": "WEBHUB", "X-Transport": "web_hub/1.0",
+               "Authorization": f"Bearer {_tok}"}
     async with httpx.AsyncClient(timeout=timeout) as c:
         r = await c.post(_HUB, json=payload, headers=headers)
         if "text/event-stream" in r.headers.get("content-type", ""):
@@ -247,7 +219,7 @@ async def _safe(tool: str, args: dict | None = None):
     try:
         return JSONResponse({"ok": True, "data": _content(await _call(tool, args))})
     except Exception as e:
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=502)
+        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {erreur_publique(e)}"}, status_code=502)
 
 
 def _rag_db_stats() -> dict:
@@ -316,7 +288,7 @@ async def rag_stats():
         return JSONResponse(
             {"total": None, "no_embedding": None, "domains": [], "tiktoken_ok": False,
              "motif": "non mesure (erreur de lecture)",
-             "error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=200)
+             "error": type(e).__name__}, status_code=200)  # CodeQL py/stack-trace-exposure : type seul
 
 
 @router.post("/api/rag/tokenize")
@@ -366,7 +338,7 @@ async def rag_search(request: Request):
         # Le hub injoignable est une INDISPONIBILITE, pas « zero resultat » : un
         # tableau de bord qui affiche une liste vide dans ce cas ment a son lecteur.
         return JSONResponse(
-            {"ok": False, "raison": "hub_injoignable", "erreur": f"{type(e).__name__}: {str(e)[:160]}"},
+            {"ok": False, "raison": "hub_injoignable", "erreur": f"{type(e).__name__}: {erreur_publique(e)}"},
             status_code=503)
     texte = ""
     try:
@@ -410,7 +382,7 @@ def roadmap_arbre():
                              "total": doc.get("total"), "par_etat": doc.get("par_etat"), **g})
     except Exception as e:
         return JSONResponse({"ok": False, "source": "roadmap_keeper.arbre",
-                             "error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=502)
+                             "error": f"{type(e).__name__}: {erreur_publique(e)}"}, status_code=502)
 
 
 @router.get("/roadmap/arbre")
@@ -511,7 +483,7 @@ def graph_proprio(request: Request):
             return JSONResponse({"ok": True, "source": "graph_search", "data": _gstats()})
         except Exception as e:
             return JSONResponse({"ok": False, "source": "graph_search",
-                                 "error": f"{type(e).__name__}: {str(e)[:200]}"},
+                                 "error": f"{type(e).__name__}: {erreur_publique(e)}"},
                                 status_code=502)
     try:
         from nokido_agent.app import forge_ast_index as _ast_idx
@@ -528,7 +500,7 @@ def graph_proprio(request: Request):
         return JSONResponse({"ok": True, "source": "ast_index", "data": data})
     except Exception as e:
         return JSONResponse({"ok": False, "source": "ast_index",
-                             "error": f"{type(e).__name__}: {str(e)[:200]}"},
+                             "error": f"{type(e).__name__}: {erreur_publique(e)}"},
                             status_code=502)
 
 
@@ -557,12 +529,11 @@ async def _hub_post(route: str, payload: dict, timeout: float = 120.0):
     Rend la reponse httpx telle quelle (corps, code HTTP, en-tetes) : c'est au
     relais de la rendre au client.
     """
+    tok = _exiger_jeton_hub()
     headers = {"Content-Type": "application/json",
                "Accept": "application/json",
-               "X-Agent-Name": "WEBHUB", "X-Transport": "web_hub/1.0"}
-    tok = _hub_token()
-    if tok:
-        headers["Authorization"] = f"Bearer {tok}"
+               "X-Agent-Name": "WEBHUB", "X-Transport": "web_hub/1.0",
+               "Authorization": f"Bearer {tok}"}
     async with httpx.AsyncClient(timeout=timeout) as c:
         return await c.post(f"http://127.0.0.1:8766{route}", json=payload, headers=headers)
 
@@ -604,7 +575,7 @@ async def swarm_run(request: Request):
         try:
             resp = await _hub_post("/api/swarm/run", relais)
         except Exception as e:
-            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"},
+            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {erreur_publique(e)}"},
                                 status_code=502)
         return Response(content=resp.content, status_code=resp.status_code,
                         media_type=resp.headers.get("content-type") or "application/json")
@@ -648,6 +619,47 @@ def _rejeu_initial(lignes: list, n_queue: int = 40, n_postal: int = 30) -> list:
     return anciens[::-1] + lignes[debut:]
 
 
+_SWARM_SSE_ACTIFS = 0
+_SWARM_SSE_LOCK = threading.Lock()
+_SWARM_SSE_LECTURE_MAX = 262144  # octets lus au plus par rejeu initial ou par tick de suivi
+
+
+def _acquerir_slot_swarm_sse() -> bool:
+    """Audit Cloudflare 18/12 (F-d142643f0f) : plafond de flux swarm simultanes. LAFORGE_SWARM_SSE_MAX (defaut 8),
+    lu a chaque connexion."""
+    global _SWARM_SSE_ACTIFS
+    try:
+        plafond = max(1, int(os.environ.get("LAFORGE_SWARM_SSE_MAX") or 8))
+    except ValueError:
+        plafond = 8
+    with _SWARM_SSE_LOCK:
+        if _SWARM_SSE_ACTIFS >= plafond:
+            return False
+        _SWARM_SSE_ACTIFS += 1
+        return True
+
+
+def _liberer_slot_swarm_sse() -> None:
+    global _SWARM_SSE_ACTIFS
+    with _SWARM_SSE_LOCK:
+        if _SWARM_SSE_ACTIFS > 0:
+            _SWARM_SSE_ACTIFS -= 1
+
+
+def _lire_queue_bornee(log: Path) -> tuple[list[str], int]:
+    """Dernieres lignes du journal sans le charger entier (au plus _SWARM_SSE_LECTURE_MAX octets de fin).
+    Rend (lignes, position de fin) ; la premiere ligne d'une lecture tronquee, coupee, est jetee."""
+    taille = log.stat().st_size
+    debut = max(0, taille - _SWARM_SSE_LECTURE_MAX)
+    with open(log, "rb") as f:
+        f.seek(debut)
+        brut = f.read(_SWARM_SSE_LECTURE_MAX)
+    lignes = brut.decode("utf-8", "replace").splitlines()
+    if debut > 0 and lignes:
+        lignes = lignes[1:]
+    return lignes, debut + len(brut)
+
+
 @router.get("/api/swarm/stream")
 async def swarm_stream(request: Request):
     """Flux SSE LIVE de la collaboration swarm. Suit sandbox/reflexion.jsonl (miroir
@@ -656,13 +668,28 @@ async def swarm_stream(request: Request):
     import asyncio
 
     async def gen():
+        # Slot pris DANS le generateur et rendu dans finally (patron du flux vitals d'app.py).
+        if not _acquerir_slot_swarm_sse():
+            yield "event: error\ndata: " + json.dumps({"error": "trop de flux swarm simultanes"}) + "\n\n"
+            return
+        try:
+            async for evt in _suivre_swarm(request):
+                # Client parti : on rend le slot TOUT DE SUITE au lieu de produire pour personne
+                # (NR test_sse_deconnexion_nr, CI 6562cce31 du 20/12).
+                if await request.is_disconnected():
+                    break
+                yield evt
+        finally:
+            _liberer_slot_swarm_sse()
+
+    async def _suivre_swarm(request):
         log = _REFLEX_LOG
         pos = 0
         try:
             if log.exists():
-                for ln in _rejeu_initial(log.read_text("utf-8", "replace").splitlines()):
+                lignes, pos = _lire_queue_bornee(log)
+                for ln in _rejeu_initial(lignes):
                     yield f"data: {ln}\n\n"
-                pos = log.stat().st_size
         except Exception:
             pos = 0
         idle = 0
@@ -682,10 +709,15 @@ async def swarm_stream(request: Request):
                     if sz < pos:
                         pos = 0  # rotation/trim
                     if sz > pos:
-                        with open(log, "r", encoding="utf-8", errors="replace") as f:
+                        with open(log, "rb") as f:
                             f.seek(pos)
-                            chunk = f.read()
-                            pos = f.tell()
+                            brut = f.read(_SWARM_SSE_LECTURE_MAX)
+                        # lecture pleine : s'arreter a la derniere fin de ligne, la suite au tick suivant
+                        coupe = len(brut)
+                        if len(brut) == _SWARM_SSE_LECTURE_MAX and b"\n" in brut:
+                            coupe = brut.rfind(b"\n") + 1
+                        pos += coupe
+                        chunk = brut[:coupe].decode("utf-8", "replace")
                         for ln in chunk.splitlines():
                             if ln.strip():
                                 yield f"data: {ln}\n\n"
@@ -718,7 +750,7 @@ async def agents():
             {"ok": False, "agents": {},
              "error": ("le hub n'a pas repondu en 10 s — list_providers sonde les "
                        "backends LLM, l'un d'eux est probablement fige"
-                       if _lent else str(e)[:200]),
+                       if _lent else erreur_publique(e)),
              "cause": "backend_lent" if _lent else "appel_refuse"},
             status_code=503 if _lent else 502)
     agents_map: dict[str, dict] = {}
@@ -760,19 +792,22 @@ async def ingest(request: Request):
     if not url:
         msg = ("ingestion texte non branchee — fournir une URL" if text else "url requise")
         return JSONResponse({"ok": False, "error": msg}, status_code=400)
-    if not url.startswith("http"):
-        return JSONResponse({"ok": False, "error": "url invalide (http/https)"}, status_code=400)
-    payload = {"url": url, "title": str(data.get("title") or url)[:200], "source": "sidebar"}
-    headers = {"Content-Type": "application/json", "X-Agent-Name": "WEBHUB"}
+    ok_url, motif_url = await asyncio.to_thread(_valider_url_externe, url)
+    if not ok_url:
+        return JSONResponse({"ok": False, "error": f"url invalide: {motif_url}"}, status_code=400)
     tok = _hub_token()
-    if tok:
-        headers["Authorization"] = f"Bearer {tok}"
+    if not tok:
+        return JSONResponse({"ok": False, "error": "FORGE_TOKEN_WEBHUB absent : relais hub refuse"},
+                            status_code=503)
+    payload = {"url": url, "title": str(data.get("title") or url)[:200], "source": "sidebar"}
+    headers = {"Content-Type": "application/json", "X-Agent-Name": "WEBHUB",
+               "Authorization": f"Bearer {tok}"}
     try:
         async with httpx.AsyncClient(timeout=30.0) as c:
             r = await c.post("http://127.0.0.1:8766/ingest/url", json=payload, headers=headers)
         d = r.json()
     except Exception as e:
-        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:160]}"}, status_code=502)
+        return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {erreur_publique(e)}"}, status_code=502)
     if d.get("ok"):
         return JSONResponse({"ok": True, "queued": True, "id": d.get("id"),
                              "note": "en file de veille (biblio_raw, unverified)"})
@@ -888,16 +923,152 @@ async def edge_stats_api():
     return JSONResponse(await asyncio.to_thread(fleet_stats))
 
 
+_EDGE_HEARTBEAT_MAX_BYTES = 32 * 1024
+_EDGE_NAME_MAX_LEN = 128
+_URL_EXTERNE_MAX_LEN = 2048
+_HOTES_INTERDITS = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+})
+_SUFFIXES_INTERDITS = (
+    ".local",
+    ".internal",
+    ".localhost",
+    ".localdomain",
+    ".arpa",
+    ".nip.io",
+    ".sslip.io",
+    ".localtest.me",
+    ".traefik.me",
+)
+
+
+def _ip_interdite(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Vrai si l'adresse IP vise bouclage, prive, lien-local, metadonnees ou non-global."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        if _ip_interdite(ip.ipv4_mapped):
+            return True
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        or not ip.is_global
+    )
+
+
+def _valider_url_externe(url: str) -> tuple[bool, str]:
+    """Valide une URL externe contre le SSRF (http/https uniquement, aucun hote interne/local)."""
+    if not isinstance(url, str):
+        return False, "url invalide"
+    u = url.strip()
+    if not u or len(u) > _URL_EXTERNE_MAX_LEN:
+        return False, "url absente ou trop longue"
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in u):
+        return False, "url contient des caracteres interdits"
+    parsed = urlsplit(u)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, "schema refuse (http/https uniquement)"
+    if parsed.username or parsed.password:
+        return False, "identifiants dans l'url refuses"
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or "%" in host:
+        return False, "hote absent ou invalide"
+    if host in _HOTES_INTERDITS or host.endswith(_SUFFIXES_INTERDITS):
+        return False, "hote interne ou metadonnees refuse"
+    try:
+        port = parsed.port
+    except ValueError:
+        return False, "port invalide"
+    if port is not None and not (1 <= port <= 65535):
+        return False, "port hors plage"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split(".")
+        if len(labels) < 2:
+            return False, "hote non qualifie refuse"
+        if all(
+            lbl.isdigit()
+            or lbl.startswith("0x")
+            or (len(lbl) > 1 and lbl.startswith("0") and all(c in "01234567" for c in lbl))
+            for lbl in labels
+        ):
+            return False, "notation IP obfusquee refusee"
+        try:
+            infos = socket.getaddrinfo(
+                host,
+                port or (443 if parsed.scheme.lower() == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
+        except OSError:
+            return True, ""
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                return False, "adresse resolue invalide"
+            if _ip_interdite(resolved_ip):
+                return False, "hote resolu vers une adresse interdite"
+        return True, ""
+    if _ip_interdite(ip):
+        return False, "adresse IP interdite (bouclage/prive/lien-local/metadonnees)"
+    return True, ""
+
+
+async def _lire_json_borne(request: Request, max_octets: int) -> tuple[dict | None, JSONResponse | None]:
+    """Lit un objet JSON avec borne stricte de taille (413 si depassee)."""
+    cl = request.headers.get("content-length") if hasattr(request, "headers") else None
+    if cl:
+        try:
+            if int(cl) > max_octets:
+                return None, JSONResponse({"error": "payload trop volumineux"}, status_code=413)
+        except ValueError:  # muet-ok : en-tete invalide, la lecture bornee qui suit decide
+            pass
+    try:
+        if hasattr(request, "body"):
+            raw = await request.body()
+            if len(raw) > max_octets:
+                return None, JSONResponse({"error": "payload trop volumineux"}, status_code=413)
+            body = json.loads(raw.decode("utf-8"))
+        else:
+            body = await request.json()
+            if len(json.dumps(body, ensure_ascii=False).encode("utf-8")) > max_octets:
+                return None, JSONResponse({"error": "payload trop volumineux"}, status_code=413)
+    except Exception as e:
+        return None, JSONResponse({"error": erreur_publique(e)}, status_code=400)
+    if not isinstance(body, dict):
+        return None, JSONResponse({"error": "objet JSON attendu"}, status_code=400)
+    return body, None
+
+
 @router.post("/api/edge/heartbeat")
 async def edge_heartbeat_api(request: Request):
-    """Ingestion heartbeat depuis un device edge externe."""
+    """Ingestion heartbeat depuis un device edge externe (valide schema/hote/taille)."""
     from app.forge_edge_fleet import heartbeat_from_http
+    body, err_resp = await _lire_json_borne(request, _EDGE_HEARTBEAT_MAX_BYTES)
+    if err_resp is not None:
+        return err_resp
+    assert body is not None
+    name = str(body.get("name") or "").strip()
+    if not name or len(name) > _EDGE_NAME_MAX_LEN:
+        return JSONResponse({"error": "name requis (<= 128 car.)"}, status_code=400)
+    url = str(body.get("url") or "").strip()
+    ok_url, motif_url = await asyncio.to_thread(_valider_url_externe, url)
+    if not ok_url:
+        return JSONResponse({"error": f"url refusee: {motif_url}"}, status_code=400)
     try:
-        body = await request.json()
-        eid = heartbeat_from_http(body)
+        eid = await asyncio.to_thread(heartbeat_from_http, body)
         return JSONResponse({"ok": True, "edge_id": eid})
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=400)
 
 
 @router.post("/api/edge/scan")
@@ -908,7 +1079,7 @@ async def edge_scan_api():
         found = await asyncio.to_thread(scan_adb_into_fleet)
         return JSONResponse({"ok": True, "found": found, "count": len(found)})
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @router.post("/api/edge/adb")
@@ -963,6 +1134,29 @@ async def debate_page():
         "API prete : POST /api/debate/run {objective, constraint, rounds, latent}.</p>")
 
 
+_DEBATE_LOCK = threading.Lock()
+_DEBATE_ACTIVE = 0
+_DEBATE_MAX_CONCURRENT = 2
+
+
+def _acquerir_slot_debat() -> bool:
+    """Reserve un slot de debat dans la limite de concurrence (non bloquant)."""
+    global _DEBATE_ACTIVE
+    with _DEBATE_LOCK:
+        if _DEBATE_ACTIVE >= _DEBATE_MAX_CONCURRENT:
+            return False
+        _DEBATE_ACTIVE += 1
+        return True
+
+
+def _liberer_slot_debat() -> None:
+    """Libere un slot de debat apres execution ou echec."""
+    global _DEBATE_ACTIVE
+    with _DEBATE_LOCK:
+        if _DEBATE_ACTIVE > 0:
+            _DEBATE_ACTIVE -= 1
+
+
 def _executer_debat(req_f, out_f, timeout_s):
     """Worker DEPORTE (tools/forge_debate_run_job.py) : torch/modele jamais charges dans :7400."""
     import subprocess
@@ -979,7 +1173,6 @@ async def debate_run_api(request: Request):
     ~-60% tokens d'input, CPU ~30-90s) ; sinon texte-cloud. Le debat tourne en SUBPROCESS
     deporte (forge_debate_run_job) : torch/modele JAMAIS charge dans web_hub :7400."""
     import subprocess
-    import tempfile
     try:
         body = await request.json()
     except Exception:
@@ -1002,46 +1195,96 @@ async def debate_run_api(request: Request):
     if (body or {}).get("effort") and not body.get("rounds"):
         rounds = {"bas": 1, "moyen": 2, "haut": 3}[effort]
 
-    rid = uuid.uuid4().hex[:12]
-    work = Path(tempfile.gettempdir()) / "nokido_debate"
-    work.mkdir(parents=True, exist_ok=True)
-    req_f = work / f"{rid}.req.json"
-    out_f = work / f"{rid}.out.json"
-    params = {"objective": objective, "constraint": constraint, "rounds": rounds, "latent": latent,
-              "juge": juge, "arret": arret, "effort": effort}
-    if participants:
-        params["participants"] = participants
-    req_f.write_text(json.dumps(params), encoding="utf-8")
-    timeout_s = 150 if latent or effort == "haut" else 90
-
-    try:
-        r = await asyncio.to_thread(_executer_debat, req_f, out_f, timeout_s)
-    except subprocess.TimeoutExpired:
-        return JSONResponse({"ok": False, "error": f"debat timeout >{timeout_s}s"}, status_code=504)
-    except Exception as e:  # noqa: BLE001
-        return JSONResponse({"ok": False, "error": repr(e)}, status_code=500)
-    finally:
-        try:
-            req_f.unlink()
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/web_hub/wired_routes.py', 881, exc_info=True)
-
-    if r.returncode != 0:
-        try:
-            out_f.unlink()
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/web_hub/wired_routes.py', 887, exc_info=True)
+    if not _acquerir_slot_debat():
         return JSONResponse(
-            {"ok": False, "error": f"debat rc={r.returncode}: {(r.stderr or '')[-400:]}"},
-            status_code=500)
+            {"ok": False, "error": "trop de debats simultanes (plafond atteint)"},
+            status_code=429,
+        )
+
     try:
-        res = json.loads(out_f.read_text(encoding="utf-8"))
-    except Exception as e:  # noqa: BLE001
-        return JSONResponse({"ok": False, "error": f"resultat illisible: {e!r}"}, status_code=500)
-    finally:
+        work = Path(tempfile.mkdtemp(prefix="nokido_debate_"))
         try:
-            out_f.unlink()
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/web_hub/wired_routes.py', 899, exc_info=True)
-    res["ok"] = True
-    return JSONResponse(res)
+            req_f = work / "req.json"
+            out_f = work / "out.json"
+            params = {"objective": objective, "constraint": constraint, "rounds": rounds, "latent": latent,
+                      "juge": juge, "arret": arret, "effort": effort}
+            if participants:
+                params["participants"] = participants
+            req_f.write_text(json.dumps(params), encoding="utf-8")
+            timeout_s = 150 if latent or effort == "haut" else 90
+
+            try:
+                r = await asyncio.to_thread(_executer_debat, req_f, out_f, timeout_s)
+            except subprocess.TimeoutExpired:
+                return JSONResponse({"ok": False, "error": f"debat timeout >{timeout_s}s"}, status_code=504)
+            except Exception as e:  # noqa: BLE001
+                return JSONResponse({"ok": False, "error": erreur_publique(e)}, status_code=500)
+
+            if r.returncode != 0:
+                return JSONResponse(
+                    {"ok": False, "error": f"debat rc={r.returncode}: {(r.stderr or '')[-400:]}"},
+                    status_code=500)
+            try:
+                res = json.loads(out_f.read_text(encoding="utf-8"))
+            except Exception as e:  # noqa: BLE001
+                return JSONResponse({"ok": False, "error": f"resultat illisible: {erreur_publique(e)}"}, status_code=500)
+            res["ok"] = True
+            return JSONResponse(res)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    finally:
+        _liberer_slot_debat()
+
+
+@router.post("/api/netcfg/switch/download")
+async def netcfg_switch_download_api(request: Request):
+    """Recupere la running-config d'un switch autorise (dry-run par defaut)."""
+    from app.netcfg.sftp_manager import download_running_config
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    res = download_running_config(
+        host=str((body or {}).get("host") or ""),
+        user=str((body or {}).get("user") or "admin"),
+        dest_path=str((body or {}).get("dest_path") or "running-config.cfg"),
+        dry_run=bool((body or {}).get("dry_run", True)),
+        port=int((body or {}).get("port") or 22),
+    )
+    return JSONResponse(res.to_dict(), status_code=200 if res.success else 400)
+
+
+@router.post("/api/netcfg/switch/upload")
+async def netcfg_switch_upload_api(request: Request):
+    """Envoie une config locale vers un switch autorise (dry-run par defaut)."""
+    from app.netcfg.sftp_manager import upload_config
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    res = upload_config(
+        host=str((body or {}).get("host") or ""),
+        user=str((body or {}).get("user") or "admin"),
+        src_path=str((body or {}).get("src_path") or ""),
+        dry_run=bool((body or {}).get("dry_run", True)),
+        confirm_real=bool((body or {}).get("confirm_real", False)),
+        port=int((body or {}).get("port") or 22),
+    )
+    return JSONResponse(res.to_dict(), status_code=200 if res.success else 400)
+
+
+@router.post("/api/netcfg/switch/putty")
+async def netcfg_switch_putty_api(request: Request):
+    """Rend une ligne de commande PuTTY preconfiguree sans secret en clair."""
+    from app.netcfg.sftp_manager import build_putty_command
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    res = build_putty_command(
+        host=str((body or {}).get("host") or ""),
+        user=str((body or {}).get("user") or "admin"),
+        port=int((body or {}).get("port") or 22),
+        secret_ref=(body or {}).get("secret_ref"),
+    )
+    return JSONResponse(res.to_dict(), status_code=200 if res.success else 400)

@@ -1,0 +1,5 @@
+{
+ "source": "mesure job a2ui_lacunes_tck sur google/A2UI@9b695fb3 : cas « should fail » acceptes par le validateur",
+ "a_fermer_par": "delegation contrat tests_verts (retirer chaque cas ferme de cette liste)",
+ "cas": []
+}

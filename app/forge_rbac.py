@@ -234,7 +234,7 @@ class RBACMiddleware:
                 conn.execute(
                     "INSERT INTO rbac_mapping_audit(ts,entity_id,actor,old_value,new_value,reason) "
                     "VALUES(?,?,?,?,?,?)",
-                    (datetime.datetime.utcnow().timestamp(), entity_id, actor,
+                    (datetime.datetime.now(datetime.timezone.utc).timestamp(), entity_id, actor,
                      json.dumps({"capabilities": avant}), json.dumps({"capabilities": apres}),
                      ("octroi: " + (motif or ""))[:300]))
             else:
@@ -353,8 +353,9 @@ class RBACMiddleware:
     def list_entities(self, ring_max: int = 10, entity_type=None) -> list:
         conn = self._conn()
         q = "SELECT entity_id,entity_type,display_name,ring_level,capabilities,is_active FROM forge_entities"
-        params = []
-        filters = [f"ring_level <= {ring_max}"]
+        # R10 (audit z.ai 12/12) : valeur LIEE + entier ; `ring_max="9 OR 1=1"` -> ValueError, jamais un filtre elargi.
+        params = [int(ring_max)]
+        filters = ["ring_level <= ?"]
         if entity_type:
             filters.append("entity_type=?")
             params.append(entity_type)

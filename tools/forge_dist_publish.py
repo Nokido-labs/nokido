@@ -28,6 +28,7 @@ import argparse
 import ast
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -48,6 +49,7 @@ if _RACINE_AMORCE not in _sys_amorce.path:
 
 ROOT = Path(__file__).resolve().parent.parent  # source repo (Nokido)
 TMP = Path("C:/tmp") if sys.platform == "win32" else Path("/tmp")
+logger = logging.getLogger(__name__)
 
 # 2026-07-17 : repos RENOMMES laforge-dist -> nokido-dist des deux cotes (GitHub l'etait
 # depuis le 08/07 ; Codeberg renomme ce jour via l'API, releases v0.1.0/v0.2.0 preservees).
@@ -318,6 +320,24 @@ def ensure_dist_repo(dist: Path, remotes: dict) -> None:
     run([*_GIT_DIST, "fetch", "--all", "--tags"], cwd=dist, check=False)
 
 
+def _charger_politique_publique():
+    """Charge le juge unique (`forge_git_egress`) et le profil `public` (fail-closed)."""
+    try:
+        from nokido_agent.app import forge_git_egress as _eg
+    except Exception:
+        import sys as _s
+        if str(ROOT / "app") not in _s.path:
+            _s.path.insert(0, str(ROOT / "app"))
+        import forge_git_egress as _eg  # type: ignore[no-redef]
+    profil = (_eg.load_manifest().get("profiles") or {}).get("public")
+    if not profil:
+        raise RuntimeError("profil « public » absent du manifeste — publication refusee")
+    motifs = profil.get("blocked_paths") or []
+    # IP_CLEARANCE : documents LIBERES nommement (owner 2026-09-30).
+    degages = set((profil.get("ip_clearance") or {}).keys())
+    return _eg, profil, motifs, degages
+
+
 def _appliquer_politique_publique(dist: Path) -> None:
     """Retire de l'arbre extrait TOUT chemin bloque par le profil public.
 
@@ -332,18 +352,7 @@ def _appliquer_politique_publique(dist: Path) -> None:
 
     FAIL-CLOSED : politique illisible -> on refuse de publier (RuntimeError).
     """
-    try:
-        from nokido_agent.app import forge_git_egress as _eg
-    except Exception:
-        import sys as _s
-        _s.path.insert(0, str(ROOT / "app"))
-        import forge_git_egress as _eg  # type: ignore[no-redef]
-    profil = (_eg.load_manifest().get("profiles") or {}).get("public")
-    if not profil:
-        raise RuntimeError("profil « public » absent du manifeste — publication refusee")
-    motifs = profil.get("blocked_paths") or []
-    # IP_CLEARANCE : documents LIBERES nommement (owner 2026-09-30).
-    degages = set((profil.get("ip_clearance") or {}).keys())
+    _eg, profil, motifs, degages = _charger_politique_publique()
 
     def _fichiers_hors_git():
         for racine, dossiers, fichiers in os.walk(dist):
@@ -371,6 +380,9 @@ def _appliquer_politique_publique(dist: Path) -> None:
     if restants:
         raise RuntimeError("chemins bloques survivants dans le dist : %s" % restants[:10])
 
+    # Un test qui importe un module retire par le juge unique serait orphelin en CI publique.
+    _retirer_tests_orphelins(dist, motifs=motifs, degages=degages, _eg=_eg)
+
     # Cap de taille du profil : un fichier trop gros ne part pas en silence.
     cap = int(profil.get("max_file_bytes") or 0)
     if cap:
@@ -395,7 +407,12 @@ _GEN_SUBS = [
     (re.compile(r"C:[\\/]+Users[\\/]+user[\\/]+Script python IA[\\/]+Nokido", re.I), "%NOKIDO_ROOT%"),
     (re.compile(r"C:[\\/]+Users[\\/]+user[\\/]+Script python IA", re.I), "%NOKIDO_WORKSPACE%"),
     (re.compile(r"C:[\\/]+Users[\\/]+user", re.I), "%USERPROFILE%"),
-    (re.compile(r"\bV:[\\/]", re.I), "%NOKIDO_DATA%\\"),
+    # SEPARATEUR CONSERVE (lookahead) : mesure du 15/12, `"%NOKIDO_DATA%\\"` force changeait le SENS du code publie
+    # (`"%NOKIDO_DATA%/faiss_index.bin"` -> saut de page `\f`, `"%NOKIDO_DATA%/RAG"` -> echappement invalide, JSON `\e` invalides).
+    (re.compile(r"\bV:(?=[\\/])(?!\\[ntr])", re.I), "%NOKIDO_DATA%"),
+    # Lecteur NU devant un saut (job_ec4842cf1830, refus du controle de sens) : `"# lit %NOKIDO_DATA%\n"` -- dans le TEXTE
+    # l'echappement `\n`, dans la VALEUR un vrai saut. Les deux formes, pour que texte et valeur restent d'accord.
+    (re.compile(r"\bV:(?=\\[ntr]|[\n\t\r])"), "%NOKIDO_DATA%"),
     (re.compile(r"\b192\.168\.\d{1,3}\.\d{1,3}\b"), "localhost"),
     (re.compile(r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "localhost"),
     (re.compile(r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b"), "localhost"),
@@ -440,6 +457,13 @@ _GEN_RESIDUEL = re.compile(
     r"(?:(?<=\\[ntr])|(?<![A-Za-z0-9]))desktop-(?=[a-z0-9]{0,6}\d)[a-z0-9]{7}\b|"
     r"\bS-1-5-21-\d{6,10}-\d{6,10}-\d{6,10}|"
     r"\btail[0-9a-f]{4,}\.ts\.net\b|\b(?!(?:www|XXXX)\.duckdns\.org\b)[a-z0-9-]+\.duckdns\.org\b", re.I)
+# Fichiers EPINGLES par vendor.lock : seuls les motifs OWNER comptent comme residus. Les IPv4 privees d'un bundle
+# tiers (versions v8 `10.x.y.z` dans babel.min.js, faker ipv4 de redoc) ne sont pas des donnees owner (revue 18/12).
+_GEN_RESIDUEL_OWNER = re.compile(
+    r"C:[\\/]+Users[\\/]+user|\bV:[\\/]|\bNaarob\b|"
+    r"(?:(?<=\\[ntr])|(?<![A-Za-z0-9]))desktop-(?=[a-z0-9]{0,6}\d)[a-z0-9]{7}\b|"
+    r"\bS-1-5-21-\d{6,10}-\d{6,10}-\d{6,10}|"
+    r"\btail[0-9a-f]{4,}\.ts\.net\b|\b(?!(?:www|XXXX)\.duckdns\.org\b)[a-z0-9-]+\.duckdns\.org\b", re.I)
 _GEN_BIN_EXT = {
     ".gif", ".png", ".jpg", ".jpeg", ".webm", ".webp", ".ico", ".pdf", ".zip",
     ".gz", ".tar", ".7z", ".db", ".sqlite", ".npz", ".npy", ".prof", ".pyc",
@@ -462,20 +486,122 @@ _GEN_NOTE = (
 )
 
 
+# URL publiques DECLAREES (DIST-URL-001) : la generisation les laisse intactes et le
+# controle des residus ne les compte pas. Toute URL non declaree portant le nom
+# owner reste generalisee / refusee (fail-closed).
+_GEN_URLS_PUBLIQUES_AUTORISEES: tuple[str, ...] = (
+    "https://codeberg.org/Naarob/nokido-public",
+)
+_GEN_URL_PUBLIQUE_RX = re.compile(
+    "|".join(
+        re.escape(u) + r"(?:/[^\s\"'`<>()\[\]]*)?(?=[\s\"'`<>()\[\]]|$)"
+        for u in _GEN_URLS_PUBLIQUES_AUTORISEES
+    ),
+    re.I,
+)
+
+
 def generiser_texte(txt: str) -> tuple[str, int]:
     """Remplace les marqueurs machine par des variables d'env. Pur, testable."""
+    preserves: list[str] = []
+
+    def _masquer(m: re.Match[str]) -> str:
+        preserves.append(m.group(0))
+        return f"\x00__NOKIDO_PUB_URL_{len(preserves) - 1}__\x00"
+
+    if preserves is not None:
+        txt = _GEN_URL_PUBLIQUE_RX.sub(_masquer, txt)
     n = 0
     for rx, repl in _GEN_SUBS:
         # remplacement par CALLABLE : le template re interprete '\' (bad escape
         # sur %NOKIDO_DATA%\). Un callable rend la chaine LITTERALE.
         txt, k = rx.subn(lambda _m, _r=repl: _r, txt)
         n += k
+    for idx, val in enumerate(preserves):
+        txt = txt.replace(f"\x00__NOKIDO_PUB_URL_{idx}__\x00", val)
     return txt, n
+
+
+def _chaines_json(obj):
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _chaines_json(k)
+            yield from _chaines_json(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _chaines_json(v)
+
+
+def _chaines_python(src: str):
+    """Constantes str d'un source Python, dans l'ordre ; None si illisible ou s'il emet un avertissement de syntaxe."""
+    import ast
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            arbre = ast.parse(src)
+        except (SyntaxError, SyntaxWarning, ValueError):
+            return None
+    return [n.value for n in ast.walk(arbre) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+
+def _chaines_json_texte(t: str):
+    try:
+        return list(_chaines_json(json.loads(t)))
+    except ValueError:
+        return None
+
+
+def _controle_generisation(suffixe: str, avant: str, apres: str):
+    """None si la generisation n'a change le SENS d'aucune chaine (constante Python, valeur JSON), sinon le motif.
+
+    Invariant : chaque chaine APRES == generiser_texte(chaine AVANT). Un fichier deja illisible avant n'est pas juge
+    ici (la defense residuelle le relit) ; lisible avant et illisible apres = refus.
+    """
+    lecteurs = {".py": _chaines_python, ".json": _chaines_json_texte}
+    if suffixe not in lecteurs:
+        return None
+    a = lecteurs[suffixe](avant)
+    if a is None:
+        return None
+    b = lecteurs[suffixe](apres)
+    if b is None:
+        return "illisible apres generisation (lisible avant)"
+    attendu = [generiser_texte(s)[0] for s in a]
+    if b != attendu:
+        diff = next(((x, y) for x, y in zip(attendu, b) if x != y), (len(attendu), len(b)))
+        return "sens change : %r au lieu de %r" % (diff[1], diff[0])
+    return None
+
+
+def _charger_vendored_lock(racine: Path) -> dict[str, str]:
+    """Lit vendor.lock et retourne {path_posix: sha256} des bundles epingles."""
+    lock_path = racine / "vendor.lock"
+    if not lock_path.is_file():
+        return {}
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"vendor.lock illisible ou JSON invalide : {lock_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("vendored", []), list):
+        raise RuntimeError(f"vendor.lock structure invalide : {lock_path}")
+    res: dict[str, str] = {}
+    for entry in data.get("vendored", []):
+        if not isinstance(entry, dict) or not entry.get("path") or not entry.get("sha256"):
+            raise RuntimeError(f"entree vendor.lock invalide (path ou sha256 manquant) : {entry!r}")
+        res[str(entry["path"])] = str(entry["sha256"])
+    return res
 
 
 def _generiser_chemins_owner(dist: Path) -> None:
     """Generise le SNAPSHOT dist (repo source INTACT). Applique APRES
     blocked_paths. Fail-closed si un chemin owner absolu subsiste en clair."""
+    vendored_paths = set(_charger_vendored_lock(dist))
+    if not vendored_paths:
+        vendored_paths = set(_charger_vendored_lock(ROOT))
+
     def _fichiers_hors_git():
         for racine, dossiers, fichiers in os.walk(dist):
             if ".git" in dossiers:
@@ -486,7 +612,17 @@ def _generiser_chemins_owner(dist: Path) -> None:
     modifies = occ = 0
     binaires_marques: list = []
     illisibles: list = []
+    sens_changes: list = []
+    residuels: list = []
     for ap in _fichiers_hors_git():
+        rel = ap.relative_to(dist).as_posix()
+        if rel in vendored_paths:
+            try:
+                if b"user" in ap.read_bytes():
+                    raise RuntimeError(f"donnee owner dans fichier epingle : {rel}")
+            except OSError as e:
+                raise RuntimeError(f"fichier epingle illisible : {rel} ({type(e).__name__})") from e
+            continue
         if ap.suffix.lower() in _GEN_BIN_EXT:
             try:
                 if b"user" in ap.read_bytes():
@@ -504,9 +640,15 @@ def _generiser_chemins_owner(dist: Path) -> None:
             continue
         neuf, k = generiser_texte(txt)
         if k:
+            motif = _controle_generisation(ap.suffix.lower(), txt, neuf)
+            if motif:
+                sens_changes.append([ap.relative_to(dist).as_posix(), motif])
+                continue
             ap.write_text(neuf, encoding="utf-8")
             modifies += 1
             occ += k
+    if sens_changes:
+        raise RuntimeError("generisation refusee, le sens du code ou des donnees changerait : %s" % sens_changes[:10])
     (dist / "PATHS.md").write_text(_GEN_NOTE, encoding="utf-8")
     print(f"[generisation] {modifies} fichier(s), {occ} marqueur(s) machine "
           f"-> variables d'env ; note PATHS.md ecrite")
@@ -539,7 +681,8 @@ def _generiser_chemins_owner(dist: Path) -> None:
         except OSError as e:
             residuels.append([rel, "ILLISIBLE (%s) : rien ne prouve qu'il est propre" % type(e).__name__])
             continue
-        m = _GEN_RESIDUEL.search(txt)
+        rx_residuel = _GEN_RESIDUEL_OWNER if rel in vendored_paths else _GEN_RESIDUEL
+        m = rx_residuel.search(_GEN_URL_PUBLIQUE_RX.sub("", txt))
         if m:
             residuels.append([ap.relative_to(dist).as_posix(), m.group(0)])
     if residuels:
@@ -562,7 +705,12 @@ WORKFLOWS_DIST = (".github/workflows/release.yml", ".github/workflows/installati
                   # CLA (owner 02/12) : les PR externes arrivent sur le PUBLIC, qui n'avait aucun controle ICLA
                   # (modele AGPLv3 + commercial). Signatures sur la branche `cla-signatures`, que push_remotes
                   # ne touche pas (HEAD:main + tag seulement).
-                  ".github/workflows/cla.yml")
+                  ".github/workflows/cla.yml",
+                  # scans BLOQUANTS gitleaks + semgrep sur push/PR (audit externe z.ai v2, A30-2, 15/12)
+                  ".github/workflows/scan-securite.yml",
+                  # analyse de flux CodeQL sur main/next + hebdo (decision owner 19/12, static_analysis_often/_fixed :
+                  # le prive n'a pas GHAS, le public n'avait jamais analyse)
+                  ".github/workflows/codeql.yml")
 
 
 def _embarquer_workflows_dist(rev: str, dist: Path) -> None:
@@ -649,6 +797,7 @@ def _caviarder_sujets(dist: Path) -> None:
         import forge_git_egress as _eg  # type: ignore[no-redef]
     sujets = _eg.sujets_prives()
     motifs = [re.compile(m, re.IGNORECASE) for m in sujets["mots"] + sujets["retirer"]]
+    vendored_paths = set(_charger_vendored_lock(dist)) or set(_charger_vendored_lock(ROOT))
     touches = 0
     for racine, dossiers, fichiers in os.walk(dist):
         if ".git" in dossiers:
@@ -661,6 +810,8 @@ def _caviarder_sujets(dist: Path) -> None:
             texte = ap.read_text(encoding="utf-8")
             if not any(m.search(texte) for m in motifs):
                 continue
+            if rel in vendored_paths:
+                raise RuntimeError("[sujets] fichier epingle vendor.lock non modifiable : %s" % rel)
             if ap.suffix.lower() == ".json":
                 obj = _sans_motifs(json.loads(texte), motifs)
                 if obj is None:
@@ -777,9 +928,220 @@ def _scanner_secrets(dist: Path) -> None:
         raise RuntimeError("secret(s) dans le dist, publication refusee : %s" % rouges[:15])
 
 
+def _est_try_import_optionnel(noeud) -> bool:
+    """True si un bloc `try` attrape ImportError / ModuleNotFoundError / Exception (ou except nu)."""
+    for h in noeud.handlers:
+        if h.type is None:
+            return True
+        cibles = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
+        for c in cibles:
+            if isinstance(c, ast.Name) and c.id in ("ImportError", "ModuleNotFoundError", "Exception", "BaseException"):
+                return True
+    return False
+
+
+def _iter_imports_obligatoires(noeud: ast.AST):
+    """Parcourt tout l'AST en ignorant uniquement le corps d'un `try` qui gere ImportError."""
+    if isinstance(noeud, (ast.Import, ast.ImportFrom)):
+        yield noeud
+        return
+    try_types = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+    if isinstance(noeud, try_types) and _est_try_import_optionnel(noeud):
+        for enfant in (*noeud.handlers, *noeud.orelse, *noeud.finalbody):
+            yield from _iter_imports_obligatoires(enfant)
+        return
+    for enfant in ast.iter_child_nodes(noeud):
+        yield from _iter_imports_obligatoires(enfant)
+
+
+def _candidats_chemins_module(module: str) -> list[str]:
+    """Traduit un nom de module Python en chemins candidats a soumettre au juge unique `_path_blocked`."""
+    parties = [p for p in (module or "").split(".") if p]
+    if not parties:
+        return []
+    explicite_depot = False
+    if parties[0] == "nokido_agent":
+        explicite_depot = True
+        parties = parties[1:]
+        if not parties:
+            return []
+    candidats: list[str] = []
+    if parties[0] in ("app", "tools"):
+        for i in range(2, len(parties) + 1):
+            rel = "/".join(parties[:i])
+            candidats.append(rel + ".py")
+            candidats.append(rel + "/__init__.py")
+    elif explicite_depot:
+        for i in range(1, len(parties) + 1):
+            rel = "/".join(parties[:i])
+            candidats.append(rel + ".py")
+            candidats.append(rel + "/__init__.py")
+    elif len(parties) == 1:
+        nom = parties[0]
+        if nom not in sys.stdlib_module_names:
+            candidats.extend((f"app/{nom}.py", f"tools/{nom}.py", f"{nom}.py"))
+    return candidats
+
+
+# Cumul des tests retires comme orphelins sur TOUTE la construction du dist : `_appliquer_politique_publique` en retire
+# deja (essai a blanc 19/12 : 6 orphelins retires au 1er appel, le 2e dans `sync_snapshot` rendait une liste vide et
+# ces 6 tests restaient « absents sans raison »). Remis a zero au debut de `sync_snapshot`.
+_ORPHELINS_RETIRES: list = []
+
+
+def _retirer_tests_orphelins(
+    dist: Path,
+    *,
+    motifs: list[str] | None = None,
+    degages: set[str] | None = None,
+    _eg=None,
+) -> list:
+    """REL-DIST-IMPORT-001 (docs/ci/MATRICE_CONFORMITE_CICD_2026-12-09.md, R5.4 bis) : retire du dist, et DIT, chaque
+    `tests/**/*.py` dont un import vise un module du depot exclu par le juge unique (`_path_blocked`) ou absent du
+    dist (module prive retire par export-ignore, politique ou sujets prives) : sans cela la Suite pure publique est
+    rouge par construction (revue CI 15/12, run 49577664939, 6 tests). Seuls les modules du depot sont juges ; un
+    module tiers ne l'est jamais ; un import protege par `try` (optionnel) est tolere ; un fichier illisible est
+    laisse a la suite, qui le dira."""
+    if _eg is None or motifs is None:
+        _eg, _profil, motifs, degages_defaut = _charger_politique_publique()
+        if degages is None:
+            degages = degages_defaut
+    elif degages is None:
+        degages = set()
+
+    noms = set()
+    for racine, dossiers, fichiers in os.walk(dist):
+        if ".git" in dossiers:
+            dossiers.remove(".git")
+        noms.update(dossiers)
+        noms.update(f[:-3] for f in fichiers if f.endswith(".py"))
+
+    def _present(module: str):
+        parties = [p for p in module.split(".") if p]
+        if parties[:1] == ["nokido_agent"]:
+            parties = parties[1:]
+        if not parties:
+            return None
+        if parties[0] in ("app", "tools"):
+            base = dist.joinpath(*parties)
+            return base.with_suffix(".py").is_file() or (base.is_dir() and any(base.rglob("*.py")))
+        if len(parties) == 1 and parties[0].startswith("forge_"):
+            return parties[0] in noms
+        return None  # tiers ou stdlib : jamais juge
+
+    def _est_fichier_py(module: str) -> bool:
+        parties = [p for p in module.split(".") if p]
+        if parties[:1] == ["nokido_agent"]:
+            parties = parties[1:]
+        return bool(parties) and parties[0] in ("app", "tools") and dist.joinpath(*parties).with_suffix(".py").is_file()
+
+    def _paquet(module: str) -> bool:
+        """Le module importe est-il un PAQUET (dossier) ? Seul un paquet a des sous-modules ; `from m import forge_f`
+        sur un module fichier importe un ATTRIBUT (mesure 15/12 : forge_tool_forger.forge_call_dynamic)."""
+        parties = [p for p in module.split(".") if p]
+        if parties[:1] == ["nokido_agent"]:
+            parties = parties[1:]
+        return bool(parties) and parties[0] in ("app", "tools") and dist.joinpath(*parties).is_dir()
+
+    def _module_bloque(module: str) -> bool:
+        if _present(module) is True:
+            return False
+        return any(_eg._path_blocked(cand, motifs, degages) for cand in _candidats_chemins_module(module))
+
+    retires = []
+    for chemin in sorted((dist / "tests").rglob("*.py")) if (dist / "tests").is_dir() else []:
+        try:
+            arbre = ast.parse(chemin.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError) as e:
+            print(f"[dist] test non juge (illisible, laisse a la suite : {type(e).__name__}) : "
+                  f"{chemin.relative_to(dist).as_posix()}")
+            continue
+        manquants = []
+        # Passe 1 : juge unique `_path_blocked` sur tout l'AST (hors `try/except ImportError`).
+        for noeud in _iter_imports_obligatoires(arbre):
+            if isinstance(noeud, ast.Import):
+                manquants += [a.name for a in noeud.names if _module_bloque(a.name)]
+            elif isinstance(noeud, ast.ImportFrom) and not noeud.level and noeud.module:
+                if _module_bloque(noeud.module):
+                    manquants.append(noeud.module)
+                    continue
+                if (
+                    noeud.module in ("app", "tools", "nokido_agent")
+                    or noeud.module.startswith(("app.", "tools.", "nokido_agent."))
+                ) and not _est_fichier_py(noeud.module):
+                    for a in noeud.names:
+                        if a.name == "*":
+                            continue
+                        sub = "%s.%s" % (noeud.module, a.name)
+                        if _module_bloque(sub):
+                            manquants.append(sub)
+        # Passe 2 : modules du depot absents du dist (export-ignore ou arbre factice), premier niveau.
+        for noeud in arbre.body:
+            if isinstance(noeud, ast.Import):
+                manquants += [a.name for a in noeud.names if _present(a.name) is False]
+            elif isinstance(noeud, ast.ImportFrom) and not noeud.level and noeud.module:
+                if _present(noeud.module) is False:
+                    manquants.append(noeud.module)
+                    continue
+                for a in noeud.names if _paquet(noeud.module) else ():
+                    if a.name.startswith(("forge_", "banc_")) and _present("%s.%s" % (noeud.module, a.name)) is False:
+                        manquants.append("%s.%s" % (noeud.module, a.name))
+        manquants = list(dict.fromkeys(manquants))
+        if manquants:
+            rel = chemin.relative_to(dist).as_posix()
+            chemin.unlink()
+            retires.append(rel)
+            modules_str = ", ".join(manquants)
+            logger.info("Test exclu : %s — module manquant : %s", rel, modules_str)
+            print(f"[dist] test retire (module absent du dist : {modules_str}) : {rel}")
+            _ORPHELINS_RETIRES.append(rel)
+    print(f"[dist] {len(retires)} test(s) orphelin(s) retire(s) (REL-DIST-IMPORT-001)")
+    return retires
+
+
+def _declarer_retraits_suite_pure(dist: Path, orphelins: list, *, motifs=None, degages=None, _eg=None) -> dict:
+    """Ecrit `tests/nr/_retraits_publication.txt` (`chemin  # raison`) dans le dist : chaque test de PURE_TESTS absent
+    du dist PARCE QUE la publication l'a retire (orphelin d'un module prive, chemin bloque par la politique publique)
+    est DIT, avec sa raison. Un absent dont la raison n'est pas prouvee n'y figure PAS : la suite pure publique le
+    dira « ABSENT SANS RAISON » et restera incomplete (on ne cache pas un test sous la publication)."""
+    import importlib.util
+    # Le lecteur de listes est un OUTIL, pris a cote de ce module : `ROOT` designe le depot SOURCE de la promotion
+    # (redirige vers un depot factice par les NR, qui ne porte pas forcement tools/forge_suite_pure_portable.py ;
+    # CI 681179b23 du 20/12, 7 NR de promotion rouges).
+    spec = importlib.util.spec_from_file_location("forge_suite_pure_portable",
+                                                  Path(__file__).resolve().parent / "forge_suite_pure_portable.py")
+    portable = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(portable)
+    ci_local = dist / "tools" / "ci_local.py"
+    if not ci_local.is_file():
+        print("[dist] retraits suite pure : tools/ci_local.py absent du dist, rien a declarer")
+        return {}
+    pure, _isoles = portable.lire_listes(ci_local)
+    if _eg is None or motifs is None:
+        _eg, _profil, motifs, degages_defaut = _charger_politique_publique()
+        if degages is None:
+            degages = degages_defaut
+    orphelins = set(orphelins or ()) | set(_ORPHELINS_RETIRES)
+    retraits = {}
+    for t in pure:
+        if (dist / t).exists():
+            continue
+        if t in orphelins:
+            retraits[t] = "importe un module prive absent du dist (REL-DIST-IMPORT-001)"
+        elif _eg._path_blocked(t, motifs, degages or set()):
+            retraits[t] = "retire par la politique publique (blocked_paths)"
+    cible = dist / "tests" / "nr" / "_retraits_publication.txt"
+    cible.parent.mkdir(parents=True, exist_ok=True)
+    cible.write_text("# Ecrit par forge_dist_publish : tests de PURE_TESTS retires par la publication, avec raison.\n"
+                     + "".join("%s  # %s\n" % (t, r) for t, r in sorted(retraits.items())), encoding="utf-8")
+    print(f"[dist] {len(retraits)} retrait(s) de la suite pure declare(s) avec raison (tests/nr/_retraits_publication.txt)")
+    return retraits
+
+
 def sync_snapshot(branch: str, dist: Path, *, changelog_source: Path | None = None) -> None:
     """Replace dist working tree with the curated beta snapshot (export-ignore
     PUIS blocked_paths du profil public -- le push dist contourne le gate egress)."""
+    _ORPHELINS_RETIRES.clear()
     for entry in dist.iterdir():
         if entry.name == ".git":
             continue
@@ -812,6 +1174,8 @@ def sync_snapshot(branch: str, dist: Path, *, changelog_source: Path | None = No
     _verifier_identite_civile(dist)
     _caviarder_sujets(dist)
     _verifier_sujets_prives(dist)
+    orphelins = _retirer_tests_orphelins(dist)  # APRES les gardes qui retirent les modules prives
+    _declarer_retraits_suite_pure(dist, orphelins)
     _scanner_secrets(dist)
 
 
@@ -910,8 +1274,10 @@ def verdict_preuve_promotion(dossier, source_sha: str, herite_de=None, certifica
     if art.resolve() not in certs:
         return dict(base, motif="la preuve %s n'est pas certifiee pour %s (motif du juge dit ci-dessus)"
                                 % (nom, sha_preuve[:12]))
-    # FERMETURE_167 lot 1 (15/12) : le manifeste porte de quoi RE-JUGER la preuve au push (chemin + empreintes des
-    # octets signes), jamais un booleen seul (forge_release_chaine._refus_preuve_du_lot).
+    # FERMETURE_167 lot 1 (15/12) : le manifeste porte de quoi RE-JUGER la preuve au push (nom + empreintes des
+    # octets signes), jamais un booleen seul (forge_release_chaine._refus_preuve_du_lot). Fuite 15/12 : le manifeste
+    # est une piece PUBLIQUE de la release ; il portait le chemin absolu local (nom d'utilisateur compris). Il ne
+    # porte plus que le nom RELATIF a la racine des preuves du workflow, d'ou le push reconstruit le chemin.
     import hashlib
     empreintes = {}
     for f in ("ci_proof.json", "ci_proof.jws"):
@@ -919,7 +1285,7 @@ def verdict_preuve_promotion(dossier, source_sha: str, herite_de=None, certifica
             empreintes[f] = hashlib.sha256((art / f).read_bytes()).hexdigest()
         except OSError:
             empreintes[f] = None
-    return dict(base, ok=True, motif="", preuve=nom, chemin=str(art.resolve()), empreintes=empreintes,
+    return dict(base, ok=True, motif="", preuve=nom, empreintes=empreintes,
                 juge="dist_promotion.certifications -> signature PRV-001 + forge_ci_proof.certifie()")
 
 
@@ -932,6 +1298,74 @@ def exiger_preuve_promotion(verdict: dict, push: bool) -> None:
     if push:
         raise SystemExit("[preuve] PUBLICATION REFUSEE (PROOF-PROMO-001) : %s" % verdict.get("motif"))
     print("[preuve] la publication serait REFUSEE (PROOF-PROMO-001) : %s" % verdict.get("motif"))
+
+
+CANAUX_PREUVES_REQUISES = {
+    "stable_public": ("ci_proof", "slsa_provenance", "in_toto", "tuf"),
+    "prerelease": ("ci_proof", "slsa_provenance", "in_toto", "tuf"),
+    "proprietaire": ("ci_proof", "in_toto", "composition_lock"),
+}
+_ETATS_PREUVE_SAINS = frozenset({"VERIFIED", "PASS", "CERTIFIE", "VALIDE_TIERS"})
+
+
+def verifier_preuves_canal(canal: str, preuves: dict | None, *, jwks: dict | None = None) -> dict:
+    """DIST-GATE-001 : aucune version installable sur un canal tant que toutes les preuves requises
+    (SLSA, in-toto, TUF, ci_proof) ne sont pas TOUTES verifiees (liste blanche)."""
+    requis = CANAUX_PREUVES_REQUISES.get(canal)
+    if not requis:
+        return {"ok": False, "verdict": "BLOQUE", "canal": canal,
+                "manquantes": [], "invalides": [], "motif": f"canal inconnu : {canal!r}"}
+    p_map = preuves if isinstance(preuves, dict) else {}
+    manquantes, invalides, verifiees = [], [], []
+    sh = None
+    if jwks is not None:
+        try:
+            from nokido_agent.app import forge_signature_hub as sh
+        except ImportError:
+            from app import forge_signature_hub as sh
+    for nom in requis:
+        val = p_map.get(nom)
+        if not val:
+            manquantes.append(nom)
+            continue
+        if isinstance(val, dict) and "payloadType" in val and "signatures" in val:
+            if not jwks or sh is None:
+                invalides.append(f"{nom}: jwks requis pour verifier DSSE")
+                continue
+            _stmt, motif = sh.verifier_dsse(val, jwks, payload_type_attendu=sh.DSSE_PAYLOAD_TYPE_INTOTO)
+            if motif:
+                invalides.append(f"{nom}: {motif}")
+                continue
+            verifiees.append(nom)
+            continue
+        if isinstance(val, dict):
+            etat = str(val.get("etat") or val.get("verdict") or "").upper()
+            if val.get("ok") is True and (not etat or etat in _ETATS_PREUVE_SAINS):
+                verifiees.append(nom)
+            else:
+                invalides.append(f"{nom}: etat={etat or val.get('ok')!r}")
+            continue
+        invalides.append(f"{nom}: format non verifie")
+
+    if manquantes or invalides:
+        details = []
+        if manquantes:
+            details.append("manquante(s): " + ", ".join(manquantes))
+        if invalides:
+            details.append("invalide(s): " + ", ".join(invalides))
+        return {"ok": False, "verdict": "BLOQUE", "canal": canal,
+                "manquantes": manquantes, "invalides": invalides,
+                "motif": f"DIST-GATE-001 ({canal}) : " + " ; ".join(details)}
+    return {"ok": True, "verdict": "INSTALLABLE", "canal": canal,
+            "manquantes": [], "invalides": [], "verifiees": verifiees, "motif": ""}
+
+
+def exiger_preuves_canal(canal: str, preuves: dict | None, *, jwks: dict | None = None, push: bool = False) -> dict:
+    """DIST-GATE-001 : bloque l'installation/promotion si une preuve du canal manque."""
+    v = verifier_preuves_canal(canal, preuves, jwks=jwks)
+    if not v["ok"] and push:
+        raise SystemExit(v["motif"])
+    return v
 
 
 def _lire_certification(dossier, source_sha: str, herite_de=None, depot=None) -> dict:
@@ -1590,7 +2024,7 @@ def _actualiser_frontmatter_wiki_dist(dist: Path, source_sha: str | None = None)
 
 
 def commit_version(dist: Path, version: str, source_sha: str | None = None,
-                   *, interim: bool = False) -> bool:
+                   *, interim: bool = False, journal: list | None = None) -> bool:
     """Stage all + commit vX.Y.Z. Idempotent : skip if no changes."""
     # `--force` : la source suit certains fichiers MALGRE son .gitignore (census
     # organ_map_full.json, 10 outils tools/_*). `add -A` seul les ecartait EN
@@ -1613,9 +2047,20 @@ def commit_version(dist: Path, version: str, source_sha: str | None = None,
         msg = (f"{source_sha or 'INCONNU'} interim\n\n"
                f"Interim snapshot of source {source_sha or 'INCONNU'} "
                f"(no release, no tag).")
+        if journal:
+            # PUB-INTERIM-004 (spec 19/12) : qui, quoi, quand -- journal deja passe par les gardes (journal_interim).
+            msg += "\n\nCommits couverts (date | auteur | sujet) :\n" + "\n".join(journal)
     else:
         msg = _message_snapshot(version, source_sha)
-    run([*_GIT_DIST, "commit", "-m", msg], cwd=dist, env=env)
+    # Message par FICHIER (`-F`), jamais en argument : le journal interim (651 lignes a la 1re promotion) depassait la
+    # longueur maximale d'une ligne de commande Windows (WinError 206, essai a blanc 19/12, job_2e0493325a27).
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False, dir=str(TMP)) as fmsg:
+        fmsg.write(msg)
+    try:
+        run([*_GIT_DIST, "commit", "-F", fmsg.name], cwd=dist, env=env)
+    finally:
+        os.unlink(fmsg.name)
     return True
 
 
@@ -1677,6 +2122,44 @@ def _placer_sur_main(dist: Path) -> None:
                          "un historique ; impossible de placer le release.")
 
 
+_RE_CLIENT_OAUTH = re.compile(r"OAUTH_[A-Za-z0-9]+_[A-Za-z0-9_-]+")
+
+
+def journal_interim(source_sha: str, dist: Path, plafond: int = 200) -> list[str]:
+    """PUB-INTERIM-004 (spec 19/12) : une ligne « date | auteur | sujet » par commit de la source couvert depuis la
+    promotion precedente (SHA lu dans le dernier commit du dist). Precedente illisible ou hors historique : les
+    `plafond` derniers commits, et le journal le DIT. Le journal passe par les MEMES gardes que le contenu publie
+    (identite civile, sujets prives, secrets) dans un dossier temporaire, hors de l'arbre publie : une ligne refusee
+    fait refuser la promotion (fail-closed)."""
+    import tempfile
+
+    dernier = subprocess.run([*_GIT_DIST, "log", "-1", "--format=%B"], cwd=dist, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace")
+    prec = extraire_sha_message(dernier.stdout) if dernier.returncode == 0 else None
+    plages = ([[f"{prec}..{source_sha}"]] if prec else []) + [["-n", str(plafond), source_sha]]
+    for plage in plages:
+        r = subprocess.run([*_GIT_DIST, "log", "--no-merges", "--date=short", "--format=%ad%x1f%an%x1f%s", *plage],
+                           cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode == 0:
+            break
+    else:
+        raise RuntimeError("[interim] journal illisible (git log rc=%d) : promotion refusee" % r.returncode)
+    lignes = ["- (promotion precedente illisible : %d derniers commits au plus)" % plafond] if plage[0] == "-n" else []
+    for ligne in r.stdout.splitlines():
+        if ligne.count("\x1f") == 2:
+            date, auteur, sujet = ligne.split("\x1f")
+            # Identifiant de client OAuth (sujets `integre(OAUTH_nkc_...)`) : pas un secret, mais un identifiant
+            # interne qui n'a rien a faire dans l'historique public (essai a blanc 19/12, job_9e82a54cb5a2).
+            sujet = _RE_CLIENT_OAUTH.sub("OAUTH_<client>", sujet)
+            lignes.append("- %s | %s | %s" % (date, generiser_texte(auteur)[0], generiser_texte(sujet)[0]))
+    with tempfile.TemporaryDirectory(dir=str(TMP)) as d:
+        (Path(d) / "JOURNAL_INTERIM.md").write_text("\n".join(lignes) + "\n", encoding="utf-8")
+        _verifier_identite_civile(Path(d))
+        _verifier_sujets_prives(Path(d))
+        _scanner_secrets(Path(d))
+    return lignes
+
+
 def promouvoir_interim(source_sha: str, dist: Path, remotes: dict, do_push: bool) -> bool:
     """Voie publique intermediaire : snapshot garde -> commit sur `next`. Ni tag,
     ni asset, ni release, ni Codeberg. Sans push : n'ecrit que le dist local."""
@@ -1687,7 +2170,8 @@ def promouvoir_interim(source_sha: str, dist: Path, remotes: dict, do_push: bool
     sync_snapshot(source_sha, dist)
     _actualiser_frontmatter_wiki_dist(dist, source_sha)
     _adapter_cartouches(dist)
-    committed = commit_version(dist, "interim", source_sha, interim=True)
+    journal = journal_interim(source_sha, dist)
+    committed = commit_version(dist, "interim", source_sha, interim=True, journal=journal)
     if do_push:
         _push_next(dist, remotes)
     print(f"  done (interim) : committed={committed} pushed={do_push}")
@@ -1790,7 +2274,7 @@ def push_remotes(
 
     if str(ROOT / "app") not in sys.path:
         sys.path.insert(0, str(ROOT / "app"))
-    from forge_github_app import GitHubAppError, bot_publier_arbre_via_hub, bot_ref_via_hub
+    from forge_github_app import GitHubAppError, bot_ref_via_hub, publier_release_main
 
     sha_local = run([*_GIT_DIST, "rev-parse", "HEAD"], cwd=dist,
                     capture=True).stdout.strip()
@@ -1799,16 +2283,27 @@ def push_remotes(
 
     print(f"[push] -> github ({depot_github}) via nokido-agent[bot] (role=publieur, action hub)")
     try:
-        res_gh = bot_publier_arbre_via_hub(
+        # REL-PR-001 : point UNIQUE ; politique inactive = publication directe d'avant, active = PR vers main.
+        res_gh = publier_release_main(
             depot_github,
-            "main",
             dist,
             sha_local,
             message,
             role="publieur",
             github_url=remotes.get("github"),
         )
-        oid_final = res_gh.get("oid_final") or res_gh["oid"]
+        if res_gh.get("etat") == "PENDANTE":
+            # REL-PR-004 : PR ouverte, contrôles en attente -- ni tag, ni alignement, ni « PUBLIE ».
+            print(f"[push] PENDANTE : PR #{res_gh.get('pr_number')} ({res_gh.get('pr_url')}) en attente des "
+                  f"controles ; relancer la meme commande une fois la CI verte (reprise idempotente)")
+            return
+        # REL-PR-003 : en mode PR, oid_tag = commit de FUSION sur main.
+        oid_final = res_gh.get("oid_tag") or res_gh["oid"]
+        if res_gh.get("verified") is False:
+            raise SystemExit(
+                f"[push] REFUS REL-SIGN-001 : commit distant {oid_final[:12]} non verifie "
+                f"(reason={res_gh.get('verification_reason')!r})"
+            )
         bot_ref_via_hub(depot_github, f"refs/tags/{tag}", oid_final, role="publieur")
     except GitHubAppError as exc:
         raise SystemExit(
@@ -2061,6 +2556,72 @@ def _pack_precedent(out_dir, version: str):
     candidats = [p for p in Path(out_dir).parent.glob("v*/nokido_knowledge_pack_v*.npz")
                  if p.is_file() and p.parent.name != propre]
     return max(candidats, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def _retirer_manifeste_perime(lot) -> None:
+    """Le dist-manifest.json d'une construction PRECEDENTE n'est pas celui de ce run : il est retire avant la
+    construction (mesure 15/12 : le manifeste perime du 1er essai v0.23.0 faisait refuser la reconstruction)."""
+    f = Path(lot) / "dist-manifest.json"
+    if f.is_file():
+        f.unlink()
+        print("[manifest] manifeste d'une construction precedente retire du lot")
+
+
+def _controler_lot_final(lot, racine=None) -> None:
+    """Rejoue `forge_release_assets.chemins_du_checkout` sur le lot FINAL, manifeste compris, avant tout push.
+
+    Trou 15/12 : verifier_lot tourne dans build_assets, AVANT write_dist_manifest ; le 1er lot v0.23.0 est sorti
+    avec un manifeste portant le chemin absolu local (nom d'utilisateur compris). Fail-closed : SystemExit.
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_assets_lot_final",
+                                                  Path(__file__).with_name("forge_release_assets.py"))
+    fra = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fra)
+    erreurs = fra.chemins_du_checkout(lot, racine)
+    if erreurs:
+        raise SystemExit("[lot] REFUSE apres le manifeste :\n  " + "\n  ".join(erreurs))
+    lock_root = Path(racine) if racine is not None else ROOT
+    vendored = _charger_vendored_lock(lock_root)
+    if vendored:
+        if not isinstance(lot, (str, Path)) or not Path(lot).is_dir():
+            raise SystemExit(f"[lot] REFUSE : forme de lot non verifiable pour vendor.lock : {lot!r}")
+        import zipfile
+        lot_dir = Path(lot)
+        ecarts = []
+        for rel, expected_sha in vendored.items():
+            candidat = lot_dir / rel
+            if candidat.is_file():
+                actual_sha = hashlib.sha256(candidat.read_bytes()).hexdigest()
+                if actual_sha != expected_sha:
+                    ecarts.append(f"{rel} (attendu {expected_sha}, obtenu {actual_sha})")
+        for f in sorted(lot_dir.iterdir()):
+            if not f.is_file():
+                continue
+            if f.name.endswith((".tar.gz", ".tgz")):
+                with tarfile.open(f) as t:
+                    for m in t.getmembers():
+                        if not m.isfile():
+                            continue
+                        for rel, expected_sha in vendored.items():
+                            if m.name == rel or m.name.endswith("/" + rel):
+                                contenu = t.extractfile(m).read()
+                                actual_sha = hashlib.sha256(contenu).hexdigest()
+                                if actual_sha != expected_sha:
+                                    ecarts.append(f"{f.name}:{m.name} (attendu {expected_sha}, obtenu {actual_sha})")
+            elif f.suffix == ".zip":
+                with zipfile.ZipFile(f) as z:
+                    for info in z.infolist():
+                        if info.is_dir():
+                            continue
+                        for rel, expected_sha in vendored.items():
+                            if info.filename == rel or info.filename.endswith("/" + rel):
+                                actual_sha = hashlib.sha256(z.read(info.filename)).hexdigest()
+                                if actual_sha != expected_sha:
+                                    ecarts.append(f"{f.name}:{info.filename} (attendu {expected_sha}, obtenu {actual_sha})")
+        if ecarts:
+            raise SystemExit("[lot] REFUSE vendor.lock sha256 mismatch :\n  " + "\n  ".join(ecarts))
+    print("[lot] aucun chemin du checkout dans le lot final (manifeste compris)")
 
 
 def build_assets(version: str, rev: str, out_dir, skip_pack=False, depot=None) -> None:
@@ -2353,6 +2914,7 @@ def main() -> int:
     dist_commit = _sha_du_depot(dist)
     _lot = TMP / "nokido-release" / f"v{args.version}"
     _lot.mkdir(parents=True, exist_ok=True)
+    _retirer_manifeste_perime(_lot)
     # Les ARTEFACTS d'abord, le manifeste ENSUITE. Ma premiere version ecrivait
     # le manifeste avant `build_assets` : `artifacts` y aurait toujours ete
     # ABSENT, et le champ aurait impute cette absence a « --with-assets non
@@ -2376,6 +2938,7 @@ def main() -> int:
         # drapeau : un champ qu'on affirme sans le mesurer ne vaut rien.
         profil=_version_declaree(".git-publish-rules.json",
                                  r'"default_profile"\s*:\s*"([^"]+)"'))
+    _controler_lot_final(_lot)
     push_remotes(dist, remotes, args.version, args.push, sans_bot=args.sans_bot)
     _construire_wiki(dist)
     if args.push and args.with_assets:
@@ -2397,6 +2960,8 @@ def main() -> int:
     print(f"    gh release create v{args.version} {TMP}/nokido-release/"
           f"v{args.version}/* --repo {DIST_REPO_GITHUB} --title v{args.version} --draft")
     print("=" * 64)
+    from tools.forge_release_chaine import purger_dossiers_release
+    purger_dossiers_release(TMP / "nokido-release", "v", succes=True)
     return 0
 
 

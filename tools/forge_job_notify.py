@@ -116,11 +116,18 @@ def notify_subscribers(
             # que les tick interrogent.
             boite = boite_de(agent) or agent
             try:
-                conn.execute(
-                    "INSERT INTO agent_messages"
-                    "(id, from_agent, to_agent, correlation_id, method, payload, result, status, created_at) "
-                    "VALUES (?,?,?,?,?,?,?, 'unread', ?)",
-                    (_mid(job_id, boite), from_agent, boite, job_id, method, pl, result, _now()),
+                from nokido_agent.app import forge_m2m_protocol
+                forge_m2m_protocol.ecrire_message(
+                    conn,
+                    id=_mid(job_id, boite),
+                    from_agent=from_agent,
+                    to_agent=boite,
+                    correlation_id=job_id,
+                    method=method,
+                    payload=pl,
+                    result=result,
+                    status="unread",
+                    created_at=_now(),
                 )
                 # On rapporte la boite REELLEMENT ecrite, pas l'alias demande : sinon
                 # le journal dit « notified ['CLAUDE'] » pour une ligne posee ailleurs.

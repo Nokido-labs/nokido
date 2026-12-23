@@ -186,7 +186,79 @@ def _famille_source(source: str) -> str:
     return "lecons" if any(m in s for m in _MOTIFS_LECONS) else "autres"
 
 
-def _fiches_memory(question: str, non_consulte: list, plafond_s: float = _FTS_PAR_TERME_S) -> list:
+_COMMITS_PAR_FICHIER = 2
+_COMMITS_FICHIERS_MAX = 4
+_COMMITS_PLAFOND_S = 1.5
+_COMMITS_PLAFOND_TOTAL_S = 2.5
+
+
+def _git_log_chemin(args: list, timeout: float) -> str:
+    import subprocess  # noqa: PLC0415
+    racine = Path(__file__).resolve().parents[1]
+    p = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(racine), *args], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError("git rc=%s %s" % (p.returncode, (p.stderr or "")[:60]))
+    return p.stdout or ""
+
+
+def _commits_recents(chemins: list, non_consulte: list, runner=None,
+                     plafond_s: float = _COMMITS_PLAFOND_S) -> dict:
+    """GRC-003 (spec grille cognitive) : fichier -> derniers commits. Git EST l'index (aucun journal parallele) ;
+    borne : 4 fichiers, 2 commits, plafond par appel. Un delai ou un echec est ILLISIBLE (non_consulte), jamais
+    « aucun commit »."""
+    import time as _time  # noqa: PLC0415
+    reel = runner is None
+    runner = runner or _git_log_chemin
+    racine = Path(__file__).resolve().parents[1]
+    # Mesure 15/12 (job_92fe0a867bdc) : git log sur un chemin ABSENT parcourt tout l'historique (0,57 s contre 0,04 s) :
+    # avec le runner reel, seul un fichier present dans l'arbre est interroge.
+    if reel:
+        chemins = [c for c in chemins if isinstance(c, str) and c and (racine / c).is_file()]
+    out: dict = {}
+    echecs: list = []
+    t0 = _time.monotonic()
+    for chemin in [c for c in chemins if isinstance(c, str) and c][:_COMMITS_FICHIERS_MAX]:
+        if _time.monotonic() - t0 > _COMMITS_PLAFOND_TOTAL_S:
+            non_consulte.append({"organe": "git log (fichier -> commit)",
+                                 "raison": "plafond cumule %.1f s atteint avant %s" % (_COMMITS_PLAFOND_TOTAL_S, chemin)})
+            break
+        try:
+            brut = runner(["log", "-n", str(_COMMITS_PAR_FICHIER), "--format=%h|%ad|%s", "--date=short",
+                           "--", chemin], timeout=plafond_s)
+        except Exception as exc:  # noqa: BLE001
+            echecs.append("%s:%s" % (chemin, type(exc).__name__))
+            continue
+        lignes = [l.split("|", 2) for l in brut.splitlines() if l.count("|") >= 2]
+        out[chemin] = [{"sha": s, "date": d, "sujet": t[:100]} for s, d, t in lignes]
+    if echecs:
+        # UNE entree par appel, jamais une par fichier : sous un compte ou git echoue, 4 entrees evincaient les
+        # procedures d'un budget serre (rouge job_acd2726cf4f9).
+        non_consulte.append({"organe": "git log (fichier -> commit)",
+                             "raison": "illisible : %s" % ", ".join(echecs)[:120]})
+    return out
+
+
+def _tiges_touchees(question: str, graines: list | None) -> list:
+    """Derniers segments des chemins cites dans la question (« app/agent_* » -> « agent »), PUIS les modules
+    (graines). Mesure 15/12 apres restart : la tige citee arrivait 5e derriere 4 graines sans rapport et la borne
+    la coupait -- ce que la question NOMME passe d'abord."""
+    tiges = []
+    for chemin in re.findall(r"[\w.*-]+(?:/[\w.*-]+)+", question or ""):
+        seg = Path(chemin.rstrip("/*")).stem.strip("_*.-")
+        if seg:
+            tiges.append(seg)
+    tiges += [g for g in (graines or []) if isinstance(g, str)]
+    vues, out = set(), []
+    for t in tiges:
+        if len(t) >= 4 and t.lower() not in vues:
+            vues.add(t.lower())
+            out.append(t)
+    return out[:4]
+
+
+def _fiches_memory(question: str, non_consulte: list, plafond_s: float = _FTS_PAR_TERME_S,
+                   graines: list | None = None) -> list:
     """Fiches `memory:*` repondant a la question, via `forge_keeper_base.find_fiches`.
 
     Mesure 5/11 : `rag_fts` (lu par `_veille`) ne porte PAS les fiches `memory:` ;
@@ -195,7 +267,11 @@ def _fiches_memory(question: str, non_consulte: list, plafond_s: float = _FTS_PA
     expression FTS MATCH sur les memes termes que la veille — jamais un balayage.
     """
     termes = _termes(question)
-    if not termes:
+    # 15/12 (owner, grille cognitive -- arete chemin -> fiche) : la fiche du 01/08 sur app/agent_* n'a pas ete
+    # servie, la recherche ne portait que sur les mots de la QUESTION. Les modules touches et les chemins cites
+    # interrogent aussi l'index des fiches (une requete FTS de plus, bornee, jamais un balayage).
+    tiges = _tiges_touchees(question, graines)
+    if not termes and not tiges:
         return []
     try:
         from nokido_agent.app.forge_keeper_base import find_fiches  # noqa: PLC0415
@@ -203,13 +279,65 @@ def _fiches_memory(question: str, non_consulte: list, plafond_s: float = _FTS_PA
         non_consulte.append({"organe": _ORGANE_FICHES,
                              "raison": "illisible : %s" % type(exc).__name__})
         return []
-    pattern = " OR ".join('"%s"' % t.replace('"', '""') for t in termes[:4])
+    res: list = []
+    for mots, limite in ((termes[:4], 4), (tiges, 3)):
+        if not mots:
+            continue
+        pattern = " OR ".join('"%s"' % t.replace('"', '""') for t in mots)
+        try:
+            trouvees = find_fiches(pattern, limit=limite, plafond_s=plafond_s) or []
+        except Exception as exc:  # noqa: BLE001
+            non_consulte.append({"organe": _ORGANE_FICHES,
+                                 "raison": "illisible : %s" % type(exc).__name__})
+            continue
+        # Mesure 15/12 (pid 17668) : une recherche interrompue rendait {"error": "...interrupted"}, servi comme
+        # FICHE. Une erreur est ILLISIBLE -- nommee dans non_consulte, jamais une donnee de memoire.
+        erreurs = [f for f in trouvees if isinstance(f, dict) and f.get("error")]
+        for e in erreurs:
+            non_consulte.append({"organe": _ORGANE_FICHES, "raison": "illisible : %s" % str(e["error"])[:80]})
+        # 16/12 (pid 19616) : find_fiches rend un fragment PAR CHUNK -> la meme fiche servie 2 fois ; le dedoublonnage
+        # se fait aussi a l'interieur d'une passe (rouge job_c451a21a6fe1).
+        sources = {f.get("source") for f in res if isinstance(f, dict)}
+        for f in trouvees:
+            if f in erreurs:
+                continue
+            src = f.get("source") if isinstance(f, dict) else None
+            if src is not None and src in sources:
+                continue
+            sources.add(src)
+            res.append(f)
+    # GRC-006 (16/12) : une fiche dont le NOM differe de la tige du fichier restait injoignable. Les chemins cites ou
+    # vus interrogent l'index inverse chemin -> fiches (cache 300 s, plafond 3 s). Dossier illisible : dit.
+    chemins = [c for c in dict.fromkeys(
+        [m.group(0) for m in re.finditer(r"(?:app|tools|tests|proxy_deno|config)/[\w./-]*\w", question or "")]
+        + [g for g in (graines or []) if isinstance(g, str) and "/" in g])]
+    if chemins:
+        dossier = _dossier_fiches()
+        if dossier is None:
+            non_consulte.append({"organe": "fiche -> chemin (GRC-006)",
+                                 "raison": "illisible : dossier des fiches memoire absent ou refuse a ce compte"})
+        else:
+            try:
+                from nokido_agent.tools.forge_symptom_index import index_inverse_chemin  # noqa: PLC0415
+                idx = index_inverse_chemin(dossier, non_consulte=non_consulte)
+            except Exception as exc:  # noqa: BLE001
+                non_consulte.append({"organe": "fiche -> chemin (GRC-006)", "raison": "illisible : %s" % type(exc).__name__})
+                idx = {}
+            for ch in chemins:
+                for src in idx.get(ch, [])[:3]:
+                    if src not in sources:
+                        sources.add(src)
+                        res.append({"source": src, "par_chemin": ch})
+    return res
+
+
+def _dossier_fiches():
+    """Dossier des fiches memoire (source unique : forge_memory_ledger.DIR), ou None s'il est illisible ici."""
     try:
-        return find_fiches(pattern, limit=4, plafond_s=plafond_s)
-    except Exception as exc:  # noqa: BLE001
-        non_consulte.append({"organe": _ORGANE_FICHES,
-                             "raison": "illisible : %s" % type(exc).__name__})
-        return []
+        from nokido_agent.tools.forge_memory_ledger import DIR  # noqa: PLC0415
+        return DIR if DIR is not None and Path(DIR).is_dir() else None
+    except Exception:  # noqa: BLE001 -- l'appelant dit l'absence dans non_consulte
+        return None
 
 
 # G1-G3 (audit Option 4, decision owner 01/12, NR test_anti_oubli_fraicheur_nr) : seuils de fraicheur des emetteurs
@@ -919,7 +1047,7 @@ def introspect(query: str, budget_tokens: int = 2000,
                 graines.append(tige)
     voisinage = _voisinage(graines[:5], non_consulte)
     corps = _corps(graines, query, non_consulte)
-    fiches = _fiches_memory(query, non_consulte)
+    fiches = _fiches_memory(query, non_consulte, graines=graines)
     memoire = _memoire_active(query)
     dette_veille = _dette_digestion(base=base_rag)
     anergie_pipes = _anergie_pipelines()
@@ -964,7 +1092,7 @@ def introspect(query: str, budget_tokens: int = 2000,
     # Le budget est une PROMESSE : la tenir, et dire quand on tronque.
     estime = len(json.dumps(res, ensure_ascii=False)) // 4
     res["budget"] = {"demande": budget_tokens, "estime": estime,
-                     "tronque": False, "retire": {}}
+                     "tronque": False, "retire": {}, "compresse": {}}
     # 01/12 (NR test_gate_cognitif_rognage_budget_nr) : le hub note la consultation sur le rendu ROGNE ; un module trouve
     # puis retire ne couvrait plus son domaine -> gate cognitif « PERIMEE » 3 fois apres introspect + sweep. Les chemins
     # vus AVANT le rognage restent rendus ici (la regle « seuls les domaines RENDUS comptent » tient).
@@ -977,6 +1105,14 @@ def introspect(query: str, budget_tokens: int = 2000,
             if isinstance(_df, dict) and _df.get("file") and _df["file"] not in _vus_avant_rognage:
                 _vus_avant_rognage.append(_df["file"])
     res["budget"]["vus"] = _vus_avant_rognage[:20]
+    # GRC-003 (grille cognitive) : fichier -> commits recents des fichiers vus (git, borne, delai = ILLISIBLE).
+    # Liste PLATE, sans fichier vide : la boucle de sacrifice la reduit element par element (un dict {f: []} non
+    # vide et sans contenu faisait tomber les procedures a sa place -- rouge job_eb5d268f9468).
+    _cr = [dict(c, fichier=f) for f, cs in _commits_recents(_vus_avant_rognage, non_consulte).items() for c in cs]
+    # Section ABSENTE si vide : la cle vide seule coutait les tokens qui evincaient une procedure d'un budget serre
+    # (rouge job_b748728a8864).
+    if _cr:
+        res["commits_recents"] = _cr
     # ORDRE DE SACRIFICE, du plus contextuel au plus decisif. `enquetes_anterieures`
     # y entre le 2026-08-31 : elle en etait ABSENTE, donc une section INTRONQUABLE
     # et de taille variable affamait celle que le commentaire d'origine pretendait
@@ -986,11 +1122,44 @@ def introspect(query: str, budget_tokens: int = 2000,
     # 8/11 : `fiches_memory` et `memoire_active` (geste 2b cognition) etaient sacrifiees EN PREMIER : leur retrait
     # suffisait au budget, enquetes et corps ne tombaient plus (NR test_introspect_corps_nr rouges) -- et c'est
     # l'inverse du choix owner (la memoire centralisee doit ATTEINDRE le client). Elles tombent apres le corps.
-    _ORDRE = ("voisinage_structurel", "veille_et_lecons", "enquetes_anterieures", "corps", "fiches_memory", "memoire_active",
-              "litteraux_trouves", "symboles_trouves", "modules_trouves", "procedures_connues")
-    while estime > budget_tokens and any(res[s] for s in _ORDRE):
+    # 15/12 (owner, grille cognitive « rien de perdu, servi intelligemment ») : enquetes et fiches passees ne
+    # TOMBENT plus en 3e/5e -- le retrait des 84 stubs s'est fait sans l'enquete du 01/08, retiree ici par le
+    # budget. A leur ancienne place elles se COMPRESSENT (« ~ ») en POINTEURS vers le tier froid (session, date,
+    # source) : le verrou du 31/08 tient (elles ne gonflent plus au point d'affamer la procedure), et le pointeur
+    # ne tombe qu'apres symboles et modules (relisibles a la demande), juste avant la procedure.
+    _ORDRE = ("voisinage_structurel", "veille_et_lecons", "~enquetes_anterieures", "corps", "commits_recents", "~fiches_memory",
+              "memoire_active", "litteraux_trouves", "symboles_trouves", "modules_trouves",
+              "enquetes_anterieures", "fiches_memory", "procedures_connues")
+
+    _CLES_POINTEUR = {"enquetes_anterieures": ("terme", "session", "date", "id"), "fiches_memory": ("source",)}
+
+    def _compresser_un(sec: str) -> bool:
+        # Une entree se reduit a ses cles de POINTEUR (ou la relire), quelle que soit sa forme ; marquee pour
+        # ne pas etre recompressee.
+        for i, it in enumerate(res[sec] or []):
+            if not isinstance(it, dict) or it.get("pointeur"):
+                continue
+            garde = {k: it[k] for k in _CLES_POINTEUR[sec] if it.get(k)}
+            if isinstance(it.get("pieges"), list):
+                garde["pieges_retires"] = len(it["pieges"])
+            if not garde:
+                # Mesure 15/12 : sans cle d'identite, le pointeur devenait {"pointeur": true} -- un pointeur vers
+                # rien est une perte. Il garde un extrait reperable (de quoi relancer la recherche).
+                brut = it.get("preview") or it.get("conclusion") or it.get("texte") or json.dumps(it, ensure_ascii=False)
+                garde["extrait"] = str(brut)[:120]
+            garde["pointeur"] = True
+            res[sec][i] = garde
+            return True
+        return False
+
+    while estime > budget_tokens and any(res.get(s.lstrip("~")) for s in _ORDRE):
         for sec in _ORDRE:
-            if not res[sec]:
+            if sec.startswith("~"):
+                if _compresser_un(sec[1:]):
+                    res["budget"]["compresse"][sec[1:]] = res["budget"]["compresse"].get(sec[1:], 0) + 1
+                    break
+                continue
+            if not res.get(sec):  # section absente (omise vide, ex. commits_recents) ou deja videe
                 continue
             if sec == "corps" and len(res[sec].get("modules") or []) > 1:
                 res[sec]["modules"].pop()  # module par module : ceux que la question nomme sont en tete

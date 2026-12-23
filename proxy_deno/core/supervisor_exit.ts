@@ -14,14 +14,55 @@ export interface CodesSortie {
   INSTANCE_DEJA_VIVANTE: number;
   // 19/11 : l'organe s'endort parce qu'une PROTHESE (Docker...) est retiree par politique. Dormant, pas mort.
   PROTHESE_RETIREE: number;
+  // 18/12 (decision owner) : ressource EXPLICITEMENT absente (binaire introuvable) = erreur PERMANENTE.
+  RESSOURCE_ABSENTE: number;
 }
 
 export const CODES_SORTIE_DEFAUT: CodesSortie = {
   INSTANCE_DEJA_VIVANTE: 75,
   PROTHESE_RETIREE: 69,
+  RESSOURCE_ABSENTE: 72,
 };
 
-export type TypeSortie = "instance_deja_vivante" | "prothese_retiree" | "echec_rapide" | "sortie";
+export type TypeSortie =
+  | "instance_deja_vivante"
+  | "prothese_retiree"
+  | "ressource_absente"
+  | "echec_rapide"
+  | "sortie";
+
+/** Blocage d'un service sur ressource absente : il ne repart que sur un rearmement explicite. */
+export interface Blocage {
+  motif: string;
+  depuis: string;
+}
+
+/**
+ * Fonction pure : un service bloque ne demarre que si l'appelant porte un rearmement EXPLICITE
+ * (route nommee, journalisee). Aucun chemin automatique (dependance, phase, reveil, echeance) n'en porte.
+ */
+/**
+ * 18/12 (decision owner, NR supervisor_exit_sommeil_test.ts) : ordre de sommeil note par le superviseur JUSTE AVANT
+ * d'arreter un processus (pid + generation = lastStartMs du lancement). Une sortie n'est SOMMEIL que si elle vient de
+ * CE processus et de CETTE generation : jamais par proximite temporelle ; pid inconnu = pas de preuve.
+ */
+export interface SommeilOrdonne {
+  pid: number | null;
+  generation: number;
+}
+
+export function sortieDeSommeilOrdonne(
+  ordre: SommeilOrdonne | null | undefined,
+  pidSortant: number,
+  generationSortante: number,
+): boolean {
+  return !!ordre && ordre.pid !== null && ordre.pid === pidSortant && ordre.generation === generationSortante;
+}
+
+export function autoriserDemarrage(bloque: Blocage | null | undefined, rearme: string | undefined): boolean {
+  if (!bloque) return true;
+  return typeof rearme === "string" && rearme.trim().length > 0;
+}
 
 /**
  * Fonction pure classant la sortie d'un processus supervisé.
@@ -37,6 +78,9 @@ export function classerSortie(
   }
   if (code !== null && code === codes.PROTHESE_RETIREE) {
     return "prothese_retiree";
+  }
+  if (code !== null && code === codes.RESSOURCE_ABSENTE) {
+    return "ressource_absente";
   }
   if (elapsedMs < seuilRapideMs) {
     return "echec_rapide";
@@ -55,10 +99,12 @@ export function chargerCodesSortie(chemin: string): CodesSortie {
     const parsed = JSON.parse(raw);
     const val = Number(parsed?.INSTANCE_DEJA_VIVANTE);
     const prothese = Number(parsed?.PROTHESE_RETIREE);
+    const absente = Number(parsed?.RESSOURCE_ABSENTE);
     if (Number.isInteger(val)) {
       return {
         INSTANCE_DEJA_VIVANTE: val,
         PROTHESE_RETIREE: Number.isInteger(prothese) ? prothese : CODES_SORTIE_DEFAUT.PROTHESE_RETIREE,
+        RESSOURCE_ABSENTE: Number.isInteger(absente) ? absente : CODES_SORTIE_DEFAUT.RESSOURCE_ABSENTE,
       };
     }
   } catch {

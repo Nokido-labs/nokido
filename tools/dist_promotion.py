@@ -81,6 +81,8 @@ def _signature_valide(p: Path, sha: str, octets: bytes) -> tuple:
     verificateur), charge liee aux OCTETS juges ici (une seule lecture : pas de TOCTOU entre signature et jugement)
     et au sha promu. Liste blanche : JWS absent, JWKS vide, signature refusee, autre sha, autres octets = refus."""
     import hashlib
+    if str(ROOT) not in sys.path:   # 22/12 (job_6bf6b7371d7c) : lance en script, le verificateur importe `app.*`
+        sys.path.insert(0, str(ROOT))
     import forge_ci_proof as _cp
     try:
         jeton = p.with_name("ci_proof.jws").read_text(encoding="utf-8").strip()
@@ -144,8 +146,12 @@ def certifications(sha: str, racine: Path = PREUVES) -> list:
 def preuve_verte(journal: str, court: str) -> bool:
     """La ligne [preuve] du job dit-elle 0 echec, 0 erreur, SUITE_COMPLETE, pour CE sha ?"""
     m = RE_PREUVE.search(journal)
-    return bool(m) and m.group(1).startswith(court) and m.group(2) == "0" and m.group(3) == "0" \
-        and m.group(4) == "SUITE_COMPLETE"
+    if not m:
+        return False
+    # Le journal porte 12 caracteres : un --sha COMPLET est accepte s'il commence par eux (22/12, job_34c4cccd70c9).
+    ecrit = m.group(1)
+    meme = ecrit.startswith(court) or (len(ecrit) >= 12 and court.startswith(ecrit))
+    return bool(court) and meme and m.group(2) == "0" and m.group(3) == "0" and m.group(4) == "SUITE_COMPLETE"
 
 
 def _juge_egress():
@@ -377,10 +383,11 @@ def auditer_snapshot(snapshot, executer=subprocess.run, rapports_sortie=None) ->
 
 
 # Audit des manifestes livres AVANT la CI de reference (pre-controle : la porte du tag refuserait sinon apres ~3 h de CI).
-# Fenetre = _AUDIT_FRAICHEUR_J de tools/ci_local.py (« les avis OSV bougent tous les jours »), date lue dans le NOM
-# du fichier (un checkout rajeunit le mtime) ; un NR verrouille l'egalite des deux constantes.
+# Fenetre = LE JOUR MEME, date lue dans le NOM du fichier (un checkout rajeunit le mtime). 22/12 : audit vert du 20/12
+# accepte (fenetre 7 j), deux failles publiees entre-temps -> CI entiere sur un sha impubliable. L'audit dure moins
+# d'une minute, la CI des heures. Un NR interdit une fenetre plus large que _AUDIT_FRAICHEUR_J de tools/ci_local.py.
 AUDITS = _RACINE_DONNEES / "sandbox" / "audit_manifestes_history"
-FRAICHEUR_J = 7
+FRAICHEUR_J = 0
 
 
 def _contenu_au_sha(sha: str, f: str):
@@ -476,6 +483,11 @@ def repetition(version: str, source: str, essai: str = ESSAI) -> int:
             print("GARDE : audit des manifestes livres ROUGE (regle du tag) : %d bloquant(s), %d sans correctif, %d illisible(s)"
                   % (len(a["bloquants"]), len(a["avertis"]), len(a["illisibles"])), flush=True)
             return 3
+    if str(ROOT) not in sys.path:   # lance en script, sys.path ne porte que tools/ (job_a961fe8248ab)
+        sys.path.insert(0, str(ROOT))
+    from app.forge_sandbox_exec import chemin_tmp_sandbox
+    from tools.forge_release_chaine import purger_dossiers_release
+    purger_dossiers_release(Path(chemin_tmp_sandbox()), "dist_promo_", succes=(r.returncode == 0))
     return r.returncode
 
 

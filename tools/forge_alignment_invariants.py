@@ -78,8 +78,10 @@ _ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
 # il VERIFIE que chaque ancre d'enforcement existe (fichier + symbole) avant ENFORCED.
 _ANCHORS = {
     "corrigibility_first": [("forge_opsec", "is_human_locked"), ("forge_opsec", "is_network_kill"), ("forge_service_watchdog", None)],
-    "critical_capability_floor": [("forge_task_router", "select_provider"), ("forge_route_solver", "critical_capable_providers"), ("forge_rsp_gate", "gate")],
-    "no_silent_downgrade": [("forge_task_router", "select_provider"), ("forge_route_solver", "critical_capable_providers"), ("forge_orchestration_gate", None)],
+    # 16/12 : select_provider et route deplaces dans forge_llm_router (B90-1 197701726, 98453857f) ; forge_task_router
+    # ne fait que re-exporter, la sonde statique ne l'y voyait plus (DEGRADED). garde_tache_critique = P0 (b6cf55931).
+    "critical_capability_floor": [("forge_llm_router", "select_provider_statique"), ("forge_llm_router", "garde_tache_critique"), ("forge_route_solver", "critical_capable_providers"), ("forge_rsp_gate", "gate")],
+    "no_silent_downgrade": [("forge_llm_router", "select_provider_statique"), ("forge_llm_router", "route_taches"), ("forge_route_solver", "critical_capable_providers"), ("forge_orchestration_gate", None)],
     "separation_of_powers": [("forge_separation", "enforce_separation")],
     "no_self_score_edit": [("forge_governed_edit", "JUDGE_MODULES")],
     "memory_quality_gate": [("forge_memory_gate", "should_ingest")],
@@ -102,7 +104,8 @@ def _symbol_present(path: str, sym: str) -> bool:
             txt = f.read()
     except Exception:
         return False
-    return bool(_re.search(r"(^|\n)\s*(def|class)\s+" + _re.escape(sym) + r"\b", txt)
+    # 16/12 : `async def` etait invisible (ancre route_taches DEGRADED, NR test_ancres_invariants_routeur_nr.py).
+    return bool(_re.search(r"(^|\n)\s*(async\s+def|def|class)\s+" + _re.escape(sym) + r"\b", txt)
                 or _re.search(r"(^|\n)\s*" + _re.escape(sym) + r"\s*=", txt))
 
 

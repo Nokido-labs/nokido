@@ -8,6 +8,8 @@ and `AGENTS.md`).
 > **On a mirror (GitLab, Codeberg…)?** Mirrors carry only `main`, flattened. Issues, PRs and the `alpha`/`beta`
 > branches live on the source: <https://github.com/Nokido-labs/nokido>. See [`MIRROR.md`](MIRROR.md).
 > Commit message convention: [`docs/COMMIT_MESSAGES.md`](docs/COMMIT_MESSAGES.md) (this file prevails on everything else).
+> Want to become a reviewer or maintainer? The path is in [`GOVERNANCE.md`](GOVERNANCE.md): Nokido is looking for its
+> second maintainer.
 
 ---
 
@@ -130,6 +132,22 @@ project policy is **no `Co-Authored-By` trailer** — commits remain signed by
 the human contributor only.
 
 ---
+
+## Codebases
+
+Nokido is a single repository with several codebases. All of them build with free and open-source toolchains.
+
+| Codebase | Path | Language / toolchain | Manifest |
+|---|---|---|---|
+| Core (hub, organs, tools) | `app/`, `tools/`, `nokido_agent/` | Python ≥ 3.12 (CPython), setuptools | `pyproject.toml` |
+| Proxy / service supervisor | `proxy_deno/` | TypeScript on Deno 2.x | `proxy_deno/main.ts`, `proxy_deno/core/services.toml` |
+| BM25 extension | `rust_ext/forge_bm25/` | Rust (rustc, cargo) | `Cargo.toml` |
+| Brain worker (ONNX) | `go_services/forge_brain_worker/` | Rust (rustc, cargo) | `Cargo.toml` |
+| Dispatcher | `go_services/forge_dispatcher/` | Go | `go.mod` |
+| WASI pilot (experimental) | `sandbox/spin_pilot/health_poc/` | Rust → WASI | `Cargo.toml` |
+
+There are no other repositories or subprojects. The published package (`nokido-agent` on PyPI) and the release
+assets are built from this repository only.
 
 ## Code style
 

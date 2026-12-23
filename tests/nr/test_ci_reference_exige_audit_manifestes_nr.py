@@ -54,6 +54,13 @@ def test_perime_refuse(tmp_path):
     assert not ok and "PERIME" in m and "--audit-manifestes" in m
 
 
+def test_audit_de_la_veille_refuse(tmp_path):
+    """22/12 : audit vert du 20/12 accepte (fenetre 7 j), deux failles publiees depuis -> sha certifie impubliable."""
+    _ecrire(tmp_path, jour="2026-10-21")
+    ok, m = _juge(tmp_path)
+    assert not ok and "PERIME" in m and "--audit-manifestes" in m
+
+
 def test_illisible_refuse(tmp_path):
     (tmp_path / "audit_manifestes_2026-10-22.json").write_text("{pas du json", encoding="utf-8")
     ok, m = _juge(tmp_path)
@@ -100,6 +107,6 @@ def test_ci_reference_lecture_impossible_est_un_refus(monkeypatch):
     assert ok is False and "refus" in m
 
 
-def test_fenetre_egale_a_celle_de_ci_local():
+def test_fenetre_jamais_plus_large_que_celle_de_ci_local():
     src = (ROOT / "tools" / "ci_local.py").read_text(encoding="utf-8")
-    assert int(re.search(r"^_AUDIT_FRAICHEUR_J = (\d+)", src, re.M).group(1)) == DP.FRAICHEUR_J
+    assert int(re.search(r"^_AUDIT_FRAICHEUR_J = (\d+)", src, re.M).group(1)) >= DP.FRAICHEUR_J

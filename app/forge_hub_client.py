@@ -37,8 +37,9 @@ import logging
 import os
 import re
 import sys
-import urllib.request
 import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
@@ -364,6 +365,65 @@ def _jeton_sujet() -> str:
     return jeton_sujet_du_job()
 
 
+_SENSITIVE_REDIRECT_HEADERS = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "dpop",
+    "laforge-agent-name",
+    "cookie",
+})
+
+
+def _origin_cle(url: str) -> tuple[str, str, Optional[int]]:
+    """Retourne (scheme, host, port_effectif) normalises pour comparer deux origines HTTP."""
+    p = urllib.parse.urlsplit(url)
+    scheme = (p.scheme or "").lower()
+    host = (p.hostname or "").lower()
+    port = p.port
+    if port is None:
+        if scheme == "http":
+            port = 80
+        elif scheme == "https":
+            port = 443
+    return scheme, host, port
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Gestionnaire de redirection HTTP qui retire Authorization (et DPoP/identite)
+    des que le schema, l'hote ou le port change, et bloque les schemas non-HTTP(S)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        new_scheme, _, _ = _origin_cle(target)
+        if new_scheme not in ("http", "https"):
+            raise urllib.error.HTTPError(
+                req.full_url, code,
+                f"Redirection vers schema non autorise ({new_scheme or '?'})",
+                headers, fp,
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        if _origin_cle(req.full_url) != _origin_cle(new_req.full_url):
+            for hdr_map in (new_req.headers, new_req.unredirected_hdrs):
+                for k in list(hdr_map):
+                    if k.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                        hdr_map.pop(k, None)
+        return new_req
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _urlopen_safe(req: urllib.request.Request, timeout: float):
+    """Ouvre `req` via `_SAFE_OPENER` (sans fuite d'Authorization sur redirection cross-origine),
+    tout en respectant un monkeypatch de `urllib.request.urlopen` dans les tests."""
+    fn = urllib.request.urlopen
+    if getattr(fn, "__module__", "") == "urllib.request":
+        return _SAFE_OPENER.open(req, timeout=timeout)
+    return fn(req, timeout=timeout)
+
+
 class HubClient:
     """
     Client synchrone vers Nokido Hub v17.
@@ -549,7 +609,7 @@ class HubClient:
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
         req.add_header("DPoP", _dp.creer_preuve("POST", url, cle=cle))
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with _urlopen_safe(req, timeout=self.timeout) as r:
                 rep = json.loads(r.read().decode())
         except urllib.error.HTTPError as e:  # le hub a REFUSE : son code et sa cause sont la, on les dit
             code, erreur, desc = _motif_refus_echange(e)
@@ -640,7 +700,7 @@ class HubClient:
             if _tok:
                 req.add_header("Authorization", "Bearer " + _tok)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with _urlopen_safe(req, timeout=self.timeout) as r:
                 out = json.loads(r.read().decode())
             self.derniere_erreur = ""
             if self._derniere_panne:

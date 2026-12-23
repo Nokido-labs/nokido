@@ -94,9 +94,10 @@ def check_live(name: str, value: str, timeout: int = 5) -> dict:
     if not cfg:
         return {"active": None, "tier": "unknown", "error": "no_check"}
     url = cfg["url"]
-    if cfg.get("key_param"):
-        url += "?key=" + value
     headers = {"User-Agent": "LaForge/18.3"}
+    if cfg.get("key_param"):
+        # Google : en-tete x-goog-api-key, jamais la cle dans l'URL (journaux, exceptions) -- NR test_cle_api_hors_url_nr
+        headers["x-goog-api-key"] = value
     if cfg.get("bearer"):
         headers["Authorization"] = "Bearer " + value
     try:

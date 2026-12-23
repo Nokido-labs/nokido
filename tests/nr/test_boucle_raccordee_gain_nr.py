@@ -115,7 +115,13 @@ def test_AMELIORE_attend_la_decision_owner(monkeypatch, tmp_path):
 
 def test_GAIN_INDECIDABLE_est_TERMINAL_et_nomme_le_manque(monkeypatch, tmp_path):
     """Ni SURVIT ni echec : un etat qui DESIGNE l'instrument a construire."""
-    _, r = _soumettre(monkeypatch, tmp_path, {"verdict": "GAIN_INDECIDABLE"}, tests=[])
+    # perimetre=[] : sans lui, le vrai perimetre_mesure relit TOUS les tests du depot ; sur disque froid il a
+    # depasse 30 s et tue le bloc entier (CI 22/12, job_565e3d862ae7, 200 fichiers sans preuve).
+    # Compter plutot que lever : la boucle avale l'exception (mutation passee verte, job_f41828ae0cd3).
+    balayages = []
+    monkeypatch.setattr(MJ, "_importateurs", lambda racine: balayages.append(racine) or {})
+    _, r = _soumettre(monkeypatch, tmp_path, {"verdict": "GAIN_INDECIDABLE"}, tests=[], perimetre=[])
+    assert balayages == [], "test hermetique : aucun balayage du depot"
     assert r["status"] == "PERIMETRE_MANQUANT"
     assert r["status"] != "AWAITING_OWNER_COMMIT"
 

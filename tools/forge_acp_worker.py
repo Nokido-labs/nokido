@@ -161,10 +161,73 @@ def epingle_coffre():
     return {d["kid"]: pub}
 
 
+def _fermer_acl_fichier(chemin: str):
+    """Audit Cloudflare 18/12 (X-60e3a813fe, mesure job_07d6e72dbb33 : 484 fichiers de acp_jobs lisibles par un compte
+    de bac) : DACL PROTEGEE (sans heritage) = compte du worker + SYSTEM + Administrateurs, posee AVANT d'ecrire le
+    contenu. Lecteur legitime : forge_acp_hub.resultat dans le hub (SYSTEM ou owner). Echec = exception (fail-closed)."""
+    if os.name != "nt":
+        os.chmod(chemin, 0o600)
+        return
+    import ntsecuritycon as con  # type: ignore
+    import win32api  # type: ignore
+    import win32security  # type: ignore
+    jeton = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    moi = win32security.GetTokenInformation(jeton, win32security.TokenUser)[0]
+    dacl = win32security.ACL()
+    for sid in (moi, win32security.ConvertStringSidToSid("S-1-5-18"),
+                win32security.ConvertStringSidToSid("S-1-5-32-544")):
+        dacl.AddAccessAllowedAce(win32security.ACL_REVISION, con.FILE_ALL_ACCESS, sid)
+    win32security.SetNamedSecurityInfo(
+        chemin, win32security.SE_FILE_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+        None, None, dacl, None)
+
+
 def _ecrire_atomique(chemin: Path, texte: str):
-    tmp = chemin.with_name(chemin.name + ".tmp")
-    tmp.write_text(texte, encoding="utf-8")
-    os.replace(tmp, chemin)
+    """Audit Cloudflare 18/12 (F-a9543270d1) : le .tmp etait un nom PREVISIBLE ouvert sans exclusivite ; un compte bac
+    qui ecrit dans acp_jobs pouvait y planter un lien et faire ecrire le worker (owner) ailleurs. mkstemp = nom
+    aleatoire cree en O_EXCL, jamais un lien suivi."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=str(chemin.parent), prefix="." + chemin.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            # X-60e3a813fe : ACL fermee AVANT le contenu (dans le with : un echec ferme le fichier, puis unlink) ;
+            # le renommage conserve une DACL protegee.
+            _fermer_acl_fichier(tmp)
+            f.write(texte)
+        os.replace(tmp, chemin)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:  # muet-ok : temporaire deja deplace ou absent, l'exception d'origine remonte
+            pass
+        raise
+
+
+def _taille_max_job() -> int:
+    """F-1c13607312 : plafond d'un job depose (lu a chaque scan). Defaut 1 Mio ; LAFORGE_ACP_JOB_MAX_OCTETS."""
+    try:
+        return max(4096, int(os.environ.get("LAFORGE_ACP_JOB_MAX_OCTETS") or 1048576))
+    except ValueError:
+        return 1048576
+
+
+def _lire_job_borne(jf: Path):
+    """Lit un job depose SANS depasser le plafond : (texte, None) ou (None, raison). Un lien est refuse."""
+    if jf.is_symlink():
+        return None, "job depose par lien : refuse"
+    plafond = _taille_max_job()
+    try:
+        with open(jf, "rb") as f:
+            brut = f.read(plafond + 1)
+    except OSError as e:
+        return None, f"job illisible ({type(e).__name__})"
+    if len(brut) > plafond:
+        return None, f"job depasse {plafond} octets : refuse avant authentification"
+    try:
+        return brut.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "job non UTF-8"
 
 
 class AcpWorker:
@@ -259,10 +322,11 @@ class AcpWorker:
             except FileExistsError:  # muet-ok : un autre fil a deja pris ce job (prise exclusive)
                 continue
             pris += 1
-            try:
-                jws = jf.read_text(encoding="utf-8")
-            except (OSError, ValueError):
-                jws = None
+            jws, refus_lecture = _lire_job_borne(jf)
+            if refus_lecture:
+                _log.warning("job %s REFUSE : %s", stem, refus_lecture)
+                self._finir(stem, {"ok": False, "refus": refus_lecture})
+                continue
             ok, raison, job = self.authentifier(jws, stem)
             if not ok:
                 _log.warning("job %s REFUSE : %s", stem, raison)

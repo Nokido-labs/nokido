@@ -15,8 +15,8 @@ voies : un garde qu'on franchit en changeant de porte ne garde rien.
 
 from __future__ import annotations
 
+import ast
 import importlib
-import re
 from pathlib import Path
 
 import pytest
@@ -87,29 +87,62 @@ def test_la_lane_est_rendue_a_la_fin_du_job(monkeypatch, tmp_path):
     assert rendus == [("auto:x.py", "job_x")], rendus
 
 
-def _corps(src: str, entete: str) -> str:
-    d = re.search(entete, src)
-    assert d, f"{entete} introuvable : la forme du fichier a change"
-    suite = re.search(r"\n    async def \w+|\n    def \w+", src[d.end():])
-    return src[d.start():d.end() + (suite.start() if suite else 6000)]
+def _arbre(chemin: Path) -> ast.Module:
+    return ast.parse(chemin.read_text(encoding="utf-8-sig"))
+
+
+def _fonction(arbre: ast.AST, nom: str):
+    for n in ast.walk(arbre):
+        if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef)) and n.name == nom:
+            return n
+    raise LookupError("fonction %s introuvable : la forme du fichier a change" % nom)
+
+
+def _nom(f: ast.AST) -> str:
+    return f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+
+
+def _admissions_hors_boucle(noeud: ast.AST, admissions: set) -> list:
+    """Appels `to_thread(<admission>, ...)` : liste des arguments suivant l'admission (CI-HERM-SOURCE-002 : AST,
+    jamais une sous-chaine du source)."""
+    return [n.args[1:] for n in ast.walk(noeud)
+            if isinstance(n, ast.Call) and _nom(n.func) == "to_thread" and n.args
+            and isinstance(n.args[0], ast.Name) and n.args[0].id in admissions]
+
+
+def _lit_rss_cap(args: list) -> bool:
+    """Le 5e argument de l'admission (4e apres elle) lit `rss_cap_mb`."""
+    if len(args) < 4:
+        return False
+    return any((isinstance(x, ast.Constant) and x.value == "rss_cap_mb")
+               or (isinstance(x, ast.Name) and x.id == "rss_cap_mb") for x in ast.walk(args[3]))
 
 
 def test_la_route_rest_passe_par_l_admission_hors_de_la_boucle():
-    corps = _corps(HUB.read_text(encoding="utf-8", errors="replace"), r"async def admin_run_job\(request\):")
-    assert "admettre_lancement" in corps, "POST /admin/run_job lance sans admission (ni embolie ni lane)"
+    corps = _fonction(_arbre(HUB), "admin_run_job")
     # check_ressources mesure et libere : appele en direct, il a fige la boucle du hub 567 s en 7 jours.
-    assert re.search(r"to_thread\(\s*admettre_lancement|run_in_executor\([^)]*admettre_lancement", corps), \
-        "l'admission doit tourner hors de la boucle (asyncio.to_thread)"
-    assert "acquire" in corps and "veiller_liberation" in corps, \
+    appels = _admissions_hors_boucle(corps, {"admettre_lancement"})
+    assert len(appels) == 1, "POST /admin/run_job doit admettre une fois, hors de la boucle (asyncio.to_thread)"
+    appeles = {_nom(n.func) for n in ast.walk(corps) if isinstance(n, ast.Call)}
+    assert "veiller_liberation" in appeles and "_lane_acq" in appeles, \
         "la route REST doit prendre le bail de lane ET le rendre a la fin du job"
     # CI-RAM-ADMISSION-004 (owner 10/12) : le poids declare du job (rss_cap_mb) atteint l'admission.
-    i = corps.index("to_thread(admettre_lancement")
-    assert "rss_cap_mb" in corps[i:i + 300], "POST /admin/run_job admet sans le poids declare (rss_cap_mb)"
+    assert _lit_rss_cap(appels[0]), "POST /admin/run_job admet sans le poids declare (rss_cap_mb)"
 
 
 def test_la_voie_mcp_appelle_la_meme_admission():
-    src = REGISTRE.read_text(encoding="utf-8", errors="replace")
-    assert "admettre_lancement" in src, "la voie MCP garde sa propre copie du controle : deux admissions divergeront"
+    arbre = _arbre(REGISTRE)
+    importe = [n for n in ast.walk(arbre) if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("forge_job_runner")
+               and any(a.name == "admettre_lancement" and a.asname == "_admettre" for a in n.names)]
+    assert importe, "la voie MCP garde sa propre copie du controle : deux admissions divergeront"
     # CI-RAM-ADMISSION-004 (owner 10/12) : meme poids declare sur la voie MCP que sur la voie REST.
-    i = src.index("to_thread(_admettre")
-    assert "rss_cap_mb" in src[i:i + 300], "la voie MCP run_job admet sans le poids declare (rss_cap_mb)"
+    appels = _admissions_hors_boucle(arbre, {"_admettre"})
+    assert len(appels) == 1 and _lit_rss_cap(appels[0]), "la voie MCP run_job admet sans le poids declare (rss_cap_mb)"
+
+
+def test_les_gardes_de_cablage_mordent():
+    sans = ast.parse("async def h():\n    await asyncio.to_thread(admettre_lancement, s, o, lane)\n")
+    appels = _admissions_hors_boucle(sans, {"admettre_lancement"})
+    assert len(appels) == 1 and not _lit_rss_cap(appels[0])
+    direct = ast.parse("async def h():\n    admettre_lancement(s, o, lane, params['rss_cap_mb'])\n")
+    assert _admissions_hors_boucle(direct, {"admettre_lancement"}) == []

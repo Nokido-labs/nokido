@@ -1114,7 +1114,7 @@ def juge_outils(item: dict, tool_calls) -> bool:
 def tier_proxy(nom: str):
     """cost_tier du registre du proxy (0 = gratuit/local/abonnement). Illisible -> None (jamais suppose gratuit)."""
     try:
-        t = getattr(_registre_proxy()[nom], "cost_tier")
+        t = _registre_proxy()[nom].cost_tier
     except Exception:  # noqa: BLE001 - registre/hub/attribut illisible
         return None
     return t if isinstance(t, int) and not isinstance(t, bool) and t >= 0 else None
@@ -2402,7 +2402,9 @@ def lire_depense_serveur_mammouth(cle=None, lecteur=None, chemin=None, maintenan
         log.warning("lire_depense_serveur_mammouth: cle MAMMOUTH_API_TOKEN absente")
         return None
 
-    url = f"https://api.mammouth.ai/key/info?key={cle}"
+    # /key/info sans parametre rend la cle du porteur (Bearer) : mesure 20/12 job_7036d64b6e4c (200, info.spend present).
+    # La cle ne va plus dans l'URL -- NR test_cle_api_hors_url_nr + test_garde_solde_mammouth_lot2a.
+    url = "https://api.mammouth.ai/key/info"
     en_tetes = {
         "Authorization": f"Bearer {cle}",
         "User-Agent": "nokido-census/1",

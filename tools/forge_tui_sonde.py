@@ -166,7 +166,7 @@ def _fabriquer_devops():
     # (2e passage du 25/09, meme erreur malgre l'inscription prealable). En production la
     # TUI tourne en `__main__`, que cette purge ne touche pas.
     sys.modules[spec.name] = mod
-    App = getattr(mod, "DevOpsApp")
+    App = mod.DevOpsApp
     # Memes arguments que le VRAI lancement (app/forge_startup.py) : derniere assignation
     # connue, sinon le modele par defaut des reglages. Des noms factices fabriquaient un
     # « Modeles introuvables » que la sonde imputait a tort a la TUI (mesure 25/09).

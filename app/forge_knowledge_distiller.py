@@ -159,11 +159,14 @@ def distill(project: str, output_dir: Path, include: list = None, rings: list = 
     # connexion nue (lot 2 de migration des ecrivains nus, 18/10) ; le lot reste UNE transaction
     # explicite (BEGIN/COMMIT), sinon l'autocommit validerait chaque ligne une par une.
     from nokido_agent.app.forge_db_path import open_writer
+    from nokido_agent.app.forge_rag_index_app import DDL_RAG_CHUNKS
 
     conn2 = open_writer(path=str(db_out))
-    conn2.execute("""CREATE TABLE IF NOT EXISTS rag_chunks
-        (id INTEGER PRIMARY KEY, source TEXT, domain TEXT, text TEXT,
-         meta TEXT DEFAULT '{}')""")
+    conn2.executescript(DDL_RAG_CHUNKS)
+    try:
+        conn2.execute("ALTER TABLE rag_chunks ADD COLUMN meta TEXT DEFAULT '{}'")
+    except sqlite3.OperationalError:
+        pass
     conn2.execute("""CREATE TABLE IF NOT EXISTS embeddings
         (id INTEGER PRIMARY KEY, file_path TEXT, vector BLOB)""")
     all_chunks = (

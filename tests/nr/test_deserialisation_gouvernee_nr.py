@@ -50,13 +50,73 @@ if str(RACINE) not in sys.path:
 
 VERSION_SURE = (2, 6)   # `weights_only=True` par defaut
 
+# 18/12 : le parcours etait `glob(sub/"*.py")`, NON recursif -- `tools/research/forge_gnn.py:418`
+# (`weights_only=False`) lui echappait. Parcours recursif de app/ et tools/ desormais.
+_DOSSIERS_EXCLUS = {"__pycache__", ".git", "node_modules", ".venv", "venv"}
+
+# `weights_only=False` EXPLICITE : une entree par FICHIER, avec la raison verifiee. Un site neuf hors liste = rouge.
+# 18/12 : VIDE. forge_snn_router et forge_gnn sont passes a weights_only=True apres mesure : l'artefact reel
+# models/snn_router.pt se charge en restreint (job_83b9a93bd41f) ; forge_gnn n'a aucun artefact sur disque et son
+# `history` n'est fait que d'int/float (round). Le schema exact est eprouve par les allers-retours ci-dessous.
+EXCEPTIONS_WEIGHTS_ONLY_FALSE: dict[str, str] = {}
+
+
+def _aller_retour_restreint(tmp_path, blob):
+    torch = pytest.importorskip("torch")
+    p = tmp_path / "ck.pt"
+    torch.save(blob, str(p))
+    return torch.load(str(p), map_location="cpu", weights_only=True)
+
+
+def test_le_schema_snn_router_se_charge_en_restreint(tmp_path):
+    torch = pytest.importorskip("torch")
+    blob = {"state": torch.nn.Linear(3, 2).state_dict(), "providers": ["groq", "local"],
+            "feature_dim": 36, "seed": 0, "backend": "snntorch"}
+    r = _aller_retour_restreint(tmp_path, blob)
+    assert r["providers"] == ["groq", "local"] and r["feature_dim"] == 36 and "weight" in r["state"]
+
+
+def test_le_schema_gnn_se_charge_en_restreint(tmp_path):
+    torch = pytest.importorskip("torch")
+    loss = torch.tensor(0.123456)
+    blob = {"model_state": torch.nn.Linear(3, 2).state_dict(),
+            "history": [{"epoch": 1, "loss": round(float(loss), 5), "ms": round(12.34, 1)}],
+            "model_class": "GCN"}
+    r = _aller_retour_restreint(tmp_path, blob)
+    assert r["history"][0]["epoch"] == 1 and r["model_class"] == "GCN"
+
+
+def test_un_objet_arbitraire_est_refuse_en_restreint(tmp_path):
+    """Negatif : le chargement restreint REFUSE un objet Python arbitraire (ce que weights_only=False executerait)."""
+    import pickle
+    with pytest.raises(pickle.UnpicklingError):
+        _aller_retour_restreint(tmp_path, {"x": _ObjetArbitraire()})
+
+
+class _ObjetArbitraire:
+    pass
+
+
+def _fichiers_py() -> list[str]:
+    out = []
+    for sub in ("app", "tools"):
+        for racine, dossiers, fichiers in os.walk(RACINE / sub):
+            dossiers[:] = [d for d in dossiers if d not in _DOSSIERS_EXCLUS]
+            out += [os.path.join(racine, f) for f in fichiers if f.endswith(".py")]
+    return sorted(out)
+
+
+def test_le_parcours_est_recursif():
+    rels = {os.path.relpath(f, RACINE).replace(os.sep, "/") for f in _fichiers_py()}
+    assert "tools/research/forge_gnn.py" in rels, "parcours non recursif : tools/research/ echappe au scanner"
+
 
 def _torch_loads() -> tuple[list, list, int, list]:
     """(implicites, explicites_false, fichiers_lus, illisibles)."""
     implicites, faux, lus, illisibles = [], [], 0, []
-    for sub in ("app", "tools", os.path.join("app", "web_hub")):
-        for f in glob.glob(str(RACINE / sub / "*.py")):
-            rel = os.path.relpath(f, RACINE)
+    if True:
+        for f in _fichiers_py():
+            rel = os.path.relpath(f, RACINE).replace(os.sep, "/")
             try:
                 arbre = ast.parse(Path(f).read_text(encoding="utf-8", errors="replace"))
             except (SyntaxError, OSError) as e:  # muet-ok : compte et rendu
@@ -112,18 +172,27 @@ def test_la_contrainte_torch_couvre_ce_sur_quoi_le_code_compte():
 def test_un_weights_only_False_EXPLICITE_reste_rare_et_assume():
     """Desactiver une protection active se fait a l'unite, pas par habitude."""
     _implicites, faux, _lus, _ill = _torch_loads()
-    assert len(faux) <= 1, (
-        "%d appels desactivent explicitement weights_only : %s. Chacun doit "
-        "avoir une raison (charger un dict de metadonnees, par exemple) et non "
-        "etre copie d'un voisin" % (len(faux), faux))
+    hors_liste = [s for s in faux if s.rsplit(":", 1)[0] not in EXCEPTIONS_WEIGHTS_ONLY_FALSE]
+    assert not hors_liste, (
+        "%d appel(s) desactivent explicitement weights_only hors liste blanche : %s. Chacun doit "
+        "avoir une raison verifiee (objet non tensoriel, provenance) dans EXCEPTIONS_WEIGHTS_ONLY_FALSE"
+        % (len(hors_liste), hors_liste))
+
+
+def test_la_liste_blanche_weights_only_false_est_vivante_et_justifiee():
+    _implicites, faux, _lus, _ill = _torch_loads()
+    sites = {s.rsplit(":", 1)[0] for s in faux}
+    for chemin, raison in EXCEPTIONS_WEIGHTS_ONLY_FALSE.items():
+        assert chemin in sites, f"exception morte (plus de weights_only=False) : {chemin}"
+        assert len(raison.strip()) >= 30, f"exception sans raison : {chemin}"
 
 
 def test_aucun_yaml_load_non_sur():
     """`yaml.load` sans SafeLoader execute du code. Zero mesure le 2026-09-19."""
     trouves, lus = [], 0
-    for sub in ("app", "tools", os.path.join("app", "web_hub")):
-        for f in glob.glob(str(RACINE / sub / "*.py")):
-            rel = os.path.relpath(f, RACINE)
+    if True:
+        for f in _fichiers_py():
+            rel = os.path.relpath(f, RACINE).replace(os.sep, "/")
             try:
                 arbre = ast.parse(Path(f).read_text(encoding="utf-8", errors="replace"))
             except (SyntaxError, OSError):  # muet-ok : non parsable != yaml.load

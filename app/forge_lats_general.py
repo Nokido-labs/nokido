@@ -90,9 +90,9 @@ def _llm_rollout(problem: str, parent_path: list[str], n: int = 3) -> list[dict]
         import sys
 
         sys.path.insert(0, str(ROOT))
-        from nokido_agent.app.forge_frugal_cascade import cascade
+        from nokido_agent.app.forge_swarm_router import route_subtask
     except Exception as e:
-        logger.warning(f"frugal_cascade unavailable: {e}")
+        logger.warning(f"router_call unavailable: {e}")
         return []
 
     context = "\n".join(f"  - {a}" for a in parent_path) if parent_path else "(start)"
@@ -103,8 +103,13 @@ def _llm_rollout(problem: str, parent_path: list[str], n: int = 3) -> list[dict]
         f"Format STRICT JSON: "
         f'{{"candidates":[{{"action":"...","rationale":"..."}}]}}'
     )
-    result = cascade(prompt, use_case="reasoning", max_tokens=800)
-    text = result.get("response") or ""
+    result = route_subtask(
+        agent_cible="LATS",
+        task_prompt=prompt,
+        use_case="reasoning",
+        max_tokens=800,
+    )
+    text = result.get("result") or ""
     try:
         start = text.find("{")
         end = text.rfind("}") + 1
@@ -122,9 +127,9 @@ def _llm_evaluate(problem: str, node_path: list[str]) -> tuple[float, str, bool]
         import sys
 
         sys.path.insert(0, str(ROOT))
-        from nokido_agent.app.forge_frugal_cascade import cascade
+        from nokido_agent.app.forge_swarm_router import route_subtask
     except Exception:
-        return 0.5, "frugal_cascade unavailable", False
+        return 0.5, "router_call unavailable", False
 
     path_str = "\n".join(f"  {i + 1}. {a}" for i, a in enumerate(node_path))
     prompt = (
@@ -133,8 +138,13 @@ def _llm_evaluate(problem: str, node_path: list[str]) -> tuple[float, str, bool]
         f"Evalue plan 0.0-1.0. Format JSON: "
         f'{{"score":0.X,"rationale":"...","terminal":true/false}}'
     )
-    result = cascade(prompt, use_case="reasoning", max_tokens=300)
-    text = result.get("response") or ""
+    result = route_subtask(
+        agent_cible="LATS",
+        task_prompt=prompt,
+        use_case="reasoning",
+        max_tokens=300,
+    )
+    text = result.get("result") or ""
     try:
         start = text.find("{")
         end = text.rfind("}") + 1
@@ -154,7 +164,7 @@ def _reflect_and_backtrack(problem: str, failed_paths: list[list[str]]) -> str:
         import sys
 
         sys.path.insert(0, str(ROOT))
-        from nokido_agent.app.forge_frugal_cascade import cascade
+        from nokido_agent.app.forge_swarm_router import route_subtask
     except Exception:
         return ""
     fails = "\n".join(f"Path {i + 1}: {' -> '.join(p[:3])}" for i, p in enumerate(failed_paths[:5]))
@@ -163,8 +173,13 @@ def _reflect_and_backtrack(problem: str, failed_paths: list[list[str]]) -> str:
         f"Chemins echoues:\n{fails}\n\n"
         f"Critique + propose UNE direction RADICALEMENT differente (2 phrases)."
     )
-    result = cascade(prompt, use_case="reasoning", max_tokens=400)
-    return result.get("response") or ""
+    result = route_subtask(
+        agent_cible="LATS",
+        task_prompt=prompt,
+        use_case="reasoning",
+        max_tokens=400,
+    )
+    return result.get("result") or ""
 
 
 def lats_solve(

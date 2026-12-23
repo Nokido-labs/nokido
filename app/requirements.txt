@@ -28,7 +28,7 @@ rank-bm25>=0.2.2         # Index BM25 pour la recherche hybride (optionnel)
 
 # ── Lecture de documents ──────────────────────────────────────────────────────
 pdfplumber>=0.10.0       # Extraction texte PDF — tableaux inclus
-pypdf>=6.21.4            # Lecture PDF basique (2e fallback) ; plancher 1/11 : 3 CVE PDF forge (boucle / memoire)
+pypdf>=7.2.0             # Lecture PDF basique (2e fallback) ; plancher 23/12 : CVE-2026-150312 (CMap piege, memoire)
 # marker-pdf>=0.2.0      # PDF → Markdown haute qualité (optionnel, lourd ~2 Go)
 
 # ── Terminal virtuel ──────────────────────────────────────────────────────────

@@ -356,12 +356,14 @@ def verrou_chemin(path) -> "threading.RLock":
 
 
 def governed_write(path: str, content: str, agent: str = "UNKNOWN",
-                   allow_create: bool = True, allow_critical: bool = False) -> dict:
+                   allow_create: bool = True, allow_critical: bool = False,
+                   journal_path: Path | None = None) -> dict:
     """Écrit `content` dans `path` après gouvernance. Retourne un verdict structuré.
 
     BLOCK (ok=False) seulement sur : syntaxe .py cassée OU secret détecté. tree_locks = warn.
     Appelée depuis un fil (hub, 21/11) : l'appelant tient verrou_chemin(path) autour de l'appel.
     """
+    import hashlib
     p = Path(path)
     if not p.is_absolute():
         p = (ROOT / path)
@@ -377,6 +379,13 @@ def governed_write(path: str, content: str, agent: str = "UNKNOWN",
 
     if p.exists() is False and not allow_create:
         return {"ok": False, "blocked": "not_found", "reason": f"{rel} absent et allow_create=False"}
+
+    sha256_avant: str | None = None
+    if p.exists():
+        try:
+            sha256_avant = hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError:
+            sha256_avant = "ILLISIBLE"
 
     secrets = _scan_secrets(content)
     if secrets:
@@ -432,11 +441,13 @@ def governed_write(path: str, content: str, agent: str = "UNKNOWN",
             # ouvrir la porte en cassant l'import. La synchronisation des deux
             # listes est verrouillee par
             # tests/nr/test_critical_files_suit_l_autorite_nr.py.
-            _is_crit = any(_rn.endswith(c) for c in (
+            _is_crit = any((("/" + c) in ("/" + _rn)) if c.endswith("/") else _rn.endswith(c) for c in (
                 "tools/nokido_hub.py", "app/forge_mcp_registry.py", "app/forge_mcp_security.py",
                 "app/forge_rbac.py", "app/forge_mcp_rbac.py", "app/forge_opsec.py",
                 "app/forge_corrigibility.py", "tools/forge_governed_edit.py",
                 "app/web_hub/auth.py", "app/web_hub/app.py", ".env", "nokido.env",
+                ".github/workflows/", ".github/actions/", "config/release_par_pr.json",
+                "config/nokido_bot.json", "tools/forge_merge_gate.py", "tools/forge_critical_gate.py",
             ))
         if _is_crit:
             return {"ok": False, "blocked": "critical", "path": rel,
@@ -488,6 +499,32 @@ def governed_write(path: str, content: str, agent: str = "UNKNOWN",
                           f"(attendu {len(content)} car., relu {len(relu)}) — "
                           f"ecriture perdue ou concurrente, RIEN n'est acquis"}
 
+    sha256_apres = hashlib.sha256(relu.encode("utf-8")).hexdigest()
+    j_env = os.environ.get("NOKIDO_GOVERNED_EDIT_JOURNAL")
+    jpath = Path(journal_path) if journal_path is not None else (
+        Path(j_env) if j_env else (ROOT / "sandbox" / "governed_edit_naissance.jsonl")
+    )
+    rel_norm = rel.replace("\\", "/")
+    entree_naissance = {
+        "ts": __import__("time").time(),
+        "path": rel_norm,
+        "agent": agent,
+        "execution_id": os.environ.get("NOKIDO_EXECUTION_ID") or None,
+        "sha256_avant": sha256_avant,
+        "sha256_apres": sha256_apres,
+    }
+    naissance_etat = "INCONNU"
+    naissance_err = None
+    if sha256_avant != "ILLISIBLE":
+        try:
+            import json as _json_naiss
+            jpath.parent.mkdir(parents=True, exist_ok=True)
+            with jpath.open("a", encoding="utf-8") as _f_naiss:
+                _f_naiss.write(_json_naiss.dumps(entree_naissance, ensure_ascii=False) + "\n")
+            naissance_etat = "OBSERVED_ATTESTE"
+        except Exception as _e_naiss:  # noqa: BLE001 - journal inscriptible requis sinon INCONNU
+            naissance_err = f"{type(_e_naiss).__name__}: {str(_e_naiss)[:120]}"
+
     try:
         from nokido_agent.tools.forge_alignment_trace import emit_introspection
         emit_introspection(
@@ -496,14 +533,21 @@ def governed_write(path: str, content: str, agent: str = "UNKNOWN",
             target_module=rel,
             execution_tier="local",
             tokens={"prompt": 0, "completion": 0, "total": 0},
-            cost_usd=0.0
+            cost_usd=0.0,
+            reason=f"sha256_avant={sha256_avant} sha256_apres={sha256_apres} naissance={naissance_etat}",
         )
     except Exception:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_governed_edit.py', 365, exc_info=True)
 
     verdict = {"ok": True, "path": rel, "bytes": len(relu.encode("utf-8")), "warnings": warns,
                "verified": "relecture disque identique",
+               "sha256_avant": sha256_avant,
+               "sha256_apres": sha256_apres,
+               "naissance": naissance_etat,
+               "journal_naissance": str(jpath),
                "note": "AST+secret OK ; tree_lock claim ; contenu RELU verifie ; le git-gate re-scanne au commit"}
+    if naissance_err:
+        verdict["naissance_erreur"] = naissance_err
     if rel.endswith(".py"):
         _nnd = noms_non_definis(relu)
         if _nnd:  # observation (gate neuf non bloquant) : un NameError se voit AVANT l'execution
@@ -515,6 +559,47 @@ def governed_write(path: str, content: str, agent: str = "UNKNOWN",
     except Exception as _e_tdd:  # noqa: BLE001
         verdict["avertissement_tdd_indisponible"] = type(_e_tdd).__name__
     return verdict
+
+
+def statut_naissance(path: str, sha256_disque: str, journal_path: Path | None = None) -> dict:
+    """PROV-NAISS-001 : verifie si l'empreinte disque d'un fichier est attestee par le journal governed_edit ;
+    une ecriture native hors governed_edit ou un journal illisible rend `INCONNU`, jamais OBSERVED_ATTESTE."""
+    import json as _json_naiss
+    p = Path(path)
+    if p.is_absolute():
+        try:
+            rel_norm = str(p.relative_to(ROOT)).replace("\\", "/")
+        except ValueError:
+            rel_norm = str(p).replace("\\", "/")
+    else:
+        rel_norm = str(path).replace("\\", "/")
+    j_env = os.environ.get("NOKIDO_GOVERNED_EDIT_JOURNAL")
+    jpath = Path(journal_path) if journal_path is not None else (
+        Path(j_env) if j_env else (ROOT / "sandbox" / "governed_edit_naissance.jsonl")
+    )
+    try:
+        lignes = jpath.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return {"etat": "INCONNU", "raison": f"journal naissance illisible ({type(exc).__name__})"}
+    correspondance = None
+    for ligne in lignes:
+        if not ligne.strip():
+            continue
+        try:
+            ent = _json_naiss.loads(ligne)
+        except ValueError:
+            # Ligne corrompue du journal de naissance : signal d'alteration possible, jamais tue (garde recidive).
+            __import__("logging").getLogger("Nokido.GovernedEdit").warning(
+                "journal de naissance : ligne illisible ignoree (%s)", jpath.name)
+            continue
+        if isinstance(ent, dict) and str(ent.get("path") or "").replace("\\", "/") == rel_norm:
+            correspondance = ent
+    if not correspondance:
+        return {"etat": "INCONNU", "raison": "aucune entree governed_edit pour ce fichier (ecriture native?)"}
+    if correspondance.get("sha256_apres") != sha256_disque:
+        return {"etat": "INCONNU", "raison": "empreinte disque divergente de la derniere entree governed_edit",
+                "entree": correspondance}
+    return {"etat": "OBSERVED_ATTESTE", "entree": correspondance}
 
 
 def main(argv: list[str]) -> int:

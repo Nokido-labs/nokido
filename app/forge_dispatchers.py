@@ -370,17 +370,31 @@ async def _run_shell(params: Dict[str, Any]) -> Dict[str, Any]:
         violation = sanitize_shell_command(code, "TRAJECTORY", 2)
         if violation:
             return {"ok": False, "error": violation}
-        proc = await asyncio.create_subprocess_shell(
-            code,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+        # Semgrep nokido-subprocess-shell-true (19/12) : jumeau oublie d'EXG-C15. dispatch_intent n'a ni ring ni
+        # identite d'appelant, et execute_plan sans dispatch_fn (forge_handler_build) y mene : du shell PLANIFIE PAR UN
+        # MODELE tournait dans le process appelant (compte owner), SecretGuard pour seule barriere. Desormais comme
+        # _run_python : script .cmd dans le dossier du bac, compte du code non fiable, hors ligne.
+        import uuid as _uuid
+
+        from nokido_agent.app.forge_sandbox_exec import compte_code_non_fiable, dossier_scripts_bac, spawn_as_sandbox
+
+        t_out = min(float(params.get("timeout", 60)), 300.0)
+        script = dossier_scripts_bac() / f"_traj_{_uuid.uuid4().hex[:12]}.cmd"
+        script.write_text("@echo off\r\n" + code + "\r\n", encoding="utf-8")
+        try:
+            r = await asyncio.to_thread(spawn_as_sandbox, f'cmd.exe /d /c "{script}"', online=False,
+                                        timeout=max(5, int(t_out)), user=compte_code_non_fiable(False))
+        finally:
+            try:
+                script.unlink()
+            except OSError:  # muet-ok : script temporaire, suppression best-effort
+                pass
         return {
-            "ok": proc.returncode == 0,
-            "rc": proc.returncode,
-            "stdout": stdout.decode("utf-8", errors="replace")[:30000],
-            "stderr": stderr.decode("utf-8", errors="replace")[:5000],
+            "ok": bool(r.get("ok")),
+            "rc": r.get("exit_code"),
+            "timed_out": bool(r.get("timed_out")),
+            "stdout": (r.get("stdout") or "")[:30000],
+            "stderr": (r.get("stderr") or "")[:5000],
         }
     except Exception as e:
         return {"ok": False, "error": str(e)}

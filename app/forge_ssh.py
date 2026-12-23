@@ -270,12 +270,14 @@ class PTYTerminal(Widget):
         if self._connected:
             return True
         try:
+            from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
             self._connection = await asyncssh.connect(
                 _get_settings().ssh_host,
                 port=_get_settings().ssh_port,
                 username=_get_settings().ssh_user,
                 client_keys=[str(_get_settings().private_key_path)],
-                known_hosts=None,
+                known_hosts=await _ssh_epingle(_get_settings().ssh_host, _get_settings().ssh_port),
             )
             self._channel = await self._connection.create_process(
                 term_type="xterm-256color", term_size=(self._cols, self._rows), request_pty=True

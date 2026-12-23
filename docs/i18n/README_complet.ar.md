@@ -1099,8 +1099,6 @@ pytest -m unit
 * توزيعات العلامة البيضاء (white-label)؛
 * عمليات النشر المضمنة الاحتكارية.
 
-انظر [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
-
 أنت **لا** تحتاج إلى ترخيص تجاري لمجرد استخدام Nokido بشكل خاص أو داخلي بموجب AGPL.
 
 ## البرمجيات والنماذج التابعة لأطراف ثالثة
@@ -1253,7 +1251,6 @@ continuous neural substrate
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1275,7 +1272,7 @@ continuous neural substrate
 
 **AGPLv3-or-later** · يتوفر ترخيص تجاري
 
-انظر [`LICENSE`](../../LICENSE) و [`COMMERCIAL.md`](../archive/COMMERCIAL.md).
+انظر [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

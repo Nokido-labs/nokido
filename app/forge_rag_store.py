@@ -750,19 +750,20 @@ class QdrantStore:
             return False
 
     def _notify_brain(self, n_points: int):
-        """Notification ZMQ pour brain_worker:5557 (job_b46f349e)."""
-        try:
-            import zmq
+        """Notification ZMQ pour brain_worker:5557 (job_b46f349e).
 
-            ctx = zmq.Context.instance()
-            sock = ctx.socket(zmq.PUSH)
-            sock.setsockopt(zmq.LINGER, 500)
-            sock.connect("tcp://127.0.0.1:5557")
+        Cartographie ZMQ P1 (ecart 5) : passe par forge_nudge_embed.nudge_embed, seul porteur du controle
+        (ecouteur present, :5557 retire par politique, socket ferme) ; un PUSH brut vers un port ferme est
+        accepte sans erreur et laissait un socket ouvert a chaque upsert.
+        """
+        try:
+            from nokido_agent.app import forge_nudge_embed
+
             msg = {"event": "rag_upsert", "collection": self.config.collection, "count": n_points, "ts": time.time()}
-            sock.send_json(msg, zmq.NOBLOCK)
-            logger.debug(f"[Qdrant] ZMQ notify brain_worker: {n_points} points")
+            etat = forge_nudge_embed.nudge_embed(n=n_points, port=5557, source="forge_rag_store", payload=msg)
+            logger.debug(f"[Qdrant] notify brain_worker: {n_points} points -> {etat.get('etat')}")
         except Exception as e:
-            logger.debug(f"[Qdrant] ZMQ notify failed: {e}")
+            logger.debug(f"[Qdrant] notify brain_worker failed: {e}")
 
     def upsert(self, chunks: List[Dict]) -> int:
         """Insère des chunks avec leurs embeddings."""

@@ -30,6 +30,10 @@ if str(ROOT / "app") not in sys.path:
 from nokido_agent.app.forge_orchestration_gate import Action, Lane, plan_route
 
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 @pytest.mark.asyncio
 async def test_plan_route_triggers_submit_on_deport():
     """Une action classée DEPORT doit déclencher forge_workflow.submit."""

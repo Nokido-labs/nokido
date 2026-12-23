@@ -112,6 +112,17 @@ async def run_mode_chef(chat: object, task: str, nokido_is_chef: bool = True) ->
             chaos_flags.append(f"RAM +{delta_ram}MB")
         if delta_cpu > 80:
             chaos_flags.append(f"CPU +{delta_cpu}%")
+        # Verification syntaxique du code produit, perdue au decoupage du shim (900d24285, 25/04) et restauree le
+        # 17/12 (test_bunker_grade_nr::test_chef_chaos_check) : un bloc python qui ne parse pas est un echec de chaos.
+        if exec_resp and "```python" in exec_resp:
+            code_m = re.search(r"```python\n(.*?)```", exec_resp, re.DOTALL)
+            if code_m:
+                try:
+                    import ast as _ast_chk
+
+                    _ast_chk.parse(code_m.group(1))
+                except SyntaxError as se:
+                    chaos_flags.append(f"SyntaxError L{se.lineno}")
 
         if chaos_flags:
             chat.write(f"[bold red]CHAOS FAIL : {' | '.join(chaos_flags)}[/]")

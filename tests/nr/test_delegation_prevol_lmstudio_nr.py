@@ -57,8 +57,11 @@ def test_l_indisponibilite_est_partagee_entre_processus_et_expire(registre, monk
 
 
 def test_registre_illisible_ne_bloque_personne(registre):
+    # 20/12 (owner, invariant 3 : « une surface inconnue ou illisible n'est jamais declaree disponible par defaut ») :
+    # remplace le contrat du 3/11 (illisible -> personne n'est ecarte). Un registre PRESENT mais illisible vaut INCERTAIN
+    # (pas une cible) ; un registre ABSENT ne ferme personne (NR test_registre_indispo_politique_slot_nr).
     T._FICHIER_INDISPO.write_text("{pas du json", encoding="utf-8")
-    assert T.surface_indisponible("CODEX") is None
+    assert str(T.surface_indisponible("CODEX") or "").startswith("INCERTAIN")
 
 
 def test_un_echec_de_quota_marque_la_surface_jusqu_a_l_echeance(registre):

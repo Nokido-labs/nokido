@@ -18,6 +18,12 @@ ZERO = ("app/forge_remediation.py", "tools/forge_coagulation.py")
 _MOTIF = re.compile(r"count\(\*\)\s+from\s+rag_chunks\b(?!_)", re.I)
 
 
+import pytest  # noqa: E402
+
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def _chaines(n):
     if isinstance(n, ast.Constant) and isinstance(n.value, str):
         yield n.value

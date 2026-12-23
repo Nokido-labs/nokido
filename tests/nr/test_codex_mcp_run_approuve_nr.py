@@ -27,6 +27,16 @@ def test_seul_le_serveur_hub_est_approuve(tmp_path):
     assert approbations == [_DRAPEAU], approbations
 
 
+def test_tache_codex_coupe_le_connecteur_apps(tmp_path):
+    """20/12 (job_ba1d07c6, diag Codex) : la tache appelait `codex_apps/nokido.chercher_code`, serveur MCP integre a
+    Codex (Feature::Apps, key "apps", default_enabled true) : approbation `never` -> refus, ERR_INTERNAL sans livrable.
+    Ce serveur ne porte pas les en-tetes LaForge-Tache (worktree impose) : on le COUPE, on ne l'approuve pas."""
+    args = M._args_codex(tmp_path, "M", "job_abcdef12_1795300000_oauth_x")
+    joint = " ".join(args)
+    assert "features.apps=false" in joint
+    assert "codex_apps" not in joint  # jamais approuve
+
+
 def test_sans_tache_aucun_drapeau_d_approbation(tmp_path):
     args = M._args_codex(tmp_path, None, None)
     assert not any("approval_mode" in a for a in args)

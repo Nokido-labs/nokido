@@ -447,7 +447,8 @@ def make_cloud_remote_fn(*, slots=None, max_tokens: int = 1400, temperature: flo
                             txt = getattr(pfr, "response", None) or txt
                         except Exception:
                             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_local_inference_pool.py', 448, exc_info=True)
-                        return fw.restore(txt, mapping)
+                        # code genere = ACTION (owner 18/12, F-14be28053c) : BASE64_SUSPECT non restitue
+                        return fw.restore(txt, mapping, pour_action=True)
                     last = f"{name}: {res.get('error')}"
                     if _is_rate_limited(res.get("error", "")) and attempt < retries - 1:
                         _t.sleep(2.0 * (attempt + 1))  # backoff puis retry MÊME slot

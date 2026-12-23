@@ -37,7 +37,6 @@ MUTATIONS = ("INSERT", "UPDATE ", "DELETE", ".write(", "write_text", "commit(", 
 APPELANTS = {
     "app/forge_clawhub_bridge.py": "/api/ingest",
     "app/forge_dsl.py": "/api/ingest",
-    "tools/forge_dt_router_wire.py": "/nervous_system/emit",
     "app/laforge_tui/laforge_tui.py": "/api/services/list",
     "app/agent_sre_observabilit/agent_core.py": "/api/services/list",
 }

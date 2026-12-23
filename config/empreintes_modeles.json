@@ -1,0 +1,6 @@
+{
+ "_doc": "Empreintes sha256 epinglees des modeles serialises (pickle/joblib = execution de code au chargement). Lues par tools/forge_mutation_predictor.py::charger_modele_verifie AVANT tout chargement ; empreinte absente ou differente = modele NON charge. Fichier SUIVI par git, hors du dossier des modeles (gitignore) : qui peut reecrire un modele ne peut pas reecrire son empreinte sans commit. Un retrain change l'empreinte : la mettre a jour ici par commit (decision owner 19/12).",
+ "sha256": {
+  "shadow_mutation/ml_models/cerberus_predictor.pkl": "5af34954041ee06d04e0c61dc1fc1cf732ff283ea0ee4c54ef72ee1df6a6e7cc"
+ }
+}

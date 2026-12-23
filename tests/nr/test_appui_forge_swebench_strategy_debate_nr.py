@@ -23,5 +23,11 @@ for _p in (str(ROOT), str(ROOT / "app"), str(ROOT / "tools")):
         sys.path.insert(0, _p)
 
 
+import pytest  # noqa: E402
+
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def test_le_module_se_charge():
     assert importlib.import_module("forge_swebench_strategy_debate") is not None

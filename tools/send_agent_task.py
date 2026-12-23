@@ -22,22 +22,18 @@ def send(to_agent: str, prompt: str, from_agent: str = "agt_claude") -> str:
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     conn = sqlite3.connect(str(DB_PATH), timeout=10)
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute(
-        "INSERT INTO agent_messages "
-        "(id, from_agent, to_agent, correlation_id, method, payload, status, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        (
-            msg_id,
-            from_agent,
-            to_agent,
-            f"test_{int(time.time())}",
-            "task.ask",
-            json.dumps({"prompt": prompt}, ensure_ascii=False),
-            "unread",
-            now,
-        ),
+    from nokido_agent.app import forge_m2m_protocol
+    forge_m2m_protocol.ecrire_message(
+        conn,
+        id=msg_id,
+        from_agent=from_agent,
+        to_agent=to_agent,
+        correlation_id=f"test_{int(time.time())}",
+        method="task.ask",
+        payload=json.dumps({"prompt": prompt}, ensure_ascii=False),
+        status="unread",
+        created_at=now,
     )
-    conn.commit()
     conn.close()
     print(f"[send] {from_agent} -> {to_agent} id={msg_id} prompt={prompt[:60]}")
     return msg_id

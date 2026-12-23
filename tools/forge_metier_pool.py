@@ -39,10 +39,10 @@ if _RACINE_AMORCE not in _sys_amorce.path:
     _sys_amorce.path.insert(0, _RACINE_AMORCE)
 
 ROOT = Path(__file__).resolve().parent.parent
-AGENTS_DIR = ROOT / "app"
+# B90-7 : AGENTS_DIR et _NAME_RE retires, la source des metiers est config/personas (PERSONAS_DIR).
 HUB_ASK = "http://127.0.0.1:8766/ask"
 
-_NAME_RE = re.compile(r"Tu es (?:un|une|le|la|l['e ])\s*([^.,\n\"']{3,70})", re.IGNORECASE)
+_NAME_RE_RETIRE = None  # ancien extracteur du nom depuis agent_core.py (B90-7)
 
 _PROMPT = (
     "Tu es un expert RH/knowledge-management. Produis une FICHE METIER QUALIFIEE pour "
@@ -60,20 +60,32 @@ _PROMPT = (
 )
 
 
-def _human_name(slug: str, core_path: Path) -> str:
-    """Nom metier propre. Le scaffold ecrit du boilerplate ('Agent X specialise dans
-    la discipline') -> on le nettoie, sinon on derive du slug."""
-    try:
-        txt = core_path.read_text(encoding="utf-8", errors="replace")
-        m = _NAME_RE.search(txt)
-        if m:
-            n = m.group(1).strip().rstrip(".").strip()
-            n = re.sub(r"^Agent\s+", "", n, flags=re.IGNORECASE)
-            n = re.sub(r"\s+sp[ée]cialis[ée].*$", "", n, flags=re.IGNORECASE).strip()
-            if 3 <= len(n) <= 70 and "discipline" not in n.lower():
+PERSONAS_DIR = ROOT / "config" / "personas"
+
+
+def _slugs_personas() -> list[str]:
+    """Slugs metier = config/personas/metier_<slug>.yaml (B90-7 : les stubs app/agent_* sont retires)."""
+    return sorted(p.stem[len("metier_"):] for p in PERSONAS_DIR.glob("metier_*.yaml") if p.is_file())
+
+
+def _human_name(slug: str) -> str:
+    """Nom metier lu dans le champ `name` de la persona ; repli = slug lisible.
+
+    B90-7 etape 1 (owner 15/12 « Retirer 84, garder sre ») : la source n'est plus app/agent_<slug>/agent_core.py.
+    Persona absente -> repli ; YAML illisible -> journal « persona muet » et repli, jamais d'exception.
+    """
+    y = PERSONAS_DIR / f"metier_{slug}.yaml"
+    if y.is_file():
+        try:
+            import yaml
+
+            data = yaml.safe_load(y.read_text(encoding="utf-8", errors="replace")) or {}
+            n = str(data.get("name") or "").strip() if isinstance(data, dict) else ""
+            if 3 <= len(n) <= 70:
                 return n
-    except Exception:
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_metier_pool.py', 75, exc_info=True)
+        except Exception as exc:  # noqa: BLE001
+            __import__("logging").getLogger(__name__).warning(
+                "persona muet : %s illisible (%s), repli sur le slug", y.name, type(exc).__name__)
     return slug.replace("_", " ").strip().title()
 
 
@@ -233,18 +245,17 @@ def main() -> int:
     a = ap.parse_args()
 
     if a.kb_deep:
-        dirs2 = sorted(d for d in AGENTS_DIR.glob("agent_*") if d.is_dir())
+        slugs2 = _slugs_personas()
         if a.limit:
-            dirs2 = dirs2[: a.limit]
+            slugs2 = slugs2[: a.limit]
         tot = 0
-        for d in dirs2:
-            slug = d.name[len("agent_"):]
-            name = _human_name(slug, d / "agent_core.py")
+        for slug in slugs2:
+            name = _human_name(slug)
             r = _deep_kb(slug, name, f"metier_{slug}", a.provider)
             print(f"{slug:40} -> {name}  [{r}]", flush=True)
             if r.startswith("deep_ok"):
                 tot += 1
-        print(f"=== kb-deep: {tot}/{len(dirs2)} corpus ingeres ===")
+        print(f"=== kb-deep: {tot}/{len(slugs2)} corpus ingeres ===")
         return 0
 
     out_dir = Path(a.out)
@@ -260,19 +271,18 @@ def main() -> int:
         return 0
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    dirs = sorted(d for d in AGENTS_DIR.glob("agent_*") if d.is_dir())
+    slugs = _slugs_personas()
     if a.limit:
-        dirs = dirs[: a.limit]
+        slugs = slugs[: a.limit]
 
     done = q = 0
-    for d in dirs:
-        slug = d.name[len("agent_"):]
+    for slug in slugs:
         kb_domain = f"metier_{slug}"
         out = out_dir / f"metier_{slug}.yaml"
         if out.exists() and not a.force:
             print(f"skip {slug}")
             continue
-        name = _human_name(slug, d / "agent_core.py")
+        name = _human_name(slug)
         res = _ask(name, a.provider)
         if res:
             q += 1
@@ -283,7 +293,7 @@ def main() -> int:
         print(f"{'LLM' if res else 'FBK'} {slug:40} -> {name}  [{kb}]", flush=True)
         done += 1
 
-    print(f"=== {done} fiches ({q} qualifiees LLM) / {len(dirs)} — staging {out_dir} ===")
+    print(f"=== {done} fiches ({q} qualifiees LLM) / {len(slugs)} — staging {out_dir} ===")
     return 0
 
 

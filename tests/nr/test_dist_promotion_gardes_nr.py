@@ -43,6 +43,38 @@ def _juge_doublure(j):
 SHA = "d8e8b7b0c" + "0" * 31
 
 
+def test_verificateur_de_signature_chargeable_lance_en_script(tmp_path):
+    """22/12 (job_6bf6b7371d7c) : run_job lance le SCRIPT, sys.path ne porte que tools/ ; le verificateur importe
+    `app.*` et rendait « No module named 'app' » : une preuve signee etait ecartee. Vrai processus, vrai verificateur."""
+    import os
+    import subprocess
+    (tmp_path / "ci_proof.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "ci_proof.jws").write_text("a.b.c", encoding="utf-8")
+    code = (
+        "import sys, pathlib\n"
+        "racine, dossier = sys.argv[1], pathlib.Path(sys.argv[2])\n"
+        "sys.path[:] = [racine + '/tools'] + [p for p in sys.path if p and pathlib.Path(p).resolve() != pathlib.Path(racine)]\n"
+        "import dist_promotion as d\n"
+        "ok, motif = d._signature_valide(dossier / 'ci_proof.json', 'f' * 40, b'{}')\n"
+        "assert ok is False, motif\n"
+        "import app.forge_secrets\n"
+        "print('CHARGE', motif)\n")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-c", code, str(RACINE), str(tmp_path)], cwd=tmp_path, env=env,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    assert r.returncode == 0 and "CHARGE" in r.stdout, r.stderr[-1500:]
+
+
+def test_preuve_verte_accepte_le_sha_complet():
+    """22/12 (job_34c4cccd70c9) : le journal porte 12 caracteres, un --sha complet etait refuse."""
+    mod = _module()
+    ligne = "[preuve] sha=%s x echecs=0 y erreurs=0 z etat=SUITE_COMPLETE"
+    assert mod.preuve_verte(ligne % SHA[:12], SHA) and mod.preuve_verte(ligne % SHA[:12], SHA[:9])
+    assert not mod.preuve_verte(ligne % SHA[:12], "f" * 40)
+    assert not mod.preuve_verte(ligne % SHA[:7], SHA)      # trop court pour identifier un commit
+    assert not mod.preuve_verte(ligne % SHA[:12], "")
+
+
 def _preuve(racine, nom, **champs):
     j = {"target_sha": SHA, "observed_head": SHA, "certification_state": "SUITE_COMPLETE",
          "process_state": "CAPTURED", "incoherences": [], "non_couvert": []}

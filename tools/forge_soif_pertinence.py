@@ -113,7 +113,9 @@ def charger_pca_cache(chemin=None):
     try:
         import numpy as np
 
-        data = np.load(chemin, allow_pickle=True)
+        # Jamais de pickle : un .npz altere executerait du code au chargement (OSPS-QA-05.02, 19/12). Tableau objet
+        # -> ValueError -> None (UNKNOWN), comme tout cache illisible.
+        data = np.load(chemin, allow_pickle=False)
         if "components" not in data or "mean" not in data:
             return None
         return {

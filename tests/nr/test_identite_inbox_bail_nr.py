@@ -27,7 +27,7 @@ def test_bail_valide_est_prouve(monkeypatch, tmp_path):
     monkeypatch.setenv("NOKIDO_DATA_DIR", str(tmp_path))
     import nokido_hub as hub
     from nokido_agent.app import forge_integrity as fi
-    monkeypatch.setattr(hub, "HUB_TOKEN", "maitre-factice-0123456789", raising=False)
+    monkeypatch.setattr(hub, "HUB_TOKEN", "maitre-factice-0123456789", raising=False)  # gitleaks:allow
     monkeypatch.setattr(hub, "_AGENT_TOKENS", {}, raising=False)
     monkeypatch.setattr(fi, "get_manager", lambda: SimpleNamespace(_secret=b"s"))
     monkeypatch.setattr(fi.CapabilityToken, "decode",

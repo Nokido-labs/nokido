@@ -151,7 +151,7 @@ class RAGMixin:
             ),
             "SSH paramiko asyncssh": (
                 "SSH (Secure Shell) permet l'accès distant sécurisé. "
-                "paramiko: ssh=SSHClient(); ssh.set_missing_host_key_policy(AutoAddPolicy()); "
+                "paramiko: ssh=SSHClient(); ssh_configurer_paramiko(ssh) (forge_core_models : cle d'hote epinglee, jamais AutoAddPolicy); "
                 "ssh.connect(host, username=u, password=p, timeout=3, look_for_keys=False). "
                 "exec_command(cmd) retourne (stdin, stdout, stderr). "
                 "stdout.read().decode() récupère la sortie. "
@@ -278,12 +278,14 @@ class RAGMixin:
             try:
                 import asyncssh as _asyncssh
 
+                from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
                 proxy_conn = await _asyncssh.connect(
                     _lf().settings.ssh_host,
                     port=_lf().settings.ssh_port,
                     username=_lf().settings.ssh_user,
                     client_keys=[str(_lf().settings.private_key_path)],
-                    known_hosts=None,
+                    known_hosts=await _ssh_epingle(_lf().settings.ssh_host, _lf().settings.ssh_port),
                 )
                 await proxy_conn.forward_socks("127.0.0.1", 8080)
                 self._chat_log().write("[green]✅ Proxy SOCKS5 lancé sur 127.0.0.1:8080[/]")

@@ -341,9 +341,12 @@ async def adr_list(status: str = "Accepté") -> str:
     try:
         conn = sqlite3.connect(str(ROOT / "RAG" / "embeddings.db"), timeout=5)
         q = "SELECT adr_id, title, status, ring FROM adr_records"
-        q += "" if status == "tous" else f" WHERE status='{status}'"
+        params: tuple = ()
+        if status != "tous":  # valeur d'outil MCP : liee, jamais interpolee (audit SQL 16/12)
+            q += " WHERE status = ?"
+            params = (str(status),)
         q += " ORDER BY ring, id"
-        rows = conn.execute(q).fetchall()
+        rows = conn.execute(q, params).fetchall()
         conn.close()
         return json.dumps(
             {

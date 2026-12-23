@@ -62,7 +62,8 @@ def test_config_nokido_bot_json_conforme():
     assert cfg["app_id"] == 6014381
     assert cfg["installation_id"] == 187999232
     assert cfg["roles"] == {
-        "publieur": [{"depot": "Nokido-labs/nokido", "branches": ["main"], "tags": ["v*"]}],
+        # bot/pr-main-* : release par PR (REL-PR-001), derogation owner 18/12 (1d994b9b9)
+        "publieur": [{"depot": "Nokido-labs/nokido", "branches": ["main", "bot/pr-main-*"], "tags": ["v*"]}],
         "agents": [{"depot": "Nokido-labs/nokido-private", "branches": ["tache/*"]}],
     }
 

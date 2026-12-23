@@ -160,7 +160,7 @@ async def rag_self_warmup(app, _rag_warmup_done=None) -> None:
         ),
         "SSH paramiko asyncssh": (
             "SSH (Secure Shell) permet l'accès distant sécurisé. "
-            "paramiko: ssh=SSHClient(); ssh.set_missing_host_key_policy(AutoAddPolicy()); "
+            "paramiko: ssh=SSHClient(); ssh_configurer_paramiko(ssh) (forge_core_models : cle d'hote epinglee, jamais AutoAddPolicy); "
             "ssh.connect(host, username=u, password=p, timeout=3, look_for_keys=False). "
             "exec_command(cmd) retourne (stdin, stdout, stderr). "
             "stdout.read().decode() récupère la sortie. "

@@ -23,7 +23,8 @@ def test_la_route_restart_pose_le_marqueur_avant_startService():
     i = SRC.index('if (action === "restart") {')
     bloc = SRC[i:SRC.index('return jsonResp({ ok: true, action: "restart"', i)]
     assert "state.relanceExplicite = true;" in bloc
-    assert bloc.index("state.relanceExplicite = true;") < bloc.index("await startService(state);")
+    # startService porte desormais l'origine de l'ordre (`await startService(state, "POST /supervisor/restart", ...)`).
+    assert bloc.index("state.relanceExplicite = true;") < bloc.index("await startService(state")
 
 
 def test_startService_consomme_le_marqueur_dans_la_condition_stale():

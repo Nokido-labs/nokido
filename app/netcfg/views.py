@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from app.netcfg.visio import VisioParser
+from app.netcfg.visio import VisioParser, chemin_visio_admis
 from app.netcfg.core import Equipment, VendorDetector
 
 router = APIRouter(prefix="/netcfg", tags=["netcfg"])
@@ -145,12 +145,18 @@ async def post_preview(visio_path: str):
     Analyse un fichier Visio et retourne le plan de déploiement (diff).
     C'est une opération en lecture seule (dry-run).
     """
+    # path-injection (CodeQL) : seul le dossier Visio autorise est lisible ; le detail
+    # d'erreur ne renvoie ni le chemin ni le message interne (oracle d'existence).
     try:
-        parser = VisioParser(visio_path)
+        chemin = chemin_visio_admis(visio_path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    try:
+        parser = VisioParser(chemin)
         equipments = parser.parse_minimal()
         return {"status": "success", "equipments_found": len(equipments), "data": equipments}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=400, detail="fichier Visio introuvable ou illisible") from None
 
 
 @router.post("/deploy")

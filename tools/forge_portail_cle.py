@@ -106,24 +106,44 @@ def generer(chemin_pub: Path, ecrire=None, lire=None, remplacer: bool = False) -
     return jkt
 
 
-def enregistrer(chemin_pub: Path) -> dict:
+def enregistrer(chemin_pub: Path, agent: str = AGENT) -> dict:
+    """Enregistre la cle publique d'un agent au registre (spec §6, lot A : enrolement ES256/Ed25519)."""
     if not _sous_system():
         print("REFUS : l'enregistrement se fait sous SYSTEM (profil ps_clm) -- le registre "
               "n'est inscriptible que par SYSTEM et les administrateurs.")
         raise SystemExit(2)
     jwk = json.loads(Path(chemin_pub).read_text(encoding="utf-8"))
-    try:
-        x_ok = len(base64.urlsafe_b64decode(jwk.get("x", "") + "==")) == 32
-    except Exception:  # noqa: BLE001
-        x_ok = False
-    if (not isinstance(jwk, dict) or set(jwk) != {"kty", "crv", "x"}
-            or jwk.get("kty") != "OKP" or jwk.get("crv") != "Ed25519" or not x_ok):
-        print("REFUS : le fichier n'est pas une cle PUBLIQUE Ed25519 nue (kty, crv, x).")
+    if not isinstance(jwk, dict):
+        print("REFUS : le fichier ne contient pas un objet JWK JSON.")
+        raise SystemExit(2)
+    kty = jwk.get("kty")
+    crv = jwk.get("crv")
+    if kty == "OKP" and crv == "Ed25519":
+        try:
+            x_ok = len(base64.urlsafe_b64decode(jwk.get("x", "") + "==")) == 32
+        except Exception:  # noqa: BLE001
+            x_ok = False
+        if set(jwk) != {"kty", "crv", "x"} or not x_ok:
+            print("REFUS : le fichier n'est pas une cle PUBLIQUE Ed25519 nue (kty, crv, x).")
+            raise SystemExit(2)
+        reduite = {"kty": "OKP", "crv": "Ed25519", "x": jwk["x"]}
+    elif kty == "EC" and crv == "P-256":
+        try:
+            x_ok = len(base64.urlsafe_b64decode(jwk.get("x", "") + "==")) == 32
+            y_ok = len(base64.urlsafe_b64decode(jwk.get("y", "") + "==")) == 32
+        except Exception:  # noqa: BLE001
+            x_ok = y_ok = False
+        if set(jwk) != {"kty", "crv", "x", "y"} or not (x_ok and y_ok):
+            print("REFUS : le fichier n'est pas une cle PUBLIQUE EC P-256 nue (kty, crv, x, y).")
+            raise SystemExit(2)
+        reduite = {"kty": "EC", "crv": "P-256", "x": jwk["x"], "y": jwk["y"]}
+    else:
+        print("REFUS : le fichier n'est pas une cle publique Ed25519 ou EC P-256 nue.")
         raise SystemExit(2)
     from nokido_agent.app.forge_agent_keys import enregistrer as _enregistrer
 
-    entree = _enregistrer(AGENT, {"kty": "OKP", "crv": "Ed25519", "x": jwk["x"]})
-    print(f"enregistree : agent {AGENT}, jkt={entree['jkt']}, generation={entree['generation']}")
+    entree = _enregistrer(agent, reduite)
+    print(f"enregistree : agent {agent}, jkt={entree['jkt']}, generation={entree['generation']}")
     return entree
 
 
@@ -137,11 +157,13 @@ def main(argv=None) -> int:
     ap.add_argument("--pub", required=True, help="fichier JSON de la cle publique")
     ap.add_argument("--remplacer", action="store_true",
                     help="--generer : remplacer une cle existante (rotation)")
+    ap.add_argument("--agent", default=AGENT,
+                    help="agent nommee dont la cle publique est enregistre (defaut %(default)s)")
     a = ap.parse_args(argv)
     if a.generer:
         generer(Path(a.pub), remplacer=a.remplacer)
     else:
-        enregistrer(Path(a.pub))
+        enregistrer(Path(a.pub), agent=a.agent)
     return 0
 
 

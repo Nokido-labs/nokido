@@ -605,8 +605,10 @@ class TestStructuralInvariants:
     # nue, un PLAFOND MESURE le 10/12 (taille KB en LF, lignes) : le fichier ne doit plus grandir (cliquet). Le
     # relever exige une mesure ; le baisser (decoupage) se fait en abaissant la valeur.
     MONOLITHES_PLAFOND = {
-        "app/forge_agent_proxy.py": (218, 5000),
-        "app/forge_watch_agent.py": (436, 7900),
+        # 20/12 (CI 681179b23) : +2,4 Ko et +0,4 Ko pendant le gel de la CI (15-20/12), releves au constat ; DETTE
+        # nommee : decoupage de ces deux monolithes, chantier dedie apres la conformite. Ne plus relever sans decoupe.
+        "app/forge_agent_proxy.py": (221, 5000),
+        "app/forge_watch_agent.py": (437, 7900),
     }
     IGNORED_FILES = (
         "app/LaForge.py",                  # monolithe historique, refacto prevu

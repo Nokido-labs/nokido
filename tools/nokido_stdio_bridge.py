@@ -33,13 +33,12 @@ TIMEOUT = 30.0
 RETRY_MAX = 3
 RETRY_DELAY = 1.0  # secondes entre retries
 
-_env_file = ROOT / "Nokido.env"
-if _env_file.exists():
-    for _l in _env_file.read_text(encoding="utf-8").splitlines():
-        _l = _l.strip()
-        if _l.startswith("FORGE_MCP_TOKEN=") and not _l.startswith("#"):
-            HUB_TOKEN = _l.split("=", 1)[1].split("#")[0].strip()
-            break
+try:
+    from nokido_agent.app.forge_secrets import get_secret
+
+    HUB_TOKEN = get_secret("FORGE_MCP_TOKEN") or ""
+except Exception:
+    HUB_TOKEN = ""
 
 
 # ── HTTP helpers ──────────────────────────────────────────────────────────────

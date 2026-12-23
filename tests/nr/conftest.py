@@ -308,3 +308,20 @@ def _pas_de_verdict_reel_depuis_un_test(monkeypatch, tmp_path_factory):
             _census = None
     if _census is not None:
         monkeypatch.setattr(_census, "SORTIE", tmp_path_factory.mktemp("census") / "free_tier_census.json")
+
+
+@pytest.fixture(autouse=True)
+def _journal_taches_jamais_reel(monkeypatch, tmp_path_factory):
+    """Lot C6 (17/12) : les six voies de delegation journalisent leur fin (`_fin_de_voie`) dans le journal CHAINE
+    sandbox/journal_taches.jsonl. Aucun NR n'ecrit le VRAI journal de l'executeur, meme d'une copie privee du module
+    (spec_from_file_location) : un dossier NEUF par test. Un NR qui lit le journal retire la variable et redirige
+    `_RACINE_DEPOT` vers son tmp_path."""
+    monkeypatch.setenv("LAFORGE_JOURNAL_TACHES_DIR", str(tmp_path_factory.mktemp("journal_taches")))
+
+
+@pytest.fixture(autouse=True)
+def _journal_naissance_jamais_reel(monkeypatch, tmp_path_factory):
+    """Lot C3 (17/12) : governed_write journalise chaque ecriture (PROV-NAISS-001) dans
+    sandbox/governed_edit_naissance.jsonl. Aucun NR n'ecrit ce journal reel : un fichier neuf par test."""
+    monkeypatch.setenv("NOKIDO_GOVERNED_EDIT_JOURNAL",
+                       str(tmp_path_factory.mktemp("naissance") / "governed_edit_naissance.jsonl"))

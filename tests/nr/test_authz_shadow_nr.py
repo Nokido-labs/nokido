@@ -43,7 +43,8 @@ _NON_TRANCHEE = "/api/__nr_route_jamais_tranchee__"
 
 
 def test_la_route_synthetique_n_est_pas_tranchee():
-    assert az.authentification_de(_NON_TRANCHEE)[0] not in ("NONE", "REQUIRED")
+    # Temps 2 (decision owner 2026-12-16) : route absente de la matrice -> REQUIRED par defaut.
+    assert az.authentification_de(_NON_TRANCHEE)[0] == "REQUIRED"
 
 
 # --------------------------------------------------------------------------- #
@@ -84,10 +85,10 @@ def test_publique_sans_token_est_allow():
 
 
 def test_route_non_classee_est_unknown_pas_deny():
-    """Une politique jamais tranchee ne peut pas etre « refusee » : un DENY
-    affirmerait une decision que personne n'a prise."""
+    """Temps 2 (decision owner 2026-12-16) : une route absente de la matrice
+    exige une identite par defaut -> SHADOW_DENY en l'absence de jeton."""
     v = az.decider("/api/mcp/toggle", ring=-1, agent="")
-    assert v["decision"] == "AUTHZ_UNKNOWN"
+    assert v["decision"] == "SHADOW_DENY"
 
 
 def test_chaque_route_tranchee_porte_sa_mesure():
@@ -116,19 +117,18 @@ def test_ring_moins_un_est_un_echec_pas_un_privilege(monkeypatch):
 
 
 def test_deny_seulement_sur_une_politique_tranchee(monkeypatch):
-    """SHADOW_DENY n'a de sens que si la route est classee AUTH ou ADMIN."""
-    assert az.decider("/pas/classee", -1, "")["decision"] == "AUTHZ_UNKNOWN"
+    """Temps 2 (decision owner 2026-12-16) : SHADOW_DENY s'applique par defaut
+    aux routes absentes de la matrice ainsi qu'a AUTH_REQUISE."""
+    assert az.decider("/pas/classee", -1, "")["decision"] == "SHADOW_DENY"
     monkeypatch.setitem(az.AUTH_REQUISE, "/pas/classee", "tranchee")
     assert az.decider("/pas/classee", -1, "")["decision"] == "SHADOW_DENY"
 
 
 def test_token_valide_ne_suffit_pas_si_la_politique_n_est_pas_tranchee():
-    """Changement de modele du 2026-09-02 : etre authentifie n'autorise pas une
-    route dont l'authentification n'a jamais ete decidee. Auparavant, une
-    identite prouvee suffisait -- ce qui autorisait implicitement les 35 routes
-    classees LOCAL sur la seule foi d'un appelant observe."""
+    """Temps 2 (decision owner 2026-12-16) : une route absente de la matrice
+    exige une identite par defaut (REQUIRED) -> identite prouvee = SHADOW_ALLOW."""
     v = az.decider(_NON_TRANCHEE, ring=1, agent="CLAUDE", via="capability_token")
-    assert v["decision"] == "AUTHZ_UNKNOWN"
+    assert v["decision"] == "SHADOW_ALLOW"
 
 
 def test_token_valide_autorise_une_route_tranchee(monkeypatch):
@@ -162,23 +162,32 @@ def test_appel_interne_legitime_n_est_pas_refuse():
     que le superviseur porte son identite, cette route est TRANCHEE (REQUIRED)
     et sort donc en DENY sans jeton -- c'est le comportement voulu. On prend
     une route encore non tranchee pour continuer a couvrir le cas.
+    Temps 2 (decision owner 2026-12-16) : une route ABSENTE de la matrice exige
+    desormais une identite ; le cas « interne observe, non tranche » vit dans
+    INTERNE_OBSERVE, qui reste UNKNOWN.
     """
-    v = az.decider(_NON_TRANCHEE, ring=-1, agent="")
+    route = "/api/__nr_interne_observe__"
+    import pytest as _pt
+    with _pt.MonkeyPatch.context() as mp:
+        mp.setitem(az.INTERNE_OBSERVE, route, "appelant interne observe (NR)")
+        v = az.decider(route, ring=-1, agent="")
     assert v["decision"] == "AUTHZ_UNKNOWN"
     assert v["decision"] != "SHADOW_DENY"
 
 
 def test_route_connue_mais_identite_prouvee_sur_route_non_classee():
+    # Temps 2 (decision owner 2026-12-16) : defaut REQUIRED -> identite prouvee = SHADOW_ALLOW.
     v = az.decider("/route/non/classee", ring=1, agent="CLAUDE")
-    assert v["decision"] == "AUTHZ_UNKNOWN"
+    assert v["decision"] == "SHADOW_ALLOW"
 
 
 def test_scope_et_ring_insuffisants_ne_sont_pas_inventes():
     """La matrice des capabilities n'existe pas encore : un verdict « scope
     insuffisant » serait fabrique, pas mesure."""
+    # Temps 2 (decision owner 2026-12-16) : identite prouvee sur route absente = SHADOW_ALLOW ; aucun verdict de scope.
     v = az.decider("/route/non/classee", ring=4, agent="AGENT_FAIBLE")
-    assert v["decision"] == "AUTHZ_UNKNOWN"
-    assert "non classee" in v["reason"]
+    assert v["decision"] == "SHADOW_ALLOW"
+    assert "scope" not in v["reason"].lower()
 
 
 def test_toute_decision_porte_une_raison():
@@ -235,10 +244,10 @@ def test_la_decision_est_identique_quel_que_soit_l_appelant():
 
 
 def test_un_appelant_inconnu_reste_unknown_ni_allow_ni_deny():
-    """Le troisieme cas du mandat : pid connu mais identite absente sur une
-    route interne NON TRANCHEE -> UNKNOWN, jamais un verdict automatique."""
+    """Temps 2 (decision owner 2026-12-16) : route absente de la matrice +
+    identite absente -> SHADOW_DENY (observation des appelants sans jeton)."""
     v = az.decider(_NON_TRANCHEE, ring=-1, agent="")
-    assert v["decision"] == "AUTHZ_UNKNOWN"
+    assert v["decision"] == "SHADOW_DENY"
 
 
 # --------------------------------------------------------------------------- #

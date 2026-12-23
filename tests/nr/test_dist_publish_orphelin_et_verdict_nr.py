@@ -205,10 +205,66 @@ def test_le_chemin_BOT_refuse_sans_jamais_joindre_le_hub(tmp_path, monkeypatch, 
         raise fga.GitHubAppError("simule : hub non joint")
 
     monkeypatch.setattr(fga, "bot_publier_arbre_via_hub", _faux_bot)
+    # Mode DIRECT declare ici : la politique vivante (active depuis le 22/12) ne decide pas de ce NR.
+    monkeypatch.setattr(fga, "CHEMIN_POLITIQUE_RELEASE_PR", tmp_path / "politique_absente.json")
     monkeypatch.setattr(fdp, "run", _faux_run({("rev-parse", "HEAD"): (0, "21450f4aaaaaaaaa\n")}, []))
     with pytest.raises(SystemExit) as e:
         fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True)
     assert "ECHEC bot publieur" in str(e.value) and len(appels) == 1
+
+
+def _politique_pr_active(tmp_path, monkeypatch, fga, reponse_pr):
+    """Politique REL-PR active (fichier temporaire), bot direct et bot ref ESPIONNÉS, journal temporaire."""
+    import json as _json
+    pol = tmp_path / "release_par_pr.json"
+    pol.write_text(_json.dumps({"actif": True, "controles_requis": ["ci"]}), encoding="utf-8")
+    monkeypatch.setattr(fga, "CHEMIN_POLITIQUE_RELEASE_PR", pol)
+    monkeypatch.setattr(fga, "JOURNAL_RELEASE_PR", tmp_path / "release_par_pr.jsonl")
+    vus = {"direct": [], "pr": [], "ref": []}
+
+    def _direct(*a, **k):
+        vus["direct"].append(a)
+        return {"oid_final": "a" * 40, "verdict": True, "verified": True}
+
+    def _pr(*a, **k):
+        vus["pr"].append((a, k))
+        return dict(reponse_pr)
+
+    def _ref(*a, **k):
+        vus["ref"].append(a)
+        raise fga.GitHubAppError("simule : arret apres la pose du tag")
+
+    monkeypatch.setattr(fga, "bot_publier_arbre_via_hub", _direct)
+    monkeypatch.setattr(fga, "bot_publier_par_pr_via_hub", _pr)
+    monkeypatch.setattr(fga, "bot_ref_via_hub", _ref)
+    return vus
+
+
+_PR_ATTENTE = {"merged": False, "verdict": "EN_ATTENTE_CONTROLES", "pr_number": 7, "pr_url": "u",
+               "branche_pr": "bot/pr-main-21450f4a", "oid_final": "c" * 40, "merge_method": "merge"}
+
+
+def test_REL_PR_politique_active_PENDANTE_sans_publication_directe_ni_tag(tmp_path, monkeypatch, _porte_ouverte, capsys):
+    """REL-PR-001/004 : politique active => 0 appel direct sur main ; PR en attente => ni tag ni « PUBLIE »."""
+    import forge_github_app as fga
+    vus = _politique_pr_active(tmp_path, monkeypatch, fga, _PR_ATTENTE)
+    monkeypatch.setattr(fdp, "run", _faux_run({("rev-parse", "HEAD"): (0, "21450f4aaaaaaaaa\n")}, []))
+    fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True)
+    assert vus["direct"] == [] and len(vus["pr"]) == 1 and vus["ref"] == []
+    assert vus["pr"][0][0][1] == "main" and vus["pr"][0][1]["controles_requis"] == ["ci"]
+    assert "PENDANTE" in capsys.readouterr().out
+
+
+def test_REL_PR_politique_active_FUSION_tag_sur_le_commit_de_fusion(tmp_path, monkeypatch, _porte_ouverte):
+    """REL-PR-003 : fusion faite => le tag vise sha_merge, jamais oid_final de la branche bot/pr-."""
+    import forge_github_app as fga
+    fusion = dict(_PR_ATTENTE, merged=True, verdict="FUSIONNE", sha_merge="d" * 40)
+    vus = _politique_pr_active(tmp_path, monkeypatch, fga, fusion)
+    monkeypatch.setattr(fdp, "run", _faux_run({("rev-parse", "HEAD"): (0, "21450f4aaaaaaaaa\n")}, []))
+    with pytest.raises(SystemExit):
+        fdp.push_remotes(tmp_path, REMOTES, "0.20.2", do_push=True)
+    assert vus["direct"] == [] and len(vus["ref"]) == 1
+    assert vus["ref"][0][2] == "d" * 40
 
 
 def test_un_ls_remote_refuse_donne_ILLISIBLE_jamais_PUBLIE(tmp_path, monkeypatch,

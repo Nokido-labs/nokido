@@ -125,7 +125,10 @@ def test_corps_illisible_et_absent(tmp_path, monkeypatch):
 def test_taches_contenu_et_version(tmp_path):
     db = _taches(tmp_path)
     p = res.projeter_taches(db)
-    assert p["taches"] == [{"job_id": "t1", "agent": "A", "status": "running", "depend_de": '["t2"]'}]
+    # 17/12 : 6e389ead8 (SB-3) ajoute l'etat statebus a chaque tache ; NR non realigne depuis
+    assert [{k: v for k, v in t.items() if k != "statebus"} for t in p["taches"]] == [
+        {"job_id": "t1", "agent": "A", "status": "running", "depend_de": '["t2"]'}]
+    assert p["taches"][0]["statebus"]["tache"] == "t1"
     assert [t["job_id"] for t in p["transitions"]] == ["t1", "t2"]
     v1 = res.version_taches(p)
     _sql(db, "UPDATE tasks SET updated_at='2026-12-08T09:00:00'")
@@ -201,6 +204,42 @@ def test_taches_completed_de_l_executeur_est_terminal(tmp_path):
 
 
 # (d)
+def _etat_agy(dossier, tache, **champs):
+    etat = {"tache": tache, "modele_demande": "UNKNOWN", "modele_effectif": "gemini-4-hydrogen-low",
+            "conversation": "c1", "etape_courante": 4, "dernier_outil": "call_mcp_tool", "n_outils": 2,
+            "inconnus": 0, "tokens": "UNKNOWN", "statut": "UNKNOWN", "dernier_signe": time.time() - 5}
+    etat.update(champs)
+    (dossier / ("agy_%s.etat.json" % tache)).write_text(json.dumps(etat), encoding="utf-8")
+
+
+def test_taches_sert_l_etat_statebus_agy_sb3(tmp_path):
+    """SB-3 (docs/gouvernance/CONTRAT_STATEBUS_AGY_STREAM_2026-12-15.md) : l'etat agy_<tache>.etat.json que publie
+    l'executeur pendant la session est lisible par nokido://taches, et sa progression change la version."""
+    db = _taches(tmp_path)
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    _etat_agy(jobs, "t1")
+    sb = res.projeter_taches(db, dossier_agy=jobs)["taches"][0]["statebus"]
+    assert (sb["etape_courante"], sb["dernier_outil"], sb["n_outils"]) == (4, "call_mcp_tool", 2)
+    assert 0 <= sb["age_s"] < 60
+    v1 = res.version_taches(res.projeter_taches(db, transitions=False, dossier_agy=jobs))
+    _etat_agy(jobs, "t1", n_outils=3, etape_courante=6)
+    assert res.version_taches(res.projeter_taches(db, transitions=False, dossier_agy=jobs)) != v1
+
+
+def test_taches_statebus_absent_illisible_et_sans_signe(tmp_path):
+    """Pas de session agy : aucune cle inventee. Fichier corrompu : ILLISIBLE, jamais avale. Sans signe : UNKNOWN."""
+    db = _taches(tmp_path)
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    assert "statebus" not in res.projeter_taches(db, dossier_agy=jobs)["taches"][0]
+    (jobs / "agy_t1.etat.json").write_text("{tronque", encoding="utf-8")
+    assert res.projeter_taches(db, dossier_agy=jobs)["taches"][0]["statebus"] == {
+        "etat": "ILLISIBLE", "motif": "JSONDecodeError"}
+    _etat_agy(jobs, "t1", dernier_signe=None)
+    assert res.projeter_taches(db, dossier_agy=jobs)["taches"][0]["statebus"]["age_s"] == "UNKNOWN"
+
+
 def test_corps_version_arrondie(tmp_path):
     p = _corps(tmp_path, 0.83)
     assert "declarees seules" in p["perimetre"]

@@ -68,6 +68,10 @@ def _statusline_amont():
             # Une statusline qui plante est une statusline qu'on retire.
             input=_BRUT, capture_output=True, text=True, timeout=4,
             errors="replace",
+            # 20/12 : `-WindowStyle Hidden` ne cache la console qu'APRES le demarrage de PowerShell ; elle
+            # s'ouvrait d'abord, visible, a chaque rafraichissement (sortie fenetres_owner_20.ps1 : un
+            # powershell.exe toutes les 1 a 7 s en session 1). CREATE_NO_WINDOW l'empeche a la creation.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return (r.stdout or "").strip()
     except Exception:  # noqa: BLE001 - muet-ok

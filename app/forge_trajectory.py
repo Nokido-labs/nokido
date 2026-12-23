@@ -84,7 +84,9 @@ ALLOWED_METHODS = {
     "result": {"params": {"job_id": "str", "data": "dict"}, "ring": 0, "organ": "*"},
     "error": {"params": {"job_id": "str", "reason": "str"}, "ring": 0, "organ": "*"},
     # OPSEC Rules of Engagement (Phase 6)
-    "set_opsec_level": {"params": {"level": "str", "reason": "str?"}, "ring": 0, "organ": "membrane"},
+    # 20/12 decision owner : changer l'OPSEC exige la capacite owner = sommet de l'echelle GOAP (4), plus ring 0
+    # (admis a toute capacite). Correspondance echelle GOAP <-> identite owner : INCONNUE, a etablir (EXG-C20).
+    "set_opsec_level": {"params": {"level": "str", "reason": "str?"}, "ring": 4, "organ": "membrane"},
     "opsec_status": {"params": {}, "ring": 1, "organ": "membrane"},
     "sanitize_text": {"params": {"text": "str", "level": "str?"}, "ring": 1, "organ": "membrane"},
     "detect_lab": {"params": {"text": "str"}, "ring": 1, "organ": "membrane"},
@@ -275,16 +277,41 @@ def register_dispatcher(method: str, fn: DispatcherFn) -> None:
     _dispatchers[method] = fn
 
 
-async def dispatch_intent(intent: Dict[str, Any]) -> Dict[str, Any]:
+async def dispatch_intent(intent: Dict[str, Any], *, capacite: int | None = None) -> Dict[str, Any]:
     """Route intent JSON-RPC vers son organe registered + hooks motivation auto.
 
     Si dispatcher inconnu → {jsonrpc, error: -32601 method not found}.
     Hook reward/punish auto via forge_motivation (mesure élégance + escalation frustration).
     Hook is_dead_end : si méthode flagée morte, refuse direct.
     """
+    import os
+
     method = intent.get("method")
     if not method:
         return {"jsonrpc": "2.0", "id": intent.get("id"), "error": {"code": -32600, "message": "no method"}}
+
+    # EXG-C20 (SPEC constitution) : liste BLANCHE + capacite de l'appelant, sous UN drapeau lu a chaque appel
+    # (observer par defaut : le refus est journalise, l'appel passe, le bruit se mesure avant d'imposer). Le ring
+    # exige est celui DECLARE par ALLOWED_METHODS (echelle GOAP) ; une methode hors liste exige l'infini.
+    # La capacite vient du code appelant (parametre), jamais de l'intent (params.ring / _ring ignores).
+    mode = os.environ.get("NOKIDO_DISPATCH_CAPACITE", "observer")
+    if capacite is None:
+        capacite = 0
+    declare = ALLOWED_METHODS.get(method)
+    ring_requis = declare.get("ring", float("inf")) if isinstance(declare, dict) else float("inf")
+    if not isinstance(ring_requis, int):
+        ring_requis = float("inf")
+    if declare is None or capacite < ring_requis:
+        motif = (f"method '{method}' hors ALLOWED_METHODS" if declare is None else
+                 f"capacite insuffisante pour '{method}' (requis: {ring_requis}, recu: {capacite})")
+        if mode == "imposer":
+            return {
+                "jsonrpc": "2.0",
+                "id": intent.get("id"),
+                "error": {"code": -32003, "message": motif},
+            }
+        # Libelle FIXE nomme par la SPEC EXG-C20 : c'est lui qu'on compte sur une fenetre reelle avant `imposer`.
+        __import__("logging").getLogger(__name__).warning("dispatch_capacite_refus_observe : %s", motif)
 
     # Extract target pour failure tracking (best-effort)
     params = intent.get("params", {})

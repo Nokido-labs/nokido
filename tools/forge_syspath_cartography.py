@@ -521,7 +521,7 @@ def main() -> int:
     )
     for cle in ("par_portee", "par_verdict", "par_motif"):
         detail = ", ".join(f"{k}={v}" for k, v in rapport[cle].items() if v)
-        print(f"  {cle[4:]:<10} {detail}")
+        print(f"  {cle[4:]:<10} {detail}")  # fragment-ok: cle = nom de rubrique prefixe, pas un secret
 
     print("\n  ventilation — l'ambiguite du CORPS n'est pas l'insuffisance de l'OUTIL :")
     for intention in INTENTIONS:

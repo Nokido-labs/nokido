@@ -55,7 +55,7 @@ except SyntaxError as e:
 if not errors:
     # Vérifier chaque import forge_* individuellement
     import re
-    imports = re.findall(r'from (forge_\w+) import', txt)
+    imports = re.findall(r'from (forge_\\w+) import', txt)
     for mod in set(imports):
         try:
             __import__(mod)

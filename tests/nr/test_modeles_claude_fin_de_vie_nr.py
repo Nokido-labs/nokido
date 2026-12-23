@@ -15,6 +15,12 @@ ZONES = ("app", "tools", "config", "proxy_deno")
 EXTENSIONS = {".py", ".toml", ".json", ".yaml", ".yml", ".ts", ".ini", ".env", ".ps1"}
 
 
+import pytest  # noqa: E402
+
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def _liste_fictive(tmp_path, fin):
     f = tmp_path / "fins.json"
     f.write_text(json.dumps({"modeles": [

@@ -27,6 +27,7 @@ __FORGE_COLOR__ = "qualite/preuve-de-certification"
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 # v2 (2026-09-19) : `verdict` portait TROIS semantiques — « la suite n'a pas ete
@@ -35,7 +36,12 @@ from pathlib import Path
 # niveau des blocs. Et `source_sha` devient `target_sha` + `observed_head` : le
 # premier est DEMANDE, le second MESURE — un manifeste d'echec portant
 # `source_sha` se lirait « le sujet mesure etait S », ce qui serait faux.
-SCHEMA = 2
+# v3 (2026-12-17, lot C2) : `execution_id` devient REQUIS (PROV-EXEC-001) ; champs `observed_parents`, `materials`,
+# `dependency_lock_hash_v2`. NON RETROACTIF : une preuve schema 2, ecrite et signee avant ce lot sans identifiant
+# d'execution, reste lue et certifiable avec les exigences de SON schema (`_CHAMPS_REQUIS_PAR_SCHEMA`) ; mais aucune
+# NOUVELLE signature n'est donnee sans `execution_id` (`signer`). Tout autre schema est refuse.
+SCHEMA = 3
+SCHEMAS_LUS = (2, 3)
 
 # Ce que le PROCESSUS DE PREUVE a pu faire. Rien a voir avec un resultat de test.
 PROCESS_STATES = ("NO_CAPTURE", "CAPTURE_REFUSED", "CAPTURED")
@@ -53,9 +59,12 @@ CERTIFICATION_STATES = ("NON_CERTIFIANT", "SUITE_PARTIELLE", "SUITE_INCOMPLETE",
 # arrive avec le chantier B. L'omettre en silence serait le pretendre couvert ;
 # il figure donc dans `non_couvert`, et un appelant plus exigeant (la promotion
 # dist) le reclame explicitement via `exiger=`.
-CHAMPS_REQUIS = ("target_sha", "observed_head", "test_plan_hash",
-                 "ci_contract_hash", "environment_fingerprint",
-                 "process_state", "certification_state")
+_CHAMPS_REQUIS_V2 = ("target_sha", "observed_head", "test_plan_hash",
+                     "ci_contract_hash", "environment_fingerprint",
+                     "process_state", "certification_state")
+# PROV-EXEC-001 : sans identifiant d'execution, la preuve n'est rattachable a aucun run.
+CHAMPS_REQUIS = _CHAMPS_REQUIS_V2 + ("execution_id",)
+_CHAMPS_REQUIS_PAR_SCHEMA = {2: _CHAMPS_REQUIS_V2, 3: CHAMPS_REQUIS}
 
 
 def hash_canonique(objet) -> str:
@@ -122,11 +131,17 @@ def contexte_reprise(contexte):
     peut donc pas juger une reprise, et `reprenable()` l'ignorait (SPEC_CI_ACCELEREE_2026-12-12 l.104). Cette
     projection garde ce qui fait diverger un verdict -- interpreteur, env, empreintes des postes du profil -- et
     retire le compte et les textes libres (motifs, NON_COUVERT), qui ne jugent rien. Un contexte qui n'est pas un
-    dict est ILLISIBLE : None, jamais un hash de substitution (la reprise le lit NON_MESURE et refuse)."""
+    dict est ILLISIBLE : None, jamais un hash de substitution (la reprise le lit NON_MESURE et refuse).
+
+    PROV-CTX-FAIT-001 (22/12) : un poste qui porte `fait_juge` entre par ce fait et non par ses octets -- une note
+    ajoutee a MEMORY.md refusait la preuve. Un poste non mesure ou ILLISIBLE rend None : deux aveugles ne sont pas
+    identiques."""
     if not isinstance(contexte, dict):
         return None
-    postes = {nom: (d.get("empreinte") if isinstance(d, dict) else d)
+    postes = {nom: (d.get("fait_juge", d.get("empreinte")) if isinstance(d, dict) else d)
               for nom, d in (contexte.get("postes") or {}).items()}
+    if any(v is None or str(v).startswith("ILLISIBLE") for v in postes.values()):
+        return None
     return hash_canonique({"postes": postes, "interpreteur": contexte.get("interpreteur"),
                            "env": contexte.get("env"), "env_empreinte": contexte.get("env_empreinte")})
 
@@ -191,7 +206,8 @@ def manifeste(target_sha, process_state, certification_state, test_plan_hash,
               failure_stage=None, proof_root=None, execution_id=None,
               dependency_lock_hash=None, dependency_match=None,
               contrat_illisible=(), extra=None, substrat=None,
-              proof_write_error=None, observed_tree=None, contexte_reprise_hash=None) -> dict:
+              proof_write_error=None, observed_tree=None, contexte_reprise_hash=None,
+              observed_parents=None, materials=None, dependency_lock_hash_v2=None) -> dict:
     """Le manifeste, sans jugement : il DECLARE, `certifie()` decide.
 
     Il s'ecrit sur TOUS les chemins de sortie, y compris rouges : une preuve qui
@@ -209,6 +225,10 @@ def manifeste(target_sha, process_state, certification_state, test_plan_hash,
         # `HEAD^{tree}` : l'identite du CONTENU suivi. Un sha change avec le message, l'auteur, la date ; l'arbre
         # non. Deux sha du meme arbre jugent les memes fichiers (verdict par arbre, owner 2026-11-10).
         "observed_tree": str(observed_tree or "") or None,
+        # PROV-GIT-001 : parents du commit juge (None = non mesure, jamais [] qui dirait « commit racine »).
+        "observed_parents": list(observed_parents) if observed_parents is not None else None,
+        # PROV-FILI-001 : attestations AMONT citees ({uri, digest}) ; [] = aucune citee.
+        "materials": list(materials or ()),
         "process_state": process_state,
         "certification_state": certification_state,
         # OBSERVATION, pas synthese : ne transforme jamais un echec d'IDENTITE en
@@ -219,6 +239,10 @@ def manifeste(target_sha, process_state, certification_state, test_plan_hash,
         "test_plan_hash": test_plan_hash,
         "ci_contract_hash": ci_contract_hash,
         "dependency_lock_hash": dependency_lock_hash,
+        # PROV-LOCKH-001 : empreinte VERSIONNEE couvrant aussi les --hash= et les index (`forge_ci_lock.hash_lock_v2`).
+        # `dependency_lock_hash` (v1, paquets + racines) reste GELE : le changer aurait rendu DIVERGENTES toutes les
+        # preuves et toutes les cles d'env existantes.
+        "dependency_lock_hash_v2": dependency_lock_hash_v2,
         # Le hash dit QUEL environnement est requis ; il ne dit rien sur celui
         # qui a servi. `dependency_match` porte cette seconde affirmation —
         # CONFORME | DIVERGENT | ILLISIBLE — sans laquelle le hash serait une
@@ -269,13 +293,14 @@ def certifie(m, exiger=()):
     promotion peut EXIGER davantage (`exiger=("dependency_lock_hash",)`).
     """
     m = m or {}
-    if m.get("schema_version") != SCHEMA:
-        return False, ("schema %r inconnu (attendu %d) — un manifeste qu'on ne "
+    requis = _CHAMPS_REQUIS_PAR_SCHEMA.get(m.get("schema_version")) if m.get("schema_version") in SCHEMAS_LUS else None
+    if requis is None:
+        return False, ("schema %r inconnu (lus : %s) — un manifeste qu'on ne "
                        "sait pas lire n'est pas un manifeste valide"
-                       % (m.get("schema_version"), SCHEMA))
+                       % (m.get("schema_version"), ", ".join(str(s) for s in SCHEMAS_LUS)))
     if m.get("incoherences"):
         return False, ("manifeste INCOHERENT : %s" % "; ".join(m["incoherences"][:2]))
-    manques = [c for c in tuple(CHAMPS_REQUIS) + tuple(exiger) if not m.get(c)]
+    manques = [c for c in tuple(requis) + tuple(exiger) if not m.get(c)]
     if manques:
         return False, "champ(s) absent(s) : %s" % ", ".join(sorted(set(manques)))
     if m["process_state"] != "CAPTURED":
@@ -298,6 +323,13 @@ def certifie(m, exiger=()):
         return False, ("lock declare mais environnement %s : un hash de lock sans "
                        "reconciliation n'affirme rien sur ce qui est installe"
                        % (m.get("dependency_match") or "NON RECONCILIE"))
+    # PROV-ETAT-001 : `dependency_match` n'est pas cru sur parole. Une preuve qui dit CONFORME mais porte l'ecart
+    # (extra.dependances : ecarts/manquants) se contredit. Ici, dans le juge UNIQUE : la promotion, la reprise et la
+    # signature le voient toutes (ci_local n'ecrit `dependances` que hors CONFORME : aucune preuve legitime touchee).
+    _dep = ((m.get("extra") or {}).get("dependances")) or {}
+    if isinstance(_dep, dict) and (_dep.get("ecarts") or _dep.get("manquants")):
+        return False, ("dependency_match CONFORME contredit par extra.dependances (ecarts/manquants) : "
+                       "la preuve se contredit")
     if m["certification_state"] != "SUITE_COMPLETE":
         return False, ("certification_state %s : seule une suite COMPLETE certifie "
                        "(une execution partielle ou coupee n'a pas tout mesure)"
@@ -445,6 +477,17 @@ def ecrire(chemin, m):
     """(ok, motif). Ecrit puis RELIT : conclure sur l'absence d'erreur d'ecriture
     est precisement ce qui laisse passer une preuve tronquee."""
     p = Path(chemin)
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        reel = (Path(__file__).resolve().parent.parent / "ci_proof.json")
+        try:
+            vise = p.resolve()
+        except OSError:
+            vise = p
+        if vise == reel:
+            tmp = os.environ.get("CI_PROOF_TMP")
+            if not tmp:
+                return False, "REFUS: ecriture du vrai ci_proof.json sous pytest sans redirection"
+            p = Path(tmp) / "ci_proof.json"
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(m, indent=2, ensure_ascii=False, sort_keys=True)
@@ -493,15 +536,28 @@ def _signature_hub():
     return sh
 
 
+def _utc(t) -> str:
+    """PROV-TEMPS-001 : instant en ISO 8601 UTC, lisible sans conversion."""
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def charge_signee(m, octets, arbre, maintenant=None) -> dict:
     import time
+    iat = int(time.time() if maintenant is None else maintenant)
     return {"sha": m.get("target_sha"), "observed_head": m.get("observed_head"),
-            "observed_tree": m.get("observed_tree"), "verdict": m.get("certification_state"),
+            "observed_tree": m.get("observed_tree"),
+            # PROV-GIT-001 / PROV-FILI-001 : arbre, parents et attestations amont DANS le contenu signe.
+            "git_tree": m.get("observed_tree"), "parents": m.get("observed_parents"),
+            "materials": list(m.get("materials") or ()),
+            "horodatage_utc": _utc(iat),  # PROV-TEMPS-001
+            "verdict": m.get("certification_state"),
             "test_plan_hash": m.get("test_plan_hash"), "ci_contract_hash": m.get("ci_contract_hash"),
             "environment_fingerprint": m.get("environment_fingerprint"),
-            "dependency_lock_hash": m.get("dependency_lock_hash"), "arbre": arbre,
+            "dependency_lock_hash": m.get("dependency_lock_hash"),
+            "dependency_lock_hash_v2": m.get("dependency_lock_hash_v2"), "arbre": arbre,
             "execution_id": m.get("execution_id"), "proof_sha256": hashlib.sha256(octets).hexdigest(),
-            "iat": int(time.time() if maintenant is None else maintenant)}
+            "iat": iat}
 
 
 def signer(chemin, signataire, arbre, maintenant=None, octets=None):
@@ -518,7 +574,9 @@ def signer(chemin, signataire, arbre, maintenant=None, octets=None):
     if arbre != "INCHANGE":
         return None, ("arbre %s entre T0 et T_fin : le sujet juge n'est pas prouve identique, rien n'est signe"
                       % arbre)
-    ok, motif = certifie(m)
+    # Regle datee par le schema (lot C2, 17/12) : une preuve schema 2 deja signee reste lue (`certifie`), mais toute
+    # NOUVELLE signature exige `execution_id`, quel que soit le schema declare.
+    ok, motif = certifie(m, exiger=("execution_id",))
     if not ok:
         return None, "preuve non certifiee, rien n'est signe : %s" % motif
     return _signature_hub().emettre_jws(charge_signee(m, octets, arbre, maintenant), signataire,
@@ -537,6 +595,82 @@ def verifier_signature(chemin, jeton, jwks):
     if hashlib.sha256(octets).hexdigest() != charge.get("proof_sha256"):
         return None, "proof_sha256 different : ci_proof.json modifie depuis la signature"
     return charge, None
+
+
+TYP_STATEMENT_TEST_RESULT = "https://in-toto.io/attestation/test-result/v0.1"
+
+
+def statement_intoto(m, octets, arbre, maintenant=None) -> dict:
+    """Statement in-toto v1 pour la preuve CI (PROV-SIGN-001 / PROV-SUJET-001 : sha256 + sha512)."""
+    digest = {
+        "sha256": hashlib.sha256(octets).hexdigest(),
+        "sha512": hashlib.sha512(octets).hexdigest(),
+    }
+    if m.get("observed_head"):
+        digest["gitCommit"] = m.get("observed_head")
+    if m.get("observed_tree"):
+        digest["gitTree"] = m.get("observed_tree")
+    return {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": "ci_proof.json", "digest": digest}],
+        "predicateType": TYP_STATEMENT_TEST_RESULT,
+        "predicate": charge_signee(m, octets, arbre, maintenant),
+    }
+
+
+def signer_dsse(chemin, signataire, arbre, maintenant=None, octets=None, signataires_sup=()):
+    """(enveloppe_dsse, None) ou (None, motif). Enveloppe DSSE (application/vnd.in-toto+json) verifiable par un tiers
+    avec la seule cle publique ; memes gardes fail-closed que `signer` (TOCTOU, arbre INCHANGE, execution_id)."""
+    try:
+        octets = Path(chemin).read_bytes() if octets is None else octets
+        m = json.loads(octets)
+    except (OSError, ValueError) as e:
+        return None, "preuve illisible (%s) : rien n'est signe" % type(e).__name__
+    if not isinstance(m, dict):
+        return None, "preuve inattendue (%s) : rien n'est signe" % type(m).__name__
+    if arbre != "INCHANGE":
+        return None, ("arbre %s entre T0 et T_fin : le sujet juge n'est pas prouve identique, rien n'est signe"
+                      % arbre)
+    ok, motif = certifie(m, exiger=("execution_id",))
+    if not ok:
+        return None, "preuve non certifiee, rien n'est signe : %s" % motif
+    sh = _signature_hub()
+    stmt = statement_intoto(m, octets, arbre, maintenant)
+    return sh.emettre_dsse(stmt, [signataire, *tuple(signataires_sup or ())],
+                           payload_type=sh.DSSE_PAYLOAD_TYPE_INTOTO), None
+
+
+def verifier_dsse(chemin, enveloppe, jwks, *, algorithmes_autorises=("ES256",), seuil=1, verificateurs=None):
+    """(statement, None) ou (None, motif) — verification DSSE par cle publique seule (HMAC jamais VERIFIED)."""
+    sh = _signature_hub()
+    stmt, motif = sh.verifier_dsse(
+        enveloppe,
+        jwks,
+        payload_type_attendu=sh.DSSE_PAYLOAD_TYPE_INTOTO,
+        algorithmes_autorises=algorithmes_autorises,
+        seuil=seuil,
+        verificateurs=verificateurs,
+    )
+    if motif:
+        return None, motif
+    if stmt.get("_type") != "https://in-toto.io/Statement/v1":
+        return None, "Statement in-toto invalide (%r)" % (stmt.get("_type"),)
+    sujets = stmt.get("subject")
+    if not isinstance(sujets, list) or not sujets or not isinstance(sujets[0], dict):
+        return None, "sujet absent du Statement in-toto"
+    dig = sujets[0].get("digest") or {}
+    try:
+        octets = Path(chemin).read_bytes()
+    except OSError as e:
+        return None, "preuve illisible (%s)" % type(e).__name__
+    if hashlib.sha256(octets).hexdigest() != dig.get("sha256"):
+        return None, "sha256 different : ci_proof.json modifie depuis la signature DSSE"
+    if dig.get("sha512") and hashlib.sha512(octets).hexdigest() != dig.get("sha512"):
+        return None, "sha512 different : ci_proof.json modifie depuis la signature DSSE"
+    pred = stmt.get("predicate") or {}
+    if pred.get("proof_sha256") != dig.get("sha256"):
+        return None, "incoherence entre subject.digest.sha256 et predicate.proof_sha256"
+    return stmt, None
 
 
 JWKS_VERSIONNE = Path(__file__).resolve().parents[1] / "config" / "ci" / "hub_jwks.json"
@@ -582,6 +716,13 @@ def reprenable(m, sha, attendu):
         if not attendu.get(cle) or m.get(champ) != attendu[cle]:
             return False, "%s different (preuve %s, repreneur %s)" % (
                 champ, str(m.get(champ))[:12], str(attendu.get(cle))[:12])
+    # PROV-LOCKH-001 : l'integrite du lock (--hash=, index) se juge par l'empreinte v2. Une preuve qui la porte l'exige
+    # chez le repreneur ; une preuve schema >= 3 qui ne la porte pas face a un repreneur qui la mesure est refusee.
+    # Seules les preuves schema 2 (d'avant ce lot) restent jugees par v1 seule : non retroactif, ecart DIT.
+    if m.get("dependency_lock_hash_v2") or (m.get("schema_version") != 2 and attendu.get("lock_v2")):
+        if not attendu.get("lock_v2") or m.get("dependency_lock_hash_v2") != attendu["lock_v2"]:
+            return False, "dependency_lock_hash_v2 different (preuve %s, repreneur %s) : --hash= ou index change" % (
+                str(m.get("dependency_lock_hash_v2"))[:12], str(attendu.get("lock_v2"))[:12])
     if attendu.get("match") != "CONFORME":
         return False, ("environnement du repreneur %s au lock : il ne peut rien reprendre"
                        % (attendu.get("match") or "NON RECONCILIE"))

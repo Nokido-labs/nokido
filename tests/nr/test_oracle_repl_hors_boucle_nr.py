@@ -29,6 +29,8 @@ def test_oracle_execute_hors_du_thread_de_la_boucle(monkeypatch, tmp_path):
 
     monkeypatch.setattr(sx, "spawn_as_sandbox", _faux)
     monkeypatch.setattr(sx, "WORKSPACE", tmp_path)
+    # SEC-COF-017 (17/12) : identifiants factices du compte Exec -- plus de repli muet sur Offline si illisibles.
+    monkeypatch.setattr(sx, "_load_creds", lambda: {sx.USER_EXEC: "x"})
     reg = ToolRegistry.__new__(ToolRegistry)
     reg.root = ROOT
 

@@ -12,6 +12,12 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRE = ROOT / "tests" / "nr" / "cliquets_prioritaires.json"
 
 
+import pytest  # noqa: E402
+
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def _registre() -> dict:
     return json.loads(REGISTRE.read_text(encoding="utf-8"))
 

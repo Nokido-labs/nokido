@@ -86,6 +86,10 @@ ACTIONS = {
 #: Deposees par le HUB (a_valider), affichees par le tray, la reponse Oui/Non revient au hub par `decider`, reserve
 #: au consommateur prouve qui a pris l'ordre. Table A PART : `ACTIONS` ne liste que ce que le panneau execute.
 DECISIONS = {
+    # PUB-INTERIM-003 (owner 20/12) : DEUX fenetres Oui au tray ; le tray lance l'envoi, GO_PUBLIC dans l'enfant seul.
+    "promo-next": ("Promouvoir alpha vers la branche PUBLIQUE next (Nokido-labs/nokido)",
+                   "Oui puis Oui : le tray lance forge_dist_publish --interim --push sur la revision affichee ; "
+                   "les deux confirmations GO_PUBLIC n'existent que dans ce processus. Non : rien n'est publie."),
     "oauth-consentement": ("Autoriser un client OAuth a se connecter au hub Nokido",
                            "Oui : le client recoit un jeton court (ring 3, portee mcp:hub), revocable. "
                            "Non : la demande est refusee (access_denied)."),
@@ -250,14 +254,15 @@ def _notifier_demandeur(destinataire: str, message: str) -> bool:
         import hashlib
         try:
             from nokido_agent.app.forge_db_path import open_m2m
+            from nokido_agent.app import forge_m2m_protocol
         except ImportError:  # repli checkout
             from forge_db_path import open_m2m
+            import forge_m2m_protocol
         mid = hashlib.sha256(("HUB%s%s" % (destinataire, time.time())).encode()).hexdigest()[:16]
         conn = open_m2m(timeout=3)
         try:
-            conn.execute("INSERT INTO agent_messages(id,from_agent,to_agent,correlation_id,method,payload,status) "
-                         "VALUES(?,?,?,?,?,?,?)", (mid, "HUB", destinataire, mid, "ordre.atteint", message, "pending"))
-            conn.commit()
+            forge_m2m_protocol.ecrire_message(conn, id=mid, from_agent="HUB", to_agent=destinataire, correlation_id=mid,
+                                              method="ordre.atteint", payload=message, status="pending")
         finally:
             conn.close()
         return True
@@ -953,7 +958,7 @@ def decider(consommateur: str, ordre_id: str, oui: bool, maintenant: float | Non
         if ordre["action"] == "go-accord":
             retour = fonction(ordre.get("cible", ""), bool(oui), ordre_id=ordre_id)  # provenance du GO
         elif ordre["action"] in ("integrer-critique", "pair-ordre", "moltbook-publier", "gordon-consulter",
-                                 "oauth-client-admin", "negociation-pare-feu"):
+                                 "oauth-client-admin", "negociation-pare-feu", "promo-next"):
             retour = fonction(ordre.get("cible", ""), bool(oui),
                               parametres=ordre.get("parametres"), ordre_id=ordre_id)
         elif ring is None:
@@ -1199,6 +1204,66 @@ def decideur_moltbook_publier(cible: str, oui: bool, parametres: dict | None = N
 
 enregistrer_decideur("moltbook-publier", decideur_moltbook_publier)
 
+_RE_SHA40 = re.compile(r"[0-9a-f]{40}")
+
+
+def deposer_promo_next(demandeur: str, sha: str, raison: str = "") -> dict:
+    """PUB-INTERIM-003 : depose la decision `promo-next` (revision scellee par empreinte). Rien ne part avant les deux
+    Oui de l'owner au tray. NR tests/nr/test_promo_next_tray_nr.py."""
+    if not _RE_SHA40.fullmatch(str(sha or "")):
+        return {"etat": REFUSE, "raison": "promo-next exige `cible` = sha de 40 caracteres hexadecimaux minuscules"}
+    o = deposer("promo-next", demandeur, "Promouvoir alpha %s vers next PUBLIC%s" % (
+        sha, (" : %s" % raison) if raison else ""), a_valider=True, cible=sha, parametres={"sha": sha})
+    return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
+            "note": "deux fenetres de validation au tray : rien n'est publie sans les deux Oui de l'owner"}
+
+
+def decideur_promo_next(cible: str, oui: bool, parametres: dict | None = None, ordre_id: str = "") -> dict | str:
+    """Decision owner au tray (deux Oui deja poses par le tray). Re-verifie le sceau : `ok` AUTORISE le tray a lancer
+    l'envoi de CETTE revision, jamais un succes de publication (REQUESTED != ACHIEVED)."""
+    with _VERROU:
+        attendue = _EMPREINTES_ORDRES.pop(ordre_id, None) if ordre_id else None
+    if not oui:
+        return "REFUS : promotion next refusee par l'owner, rien n'est publie"
+
+    def _refus(msg: str) -> dict:
+        _consigner("promo_next_refusee", id=ordre_id, motif=msg)
+        return {"ok": False, "decision": msg, "error": msg}
+
+    if not isinstance(parametres, dict):
+        return _refus("REFUS : parametres absents")
+    if attendue is None:
+        return _refus("REFUS : empreinte du depot absente (hub redemarre ou ordre inconnu) : redeposer la demande")
+    if not hmac.compare_digest(_empreinte_parametres(parametres), attendue):
+        return _refus("REFUS : parametres alteres apres depot")
+    sha = str(parametres.get("sha") or "")
+    if not _RE_SHA40.fullmatch(sha) or sha != str(cible or ""):
+        return _refus("REFUS : revision invalide ou differente de la cible affichee")
+    _consigner("promo_next_autorisee", id=ordre_id, sha=sha)
+    return {"ok": True, "autorise": True, "sha": sha, "note": "le tray lance l'envoi ; verdict dans logs/promo_next_*"}
+
+
+enregistrer_decideur("promo-next", decideur_promo_next)
+
+
+def preparer_promo_next(sha: str, base_env) -> tuple:
+    """(argv, env) de l'envoi, calcules DANS le tray : GO_PUBLIC poses sur une COPIE de l'environnement, jamais dans
+    os.environ (PUB-INTERIM-003 critere 4). Revision non conforme = ValueError."""
+    if not _RE_SHA40.fullmatch(str(sha or "")):
+        raise ValueError("revision non conforme : 40 hex minuscules attendus")
+    try:
+        from nokido_agent.tools.forge_publication_gate import CONFIRM_1, CONFIRM_2
+    except ImportError:
+        from tools.forge_publication_gate import CONFIRM_1, CONFIRM_2
+    try:
+        from nokido_agent.app.forge_python_bin import LAFORGE_PYTHON as _py
+    except Exception:  # noqa: BLE001 -- repli sur l'interpreteur courant
+        _py = sys.executable
+    env = dict(base_env)
+    env["NOKIDO_GO_PUBLIC_1"], env["NOKIDO_GO_PUBLIC_2"] = CONFIRM_1, CONFIRM_2
+    argv = [str(_py), str(ROOT / "tools" / "forge_dist_publish.py"), "--interim", "--source", sha, "--push"]
+    return argv, env
+
 
 def _question_gordon_valide(question) -> bool:
     """Memes bornes que ToolRegistry._valider_args_gordon : chaine 1..1000, ni tiret initial, ni controle, ni
@@ -1296,6 +1361,20 @@ def _surface_de(agent: str):
 ORDRES_COMMANDES = ("commande-deposer", "commandes-en-attente", "commande-faite")
 
 
+_RE_CIBLE_CI = None
+
+
+def cible_ci_valide(cible: str) -> bool:
+    """Forme de la cible de l'ordre ci-lancer : `[<owner>/<depot>:]<workflow>.yml@<ref>`. Le prefixe de depot est
+    celui que `decideur_ci` sait servir depuis le 15/12 (liste blanche prive/public appliquee LA, sans appel hors
+    liste) ; la validation amont le refusait encore (19/12, suite pure publique sur next impossible a lancer)."""
+    import re
+    global _RE_CIBLE_CI
+    if _RE_CIBLE_CI is None:
+        _RE_CIBLE_CI = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:)?[A-Za-z0-9_.-]+\.ya?ml@[A-Za-z0-9_./-]+")
+    return bool(cible) and _RE_CIBLE_CI.fullmatch(cible) is not None
+
+
 async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: str = "", texte: str = "",
                          pointeur: str = "", confirmer=None, demandeur_prouve: bool = False) -> dict:
     """Porte generique `hub action=demander_ordre ordre=<nom>`.
@@ -1370,13 +1449,16 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
             c, c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
                 "note": "fenetre de validation au tray : rien n'est cree sans le Oui de l'owner"}
+    if ordre == "promo-next":
+        return deposer_promo_next(demandeur, str(cible or "").strip(), raison)
     if ordre == "ci-lancer":
         # 6/11 : DEMANDE de lancement CI GitHub -> cible obligatoire de forme <workflow>.yml@<ref>
         # Validation stricte par regex, puis decision owner a la fenetre du tray ; rien n'est lance sans le Oui.
         import re
         c = str(cible or "").strip()
-        if not c or not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml@[A-Za-z0-9_./-]+", c):
-            return {"etat": REFUSE, "raison": "ci-lancer exige `cible` de forme <workflow>.yml@<ref>"}
+        if not cible_ci_valide(c):
+            return {"etat": REFUSE, "raison": "ci-lancer exige `cible` de forme <workflow>.yml@<ref> "
+                                              "(ou <owner>/<depot>:<workflow>.yml@<ref>, depot en liste blanche)"}
         o = deposer("ci-lancement", demandeur, "Lancer le workflow CI %s%s" % (
             c, (" : %s" % raison) if raison else ""), a_valider=True, cible=c)
         return {"etat": DEPOSE, "depose": True, "a_valider": True, "ordre": o["id"], "echeance_s": ECHEANCE_S,
@@ -1415,7 +1497,7 @@ async def demander_ordre(demandeur: str, ordre: str, raison: str = "", cible: st
     if ordre not in ACTIONS and ordre not in ORDRES_HUB:
         # Les ordres de COMMANDE (traites plus haut) sont listes aussi (21/10) : sans eux, la route du tray
         # n'etait connue que de la memoire d'un agent, jamais d'une installation neuve.
-        ordres_speciaux = {"ci-lancer", "release-chaine", "oauth-revoquer", "go-accorder", "chantier-ouvrir",
+        ordres_speciaux = {"ci-lancer", "release-chaine", "oauth-revoquer", "go-accorder", "chantier-ouvrir", "promo-next",
                            *ORDRES_COMMANDES}
         connus = sorted(set(ACTIONS) | set(ORDRES_HUB) | ordres_speciaux)
         return {"etat": REFUSE, "raison": "ordre inconnu %r (connus : %s)" % (ordre, ", ".join(connus))}

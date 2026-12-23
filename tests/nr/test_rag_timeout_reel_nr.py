@@ -51,6 +51,28 @@ def _rag_avec_semantique_lente(duree_s: float):
     return rm
 
 
+@pytest.fixture(autouse=True)
+def _rend_le_pool_semantique():
+    """Le pool partage ne se rend JAMAIS tout seul (pool resident voulu, cf docstring
+    de `_SEMANTIC_EX`) : la tache semantique lente du test continue plusieurs secondes
+    APRES le rendu du fallback keyword, et ses ouvriers -- NON daemon depuis Python
+    3.9 -- survivent au fichier de test (mesure pre-vol 14/11, threads_fuyants.jsonl :
+    rag-sem_0/rag-sem_1). Ici : attendre la fin du travail en vol (borne dure), arreter
+    le pool en rejoignant ses ouvriers, puis rendre le cache du module pour que
+    l'appelant suivant recree un pool neuf."""
+    yield
+    ex = getattr(nc, "_SEMANTIC_EX", None)
+    if ex is None:
+        return
+    try:
+        # shutdown(wait=True) attend la FIN des taches en vol (le travail du test
+        # est borne : une tache de test de `duree` s) puis REJOINT ses ouvriers :
+        # c'est exactement ce que le pool resident ne fait jamais tout seul.
+        ex.shutdown(wait=True)
+    finally:
+        nc._SEMANTIC_EX = None  # le prochain appelant recree un pool propre
+
+
 def test_le_timeout_semantique_ne_reattend_pas_le_thread_lent():
     """Le coeur du défaut : à l'échéance on retombe sur le keyword search
     SANS attendre la tâche sémantique bloquée."""

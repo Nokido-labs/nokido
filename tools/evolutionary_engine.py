@@ -1641,8 +1641,8 @@ class SourceDiscovery:
 
     MODEL = "gemini-2.5-flash"
     ENDPOINT = (
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-    )
+        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    )  # cle en en-tete x-goog-api-key (_fetch_gemini), jamais dans l'URL -- NR test_cle_api_hors_url_nr
 
     @classmethod
     def _get_key(cls) -> str:
@@ -1724,7 +1724,8 @@ class SourceDiscovery:
 
         for delay in [1, 2, 4, 8]:
             try:
-                req = _ur.Request(url, data=payload, headers={"Content-Type": "application/json"})
+                req = _ur.Request(url, data=payload,
+                                  headers={"Content-Type": "application/json", "x-goog-api-key": key})
                 with _ur.urlopen(req, timeout=20) as r:
                     data = _j.loads(r.read())
 
@@ -2716,7 +2717,11 @@ if __name__ == "__main__":
                 import tempfile as _tmp
 
                 # 1 — Ruff auto-fix
-                _tf = _P(_tmp.mktemp(suffix=".py"))
+                import os as _os_tf
+
+                _fd_tf, _nom_tf = _tmp.mkstemp(suffix=".py")  # CodeQL insecure-temporary-file : creation atomique
+                _os_tf.close(_fd_tf)
+                _tf = _P(_nom_tf)
                 _tf.write_text(_best, encoding="utf-8")
                 _sp.run(
                     [_sys.executable, "-m", "ruff", "check", "--fix", "--unsafe-fixes", str(_tf)],

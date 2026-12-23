@@ -474,11 +474,9 @@ if __name__ == "__main__":
 
     groq_key = ""
     if args.reader == "groq":
-        env_path = Path("Nokido.env")
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("GROQ_API_KEY="):
-                groq_key = line.split("=", 1)[1].strip()
-                break
+        from nokido_agent.app.forge_secrets import get_secret
+
+        groq_key = get_secret("GROQ_API_KEY") or ""
 
     result = run_benchmark(
         dataset_path=dataset,

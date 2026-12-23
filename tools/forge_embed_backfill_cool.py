@@ -154,23 +154,37 @@ def _etat_lire() -> dict:
         return etat if isinstance(etat, dict) else {}
     except FileNotFoundError:
         return {}
-    except Exception as e:
-        logger.warning(f"[curseur] etat illisible ({type(e).__name__}) : repart sans etat")
-        return {}
+    except Exception as e:  # noqa: BLE001
+        # ILLISIBLE n'est pas ABSENT (revue externe 18/12) : repartir sans etat remettait le
+        # curseur au debut = relecture du backlog deja parcouru (9,8 Go mesures le 23/09).
+        logger.warning(f"[curseur] etat ILLISIBLE ({type(e).__name__}) : aucun depart a l'aveugle")
+        return {"__illisible__": f"{type(e).__name__}: {str(e)[:120]}"}
 
 
-def _etat_ecrire(etat: dict) -> None:
+def _etat_ecrire(etat: dict) -> bool:
+    """True si le curseur est durablement ecrit. False : l'appelant n'avance PAS au-dela du dernier curseur
+    persiste (revue externe 18/12) -- sinon un redemarrage refaisait le travail non consigne."""
     import json as _json
     try:
         CURSEUR_FICHIER.write_text(_json.dumps(etat), encoding="utf-8")
-    except Exception as e:
-        logger.warning(f"[curseur] etat NON persiste ({type(e).__name__}: {e}) : le prochain reboot repartira")
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[curseur] etat NON persiste ({type(e).__name__}: {e}) : le drain s'arrete")
+        return False
 
 
 def backfill(limit, batch_size, sleep_between, cpu_max, ram_max, exclude_domains=None):
     if INTERRUPTEUR.exists():
         logger.info(f"[interrupteur] {INTERRUPTEUR.name} present : rattrapage coupe, aucune requete")
         return {"processed": 0, "success": 0, "skipped": 0, "stopped": "interrupteur"}
+    if not getattr(backfill, "_curseur", ""):
+        _etat0 = _etat_lire()
+        if "__illisible__" in _etat0:
+            # S'ABSTENIR : sans curseur fiable, le drain repartirait du debut de l'index. Le
+            # fichier est garde tel quel ; reparer ou retirer CURSEUR_FICHIER relance le drain.
+            logger.error(f"[curseur] {CURSEUR_FICHIER} ILLISIBLE ({_etat0['__illisible__']}) -> drain NON demarre")
+            return {"processed": 0, "success": 0, "skipped": 0, "stopped": "etat_illisible",
+                    "motif": _etat0["__illisible__"], "fichier": str(CURSEUR_FICHIER)}
     set_idle_priority()
     conn = sqlite3.connect(str(DB), timeout=60)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -211,7 +225,9 @@ def backfill(limit, batch_size, sleep_between, cpu_max, ram_max, exclude_domains
     if mode == "id" and not curseur and borne is None:
         # debut d'un passage : tout ce qui sera insere apres sera pris par rowid
         borne = conn.execute("SELECT MAX(rowid) FROM rag_chunks").fetchone()[0] or 0
-        _etat_ecrire({"curseur": "", "mode": "id", "borne_rowid": borne})
+        if not _etat_ecrire({"curseur": "", "mode": "id", "borne_rowid": borne}):
+            conn.close()
+            return {"processed": 0, "success": 0, "skipped": 0, "stopped": "curseur_non_persiste"}
 
     processed = 0
     success = 0
@@ -268,7 +284,10 @@ def backfill(limit, batch_size, sleep_between, cpu_max, ram_max, exclude_domains
         if mode == "id":
             curseur = rows[-1][0]
             backfill._curseur = curseur
-        _etat_ecrire({"curseur": curseur, "mode": mode, "borne_rowid": borne})
+        if not _etat_ecrire({"curseur": curseur, "mode": mode, "borne_rowid": borne}):
+            conn.close()
+            return {"processed": processed, "success": success, "skipped": skipped,
+                    "stopped": "curseur_non_persiste"}
 
         # Throttle gate
         while True:

@@ -74,10 +74,25 @@ def _garde_en_amont(noeud) -> str | None:
     return None
 
 
+def _couvert_par_appelants(arbre, noeud) -> bool:
+    """Producteur dans un HELPER (ex. `_jouer_suite_pure_sous_ram`, CI 681179b23 du 20/12) : couvert seulement si
+    CHAQUE appel de sa fonction englobante, dans le fichier, est lui-meme sous une garde de selection. Un helper
+    jamais appele, ou appele une seule fois hors garde, reste NU."""
+    f = getattr(noeud, "parent", None)
+    while f is not None and not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        f = getattr(f, "parent", None)
+    if f is None or f.name in ("_main_impl", "main"):
+        return False
+    appels = [c for c in ast.walk(arbre) if isinstance(c, ast.Call)
+              and isinstance(c.func, ast.Name) and c.func.id == f.name]
+    return bool(appels) and all(_garde_en_amont(c) for c in appels)
+
+
 def _producteurs() -> list:
     """Tous les `results.append(...)` du fichier, avec leur mode de couverture."""
     out = []
-    for n in ast.walk(_arbre_avec_parents()):
+    arbre = _arbre_avec_parents()
+    for n in ast.walk(arbre):
         if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                 and n.func.attr == "append" and isinstance(n.func.value, ast.Name)
                 and n.func.value.id == "results" and n.args):
@@ -85,8 +100,9 @@ def _producteurs() -> list:
         a0 = n.args[0]
         via_run = (isinstance(a0, ast.Call) and isinstance(a0.func, ast.Name)
                    and a0.func.id == "_run")
+        garde = _garde_en_amont(n) or ("appelants gardes" if _couvert_par_appelants(arbre, n) else None)
         out.append({"ligne": n.lineno, "via_run": via_run,
-                    "garde": _garde_en_amont(n), "expr": ast.unparse(a0)[:70]})
+                    "garde": garde, "expr": ast.unparse(a0)[:70]})
     return out
 
 

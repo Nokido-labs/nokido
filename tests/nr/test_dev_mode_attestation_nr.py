@@ -126,6 +126,15 @@ def _gate_en_panne(monkeypatch, capsys, outil, atteste):
 def test_gate_en_panne_admet_l_owner_sous_attestation_valide(monkeypatch, capsys):
     out = _gate_en_panne(monkeypatch, capsys, "Write", (True, 1200, "attestation valide"))
     assert "permissionDecision" not in out
+    # 20/12 : depuis le filtre des sorties muettes (19/12), l'admission sous mode dev ne disait plus rien --
+    # le motif existait mais n'etait jamais emis : une PANNE du garde de securite devenait invisible.
+    assert "mode dev atteste" in out.get("additionalContext", "")
+
+
+def test_gate_en_panne_lecture_admise_dit_la_panne(monkeypatch, capsys):
+    out = _gate_en_panne(monkeypatch, capsys, "Read", (False, 0, "non arme"))
+    assert "permissionDecision" not in out
+    assert "garde indisponible" in out.get("additionalContext", "")
 
 
 def test_gate_en_panne_refuse_sans_attestation(monkeypatch, capsys):
