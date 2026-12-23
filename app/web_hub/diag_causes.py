@@ -377,6 +377,9 @@ def collecter_faits() -> dict:
     services = _lire_services()
     statuts = _statuts_superviseur()
     faits: dict = {}
+    # Un port = UNE sonde par passage : services et alias partagent leurs deps, et un port muet coute tout le delai
+    # (Suite pure publique du 23/12 : page /diag au-dela du delai du test, pile arretee dans _port_ouvert).
+    sondes: dict[int, bool] = {}
     for cle, fait in services.items():
         f = dict(fait)
         etat = statuts.get(_cle(fait["service"])) or {}
@@ -386,7 +389,9 @@ def collecter_faits() -> dict:
             f["crash"] = etat["crash"]
             f["source_crash"] = SOURCE_SUPERVISEUR
         for port in fait.get("deps", []):
-            if not _port_ouvert(port) and not _intention_fraiche(port):
+            if port not in sondes:
+                sondes[port] = _port_ouvert(port)
+            if not sondes[port] and not _intention_fraiche(port):
                 f["dep_bloquee"] = (f"port {port} sans réponse et sans drapeau d'intention frais")
                 f["source_dep"] = (f"{fait['source_dep']} + {SOURCE_INTENTION}")
                 break

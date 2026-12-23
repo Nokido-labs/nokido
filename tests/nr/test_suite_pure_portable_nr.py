@@ -63,6 +63,55 @@ def test_junit_totalise_et_illisible_vaut_none(tmp_path):
     assert m.lire_junit(tmp_path / "absent.xml") is None
 
 
+def _faux_lancer(m, monkeypatch, bloquants):
+    """Un test bloquant tue pytest AVANT le JUnit (--timeout, methode thread) : aucun fichier ecrit."""
+    appels = []
+
+    def lancer(tests, junit, base, timeout_s):
+        appels.append(list(tests))
+        if bloquants & set(tests):
+            return 1
+        junit.write_text('<testsuite tests="%d" failures="0" errors="0" skipped="0"/>' % len(tests), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(m, "lancer", lancer)
+    return appels
+
+
+def test_un_test_bloque_ne_cache_plus_les_suivants(tmp_path, monkeypatch):
+    """23/12, run public 51357118044 : un Timeout tuait le bloc principal entier, 320 tests executes au total."""
+    m = _module()
+    appels = _faux_lancer(m, monkeypatch, {"t3"})
+    blocs = m.jouer_principal(["t%d" % i for i in range(6)], tmp_path, 30, taille=2)
+    assert appels == [["t0", "t1"], ["t2", "t3"], ["t2"], ["t3"], ["t4", "t5"]]
+    sans_preuve = [k for k, v in blocs.items() if v["junit"] is None]
+    assert sans_preuve == ["principal 2/3", "t3"], "le lot mort ET le coupable restent dits, jamais blanchis"
+    assert sum((v["junit"] or {}).get("tests", 0) for v in blocs.values()) == 5
+
+
+def test_lot_mort_reste_rouge_meme_si_chaque_fichier_passe_seul(tmp_path, monkeypatch):
+    m = _module()
+    morts = iter([True])
+
+    def lancer(tests, junit, base, timeout_s):
+        if next(morts, False):
+            return 1
+        junit.write_text('<testsuite tests="1" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(m, "lancer", lancer)
+    blocs = m.jouer_principal(["a", "b"], tmp_path, 30, taille=2)
+    assert [k for k, v in blocs.items() if v["junit"] is None] == ["principal 1/1"]
+
+
+def test_junit_perime_ne_prouve_rien(tmp_path, monkeypatch):
+    m = _module()
+    _faux_lancer(m, monkeypatch, set())
+    m.jouer_principal(["a"], tmp_path, 30, taille=2)
+    _faux_lancer(m, monkeypatch, {"a"})
+    assert all(v["junit"] is None for v in m.jouer_principal(["a"], tmp_path, 30, taille=2).values())
+
+
 def test_workflow_en_observation_sans_secret_et_epingle():
     assert WF.is_file(), "workflow absent : %s" % WF
     t = WF.read_text(encoding="utf-8")

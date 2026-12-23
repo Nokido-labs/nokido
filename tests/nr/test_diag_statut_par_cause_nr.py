@@ -119,6 +119,25 @@ def test_f_page_stale_critical_ne_compte_que_l_inexplique(monkeypatch):
     assert "vivant :" not in html
 
 
+def test_un_port_n_est_sonde_qu_une_fois_par_passage(monkeypatch):
+    """23/12 : 1 sonde par service ET par alias, port muet a chaque fois : /diag depassait le delai de la Suite pure."""
+    def service(nom, deps):
+        return {"service": nom, "deps": deps, "source_dep": "services.toml:1"}
+
+    a, b = service("A", [7001, 7002]), service("B", [7001])
+    monkeypatch.setattr(dc, "_lire_services", lambda: {"a": a, "aliasa": a, "b": b, "c": service("C", [7003])})
+    monkeypatch.setattr(dc, "_statuts_superviseur", dict)
+    monkeypatch.setattr(dc, "_intention_fraiche", lambda port: False)
+    vus = []
+    monkeypatch.setattr(dc, "_port_ouvert", lambda port: vus.append(port) or port == 7003)
+    faits = dc.collecter_faits()
+    assert sorted(vus) == [7001, 7003]
+    assert all("7001" in faits[cle]["dep_bloquee"] for cle in ("a", "aliasa", "b"))
+    assert "dep_bloquee" not in faits["c"]
+    dc.collecter_faits()  # passage suivant : re-mesure, aucun etat perime garde
+    assert sorted(vus) == [7001, 7001, 7003, 7003]
+
+
 def test_pouls_illisible_n_est_pas_vivant():
     s = dc.classer_statut("x", {"error": "acces refuse"}, {"x": _fait()})
     assert s["statut"] == "PÉRIMÉ" and "acces refuse" in s["cause"]["detail"], s

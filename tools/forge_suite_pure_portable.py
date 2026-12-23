@@ -30,6 +30,7 @@ POSTE_REQUIS = ROOT / "config" / "suite_pure_poste_requis.txt"
 # la politique de publication (module prive, blocked_paths) est DIT, avec sa raison ; seul un absent SANS raison
 # rend la suite incomplete (run public 49577664939 : absents=29 -> SUITE_INCOMPLETE par construction).
 RETRAITS_PUBLICATION = ROOT / "tests" / "nr" / "_retraits_publication.txt"
+TAILLE_LOT = 100
 
 
 def classer_absents(absents: list, retraits: dict) -> tuple[dict, list]:
@@ -98,6 +99,27 @@ def lire_junit(junit: Path) -> dict | None:
     return tot
 
 
+def jouer_principal(tests: list, sortie: Path, timeout_s: int, taille: int = TAILLE_LOT) -> dict:
+    """{bloc: {rc, junit}} du bloc principal, joue par lots. Un Timeout (methode thread) tue pytest avant son JUnit : en
+    un seul bloc il cachait tous les tests suivants (run public 51357118044). Un lot mort est rejoue fichier par fichier
+    pour NOMMER le coupable et executer les autres ; il reste sans preuve, donc rouge, meme si chacun passe seul."""
+    def jouer(nom: str, lot: list, cle: str) -> dict:
+        junit = sortie / ("pytest_%s_junit.xml" % nom)
+        junit.unlink(missing_ok=True)       # un JUnit d'un passage precedent ne prouve rien
+        return {cle: {"rc": lancer(lot, junit, sortie / ("bt_%s" % nom), timeout_s), "junit": lire_junit(junit)}}
+
+    blocs: dict = {}
+    lots = [tests[i:i + taille] for i in range(0, len(tests), taille)]
+    for n, lot in enumerate(lots, 1):
+        cle = "principal %d/%d" % (n, len(lots))
+        blocs.update(jouer("pur_%d" % n, lot, cle))
+        if blocs[cle]["junit"] is None:
+            print("[preuve-portable] LOT MORT %s : %d fichiers rejoues un par un" % (cle, len(lot)), flush=True)
+            for k, t in enumerate(lot, 1):
+                blocs.update(jouer("pur_%d_%d" % (n, k), [t], t))
+    return blocs
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sortie", required=True)
@@ -117,8 +139,7 @@ def main(argv=None) -> int:
                "absents_non_dits": absents_non_dits, "ecartes_poste": ecartes,
                "principal": len(principal), "isoles": len(blocs), "blocs": {}}
     t0 = time.time()
-    rc = lancer(principal, sortie / "pytest_pur_junit.xml", sortie / "bt", a.timeout)
-    rapport["blocs"]["principal"] = {"rc": rc, "junit": lire_junit(sortie / "pytest_pur_junit.xml")}
+    rapport["blocs"].update(jouer_principal(principal, sortie, a.timeout))
     for i, t in enumerate(blocs, 1):
         j = sortie / ("pytest_isole_%d_junit.xml" % i)
         rapport["blocs"][t] = {"rc": lancer([t], j, sortie / ("bt%d" % i), a.timeout), "junit": lire_junit(j)}
@@ -135,6 +156,9 @@ def main(argv=None) -> int:
               len(absents), len(retires_dits), len(ecartes), etat))
     for t in absents_non_dits:
         print("[preuve-portable] ABSENT SANS RAISON : %s" % t)
+    for k, v in rapport["blocs"].items():
+        if v["junit"] is None or v["junit"]["failures"] or v["junit"]["errors"]:
+            print("[preuve-portable] ROUGE %s : %s" % (k, v["junit"] or "SANS PREUVE (pytest tue)"))
     vert = etat == "SUITE_COMPLETE" and not tot["failures"] and not tot["errors"]
     return 0 if (vert or a.observation) else 1
 
