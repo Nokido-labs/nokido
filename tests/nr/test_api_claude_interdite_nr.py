@@ -17,6 +17,10 @@ from nokido_agent.tools import nokido_claude as nc
 from nokido_agent.tools import start_litellm_proxy as slp
 
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def _set_cfg(monkeypatch, tmp_path, payload):
     cfg_path = tmp_path / "claude_headless.json"
     if payload is not None:

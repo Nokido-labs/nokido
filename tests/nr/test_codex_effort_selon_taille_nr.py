@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""NR — l'effort de raisonnement de Codex suit la TAILLE de la tache (owner 17/10 : « si tu utilises les cli sur des
+"""NR — 20/12 (owner : « y a pas d'effort sur codex, que deux modeles joignables » ; « le quota codex est tres petit ») :
+Codex Free ne regle PAS l'effort ; la TAILLE choisit le MODELE parmi les deux visibles au compte (models_cache.json
+20/12 : gpt-6-luna, gpt-5.6-luna) : S -> gpt-5.6-luna, M/L -> gpt-6-luna ; aucun `model_reasoning_effort` passe ;
+taille INCONNUE -> aucun drapeau (le profil owner decide).
+
+Historique (contrat remplace) — l'effort de raisonnement de Codex suivait la TAILLE (owner 17/10 : « si tu utilises les cli sur des
 modeles plus faibles ils depenseront moins vite leur quota, selon la complexite »).
 
 Mesure 17/10 : Codex Free (GPT-6-Luna, reasoning medium par defaut) a perdu >= 9 % de son quota MENSUEL sur une seule
@@ -36,18 +41,26 @@ def test_la_taille_se_lit_dans_la_consigne():
     assert T._taille_tache("une detaille S n'est pas une taille") is None
 
 
-def test_l_effort_suit_la_taille_et_l_inconnu_garde_le_defaut(tmp_path):
-    assert _effort(T._args_codex(tmp_path, "S")) == "low"
-    assert _effort(T._args_codex(tmp_path, "M")) == "medium"
-    assert _effort(T._args_codex(tmp_path, "L")) == "high"
-    assert _effort(T._args_codex(tmp_path, None)) is None
-    assert _effort(T._args_codex(tmp_path)) is None
+def _modele(args):
+    for i, a in enumerate(args[:-1]):
+        if a in ("-m", "--model"):
+            return args[i + 1]
+    return None
+
+
+def test_le_modele_suit_la_taille_sans_effort_et_l_inconnu_garde_le_defaut(tmp_path):
+    assert _modele(T._args_codex(tmp_path, "S")) == "gpt-5.6-luna"
+    assert _modele(T._args_codex(tmp_path, "M")) == "gpt-6-luna"
+    assert _modele(T._args_codex(tmp_path, "L")) == "gpt-6-luna"
+    assert _modele(T._args_codex(tmp_path, None)) is None
+    assert _modele(T._args_codex(tmp_path)) is None
     for taille in ("S", "M", "L", None):
         args = T._args_codex(tmp_path, taille)
+        assert _effort(args) is None, args          # Codex Free : pas d'effort
         assert args[0] == "exec" and args[-1] == "-", args
 
 
-def test_la_delegation_codex_ecrit_l_effort_de_la_taille_dans_le_job(tmp_path, monkeypatch):
+def test_la_delegation_codex_ecrit_le_modele_de_la_taille_dans_le_job(tmp_path, monkeypatch):
     jobs = tmp_path / "harness_jobs"
     jobs.mkdir()
     wt = tmp_path / "wt"
@@ -71,4 +84,4 @@ def test_la_delegation_codex_ecrit_l_effort_de_la_taille_dans_le_job(tmp_path, m
     ecrits = list(jobs.glob("*.json"))
     assert len(ecrits) == 1, ecrits
     args = json.loads(ecrits[0].read_text(encoding="utf-8"))["args"]
-    assert _effort(args) == "low", args
+    assert _modele(args) == "gpt-5.6-luna" and _effort(args) is None, args

@@ -82,6 +82,14 @@ def mv(tmp_path, monkeypatch):
     # Le coffre MACHINE aussi hors du vrai : `vault_set` ecrit, `vault_get` relit.
     monkeypatch.delenv("LAFORGE_VAULT_PATH", raising=False)
     monkeypatch.setattr(m, "VAULT_PATH", tmp_path / "machine_vault.dat")
+    # Sous Windows, un nom reserve s'ecrit a RESERVE_MACHINE_PATH : sans redirection, SEC-COF-021 refuse
+    # (vrai coffre sous pytest) et le test etait rouge depuis l'ajout du garde.
+    reserve_machine = tmp_path / "NokidoReserveMachine"
+    reserve_machine.mkdir()
+    monkeypatch.setattr(m, "RESERVE_MACHINE_PATH", reserve_machine / m.RESERVE_MACHINE_PATH.name)
+    # Le dossier temporaire appartient a l'utilisateur du test : le controle de proprietaire (F-33e81c0799) est
+    # eprouve par son propre NR (test_coffre_reserve_audit_mammouth_nr).
+    monkeypatch.setattr(m, "_dossier_windows_ferme", lambda d: (True, "nr"))
     return m
 
 

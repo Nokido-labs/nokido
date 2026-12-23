@@ -3,8 +3,8 @@ type: guide
 title: Nokido — Wiki
 status: deprecated
 resource: repo://docs/wiki/README.md
-generated: {by: forge_wiki_modules@e7f2d98d9366e17366e53a08de679bdb4ee0560b, at: 2026-09-22T13:02:47+00:00}
-empreinte: f7a38a89aac74844
+generated: {by: forge_wiki_modules@9aa578552fadcc2cd04d06146e21f100ed5811f8, at: 2026-09-22T13:02:47+00:00}
+empreinte: 61dcb78637914251
 ---
 
 # Nokido — Wiki
@@ -25,7 +25,6 @@ Orchestrateur LLM souverain, local-first. Hub HTTP `:8766`, RAG SQLite (BGE-M3 N
   `forge_typed_task` (structured outputs contraints au moteur), peer-discovery/dispatch par tags,
   `forge_auth_sentinel`. Voir aussi `docs/ACP_INGRESS.md`, `docs/ORCHESTRATION_REFERENCES.md`,
   `docs/RELAYDECK_VS_NOKIDO.md`.
-- [Session 2026-05-29](../archive/sessions/Session-2026-05-29.md) — journal archivé (veille, gateway, proprioception, tests)
 - [OpenAI Gateway](OpenAI-Gateway.md) — endpoint `/v1` souverain firewallé + frontends CLI (shell_gpt / llm / aichat)
 - [Web Egress Gateway](Web-Egress.md) — chokepoint `:7779/fetch` : web → markdown firewallé + seuil auto-RAG + garde SSRF
 - [SearXNG Keeper](SearXNG-Keeper.md) — wrapper Docker auto-soignant pour la veille

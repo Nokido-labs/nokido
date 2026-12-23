@@ -422,4 +422,4 @@ def test_hub_enregistre_decideur_et_tray_connait_integrer_critique():
     assert "critiques" in fenetre[:4000] and "tests" in fenetre[:4000]
 
     prise = tray[tray.index("def _prendre_ordre"):]
-    assert 'action == "integrer-critique"' in prise[:3500]
+    assert 'action == "integrer-critique"' in prise[:6000]   # la fonction a grandi (ci-lancer, 20/12)

@@ -721,6 +721,25 @@ def route_with_dt(task_type: str, prompt: str, fallback_fn=None) -> tuple[str, f
         logger.debug(f"[DTRouter] HARD → {hard} (task={task_type})")
         return hard, 1.0, "hard"
 
+    # Priorite 1 bis (B90-1 lot 2, 16/12) : garde anti-Goodhart, source unique forge_route_solver via
+    # forge_llm_router.garde_tache_critique. Mesure job_608f2d30d82a : critical_code est CRITIQUE mais absent des
+    # HARD_RULES -> SNN/DT pouvaient l'envoyer a groq/ollama. Garde illisible -> claude (fail-closed : le Core se
+    # degrade, jamais sa securite).
+    try:
+        from nokido_agent.app.forge_llm_router import garde_tache_critique  # noqa: PLC0415
+
+        garde = garde_tache_critique(task_type, set(PROVIDERS))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[DTRouter] garde anti-Goodhart illisible ({type(e).__name__}) : claude (fail-closed)")
+        try:
+            from nokido_agent.tools.forge_route_solver import CRITICAL_TASKS  # noqa: PLC0415
+
+            garde = "claude" if str(task_type or "").lower() in CRITICAL_TASKS else None
+        except Exception:  # noqa: BLE001 -- criticite illisible : on ne sait pas, donc on ferme
+            garde = "claude"
+    if garde:
+        return garde, 1.0, "garde_critique"
+
     # Priorité 2 : etage SNN (L1). Il s'abstient des qu'il doute, et rend alors
     # la main au DT ci-dessous : c'est sa valeur, pas un defaut.
     _snn = _snn_router()
@@ -749,9 +768,9 @@ def route_with_dt(task_type: str, prompt: str, fallback_fn=None) -> tuple[str, f
     if fallback_fn:
         p = fallback_fn(task_type)
     else:
-        from nokido_agent.app.forge_task_router import select_provider
+        from nokido_agent.app.forge_llm_router import select_provider_statique
 
-        p = select_provider(task_type)
+        p = select_provider_statique(task_type)
     return p, 1.0, "static"
 
 

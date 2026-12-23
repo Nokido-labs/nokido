@@ -34,6 +34,28 @@ _LAST = {"ts": None, "dim": None, "norm": None, "bytes": None, "_vec": None}
 _CORPS_MAX = {"/world_vector": 64 * 1024, "/ota": 16 * 1024 * 1024}
 
 
+_NOMS_RESERVES_WIN = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                      *(f"LPT{i}" for i in range(1, 10))}
+
+
+def nom_ota_admis(brut: str) -> str | None:
+    """Nom de fichier OTA par liste BLANCHE, ou None (refus).
+
+    basename seul laissait passer un flux NTFS (« fw.bin:flux »), les noms reserves Windows
+    (CON, NUL.txt) et les noms caches ; vide = « ota.bin »."""
+    import re
+    if ":" in (brut or ""):  # lecteur (« a:b » -> « b » sous Windows) ou flux NTFS : refus franc
+        return None
+    nom = os.path.basename((brut or "").replace("\\", "/").strip())
+    if not nom:
+        return "ota.bin"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", nom):
+        return None
+    if nom.split(".", 1)[0].upper() in _NOMS_RESERVES_WIN:
+        return None
+    return nom
+
+
 def _jeton_ota() -> tuple[str, str]:
     """Jeton OTA lu dans un FICHIER, jamais dans l'environnement : credential systemd
     (`LoadCredential=edge_ota_token:<chemin>` -> $CREDENTIALS_DIRECTORY/edge_ota_token) ou
@@ -179,7 +201,9 @@ class _Handler(BaseHTTPRequestHandler):
         if refus:
             return self._json({"ok": False, "error": refus[1]}, refus[0])
         try:
-            name = os.path.basename((self.headers.get("X-OTA-Path") or "").strip()) or "ota.bin"
+            name = nom_ota_admis(self.headers.get("X-OTA-Path") or "")
+            if name is None:
+                return self._json({"ok": False, "error": "nom OTA refuse"}, 400)
             want = (self.headers.get("X-OTA-SHA256") or "").strip().lower()
             got = hashlib.sha256(data).hexdigest()
             if want and want != got:
@@ -188,7 +212,10 @@ class _Handler(BaseHTTPRequestHandler):
                 "LAFORGE_EDGE_OTA_DIR",
                 os.path.join(os.path.expanduser("~"), ".nokido_edge", "ota"))
             os.makedirs(dest_dir, exist_ok=True)
-            path = os.path.join(dest_dir, name)
+            base = os.path.realpath(dest_dir)
+            path = os.path.realpath(os.path.join(base, name))
+            if not path.startswith(base + os.sep):
+                return self._json({"ok": False, "error": "nom OTA refuse"}, 400)
             with open(path, "wb") as f:
                 f.write(data)
             self._json({"ok": True, "node": NODE_NAME, "path": path,

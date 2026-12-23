@@ -49,6 +49,7 @@ def test_apres_purge_l_attente_ne_rend_plus_l_ancien_resultat(tmp_path, monkeypa
 
 def test_les_deux_delegations_purgent_avant_d_ecrire_le_job():
     for fonction in (E._delegate_to_vibe, E._delegate_to_codex):
-        source = inspect.getsource(fonction)
+        source = "".join(inspect.getsource(getattr(E, n)) for n in (fonction.__name__, fonction.__name__ + "_corps")
+                         if hasattr(E, n))   # 20/12 : voie enveloppee (948841519), corps dans _corps
         assert "_purger_marqueurs_harness(job)" in source, fonction.__name__
         assert source.index("_purger_marqueurs_harness(job)") < source.index("job.write_text("), fonction.__name__

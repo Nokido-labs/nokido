@@ -1372,6 +1372,25 @@ def embed_batch(texts: list, timeout: float = 60.0, prefer: str | None = None) -
     return [embed(t, prefer=prefer) or [] for t in texts]
 
 
+def embed_etat(text: str) -> dict:
+    """Distingue desactive_par_politique d'une panne reseau lors d'un embedding."""
+    try:
+        from nokido_agent.app.forge_pillar_arbiter import backends_autorises
+
+        autorises = backends_autorises("embed")
+    except Exception as exc:  # noqa: BLE001 - arbitre illisible : on laisse embed() gerer
+        logger.debug("[arbitre] indisponible (%r) -- repli vers embed()", exc)
+        autorises = None
+
+    if autorises is not None and not autorises:
+        return {"etat": "desactive_par_politique", "vecteur": None}
+
+    v = embed(text)
+    if v:
+        return {"etat": "ok", "vecteur": v}
+    return {"etat": "indisponible", "vecteur": None}
+
+
 def embed(text: str, prefer: str | None = None) -> list[float] | None:
     """Cascade embedding. Si prefer fournit, essaie ce provider d'abord."""
     if not text or len(text.strip()) < 3:
@@ -1453,6 +1472,9 @@ def embed(text: str, prefer: str | None = None) -> list[float] | None:
         if bm:
             bm.record_call(name, "embed", tokens_in=len(text) // 4, tokens_out=0, ok=False)
     return None
+
+
+# `embed_etat` : definition UNIQUE plus haut (doublon retire le 20/12, test_tous_modules_nr : redefinition silencieuse).
 
 
 def _politique_embed() -> list[str] | None:

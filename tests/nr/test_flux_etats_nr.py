@@ -29,6 +29,12 @@ import forge_signal_atlas as A  # noqa: E402
 DOUTEUX = (A.INCONNU, A.BLOQUE, A.PERIME)
 
 
+import pytest  # noqa: E402
+
+# Timeout 180 s (CI b466f5329 du 20/12) : 26 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
 def _ligne(prod=A.OUI, sig=A.FRAIS, conso=A.OUI, effet=A.OUI):
     return {"signal": "essai", "kind": "flag", "verdict": "COUPLE",
             "producteur_vivant": prod, "producteur_organe": None,

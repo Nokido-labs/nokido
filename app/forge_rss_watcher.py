@@ -209,10 +209,24 @@ def _github_token() -> dict:
     # anonyme). Le meme defaut avait deja ete corrige plus bas dans CE fichier,
     # avec un commentaire qui le decrit -- mais sur UNE porte seulement.
     # Un correctif ne vaut que par le nombre d'appels qu'il couvre.
-    from nokido_agent.app.forge_secrets import get_secret  # noqa: PLC0415
+    # SEC-COF-003/013 (owner 17/12) : sous un compte de bac, le coffre est refuse par ACL -- pas de tentative ;
+    # GitHub est interroge sans jeton (limite anonyme), et c'est dit une fois.
+    from nokido_agent.app import forge_agent_credential as _cred  # noqa: PLC0415
 
-    tok = get_secret("GITHUB_TOKEN") or ""
+    if _cred._principal_non_fiable():
+        global _GITHUB_ANONYME_DIT
+        if not _GITHUB_ANONYME_DIT:
+            _GITHUB_ANONYME_DIT = True
+            logging.getLogger(__name__).warning(
+                "[rss_watcher] GitHub interroge SANS jeton : principal de bac, coffre refuse (SEC-COF-003/013)")
+        return {}
+    from nokido_agent.app import forge_secrets as _secrets  # noqa: PLC0415
+
+    tok = _secrets.get_secret("GITHUB_TOKEN") or ""
     return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+
+_GITHUB_ANONYME_DIT = False
 
 
 def fetch_github_release(repo: str) -> dict | None:
@@ -438,33 +452,22 @@ def _ingest(text: str, source: str, domain: str, role: str, author: str, summary
         result = ((rep.get("result") or {}).get("content") or [{}])[0].get("text", "")
         return _verdict_reponse(result)
 
-    # token : jeton A BAIL (1800 s, revocable) echange contre le credential
-    # statique, qui reste le secret d'echange sans plus etre le bearer presente.
-    # Un statique est PERMANENT : ni expiration, ni revocation (2026-09-02).
-    #
-    # Le `except` d'origine rappelait `get_secret` alors que l'import venait
-    # d'echouer : ce chemin d'erreur levait NameError au lieu de rattraper quoi
-    # que ce soit. Chaque repli est desormais DIT, avec sa consequence.
+    # token : jeton A BAIL (1800 s, revocable) ou voie d'echange ;
+    # aucun repli sur le credential statique FORGE_TOKEN_* (SEC-COF-020).
     token = ""
     try:
         from nokido_agent.app.forge_agent_credential import jeton_pour
 
-        token = jeton_pour(_IDENTITE_HUB)
+        token = jeton_pour(_IDENTITE_HUB) or ""
     except Exception as _e:  # noqa: BLE001
-        logger.info("[rss_watcher] pont jeton a bail indisponible (%s) — repli "
-                    "sur le credential statique, PERMANENT donc non revocable",
-                    type(_e).__name__)
+        logger.warning(
+            "[rss_watcher] pont jeton a bail indisponible (%s) — refus sans repli statique",
+            type(_e).__name__,
+        )
+        return (REJETE, 0, "credential absent (pont jeton a bail indisponible : %s)" % type(_e).__name__)
     if not token:
-        try:
-            from nokido_agent.app.forge_secrets import get_secret
-
-            token = get_secret("FORGE_TOKEN_%s" % _IDENTITE_HUB) or ""
-        except Exception as _e:  # noqa: BLE001
-            logger.warning(
-                "[rss_watcher] credential illisible (%s) — l'appel partira SANS "
-                "jeton et sera rejete en 401 | remede: provisionner "
-                "FORGE_TOKEN_%s au coffre", type(_e).__name__, _IDENTITE_HUB)
-            token = ""
+        logger.warning("[rss_watcher] jeton a bail vide — refus sans repli statique")
+        return (REJETE, 0, "credential absent (jeton a bail vide pour %s)" % _IDENTITE_HUB)
     body = _j.dumps(
         {
             "jsonrpc": "2.0",
@@ -664,8 +667,8 @@ def run_watch(since_days: int = SINCE_DAYS) -> dict:
                 logger.debug(f"  [watch_url] {label}: hash inchange, skip")
                 continue
             # Strip HTML grossier pour ingerer du texte
-            text = re.sub(r"<script[^>]*>.*?</script>", " ", html, flags=re.S | re.I)
-            text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
+            text = re.sub(r"<script[^>]*>.*?</script[^>]*>", " ", html, flags=re.S | re.I)
+            text = re.sub(r"<style[^>]*>.*?</style[^>]*>", " ", text, flags=re.S | re.I)
             text = re.sub(r"<[^>]+>", " ", text)
             text = re.sub(r"\s+", " ", text).strip()[:50000]
             v = _ingest(

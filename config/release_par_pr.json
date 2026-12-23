@@ -1,0 +1,6 @@
+{
+  "actif": true,
+  "controles_requis": ["Suite pure windows-latest"],
+  "merge_method": "merge",
+  "note": "REL-PR-001..005 (docs/ci/MATRICE_CONFORMITE_CICD_2026-12-09.md). ACTIVE le 2026-12-22 sur decision owner, pour la 0.23.2. REL-PR-005 (ruleset main) reste un geste owner. Desactiver = passer actif a false, decision owner."
+}

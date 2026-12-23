@@ -274,11 +274,21 @@ def build_role_hint(source_type: str, domain: str, role: str, qualifier: str = "
 
 def _classify_source(source: str) -> str:
     s = source.lower()
-    if "arxiv.org" in s:
+    # Type de source sur l'HOTE, jamais sur une sous-chaine (CodeQL incomplete-url-substring).
+    from urllib.parse import urlsplit
+    try:
+        hote = urlsplit(s if "://" in s else "//" + s).hostname or ""
+    except ValueError:
+        hote = ""
+
+    def _dans(d):
+        return hote == d or hote.endswith("." + d)
+
+    if _dans("arxiv.org"):
         return "arxiv"
-    if "github.com" in s:
+    if _dans("github.com"):
         return "github"
-    if "pypi.org" in s:
+    if _dans("pypi.org"):
         return "pypi"
     if "huggingface" in s:
         return "huggingface"

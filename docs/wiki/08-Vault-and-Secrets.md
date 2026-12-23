@@ -3,7 +3,7 @@ type: guide
 title: 08 — Vault & secrets
 status: deprecated
 resource: repo://docs/wiki/08-Vault-and-Secrets.md
-generated: {by: forge_wiki_modules@e7f2d98d9366e17366e53a08de679bdb4ee0560b, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@9aa578552fadcc2cd04d06146e21f100ed5811f8, at: 2026-09-22T13:02:47+00:00}
 empreinte: 2311cbfb25ca0354
 ---
 

@@ -82,7 +82,7 @@ nokido-hub                        # 次に：curl http://localhost:8766/health
 | 要件 | 実測 |
 | ---- | ---- |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** ([protocol](../../docs/enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 **クローンから始める** — CIが使用するパス：
@@ -105,6 +105,14 @@ docker compose -f docker/nokido/docker-compose.yml --profile core up -d
 ```
 
 その後`curl http://localhost:8766/health`が応答するはずです。`pyproject.toml`は**17個の拡張機能**（`all`と`full`バンドルを含む）を宣言しています。要件、Docker/ネイティブパス、検証：[インストール](../../docs/README_complet.md#-installation) · [検証](../../docs/README_complet.md#-verify-the-installation) · [初回使用](../../docs/README_complet.md#-first-use)。
+
+## 📊 公開統計
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="公開統計" width="1200"></p>
+
+このリポジトリの読み取り専用ミラー: [Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) —
+Issue とコントリビューションは GitHub で受け付けます。各プラットフォームはそれぞれの単位で計測され、数値が合算されることはありません。
 
 ## 🔌 クライアントの接続
 
@@ -173,7 +181,7 @@ NEURAL SUBSTRATE
 
 ## ライセンス
 
-**AGPLv3-or-later** · 商用ライセンス利用可能 — [`LICENSE`](../../LICENSE)と[`COMMERCIAL.md`](../../docs/archive/COMMERCIAL.md)を参照。
+**AGPLv3-or-later** · 商用ライセンス利用可能 — [`LICENSE`](../../LICENSE)を参照。
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

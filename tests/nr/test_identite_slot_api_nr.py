@@ -37,8 +37,8 @@ from nokido_agent.tools import forge_gemini_ingress as gem
 
 pytestmark = pytest.mark.timeout(60)
 
-_SECRET_TEST = "secret-de-test-slot-nr-0123456789"
-_JETON_AGENT_TEST = "jeton-agent-de-test-claude-headless"
+_SECRET_TEST = "secret-de-test-slot-nr-0123456789"  # gitleaks:allow
+_JETON_AGENT_TEST = "jeton-agent-de-test-claude-headless"  # gitleaks:allow
 
 
 @pytest.fixture
@@ -142,7 +142,7 @@ def test_tache_falsifiee_casse_la_signature(banc):
 
 def test_jeton_du_hub_n_est_pas_un_slot(banc, monkeypatch):
     client, _ = banc
-    monkeypatch.setenv("FORGE_MCP_TOKEN", "valeur-de-test-du-hub")
+    monkeypatch.setenv("FORGE_MCP_TOKEN", "valeur-de-test-du-hub")  # gitleaks:allow
     assert _post_anthropic(client, "valeur-de-test-du-hub").status_code == 401
 
 

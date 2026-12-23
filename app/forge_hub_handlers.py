@@ -523,7 +523,21 @@ async def handle_ci(app, args: str):
         branch = parts[2] if len(parts) >= 3 else "main"
         workdir = parts[3] if len(parts) >= 4 else "/tmp/ci-repo"
         chat.write(f"[dim]🚀 Pipeline CI : [bold]{repo}[/] @ [bold]{branch}[/]  → {workdir}[/]")
-        # do_ci — voir forge_handler_ci.py
+
+        # 19/12 (ruff F821, warnings_strict) : la fermeture `do_ci` vit dans forge_handler_ci.py ; la copie d'ici n'en
+        # gardait qu'un commentaire, donc `ci run` levait NameError. Fermeture recreee a l'identique.
+        async def do_ci(_r=repo, _b=branch, _w=workdir) -> None:
+            def _step(icon, msg) -> None:
+                chat.write(f"{icon} {msg}")
+
+            try:
+                result = await forge_context.get_prefect_manager().run_ci_pipeline(
+                    _r, branch=_b, workdir=_w, on_step=_step
+                )
+                chat.write(result)
+            except Exception as e:
+                chat.write(f"[red]❌ CI : {e}[/]")
+
         asyncio.create_task(do_ci())
 
     # ── status ──────────────────────────────────────────────────────

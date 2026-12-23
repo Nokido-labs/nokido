@@ -228,7 +228,7 @@ function echapper(s) {
   const ego = await callApi(`/api/graph/proprioception?file=${encodeURIComponent(CENTER)}&depth=2`);
   if (!ego?.center) {
     document.getElementById("graph").innerHTML =
-      `<div style="padding:30px; color:var(--red)">erreur graph : ${JSON.stringify(ego).slice(0,200)}</div>`;
+      `<div style="padding:30px; color:var(--red)">erreur graph : ${String(JSON.stringify(ego)).slice(0,200).replace(/[&<>"']/g, ch => '&#' + ch.charCodeAt(0) + ';')}</div>`;
     return;
   }
 

@@ -19,6 +19,7 @@ Fonctionnalités GUI :
 
 from __future__ import annotations
 
+from app.web_hub import erreur_publique
 import asyncio
 import io
 import json
@@ -376,7 +377,7 @@ def status():
             result["avg_degree"] = None
         # diameter : non calcule (requiert graphe connexe + non-multigraph)
         result["diameter"] = None
-        result["stats_warning"] = str(e)[:200]
+        result["stats_warning"] = type(e).__name__  # CodeQL 264 : jamais le texte de l'exception vers le client
 
     return result
 
@@ -418,7 +419,7 @@ async def load_generator(payload: dict):
         _state["analysis"] = {}
         return {"ok": True, "name": gs.name, "n": gs.n, "m": gs.m}
     except Exception as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, erreur_publique(e))
 
 
 @app.post("/api/load/json")
@@ -432,7 +433,7 @@ async def load_json_data(payload: dict):
         _state["analysis"] = {}
         return {"ok": True, "name": name, "n": gs.n, "m": gs.m}
     except Exception as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, erreur_publique(e))
 
 
 @app.post("/api/load/file")
@@ -485,7 +486,7 @@ async def load_file(file: UploadFile = File(...)):
         _state["analysis"] = {}
         return {"ok": True, "name": name, "n": gs.n, "m": gs.m}
     except Exception as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, erreur_publique(e))
 
 
 # ── Analyse ───────────────────────────────────────────────────────────────────
@@ -552,7 +553,7 @@ async def run_spectral():
     try:
         result = gs.spectral(k=15)
     except ValueError as exc:  # graphe au-dela de la borne du calcul sans BLAS : le DIRE, jamais un 500 muet
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, erreur_publique(exc))
     _state["analysis"]["spectral"] = result
     return {"ok": True, **result}
 
@@ -610,7 +611,7 @@ async def gnn_embed(payload: dict):
             "embeddings_2d": {str(nodes[i]): emb2d[i] for i in range(len(nodes))},
         }
     except Exception as e:
-        raise HTTPException(500, str(e))
+        raise HTTPException(500, erreur_publique(e))
 
 
 @app.post("/api/gnn/classify")
@@ -630,7 +631,7 @@ async def gnn_classify(payload: dict):
         )
         return {"ok": True, **result}
     except Exception as e:
-        raise HTTPException(500, str(e))
+        raise HTTPException(500, erreur_publique(e))
 
 
 @app.post("/api/gnn/link_predict")
@@ -645,7 +646,7 @@ async def gnn_link_predict(payload: dict):
         result = await loop.run_in_executor(None, lambda: gs.gnn_link_predict(hidden=hidden, epochs=epochs))
         return {"ok": True, **result}
     except Exception as e:
-        raise HTTPException(500, str(e))
+        raise HTTPException(500, erreur_publique(e))
 
 
 @app.post("/api/gnn/node2vec")
@@ -671,7 +672,7 @@ async def gnn_node2vec(payload: dict):
         nodes = list(gs.G.nodes())
         return {"ok": True, "dim": dim, "embeddings_2d": {str(nodes[i]): emb2d[i] for i in range(len(nodes))}}
     except Exception as e:
-        raise HTTPException(500, str(e))
+        raise HTTPException(500, erreur_publique(e))
 
 
 # ── Export ────────────────────────────────────────────────────────────────────
@@ -1611,7 +1612,10 @@ def get_orchestration_graph():
                 edges.append({"source": exec_a, "target": task_id, "label": tstatus, "status": tstatus, "ts": ""})
         conn.close()
     except Exception as e:
-        return JSONResponse({"error": str(e), "nodes": [], "edges": []})
+        # CodeQL py/stack-trace-exposure (public, 19/12) : statut 200, hors RedactionMiddleware -> type seul.
+        import logging as _lg
+        _lg.getLogger(__name__).warning("graph: lecture des taches en echec", exc_info=True)
+        return JSONResponse({"error": type(e).__name__, "nodes": [], "edges": []})
 
     # Format Cytoscape.js
     cyto_nodes = [

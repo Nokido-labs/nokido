@@ -256,4 +256,8 @@ def test_hermetique_interrupteur_allume_ni_pytest_ni_fil_de_fond(tmp_path, monke
 
     assert duree < 5, f"le tour a pris {duree:.1f} s : le test n'est pas hermétique"
     assert appels_fond, "le double de l'étape de fond n'a jamais été appelé"
-    assert set(appels_fond) == {"reconcilier_orphelins_boucle"}, f"appels inattendus : {appels_fond}"
+    # 16/12 : `conduire_transitions` (etape de fond ajoutee depuis) passe AUSSI par le double `_etape_de_fond` -- rien
+    # n'est lance. Liste BLANCHE : toute nouvelle etape de fond doit y etre ajoutee consciemment.
+    assert "reconcilier_orphelins_boucle" in appels_fond, appels_fond
+    assert set(appels_fond) <= {"reconcilier_orphelins_boucle", "conduire_transitions"}, \
+        f"appels inattendus : {appels_fond}"

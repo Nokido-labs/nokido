@@ -109,15 +109,15 @@ class EventBus:
         ts = datetime.utcnow().isoformat()
 
         # 1. Signature check (anti-spoofing)
-        if not trusted:
-            msg_to_sign = f"{evt_id}|{ts}|{topic}|{agent}|{kind}".encode()
-            expected_sig = (hmac.new(self.hmac_key, msg_to_sign, hashlib.sha256).hexdigest()
-                            if self.hmac_key else None)
-            if expected_sig is None or sig != expected_sig:
-                # On accepte quand même si le token est absent (mode dev), mais on log l'alerte
-                if os.environ.get("LAFORGE_ENV") == "prod":
-                    return "ERR_INVALID_SIGNATURE"
-                logger.warning(f"Signature invalide de {agent} sur {topic}")
+        msg_to_sign = f"{evt_id}|{ts}|{topic}|{agent}|{kind}".encode()
+        expected_sig = (hmac.new(self.hmac_key, msg_to_sign, hashlib.sha256).hexdigest()
+                        if self.hmac_key else None)
+        signature_ok = bool(expected_sig is not None and sig is not None and sig == expected_sig)
+        if not trusted and not signature_ok:
+            # On accepte quand même si le token est absent (mode dev), mais on log l'alerte
+            if os.environ.get("LAFORGE_ENV") == "prod":
+                return "ERR_INVALID_SIGNATURE"
+            logger.warning(f"Signature invalide de {agent} sur {topic}")
 
         # 2. Construction de l'objet event
         event = {
@@ -129,6 +129,8 @@ class EventBus:
             "data": data,
             "corr_id": corr_id,
             "parent_id": parent_id,
+            "trusted": bool(trusted),
+            "signature_ok": signature_ok,
         }
 
         # 3. Bufferisation (circulaire par topic)

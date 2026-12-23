@@ -96,6 +96,22 @@ def _signature(pattern: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
+_RX_CHARGE = re.compile(r'"(?:in|out)":\s*"((?:[^"\\]|\\.){8,})')
+
+
+def _charge_tronquee(texte: str):
+    """Charge `in`/`out` d'une meta JSON TRONQUEE par l'ecrivain du journal (17/12, job_95c2337a7b0d : 75 % des
+    lignes reelles coupees au milieu d'une chaine). Rend None si aucune charge n'est lisible."""
+    m = _RX_CHARGE.search(texte)
+    if not m:
+        return None
+    brut = re.sub(r'"?\s\|\s[A-Z_]+\s*$', "", m.group(1))
+    try:
+        return json.loads('"' + brut + '"')
+    except ValueError:
+        return brut
+
+
 def learn_from_audit(conn, since_hours: int = 24) -> dict:
     """Scan mcp_audit.log → extrait patterns ERR/WARN comme antigènes."""
     if not AUDIT_LOG.exists():
@@ -103,10 +119,22 @@ def learn_from_audit(conn, since_hours: int = 24) -> dict:
 
     cutoff = (datetime.now() - timedelta(hours=since_hours)).strftime("%Y-%m-%dT%H:%M:%S")
     learned = 0
+    illisibles = 0
+    tronquees = 0
     seen_signatures = set()
+    max_audit_bytes = 2 * 1024 * 1024  # lire seulement la fin du journal
 
     try:
-        lines = AUDIT_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+        with AUDIT_LOG.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size > max_audit_bytes:
+                fh.seek(size - max_audit_bytes)
+                fh.readline()
+            else:
+                fh.seek(0)
+            raw = fh.read()
+        lines = raw.decode("utf-8", errors="replace").splitlines()
     except Exception:
         return {"learned": 0, "error": "audit_read_fail"}
 
@@ -114,19 +142,35 @@ def learn_from_audit(conn, since_hours: int = 24) -> dict:
     lines = lines[-5000:]
 
     for line in lines:
+        if not line.strip():
+            continue
+        parts = line.split(" | ", 2)
+        if len(parts) < 3:
+            illisibles += 1
+            continue
+        try:
+            # Format reel : `ts | canal | {json} | statut` (4 colonnes, 17/12 job_c67ce4688873) : decoder l'objet
+            # JSON de tete et ignorer la suite ; json.loads sur toute la fin echouait sur 100 % des lignes.
+            meta, _fin = json.JSONDecoder().raw_decode(parts[2].lstrip())
+        except ValueError:
+            meta = None  # meta tronquee : charge lue par _charge_tronquee plus bas
+        if meta is not None and not isinstance(meta, dict):
+            illisibles += 1
+            continue
         if "ERR" not in line and "WARN" not in line:
             continue
         if cutoff not in line[:25] and line[:25] < cutoff:
             continue
-        # Format approximatif : ts | channel | meta_json | status
-        # Extraire le payload "in" ou "out" si présent
-        m = re.search(r'"in":\s*"([^"]{8,300})"', line)
-        if not m:
-            m = re.search(r'"out":\s*"([^"]{8,300})"', line)
-        if not m:
-            continue
-        candidate = m.group(1)
-        if len(candidate) < MIN_PATTERN_LEN:
+
+        if meta is not None:
+            candidate = meta.get("in") or meta.get("out")
+        else:
+            candidate = _charge_tronquee(parts[2])
+            if candidate is None:
+                illisibles += 1
+                continue
+            tronquees += 1
+        if not isinstance(candidate, str) or len(candidate) < MIN_PATTERN_LEN:
             continue
         # Tronquer + extraire pattern signifiant (mots-clés bruts ne servent pas)
         pattern = candidate[:MAX_PATTERN_LEN]
@@ -167,7 +211,8 @@ def learn_from_audit(conn, since_hours: int = 24) -> dict:
     ).rowcount
     conn.commit()
 
-    return {"learned": learned, "archived": n_archived, "scanned_lines": len(lines)}
+    return {"learned": learned, "archived": n_archived, "scanned_lines": len(lines), "illisibles": illisibles,
+            "tronquees": tronquees}
 
 
 def check_request(text: str) -> dict:

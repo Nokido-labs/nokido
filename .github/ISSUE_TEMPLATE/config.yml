@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability (private)
+    url: https://github.com/Nokido-labs/nokido/security/advisories/new
+    about: Private disclosure first, as described in SECURITY.md. Never in a public issue.
+  - name: Questions and ideas
+    url: https://github.com/Nokido-labs/nokido/discussions
+    about: Usage questions, early ideas, Corporate CLA requests.

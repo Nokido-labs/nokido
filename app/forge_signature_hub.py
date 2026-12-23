@@ -46,36 +46,41 @@ def _b64u_dec(texte: str) -> bytes:
 
 
 def empreinte_jwk(jwk: dict) -> str:
-    """RFC 7638 §3.2 : SHA-256 du JSON canonique des membres requis (crv, kty, x, y) pour une cle EC."""
-    canon = json.dumps({k: jwk[k] for k in ("crv", "kty", "x", "y")}, separators=(",", ":"), sort_keys=True)
+    """RFC 7638 §3.2 : SHA-256 du JSON canonique des membres requis (crv, kty, x, y) pour une cle EC,
+    ou empreinte canonique des membres publics pour une cle multi-algorithmes (ex. ML-DSA)."""
+    if {"crv", "kty", "x", "y"} <= set(jwk):
+        pub = {k: jwk[k] for k in ("crv", "kty", "x", "y")}
+    else:
+        pub = {k: v for k, v in jwk.items() if k not in ("d", "private", "secret", "kid", "use")}
+    canon = json.dumps(pub, separators=(",", ":"), sort_keys=True)
     return _b64u(hashlib.sha256(canon.encode("utf-8")).digest())
 
 
 class SignataireHub:
-    """Signe R||S (64 octets) ; `origine` dit d'ou vient la cle."""
+    """Signe R||S (64 octets en ES256) ou un autre algorithme de la politique ; `origine` dit d'ou vient la cle."""
 
-    def __init__(self, origine: str, jwk: dict, signer: Callable[[bytes], Optional[bytes]]):
+    def __init__(self, origine: str, jwk: dict, signer: Callable[[bytes], Optional[bytes]], alg: str = ALG):
         self.origine = origine
         self._jwk = dict(jwk)
         self._signer = signer
+        self.alg = alg
         self.kid = empreinte_jwk(self._jwk)
 
     def jwk_publique(self) -> dict:
-        """JWK publique nue (kty, crv, x, y) -- jamais de partie privee."""
+        """JWK publique nue -- jamais de partie privee."""
         return dict(self._jwk)
 
     def signer(self, octets: bytes) -> bytes:
         sig = self._signer(octets)
-        if not sig or len(sig) != 64:
+        if not sig or (self.alg == ALG and len(sig) != 64):
             raise RuntimeError("signature %s indisponible ou mal formee (%s octets)"
                                % (self.origine, len(sig) if sig else 0))
         return sig
 
 
 def _signataire_logiciel(nom_cle: str, lire, ecrire) -> SignataireHub:
-    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
     nom = _PREFIXE_COFFRE + nom_cle.upper().replace("-", "_")
     pem = lire(nom)
@@ -86,6 +91,18 @@ def _signataire_logiciel(nom_cle: str, lire, ecrire) -> SignataireHub:
         ecrire(nom, cle.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                       serialization.NoEncryption()).decode("ascii"))
         _LOG.warning("[signature-hub] cle LOGICIELLE P-256 creee au coffre (%s) : aucune racine materielle", nom)
+    return signataire_depuis_cle_ec(cle, "logiciel")
+
+
+def signataire_depuis_cle_ec(cle, origine: str) -> SignataireHub:
+    """SignataireHub ES256 depuis une cle privee EC P-256 deja chargee (source unique : coffre, PEM de CI/tests).
+
+    Partage par `_signataire_logiciel` et `forge_release_assets.signataire_vex_depuis_pem` (cliquet clones,
+    CI b2c7efa81 du 20/12) : une seule implementation du JWK et de la signature r||s."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
     pub = cle.public_key().public_numbers()
     jwk = {"kty": "EC", "crv": "P-256", "x": _b64u(pub.x.to_bytes(32, "big")), "y": _b64u(pub.y.to_bytes(32, "big"))}
 
@@ -93,7 +110,7 @@ def _signataire_logiciel(nom_cle: str, lire, ecrire) -> SignataireHub:
         r, s = decode_dss_signature(cle.sign(octets, ec.ECDSA(hashes.SHA256())))
         return r.to_bytes(32, "big") + s.to_bytes(32, "big")
 
-    return SignataireHub("logiciel", jwk, signer)
+    return SignataireHub(origine, jwk, signer)
 
 
 def _module_tpm():
@@ -231,3 +248,257 @@ def verifier_jws(jeton: str, jwks: dict, typ_attendu: str = TYP) -> tuple:
     except Exception:  # noqa: BLE001
         return None, "charge illisible"
     return (charge, None) if isinstance(charge, dict) else (None, "charge inattendue")
+
+
+# ── DSSE (Dead Simple Signing Envelope) + agilite cryptographique (PROV-CRYPTO-001 / PROV-SIGN-001) ───────────────
+
+DSSE_PAYLOAD_TYPE_INTOTO = "application/vnd.in-toto+json"
+ALGORITHMES_POLITIQUE_DEFAUT = ("ES256",)
+ALGORITHMES_INTERDITS_VERIFIED = frozenset({"none", "HS256", "HS384", "HS512", "hmac-sha256", "HMAC"})
+
+
+def dsse_pae(payload_type: str, payload: bytes) -> bytes:
+    """Encodage DSSEv1 Pre-Authentication Encoding (PAE)."""
+    return f"DSSEv1 {len(payload_type)} {payload_type} {len(payload)} ".encode("ascii") + payload
+
+
+def _verifier_sig_es256(jwk: dict, pae: bytes, sig_bytes: bytes) -> bool:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+    if len(sig_bytes) != 64:
+        return False
+    try:
+        pub = ec.EllipticCurvePublicNumbers(
+            int.from_bytes(_b64u_dec(jwk["x"]), "big"),
+            int.from_bytes(_b64u_dec(jwk["y"]), "big"),
+            ec.SECP256R1(),
+        ).public_key()
+        pub.verify(
+            encode_dss_signature(
+                int.from_bytes(sig_bytes[:32], "big"),
+                int.from_bytes(sig_bytes[32:], "big"),
+            ),
+            pae,
+            ec.ECDSA(hashes.SHA256()),
+        )
+        return True
+    except InvalidSignature:
+        return False
+
+
+VERIFICATEURS_ALG: dict[str, Callable[[dict, bytes, bytes], bool]] = {
+    "ES256": _verifier_sig_es256,
+}
+
+
+def enregistrer_algorithme_dsse(alg: str, verificateur: Callable[[dict, bytes, bytes], bool]) -> None:
+    """Enregistre un verificateur asymetrique additionnel (ex. ML-DSA FIPS 204) sans toucher l'enveloppe."""
+    if not alg or alg in ALGORITHMES_INTERDITS_VERIFIED or alg.lower().startswith("hmac"):
+        raise ValueError("algorithme %r interdit pour la verification tierce (PROV-SIGN-001)" % (alg,))
+    VERIFICATEURS_ALG[alg] = verificateur
+
+
+def _entree_signature_dsse(pae: bytes, s: SignataireHub) -> dict:
+    if s.alg in ALGORITHMES_INTERDITS_VERIFIED or s.alg.lower().startswith("hmac"):
+        raise ValueError("algorithme %r interdit en signature DSSE" % (s.alg,))
+    return {
+        "keyid": s.kid,
+        "sig": base64.b64encode(s.signer(pae)).decode("ascii"),
+        "alg": s.alg,
+        "origine": s.origine,
+    }
+
+
+def emettre_dsse(charge: dict | bytes, signataires, *, payload_type: str = DSSE_PAYLOAD_TYPE_INTOTO) -> dict:
+    """Emet une enveloppe DSSE avec une ou plusieurs signatures dans `signatures[]` (PROV-CRYPTO-001)."""
+    if isinstance(charge, (bytes, bytearray)):
+        payload = bytes(charge)
+    else:
+        payload = json.dumps(charge, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    pae = dsse_pae(payload_type, payload)
+    # Collection EXPLICITE sinon signataire seul : `isinstance(.., SignataireHub)` ratait le meme signataire importe
+    # par un autre chemin (app. vs nokido_agent.app.) -> list(signataire) -> TypeError (rayon C3 17/12,
+    # test_ci_reference_signer_run_nr).
+    if signataires is None:
+        liste = []
+    elif isinstance(signataires, (list, tuple, set, frozenset)):
+        liste = list(signataires)
+    else:
+        liste = [signataires]
+    if not liste:
+        raise ValueError("au moins un signataire est requis pour emettre_dsse")
+    return {
+        "payloadType": payload_type,
+        "payload": base64.b64encode(payload).decode("ascii"),
+        "signatures": [_entree_signature_dsse(pae, s) for s in liste],
+    }
+
+
+def ajouter_signature_dsse(enveloppe: dict, signataire: SignataireHub) -> dict:
+    """Ajoute une signature supplementaire (ex. ML-DSA a cote d'ES256) sans modifier la charge."""
+    if not isinstance(enveloppe, dict) or not enveloppe.get("payload") or not enveloppe.get("payloadType"):
+        raise ValueError("enveloppe DSSE invalide")
+    payload = base64.b64decode(enveloppe["payload"], validate=True)
+    pae = dsse_pae(enveloppe["payloadType"], payload)
+    sigs = list(enveloppe.get("signatures") or [])
+    sigs.append(_entree_signature_dsse(pae, signataire))
+    return {
+        "payloadType": enveloppe["payloadType"],
+        "payload": enveloppe["payload"],
+        "signatures": sigs,
+    }
+
+
+def verifier_dsse_detail(
+    enveloppe: dict,
+    jwks: dict,
+    *,
+    payload_type_attendu: str = DSSE_PAYLOAD_TYPE_INTOTO,
+    algorithmes_autorises=ALGORITHMES_POLITIQUE_DEFAUT,
+    seuil: int = 1,
+    verificateurs: Optional[dict] = None,
+    identites_attendues: Optional[set] = None,
+) -> dict:
+    """Verifie une enveloppe DSSE avec cles publiques seules et algorithmes dictes par la POLITIQUE."""
+    def _ko(motif, valides=None, ignorees=None):
+        return {
+            "ok": False,
+            "charge": None,
+            "motif": motif,
+            "signatures_valides": valides or [],
+            "signatures_ignorees": ignorees or [],
+            "seuil": seuil,
+        }
+
+    if not isinstance(enveloppe, dict):
+        return _ko("enveloppe DSSE invalide")
+    if enveloppe.get("payloadType") != payload_type_attendu:
+        return _ko("payloadType refuse (%r) : %s exige" % (enveloppe.get("payloadType"), payload_type_attendu))
+    b64_payload = enveloppe.get("payload")
+    if not isinstance(b64_payload, str) or not b64_payload:
+        return _ko("payload DSSE absent")
+    try:
+        payload = base64.b64decode(b64_payload, validate=True)
+    except Exception:  # noqa: BLE001
+        return _ko("payload base64 illisible")
+    if not isinstance(jwks, dict) or not jwks:
+        return _ko("jwks publics absents ou vides")
+    sigs = enveloppe.get("signatures")
+    if not isinstance(sigs, list) or not sigs:
+        return _ko("aucune signature DSSE")
+
+    politique_algs = {
+        a for a in (algorithmes_autorises or ())
+        if a and a not in ALGORITHMES_INTERDITS_VERIFIED and not str(a).lower().startswith("hmac")
+    }
+    if not politique_algs:
+        return _ko("politique sans algorithme asymetrique autorise")
+
+    reg_verif = dict(VERIFICATEURS_ALG)
+    if verificateurs:
+        for alg_k, fn_v in verificateurs.items():
+            if alg_k not in ALGORITHMES_INTERDITS_VERIFIED and not str(alg_k).lower().startswith("hmac"):
+                reg_verif[alg_k] = fn_v
+
+    pae = dsse_pae(payload_type_attendu, payload)
+    valides, ignorees = [], []
+    kids_vus = set()
+    derniere_raison = "aucune signature reconnue par la politique"
+
+    for entry in sigs:
+        if not isinstance(entry, dict):
+            ignorees.append({"raison": "entree non dict"})
+            continue
+        alg = entry.get("alg")
+        kid = entry.get("keyid")
+        if not alg or alg in ALGORITHMES_INTERDITS_VERIFIED or str(alg).lower().startswith("hmac"):
+            derniere_raison = "algorithme %r interdit par la politique (HMAC/none jamais VERIFIED)" % (alg,)
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        if alg not in politique_algs:
+            derniere_raison = "algorithme %r hors politique (%s)" % (alg, sorted(politique_algs))
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        verif_fn = reg_verif.get(alg)
+        if verif_fn is None:
+            derniere_raison = "algorithme %r sans verificateur enregistre" % (alg,)
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        if not kid or kid in kids_vus:
+            derniere_raison = "keyid absent ou deja compte (%r)" % (kid,)
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        if identites_attendues is not None and kid not in identites_attendues and entry.get("identity") not in identites_attendues:
+            derniere_raison = "identite signataire non attendue (%r)" % (kid,)
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        jwk = jwks.get(kid)
+        if not isinstance(jwk, dict) or "d" in jwk:
+            derniere_raison = "keyid inconnu ou cle non publique (%r)" % (kid,)
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        try:
+            sig_bytes = base64.b64decode(str(entry.get("sig") or ""), validate=True)
+        except Exception:  # noqa: BLE001
+            derniere_raison = "signature base64 illisible"
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        try:
+            ok_sig = bool(verif_fn(jwk, pae, sig_bytes))
+        except Exception as exc:  # noqa: BLE001
+            derniere_raison = "verification impossible (%s)" % type(exc).__name__
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        if not ok_sig:
+            derniere_raison = "signature invalide (%s)" % alg
+            ignorees.append({"keyid": kid, "alg": alg, "raison": derniere_raison})
+            continue
+        kids_vus.add(kid)
+        valides.append({"keyid": kid, "alg": alg, "origine": entry.get("origine")})
+
+    if len(valides) < max(1, int(seuil)):
+        return _ko(
+            "seuil non atteint (%d/%d signatures valides ; %s)" % (len(valides), max(1, int(seuil)), derniere_raison),
+            valides=valides,
+            ignorees=ignorees,
+        )
+    try:
+        charge = json.loads(payload.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return _ko("charge JSON DSSE illisible", valides=valides, ignorees=ignorees)
+    if not isinstance(charge, dict):
+        return _ko("charge DSSE inattendue", valides=valides, ignorees=ignorees)
+    return {
+        "ok": True,
+        "charge": charge,
+        "payloadType": enveloppe["payloadType"],
+        "signatures_valides": valides,
+        "signatures_ignorees": ignorees,
+        "seuil": max(1, int(seuil)),
+    }
+
+
+def verifier_dsse(
+    enveloppe: dict,
+    jwks: dict,
+    *,
+    payload_type_attendu: str = DSSE_PAYLOAD_TYPE_INTOTO,
+    algorithmes_autorises=ALGORITHMES_POLITIQUE_DEFAUT,
+    seuil: int = 1,
+    verificateurs: Optional[dict] = None,
+    identites_attendues: Optional[set] = None,
+) -> tuple:
+    """(charge, None) ou (None, motif) — verification DSSE par cle publique seule."""
+    res = verifier_dsse_detail(
+        enveloppe,
+        jwks,
+        payload_type_attendu=payload_type_attendu,
+        algorithmes_autorises=algorithmes_autorises,
+        seuil=seuil,
+        verificateurs=verificateurs,
+        identites_attendues=identites_attendues,
+    )
+    return (res["charge"], None) if res["ok"] else (None, res["motif"])

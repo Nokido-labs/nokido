@@ -59,6 +59,19 @@ ECH_GRAINES = 200   # graines rowid tirees au hasard
 ECH_PAS = 25        # plage rowid lue par graine (au plus ECH_PAS lignes)
 
 
+_ECH_COLONNES_AUTORISEES = frozenset({
+    "id", "text", "source", "domain", "role_hint",
+    "embedding", "meta", "quality_score", "ingested_at",
+    "epistemic_weight", "active",
+})
+_ECH_CONDITIONS_AUTORISEES = frozenset({
+    "",
+    "AND domain IS NOT NULL AND (+active IS NULL OR +active = 1)",
+    "AND embedding IS NOT NULL",
+    "AND embedding IS NOT NULL AND domain = ?",
+})
+
+
 def echantillon_borne(c, colonnes: str, condition: str = "", params: tuple = (),
                       graines: int = ECH_GRAINES, pas: int = ECH_PAS) -> tuple[list, float]:
     """(lignes, facteur) lues par graines rowid sur plages bornees : jamais de SCAN ni de tri global.
@@ -68,6 +81,14 @@ def echantillon_borne(c, colonnes: str, condition: str = "", params: tuple = (),
     l'echantillon n'est pas un domaine absent de la base)."""
     import random
 
+    cols_list = [col.strip() for col in str(colonnes or "").split(",") if col.strip()]
+    if not cols_list or any(col not in _ECH_COLONNES_AUTORISEES for col in cols_list):
+        raise ValueError(f"colonnes non autorisees pour echantillon_borne: {colonnes!r}")
+    cond_norm = str(condition or "").strip()
+    if cond_norm not in _ECH_CONDITIONS_AUTORISEES:
+        raise ValueError(f"condition non autorisee pour echantillon_borne: {condition!r}")
+    cols_sql = ", ".join(cols_list)
+
     haut = c.execute("SELECT MAX(rowid) FROM rag_chunks LIMIT 1").fetchone()[0] or 0
     if haut <= 0:
         return [], 0.0
@@ -75,7 +96,7 @@ def echantillon_borne(c, colonnes: str, condition: str = "", params: tuple = (),
     lignes = []
     for g in sorted(random.sample(range(1, haut + 1), graines)):
         lignes.extend(c.execute(
-            "SELECT %s FROM rag_chunks WHERE rowid >= ? AND rowid < ? %s" % (colonnes, condition),
+            "SELECT %s FROM rag_chunks WHERE rowid >= ? AND rowid < ? %s" % (cols_sql, cond_norm),
             (g, g + int(pas), *params)).fetchall())
     couvert = graines * int(pas)
     return lignes, (haut / couvert) if couvert else 0.0

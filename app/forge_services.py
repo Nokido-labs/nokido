@@ -69,6 +69,7 @@ class ServiceStatus(Enum):
     HEALTHY = "healthy"
     DEGRADED = "degraded"
     UNREACHABLE = "unreachable"
+    REFUSE_NON_LOOPBACK = "refuse_non_loopback"
 
 
 @dataclass
@@ -374,6 +375,12 @@ class ServiceRegistry:
         Args:
             ep: Description.
         """
+        host = ep.host.strip().lower() if isinstance(ep.host, str) else ""
+        if host not in {"127.0.0.1", "::1", "localhost"}:
+            return ServiceStatus.REFUSE_NON_LOOPBACK
+        if isinstance(ep.port, bool) or not isinstance(ep.port, int) or not (1 <= ep.port <= 65535):
+            return ServiceStatus.REFUSE_NON_LOOPBACK
+
         try:
             import zmq
 
@@ -399,12 +406,14 @@ class ServiceRegistry:
         try:
             import asyncssh
 
+            from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
             async with asyncssh.connect(
                 ep.host,
                 port=ep.port or 22,
                 username=ep.ssh_user,
                 client_keys=[ep.ssh_key] if ep.ssh_key else None,
-                known_hosts=None,
+                known_hosts=await _ssh_epingle(ep.host, ep.port or 22),
                 login_timeout=3,
             ) as conn:
                 result = await conn.run("echo ok", timeout=2)
@@ -493,7 +502,8 @@ def get_llm_endpoint(preferred: str = "") -> Optional[ServiceEndpoint]:
     reg = get_registry()
     if preferred:
         ep = reg.get(preferred)
-        if ep and ep.status != ServiceStatus.UNREACHABLE:
+        # Liste BLANCHE (constitution) : un statut neuf (REFUSE_NON_LOOPBACK, d44c970c0) ne passe jamais par defaut.
+        if ep and ep.status in (ServiceStatus.HEALTHY, ServiceStatus.DEGRADED, ServiceStatus.UNKNOWN):
             return ep
     return reg.find_best(ServiceType.LLM)
 

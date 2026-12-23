@@ -128,12 +128,13 @@ def _call_gemini(model: str, prompt: str, max_tokens: int = 600) -> str:
         raise RuntimeError("GEMINI_API_KEY manquante dans Nokido.env")
     # model: "google/gemini-2.0-flash-exp" → "gemini-2.0-flash-exp"
     model_id = model.split("/")[-1]
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={GEMINI_KEY}"
+    # cle en en-tete x-goog-api-key, jamais dans l'URL (journaux, exceptions) -- NR test_cle_api_hors_url_nr
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.1},
     }
-    data = _post_json(url, payload, {"Content-Type": "application/json"})
+    data = _post_json(url, payload, {"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
     return data["candidates"][0]["content"]["parts"][0]["text"].strip()
 
 

@@ -17,6 +17,11 @@ PLAFOND = 73
 ROOT = Path(MC.__file__).resolve().parents[1]
 
 
+# Timeout 180 s (CI b466f5329 du 20/12) : relit tout le depot ; 24 s mesures, il a depasse 30 s sous charge et tue le
+# bloc 10/18 (200 fichiers sans preuve, SUITE_INCOMPLETE).
+pytestmark = pytest.mark.timeout(180)
+
+
 def _derivees():
     cartes = MC.load_cards() or {}
     if not cartes:

@@ -18,6 +18,7 @@ Securite : llm_output passe sanitize_html avant retour. Pas de script tag
 """
 
 from __future__ import annotations
+from app.web_hub import erreur_publique
 import json, logging, re
 import html as _html_lib
 from html.parser import HTMLParser
@@ -418,6 +419,17 @@ def _component_name(description: str) -> str:
     return slug
 
 
+def _safe_component_name(raw: Any, fallback_desc: str) -> str:
+    """Normalise un nom choisi par le LLM en identifiant Python/HTML sur."""
+    slug = re.sub(r"[^a-zA-Z0-9_]+", "_", str(raw or "").strip()).strip("_")
+    slug = re.sub(r"_+", "_", slug)[:48]
+    if not slug:
+        return _component_name(fallback_desc)
+    if slug[0].isdigit():
+        slug = "ui_" + slug
+    return slug
+
+
 def _node_text(value: Any) -> str:
     import html as _h
 
@@ -518,7 +530,7 @@ def generate_openui_render(
         schema = schema_from_spec(spec)
         if not isinstance(schema, dict):
             raise ValueError("schema_from_spec returned non-dict")
-        schema.setdefault("name", _component_name(description))
+        schema["name"] = _safe_component_name(schema.get("name"), description)
         schema["props"] = []
     except Exception as exc:  # noqa: BLE001
         from nokido_agent.tools.forge_ui_moulinette import skeleton_from_schema
@@ -531,7 +543,7 @@ def generate_openui_render(
     html = _sanitize_html(_render_schema_node(root))
     out = {
         "html": html,
-        "render_name": skel["name"],
+        "render_name": _html_lib.escape(str(skel.get("name") or ""), quote=True),
         "schema": schema,
         "holes": skel.get("holes", []),
         "route": decision,
@@ -797,9 +809,9 @@ def generate_ui(
 
     sys.path.insert(0, str(ROOT))
     try:
-        from nokido_agent.app.forge_frugal_cascade import cascade
+        from nokido_agent.app.forge_llm_router import router_call
     except Exception as e:
-        return {"error": f"frugal_cascade unavailable: {e}"}
+        return {"error": f"router_call unavailable: {erreur_publique(e)}"}
 
     data_ctx = ""
     if data_source:
@@ -845,7 +857,14 @@ def generate_ui(
                 "data_source_used": bool(data_source)}
     def _travail():
         try:
-            return cascade(prompt, use_case="general", max_tokens=max_tokens)
+            from nokido_agent.app.forge_share_policy import SwarmRequestContext
+
+            return router_call(
+                prompt,
+                "general",
+                max_tokens,
+                context=SwarmRequestContext(provenance="web_hub.ui_generate:_travail"),
+            )
         finally:
             # le slot se libere quand le travail FINIT REELLEMENT, pas quand
             # l'appelant renonce : sinon un `cascade` qui pend serait compte
@@ -863,7 +882,14 @@ def generate_ui(
         # on rend la main ; le travail continue et rendra son slot en finissant
         return {"error": "timeout apres %.1f s" % timeout_s, "html": "",
                 "timeout": True, "data_source_used": bool(data_source)}
-    raw_html = result.get("response") or ""
+    raw_html = result.get("text") or ""
+    # Forme REELLE du routeur souverain (router_call, depuis 8923e22f0 le 16/12) : text / provider / model /
+    # elapsed_ms / attempts. Les branches ci-dessous lisaient encore les noms de l'ancienne cascade (model_used,
+    # latency_ms, tiers_tried) : en production, model_used=None et latence absente sur TOUT succes, et « modele non
+    # nomme » dans les pannes hors format. Mesure 20/12 (NR test_ui_generate_panne_nommee_nr, rouge puis vert).
+    modele = result.get("model") or result.get("provider")
+    latence = result.get("elapsed_ms")
+    tiers_essayes = [s for s, _ in (result.get("attempts") or [])]
 
     # Strip markdown fences if LLM wrapped
     raw_html = re.sub(r"^```(?:html)?\n", "", raw_html.strip())
@@ -878,34 +904,24 @@ def generate_ui(
     # en cause, et personne ne pouvait le savoir. La fonctionnalite generative
     # etait morte en production sans qu'aucun signal ne la designe.
     if not raw_html.strip():
-        tiers = result.get("tiers_tried") or []
-        if not result.get("model_used"):
-            # AUCUN tier n'a repondu. `cascade` rend alors son dict par defaut
-            # (`response: None`, `model_used: None`, cf forge_frugal_cascade L227)
-            # sans jamais lever -- mais elle a DEJA le denominateur sous la main,
-            # dans `tiers_tried`. Il n'etait simplement pas remonte : le message
-            # ne disait donc ni combien de modeles avaient ete essayes, ni
-            # lesquels, la ou c'est exactement ce qu'il faut pour reparer.
-            ech = result.get("echecs") or {}
+        attempts = result.get("attempts") or []
+        tiers = [s for s, _ in attempts]
+        if not result.get("provider"):
+            ech = {s: e for s, e in attempts if e}
             detail = "; ".join("%s -> %s" % (n, ech.get(n, "raison non remontee"))
                                for n in tiers) or "aucun tier configure"
-            # La ROUTE empruntee est le premier discriminant : « routeur souverain »
-            # ou « routeur indisponible (...) ». Sans elle, un repli sur les appels
-            # directs est indiscernable d'un routeur qui a tout essaye -- et on
-            # accuse les fournisseurs au lieu du chemin. Mesure 2026-08-30 : la
-            # cascade marchait en direct et la page servait toujours son repli.
             return {"error": "[%s] aucun des %d tiers n'a repondu : %s"
-                             % (result.get("route") or "route non dite",
+                             % (result.get("route") or "routeur souverain",
                                 len(tiers), detail),
                     "html": "", "model_used": None, "tiers_tried": tiers,
                     "echecs": ech,
-                    "latency_ms": result.get("latency_ms"),
+                    "latency_ms": result.get("elapsed_ms"),
                     "data_source_used": bool(data_source)}
         return {"error": "le modele %s a repondu, mais sa reponse est VIDE"
-                         % result.get("model_used"),
-                "html": "", "model_used": result.get("model_used"),
+                         % result.get("provider"),
+                "html": "", "model_used": result.get("provider"),
                 "tiers_tried": tiers,
-                "latency_ms": result.get("latency_ms"),
+                "latency_ms": result.get("elapsed_ms"),
                 "data_source_used": bool(data_source)}
 
     # QUATRIEME ETAT, et il manquait. MESURE 2026-09-16 : cinq appels IDENTIQUES
@@ -932,11 +948,11 @@ def generate_ui(
     # HTML d'une phrase reste accepte.
     if not re.search(r"<[a-zA-Z!/]", raw_html):
         return {"error": "le modele %s a repondu HORS FORMAT (aucune balise) : %r"
-                         % (result.get("model_used") or "modele non nomme",
+                         % (modele or "modele non nomme",
                             raw_html[:120]),
-                "html": "", "model_used": result.get("model_used"),
-                "tiers_tried": result.get("tiers_tried") or [],
-                "latency_ms": result.get("latency_ms"),
+                "html": "", "model_used": modele,
+                "tiers_tried": tiers_essayes,
+                "latency_ms": latence,
                 "data_source_used": bool(data_source)}
 
     # Enforce length cap
@@ -954,10 +970,10 @@ def generate_ui(
     if not sanitized.strip():
         return {"error": "sortie de %s entierement neutralisee au nettoyage "
                          "(%d caracteres produits, 0 conserve)"
-                         % (result.get("model_used") or "modele non nomme",
+                         % (modele or "modele non nomme",
                             len(raw_html)),
-                "html": "", "model_used": result.get("model_used"),
-                "latency_ms": result.get("latency_ms"),
+                "html": "", "model_used": modele,
+                "latency_ms": latence,
                 "cibles_refusees": refusees,
                 "data_source_used": bool(data_source)}
     if refusees:
@@ -970,9 +986,9 @@ def generate_ui(
 
     return {
         "html": sanitized,
-        "model_used": result.get("model_used"),
+        "model_used": modele,
         "confidence": result.get("confidence"),
-        "latency_ms": result.get("latency_ms"),
+        "latency_ms": latence,
         "sanitized": True,
         # Trois etats : liste (verifie), [] (verifie, rien a redire), None (l'app
         # n'etait pas chargee -- non verifie, ce qui n'est pas « rien trouve »).

@@ -11,8 +11,12 @@ Lancement :
 
 from __future__ import annotations
 
+from app.web_hub import erreur_publique
+import json
+import threading
 import httpx
 import time
+from collections import deque
 
 # Cache module-level (3 s) pour /status : evite de resonder tous les services
 # a chaque appel. Pas de threading.Lock pendant un await : simple comparaison
@@ -514,11 +518,14 @@ class AuthMiddleware:
                 strict=False,
             )
             if not ok_orig:
+                # Audit CF19C F-8e365bb42d : chemin et motif viennent du client -> neutralises avant journal.
+                from app.web_hub import pour_journal
+
                 if mode_origine != "observe":  # toute valeur inconnue vaut enforce (fail-closed)
                     import logging
                     logging.getLogger("nokido.hub.auth").warning(
                         "Ecriture refusee, origine etrangere (%s) sur %s %s",
-                        motif_orig, method, scope.get("path", ""),
+                        pour_journal(motif_orig), method, pour_journal(scope.get("path", "")),
                     )
                     await JSONResponse(
                         {"erreur": "origine refusee (CSRF) : meme origine exigee"},
@@ -529,9 +536,9 @@ class AuthMiddleware:
                     import logging
                     logging.getLogger("nokido.hub.auth").warning(
                         "Origine ecriture refusee en mode observe (%s) sur %s %s",
-                        motif_orig,
+                        pour_journal(motif_orig),
                         method,
-                        scope.get("path", ""),
+                        pour_journal(scope.get("path", "")),
                     )
 
         request = Request(scope, receive)
@@ -991,19 +998,27 @@ async def ui_generate_route(
     # TOUTE la boucle de :7400. Hors boucle, seul ce client attend.
     result = await run_in_threadpool(route_ui_generate, body)
     if result.get("error"):
+        # Audit CF19C F-9fe6048938 : l'erreur peut porter du texte du modele -> echappee avant HTML.
+        import html as _html
+
         return HTMLResponse(
-            f'<div class="text-red-600 p-2">{result["error"]}</div>',
+            f'<div class="text-red-600 p-2">{_html.escape(str(result["error"]), quote=True)}</div>',
             status_code=400,
         )
     html = result.get("html", "")
     # Wrap with metadata footer for debugging
-    render_link = f' | render: {result.get("render_name")}' if result.get("render_name") else ""
+    # Audit Cloudflare 18/12 (F-3158d39e51, derogation owner app.py) : render_name derive du schema produit par le
+    # modele, et model_used/confidence/latency viennent du meme resultat -- tous echappes avant insertion HTML.
+    import html as _hm
+    render_link = f' | render: {_hm.escape(str(result.get("render_name")))}' if result.get("render_name") else ""
     code_block = ""
     if result.get("render_code"):
         import html as _h
 
         code_block = '<details class="mt-2"><summary class="text-xs text-gray-400">render_X()</summary><pre class="text-xs overflow-auto">' + _h.escape(result["render_code"]) + '</pre></details>'
-    meta = f'<div class="text-xs text-gray-400 mt-2 border-t pt-1">model: {result.get("model_used", "?")} | conf: {result.get("confidence", "?")} | latency: {result.get("latency_ms", "?")}ms{render_link}</div>' + code_block
+    meta = (f'<div class="text-xs text-gray-400 mt-2 border-t pt-1">model: {_hm.escape(str(result.get("model_used", "?")))}'
+            f' | conf: {_hm.escape(str(result.get("confidence", "?")))}'
+            f' | latency: {_hm.escape(str(result.get("latency_ms", "?")))}ms{render_link}</div>') + code_block
     return HTMLResponse(html + meta, status_code=200)
 
 
@@ -1041,7 +1056,10 @@ def ui_auto_veille_summary(generer: int = 0):
         c.close()
         data = {"recent_veilles": [{"theme": r[0], "chunks": r[1], "statut": r[2]} for r in rows]}
     except Exception as e:
-        return HTMLResponse(f'<div class="text-red-600 p-2">DB err: {e}</div>')
+        # CodeQL py/stack-trace-exposure (public, 19/12, derogation owner 07 h 05) : type seul, ni fuite ni injection.
+        import logging as _lg
+        _lg.getLogger(__name__).warning("veilles recentes : lecture en echec", exc_info=True)
+        return HTMLResponse(f'<div class="text-red-600 p-2">DB err: {type(e).__name__}</div>')
 
     from app.web_hub.ui_generate import (enveloppe_progressive, generate_ui,
                                          table_repli)
@@ -1093,7 +1111,9 @@ def ui_auto_critical_events(generer: int = 0):
 
         events = unprocessed(limit=20)
     except Exception as e:
-        return HTMLResponse(f'<div class="text-red-600 p-2">events fetch err: {e}</div>')
+        import logging as _lg
+        _lg.getLogger(__name__).warning("evenements critiques : lecture en echec", exc_info=True)
+        return HTMLResponse(f'<div class="text-red-600 p-2">events fetch err: {type(e).__name__}</div>')
 
     from app.web_hub.ui_generate import (enveloppe_progressive, generate_ui,
                                          table_repli)
@@ -1141,7 +1161,9 @@ def ui_auto_services_status(generer: int = 0):
             "total": d.get("total", 0),
         }
     except Exception as e:
-        return HTMLResponse(f'<div class="text-red-600 p-2">diag err: {e}</div>')
+        import logging as _lg
+        _lg.getLogger(__name__).warning("diagnostic : lecture en echec", exc_info=True)
+        return HTMLResponse(f'<div class="text-red-600 p-2">diag err: {type(e).__name__}</div>')
 
     from app.web_hub.ui_generate import (enveloppe_progressive, generate_ui,
                                          table_repli)
@@ -1185,7 +1207,24 @@ def opsec_status_api():
 
         return status()
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": erreur_publique(e)}
+
+
+def _resoudre_identite_opsec(request: Request) -> tuple[bool, str]:
+    """Resout l'authentification et l'identite reelle de l'appelant pour les routes opsec."""
+    client_host = request.client.host if request.client else "unknown"
+    is_localhost = client_host in ("127.0.0.1", "::1", "localhost")
+    # Decision owner 13/11 : la session VERIFIEE vaut authentification (patron ACP), plus seulement le jeton admin.
+    authentifie = jeton_ou_session_valide(
+        AUTH_CFG,
+        extract_token(dict(request.headers), request.cookies),
+        admin_ok=admin_token_ok,
+        verifier=verify_token,
+    )
+    if not is_localhost and not authentifie:
+        raise HTTPException(401, "Token admin requis pour modifier l'etat opsec")
+    qui = "human_ui" if authentifie else "loopback_anonyme"
+    return authentifie, qui
 
 
 @app.post("/api/opsec/set")
@@ -1213,13 +1252,7 @@ async def opsec_set_api(request: Request):
     passer pour un humain.
     """
     try:
-        client_host = request.client.host if request.client else "unknown"
-        is_localhost = client_host in ("127.0.0.1", "::1", "localhost")
-        # Decision owner 13/11 : la session VERIFIEE vaut authentification (patron ACP), plus seulement le jeton admin.
-        _authentifie = jeton_ou_session_valide(AUTH_CFG, extract_token(dict(request.headers), request.cookies),
-                                               admin_ok=admin_token_ok, verifier=verify_token)
-        if not is_localhost and not _authentifie:
-            raise HTTPException(401, "Token admin requis pour changer le niveau opsec")
+        _authentifie, _qui = _resoudre_identite_opsec(request)
 
         body = await request.json()
         level = body.get("level", "")
@@ -1234,19 +1267,20 @@ async def opsec_set_api(request: Request):
         # `force` contourne le verrou : il se merite. `set_by` nomme l'appelant
         # pour ce qu'il est, pour que le journal opsec ne porte pas « human_ui »
         # devant un appel dont personne n'a etabli l'origine.
-        _qui = "human_ui" if _authentifie else "loopback_anonyme"
         return set_opsec_level(level, set_by=_qui, reason=reason, lock=lock,
                                force=_authentifie)
     except HTTPException:
         raise
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.post("/api/opsec/lock")
 async def opsec_lock_api(request: Request):
     """POST {locked: bool, reason}. Pose ou retire verrou humain sans changer level."""
     try:
+        _, _qui = _resoudre_identite_opsec(request)
+
         body = await request.json()
         locked = bool(body.get("locked", True))
         reason = body.get("reason", "")
@@ -1255,9 +1289,11 @@ async def opsec_lock_api(request: Request):
         sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
         from nokido_agent.app.forge_opsec import set_human_lock
 
-        return set_human_lock(locked, set_by="human_ui", reason=reason)
+        return set_human_lock(locked, set_by=_qui, reason=reason)
+    except HTTPException:
+        raise
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/opsec/audit")
@@ -1270,7 +1306,7 @@ def opsec_audit_api(limit: int = 20):
 
         return {"log": audit_log(limit)}
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 # ============================================================
@@ -1286,7 +1322,7 @@ def anatomy_state_api(window: int = 60):
 
         return get_anatomy_state(window_seconds=window)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 # ============================================================
@@ -1304,7 +1340,7 @@ def vital_api(name: str):
             return JSONResponse({"error": f"unknown vital '{name}'"}, status_code=404)
         return fn()
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/vitals")
@@ -1315,7 +1351,7 @@ def vitals_api():
         from nokido_agent.app.forge_vitals_tools import all_vitals
         return all_vitals()
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/vitals/sse")
@@ -1389,7 +1425,7 @@ async def vitals_sse(request: Request):
                 }
                 yield f"data: {_json.dumps(tokens)}\n\n"
             except Exception as e:  # noqa: BLE001
-                yield f"data: {_json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+                yield f"data: {_json.dumps({'type': 'error', 'error': erreur_publique(e)})}\n\n"
             await asyncio.sleep(5)
             # Demande APRES l'attente et AVANT le tour suivant : c'est pendant ces cinq
             # secondes qu'un onglet se ferme. Sans ce test, le tour suivant recalcule les
@@ -1417,7 +1453,7 @@ async def world_vector_receive(request: Request):
                                    "norm": round(float(_np.linalg.norm(v)), 4), "bytes": len(blob)})
         return {"ok": True, "received": _LAST_WORLD_VECTOR}
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=400)
 
 
 @app.get("/api/world_vector/last")
@@ -1438,7 +1474,8 @@ def vitals_page():
         from vitals_panels import render_dashboard as _rv
         panels = _rv()
     except Exception as e:  # noqa: BLE001
-        panels = f'<div class="lf-panel-err">vitals_panels indispo: {e}</div>'
+        # CodeQL 255 : le type seul atteint la page, jamais le texte de l'exception (NR test_stack_trace_next_nr)
+        panels = f'<div class="lf-panel-err">vitals_panels indispo: {type(e).__name__}</div>'
     try:
         css = (base / "static" / "nokido_vitals.css").read_text(encoding="utf-8")
     except Exception:
@@ -1485,7 +1522,7 @@ def loops_status_api():
 
         return status()
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/anatomy")
@@ -1546,7 +1583,7 @@ def host_capabilities_json():
         info["runnable_models"] = list_runnable_models(info)
         return JSONResponse(info)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": erreur_publique(e)}, status_code=500)
 
 
 @app.get("/api/llm-recommendations")
@@ -1566,7 +1603,7 @@ def llm_recommendations():
     try:
         from nokido_agent.app.forge_host_capabilities import get_host_info, list_runnable_models
     except Exception as e:
-        return JSONResponse({"error": f"host_capabilities import: {e}"}, status_code=500)
+        return JSONResponse({"error": f"host_capabilities import: {erreur_publique(e)}"}, status_code=500)
     try:
         from nokido_agent.app.forge_artificialanalysis import best_for_use_case
 
@@ -1663,7 +1700,7 @@ async def status():
         except httpx.TimeoutException:
             return name, {"ok": False, "error": "timeout", "target": target}
         except Exception as e:
-            return name, {"ok": False, "error": str(e)[:80], "target": target}
+            return name, {"ok": False, "error": erreur_publique(e), "target": target}
 
     result = {"hub": {"ok": True, "version": __version__, "port": HUB_PORT}}
     async with httpx.AsyncClient(timeout=2.0) as client:
@@ -1674,7 +1711,7 @@ async def status():
             result["mcphub"] = {"ok": rh.status_code < 500, "status": rh.status_code,
                                 "target": "http://127.0.0.1:8766/"}
         except Exception as e:
-            result["mcphub"] = {"ok": False, "error": str(e)[:60], "target": "http://127.0.0.1:8766/"}
+            result["mcphub"] = {"ok": False, "error": type(e).__name__, "target": "http://127.0.0.1:8766/"}  # CodeQL 259
     for name, data in pairs:
         result[name] = data
     _m, _w = _status_cache_now()
@@ -2028,8 +2065,11 @@ def auth_login(request: Request, admin_token: str = Form(...), redirect_to: str 
     token = issue_token(AUTH_CFG, subject="admin")
 
     if _wants_html(request):
-        # Redirect safe : n accepte qu un chemin relatif commencant par /
-        target = redirect_to if redirect_to.startswith("/") and not redirect_to.startswith("//") else "/"
+        # Redirect safe : n'accepte qu'un chemin local commencant par un unique '/'
+        # suivi d'un caractere autre que '/' et '\' (bloque //hote et /\hote).
+        from app.web_hub.login_html import _safe_redirect_path
+
+        target = _safe_redirect_path(redirect_to)
         resp = RedirectResponse(url=target, status_code=303)
         _set_session_cookie(resp, token, AUTH_CFG.jwt_ttl_s)
         return resp
@@ -2039,21 +2079,68 @@ def auth_login(request: Request, admin_token: str = Form(...), redirect_to: str 
     return resp
 
 
-@app.get("/auth/logout", operation_id="auth_logout_get")
+_LOGOUT_CONFIRM_HTML = """<!doctype html>
+<html lang="fr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nokido Hub - Deconnexion</title>
+<style>
+  body { background:#0a0e14; color:#e6edf3; font-family:system-ui,sans-serif;
+         display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
+  .box { background:#11151c; border:1px solid #1f2937; border-radius:12px;
+         padding:2rem; max-width:380px; width:100%; }
+  h1 { font-size:1.25rem; margin:0 0 0.75rem; }
+  p { color:#94a3b8; font-size:0.9rem; margin:0 0 1.25rem; }
+  .actions { display:flex; gap:0.75rem; align-items:center; }
+  button { padding:0.65rem 1rem; border:0; border-radius:8px; background:#dc2626;
+           color:#fff; font-weight:600; cursor:pointer; }
+  a { color:#93c5fd; text-decoration:none; font-size:0.9rem; }
+</style>
+</head><body>
+<div class="box">
+  <h1>Fermer la session ?</h1>
+  <p>Confirmez la deconnexion du portail Nokido.</p>
+  <form method="post" action="/auth/logout" class="actions">
+    <button type="submit" data-testid="logout-confirm">Se deconnecter</button>
+    <a href="/hub">Annuler</a>
+  </form>
+</div>
+</body></html>"""
+
+
+@app.get("/auth/logout", response_class=HTMLResponse, operation_id="auth_logout_get")
+def auth_logout_form() -> HTMLResponse:
+    """Simple page de confirmation sans effet (aucune revocation sur GET, anti-CSRF)."""
+    return HTMLResponse(_LOGOUT_CONFIRM_HTML)
+
+
 @app.post("/auth/logout", operation_id="auth_logout_post")
 def auth_logout(request: Request):
-    """Clear le cookie de session + revoque le jti pour anti-replay.
+    """Clear le cookie de session + revoque le jti pour anti-replay (POST + origine verifiee).
 
-    Accepte GET et POST. GET redirige vers /auth/login apres clear (pour
-    les liens <a href> du dashboard). POST renvoie JSON (pour les clients
-    programmatiques type fetch).
-
-    Le token reste cryptographiquement valide jusqu'a son exp, mais est
-    refuse par verify_token des que son jti est dans revocation_cache.
-    (Fix Gemini #2 : token compromis = revocable immediatement.)
+    GET reste une page de confirmation sans effet. POST exige meme origine (et Origin
+    strictement requis lorsque la session vient d'un cookie sans Bearer explicite).
     """
-    # Extraction best-effort du token courant (peut etre absent/invalide)
+    if request.method == "GET":
+        return HTMLResponse(_LOGOUT_CONFIRM_HTML)
+
     headers_map = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in request.scope.get("headers", [])}
+    host_hdr = headers_map.get("host") or request.url.netloc or ""
+    scheme = schema_ecriture(request.url.scheme, host_hdr)
+    par_cookie = bool(request.cookies.get(_COOKIE_NAME)) and not (
+        headers_map.get("authorization", "").strip().lower().startswith("bearer ")
+    )
+    ok_orig, motif_orig = origine_ecriture(
+        request.method,
+        headers_map,
+        scheme,
+        host_hdr,
+        strict=par_cookie,
+    )
+    if not ok_orig:
+        return JSONResponse({"ok": False, "erreur": f"origine refusee (CSRF) : {motif_orig}"}, status_code=403)
+
+    # Extraction best-effort du token courant (peut etre absent/invalide)
     token = extract_token(headers_map, request.cookies)
     if token:
         payload = verify_token(AUTH_CFG, token)
@@ -2061,7 +2148,7 @@ def auth_logout(request: Request):
             from app.web_hub.jti_cache import revoke_jti
 
             revoke_jti(payload["jti"], float(payload["exp"]))
-    if request.method == "GET":
+    if _wants_html(request):
         resp = RedirectResponse(url="/auth/login", status_code=303)
     else:
         resp = JSONResponse({"ok": True})
@@ -2112,7 +2199,7 @@ async def api_config_patch(request: Request):
     try:
         updated = await cfg_patch(body, subject=subject)
     except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
+        raise HTTPException(status_code=422, detail=erreur_publique(e))
     return {"ok": True, "settings": updated}
 
 
@@ -2179,7 +2266,7 @@ async def api_launcher_start(mod: str, request: Request):
     try:
         return await start(mod, subject=subject)
     except (ValueError, RuntimeError) as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, erreur_publique(e))
 
 
 @app.post("/api/launcher/{mod}/stop")
@@ -2198,7 +2285,7 @@ async def api_launcher_stop(mod: str, request: Request):
     try:
         return await stop(mod, subject=subject)
     except (ValueError, RuntimeError) as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, erreur_publique(e))
 
 
 @app.get("/api/launcher/{mod}/log")
@@ -2248,7 +2335,7 @@ async def api_launcher_stream(mod: str, request: Request):
                         yield ("data: " + safe + "\n\n").encode("utf-8")
         except RuntimeError as e:
             # Cap atteint
-            yield (f"event: error\ndata: {e}\n\n").encode("utf-8")
+            yield (f"event: error\ndata: {erreur_publique(e)}\n\n").encode("utf-8")
         except (ValueError, Exception) as e:  # noqa: BLE001
             yield (f"event: error\ndata: {type(e).__name__}\n\n").encode("utf-8")
 
@@ -2381,6 +2468,59 @@ def api_events_history(topics: str = "*", limit: int = 200, since: str = None):
         return []
 
 
+_EVENTS_PUBLISH_MAX_BYTES = 64 * 1024
+_EVENTS_PUBLISH_RATE_WINDOW_S = 60.0
+_EVENTS_PUBLISH_RATE_MAX = 60
+
+
+class _EventsRateLimiter:
+    """Fenetre glissante simple en memoire pour limiter le debit par client."""
+
+    def __init__(
+        self,
+        window_s: float = _EVENTS_PUBLISH_RATE_WINDOW_S,
+        max_events: int = _EVENTS_PUBLISH_RATE_MAX,
+        max_clients: int = 2048,
+    ) -> None:
+        self.window_s = float(window_s)
+        self.max_events = int(max_events)
+        self.max_clients = int(max_clients)
+        self._lock = threading.Lock()
+        self._by_ip: dict[str, deque[float]] = {}
+
+    def check_and_record(self, client_key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            dq = self._by_ip.get(client_key)
+            if dq is None:
+                if len(self._by_ip) >= self.max_clients:
+                    # Purge des entrees expirees avant d'evincer la plus ancienne
+                    stale = [k for k, q in self._by_ip.items() if not q or now - q[-1] > self.window_s]
+                    for k in stale:
+                        del self._by_ip[k]
+                    if len(self._by_ip) >= self.max_clients:
+                        oldest_key = next(iter(self._by_ip))
+                        del self._by_ip[oldest_key]
+                dq = deque()
+                self._by_ip[client_key] = dq
+            while dq and now - dq[0] > self.window_s:
+                dq.popleft()
+            if len(dq) >= self.max_events:
+                return False
+            dq.append(now)
+            return True
+
+    def reset(self, client_key: str | None = None) -> None:
+        with self._lock:
+            if client_key is None:
+                self._by_ip.clear()
+            else:
+                self._by_ip.pop(client_key, None)
+
+
+_EVENTS_RATE_LIMITER = _EventsRateLimiter()
+
+
 @app.post("/api/events/publish")
 async def api_events_publish(request: Request):
     """Publie un événement sur le EventBus Nokido.
@@ -2415,8 +2555,33 @@ async def api_events_publish(request: Request):
     if not is_localhost and not _authentifie:
         raise HTTPException(401, "Token admin requis pour publier un event")
 
+    if not _EVENTS_RATE_LIMITER.check_and_record(client_host):
+        raise HTTPException(429, "Limite de debit depassee sur /api/events/publish")
+
     try:
-        payload = await request.json()
+        headers_lc = {k.lower(): v for k, v in headers.items()}
+        cl = headers_lc.get("content-length")
+        if cl:
+            try:
+                if int(cl) > _EVENTS_PUBLISH_MAX_BYTES:
+                    raise HTTPException(413, "Corps de requete trop volumineux")
+            except ValueError:  # muet-ok : en-tete invalide, la lecture bornee du corps qui suit decide
+                pass
+        if hasattr(request, "body"):
+            raw = await request.body()
+            if len(raw) > _EVENTS_PUBLISH_MAX_BYTES:
+                raise HTTPException(413, "Corps de requete trop volumineux")
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                raise HTTPException(400, "JSON invalide")
+        else:
+            payload = await request.json()
+            if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > _EVENTS_PUBLISH_MAX_BYTES:
+                raise HTTPException(413, "Corps de requete trop volumineux")
+        if not isinstance(payload, dict):
+            raise HTTPException(400, "Objet JSON attendu")
+
         from nokido_agent.app.forge_state_manager import EventBus, get_state_manager
 
         eb = EventBus(get_state_manager())
@@ -2435,8 +2600,10 @@ async def api_events_publish(request: Request):
             trusted=_authentifie,
         )
         return {"ok": True, "id": evt_id}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(500, f"Erreur publication event: {e}")
+        raise HTTPException(500, f"Erreur publication event: {erreur_publique(e)}")
 
 
 @app.get("/api/events/stats")

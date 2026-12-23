@@ -104,31 +104,49 @@
                 }
 
                 if (filtered.length === 0) {
-                    list.innerHTML = '<div class="event-item" style="color: var(--text-dim)">Aucun événement correspondant aux filtres.</div>';
+                    const empty = document.createElement('div');
+                    empty.className = 'event-item';
+                    empty.style.color = 'var(--text-dim)';
+                    empty.textContent = 'Aucun événement correspondant aux filtres.';
+                    list.replaceChildren(empty);
                     return;
                 }
 
-                let html = '';
+                const frag = document.createDocumentFragment();
                 filtered.forEach(e => {
-                    const topicPrefix = e.topic.split('.')[0];
-                    const topicClass = `topic-${topicPrefix}`;
+                    const topicRaw = String(e.topic || '');
+                    const topicPrefix = topicRaw.split('.')[0].replace(/[^a-zA-Z0-9_-]/g, '');
+                    const topicClass = topicPrefix ? `topic-${topicPrefix}` : '';
                     // ts = UTC NAIF (forge_state_manager : datetime.utcnow().isoformat(), sans « Z »).
                     // On l'affichait tel quel : l'heure UTC, pas celle du PC (owner 2026-09-25).
                     const time = heureLocale(e.ts);
-                    
-                    const dataStr = JSON.stringify(e.data);
+
+                    const dataStr = JSON.stringify(e.data) ?? '';
                     const dataPreview = dataStr.length > 500 ? dataStr.slice(0, 500) + '...' : dataStr;
 
-                    html += `
-                        <div class="event-item">
-                            <span class="ts">${time}</span>
-                            <span class="agent">${Nokido.escapeHtml(e.agent || 'SYSTEM')}</span>
-                            <span class="topic ${topicClass}">${Nokido.escapeHtml(e.topic)}</span>
-                            <span class="data">${Nokido.escapeHtml(dataPreview)}</span>
-                        </div>
-                    `;
+                    const item = document.createElement('div');
+                    item.className = 'event-item';
+
+                    const tsSpan = document.createElement('span');
+                    tsSpan.className = 'ts';
+                    tsSpan.textContent = time;
+
+                    const agentSpan = document.createElement('span');
+                    agentSpan.className = 'agent';
+                    agentSpan.textContent = e.agent || 'SYSTEM';
+
+                    const topicSpan = document.createElement('span');
+                    topicSpan.className = topicClass ? `topic ${topicClass}` : 'topic';
+                    topicSpan.textContent = topicRaw;
+
+                    const dataSpan = document.createElement('span');
+                    dataSpan.className = 'data';
+                    dataSpan.textContent = dataPreview;
+
+                    item.append(tsSpan, agentSpan, topicSpan, dataSpan);
+                    frag.appendChild(item);
                 });
-                list.innerHTML = html;
+                list.replaceChildren(frag);
 
             } catch (err) {
                 // Une NAVIGATION annule les requetes en vol : ce catch se
@@ -154,7 +172,7 @@
         }
 
         function clearFeed() {
-            document.getElementById('eventList').innerHTML = '';
+            document.getElementById('eventList').replaceChildren();
             document.getElementById('topicFilter').value = '';
             document.getElementById('agentFilter').value = '';
         }

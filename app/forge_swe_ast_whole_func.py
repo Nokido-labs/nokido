@@ -258,9 +258,9 @@ def generate_function_replacement(file_path: Path, func_name: str, problem: str,
 
     try:
         sys.path.insert(0, str(ROOT))
-        from nokido_agent.app.forge_frugal_cascade import cascade
+        from nokido_agent.app.forge_swarm_router import route_subtask
     except Exception as e:
-        return {"error": f"cascade unavailable: {e}"}
+        return {"error": f"router_call unavailable: {e}"}
 
     prompt = (
         f"Probleme:\n{problem[:1500]}\n\n"
@@ -271,8 +271,19 @@ def generate_function_replacement(file_path: Path, func_name: str, problem: str,
         f"Output STRICT : code Python pur, pas de markdown fence, "
         f"pas de commentaire 'voici le code'. Juste def {func_name}(...): ..."
     )
-    result = cascade(prompt, use_case="code", max_tokens=2000)
-    raw = result.get("response") or ""
+    result = route_subtask(
+        agent_cible="SWE_AST",
+        task_prompt=prompt,
+        use_case="code",
+        max_tokens=2000,
+    )
+    raw = result.get("result") or ""
+    # 16/12 (NR test_lot3_appelants_frugal_nr) : une reponse VIDE passait la validation (ast.parse("") est valide)
+    # et devenait un remplacement « valide » qui effacait la fonction. Vide = echec dit, jamais un code.
+    if not raw.strip():
+        return {"error": "aucune reponse du routeur (reason=%s)" % (result.get("reason") or ""),
+                "new_source": "", "ast_valid": False, "ast_errors": ["reponse vide"],
+                "model_used": result.get("provider_used"), "confidence": None}
 
     # Strip markdown fences if present
     if raw.startswith("```"):
@@ -292,8 +303,8 @@ def generate_function_replacement(file_path: Path, func_name: str, problem: str,
         "ast_valid": val["valid"],
         "ast_errors": val.get("errors", []),
         "lint_issues": lint_issues,
-        "model_used": result.get("model_used"),
-        "confidence": result.get("confidence"),
+        "model_used": result.get("provider_used"),
+        "confidence": None,
     }
 
 

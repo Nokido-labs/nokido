@@ -454,8 +454,10 @@ Deno.serve({ port: PORT, hostname: "127.0.0.1" }, async (req) => {
       console.log(`[POST] /mcp ${resp.status} ${dt}ms`);
       return resp;
     } catch (e) {
-      console.error(`[ERR] /mcp ${e}`);
-      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message: String(e) }, id: null }),
+      // CodeQL js/stack-trace-exposure (public, 19/12) : le detail reste au journal, relie par un identifiant.
+      const trace = crypto.randomUUID().slice(0, 12);
+      console.error(`[ERR] /mcp trace=${trace} ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+      return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message: `Internal error (trace ${trace})` }, id: null }),
         { status: 500, headers: { "Content-Type": "application/json" } });
     }
   }

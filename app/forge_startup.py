@@ -274,8 +274,12 @@ async def main(_DevOpsApp=None) -> None:
         if not _brain_already_running:
             import sys as _sys_b
 
+            # P0 analyse ZMQ owner 15/12 : services.toml fait foi (NokidoBrainWorker disabled depuis le 24/07)
+            _autorise_bw, _motif_bw = _brain_worker_autorise()
             _brain_script = Path(__file__).parent / "brain_worker.py"
-            if _brain_script.exists():
+            if not _autorise_bw:
+                print(f"  ⏸ Brain worker non lancé : {_motif_bw}", flush=True)
+            elif _brain_script.exists():
                 import subprocess as _sp
 
                 _brain_proc = _sp.Popen(
@@ -589,99 +593,57 @@ if __name__ == "__main__":
         sys.exit(1)  # un plantage n'est pas un succes : le superviseur lit le code de sortie
 
 
-# ── _after_wizard (extrait de Nokido.py) ──────────────────────────────
-
-
-async def _after_wizard(configured: bool) -> None:
-    """After wizard.
-
-    Args:
-        configured: Description.
-    """
-    if not configured:
-        app._set_ssh_mode(False)
-        app._chat_log().write(
-            "[yellow]⚠ Mode local — pas de connexion SSH.[/]\n"
-            "  [dim]Le terminal est masqué. Tapez [bold]@ssh <host>[/] pour vous connecter.[/]"
-        )
-        return
-    # Connexion avec les valeurs saisies dans le wizard
-    try:
-        await ssh_manager.connect()
-        _hn = settings.ssh_host
-        try:
-            _o, _, _ = await run_ssh("hostname -f 2>/dev/null || hostname")
-            _hn = _strip_ssh_output(_o)
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_startup.py', 612, exc_info=True)
-        _kern = ""
-        try:
-            _o2, _, _ = await run_ssh("uname -r")
-            _kern = _strip_ssh_output(_o2)
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_startup.py', 618, exc_info=True)
-        _ks = f" · [dim]kernel {_kern}[/]" if _kern else ""
-        app._set_ssh_mode(True, hostname=_hn or settings.ssh_host)
-        app._chat_log().write(
-            f"[green]✅ SSH[/] [bold]{_hn}[/] "
-            f"[dim]({settings.ssh_host}:{settings.ssh_port})[/] "
-            f"sudo={'[green]oui[/]' if ssh_manager.sudo_available else '[yellow]non[/]'}"
-            f"{_ks}"
-        )
-    except Exception as _e:
-        app._set_ssh_mode(False)
-        app._chat_log().write(f"[red]❌ SSH: {_e}[/]")
+# ── _after_wizard : copie morte RETIREE le 2026-12-19 ───────────────────
+# Extrait de Nokido.py pose au niveau module : `app`, `settings`, `ssh_manager`, `run_ssh` y etaient des noms LIBRES
+# (fermeture coupee de sa methode) et `_strip_ssh_output` n'existait nulle part -- 18 constats ruff F821, caches par
+# l'exclusion de forge_startup.py dans ruff.toml. Personne ne l'importait (recherche app/ tools/ tests/,
+# job_ce69fbe2dcc9). Les versions VIVANTES sont les fermetures de Nokido.py (`_after_wizard`, ~L3418) et de
+# forge_mixin_ui.py (~L574), qui ont `self`/`app` dans leur portee.
 
 
 # ── ping_brain (extrait Nokido.py) ────────────────────────────────
 
 
-async def _ping_brain() -> None:
-    """Ping silencieux : n'affiche rien si OK, message discret si KO."""
+def _cle_curve_brain_worker() -> str | None:
+    """Cle CURVE serveur du brain_worker au coffre DPAPI ; None si absente ou illisible (jamais affichee)."""
     try:
-        import zmq as _zmq_b
+        from nokido_agent.app.forge_secrets import get_secret
+        valeur = get_secret("BRAIN_WORKER_CURVE_SECRET")
+    except Exception:  # muet-ok : coffre illisible = cle absente = refus (fail-closed), le motif le dit
+        return None
+    return valeur or None
 
-        # Contexte isolé — ne pollue pas le contexte asyncio global
-        _ctx_b = _zmq_b.Context()
-        _s = _ctx_b.socket(_zmq_b.REQ)
-        _s.setsockopt(_zmq_b.LINGER, 0)
-        _s.setsockopt(_zmq_b.RCVTIMEO, 2000)
-        _s.connect("tcp://127.0.0.1:5557")
-        try:
-            try:
-                import msgpack as _mp_b
 
-                _s.send(_mp_b.packb({"cmd": "status"}, use_bin_type=True))
-                _raw = _s.recv()
-                _rep = _mp_b.unpackb(_raw, raw=False)
-            except ImportError:
-                import json as _jb
+def _brain_worker_autorise(services_toml: Path | None = None) -> tuple[bool, str]:
+    """Politique de lancement de brain_worker (:5557) lue dans proxy_deno/core/services.toml (NokidoBrainWorker).
 
-                _s.send(_jb.dumps({"cmd": "status"}).encode())
-                _rep = _jb.loads(_s.recv().decode())
-            _d = _rep.get("data", {})
-            _ep = _d.get("ep_backend", "")
-            _dim = _d.get("dim", "")
-            _emb = _d.get("embedder", False)
-            _gen = _d.get("generator", False)
-            # Afficher seulement si quelque chose ne va pas
-            if not _emb or not _gen:
-                _ep_str = f" [{_ep.upper()}]" if _ep else ""
-                _dim_str = f" dim={_dim}" if _dim else ""
-                app._chat_log().write(
-                    f"[bold #a371f7]⚡ Brain[/]{_ep_str}"
-                    f" emb=[{'green' if _emb else 'red'}]{'OK' if _emb else 'NON'}[/]"
-                    f" gen=[{'dim' if _gen else 'red'}]{'OK' if _gen else 'NON'}[/]"
-                    f"[dim]{_dim_str}[/]"
-                )
-            # Sinon : Brain OK, pas de bruit dans le chat
-        except Exception as _pe:
-            app._chat_log().write(f"[dim]⚡ Brain: non disponible ({_pe})[/]")
-        finally:
-            _s.close()
-            _ctx_b.term()
-    except ImportError:
-        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_startup.py', 680, exc_info=True)
+    `disabled = true` -> jamais lance (le superviseur et la TUI obeissent a la meme politique). Toml absent,
+    illisible ou service non declare : ILLISIBLE -> rien n'est lance (le doute ne reveille pas un organe parque).
+    """
+    import tomllib
+
+    chemin = services_toml or (Path(__file__).resolve().parents[1] / "proxy_deno" / "core" / "services.toml")
+    try:
+        with open(chemin, "rb") as fh:
+            donnees = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return False, f"ILLISIBLE : politique services.toml non lue ({type(exc).__name__})"
+    for svc in donnees.get("service", []) or []:
+        if isinstance(svc, dict) and svc.get("name") == "NokidoBrainWorker":
+            if svc.get("disabled"):
+                return False, "NokidoBrainWorker disabled dans services.toml (embedder souverain :8099)"
+            # z.ai 16/12 : :5557 est un REQ/REP ZMQ sans identite ; sa reactivation exige CURVE declare ET la cle au
+            # coffre. NR tests/nr/test_brain_worker_5557_auth_nr.py (le chemin Deno y est couvert par la config).
+            if svc.get("zmq_auth") != "curve":
+                return False, "REFUSE : reactivation de :5557 sans authentification ZMQ (zmq_auth = \"curve\" requis)"
+            if not _cle_curve_brain_worker():
+                return False, "REFUSE : zmq_auth curve declare mais cle BRAIN_WORKER_CURVE_SECRET absente du coffre"
+            return True, "NokidoBrainWorker actif dans services.toml (CURVE)"
+    return False, "ILLISIBLE : NokidoBrainWorker non declare dans services.toml"
+
+
+# `_ping_brain` (copie morte) RETIRE le 2026-12-19 : `app` y etait un nom libre (ruff F821) et personne ne l'appelait
+# (job_4b7089f6a81c) ; la sonde vivante est forge_health._ping_brain, et :5557 est desactive (embedder :8099).
 
 
 # ── handle_after_wizard : doublon RETIRE le 2026-08-14 ──────────────────
@@ -689,7 +651,7 @@ async def _ping_brain() -> None:
 # source). La seconde ecrasait silencieusement la premiere a l'import : aucune
 # erreur, aucun avertissement, et toute correction apportee a la premiere etait
 # sans effet. Meme famille que `embed_batch` defini 2x (incident 2026-08-03).
-# La definition qui subsiste est celle de la ligne 582.
+# La definition qui subsistait a son tour ete retiree le 2026-12-19 (copie morte, voir plus haut).
 
 
 async def _init_onnx_bg() -> None:

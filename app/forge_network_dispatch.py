@@ -200,14 +200,12 @@ def _send_to_agent(from_agent: str, to_agent: str, msg: str, intent: str, tool_d
     now = time.strftime("%Y-%m-%d %H:%M:%S")
 
     from nokido_agent.app.forge_db_path import m2m_path as _m2m_path   # scission M2M : la table suit l'interrupteur ; DB_PATH reste pour routing_telemetry
+    from nokido_agent.app import forge_m2m_protocol
     with sqlite3.connect(_m2m_path(), timeout=5) as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO agent_messages"
-            "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?)",
-            (frame_id, from_agent, to_agent, job_id, "tool.hub.frame.task", payload, "unread", now),
+        forge_m2m_protocol.ecrire_message(
+            conn, id=frame_id, from_agent=from_agent, to_agent=to_agent, correlation_id=job_id,
+            method="tool.hub.frame.task", payload=payload, status="unread", created_at=now, doublon="ignorer",
         )
-        conn.commit()
     return True
 
 

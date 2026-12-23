@@ -71,6 +71,22 @@ GROUP_BY_ZONE = {
 _MIGRATED = False
 
 
+def _horodatage_utc() -> str:
+    """Instant UTC au format historique `AAAA-MM-JJTHH:MM:SSZ` (secondes), horloge consciente du fuseau.
+
+    Pas `forge_timecode.now_iso` : format different, et le module charge sqlite/threading pour une horloge."""
+    return _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
+
+
+def _ts_epoch_utc() -> float:
+    """Epoch POSIX vrai pour `rbac_mapping_audit.ts`.
+
+    19/12 : l'ancien `datetime.utcnow` suivi de `.timestamp` interpretait l'heure UTC NAIVE comme une heure LOCALE, donc chaque ligne
+    d'audit etait decalee du fuseau (-3600 s en heure d'hiver de Paris). `audit_log` trie et filtre sur ce champ.
+    """
+    return _dt.datetime.now(_dt.timezone.utc).timestamp()
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     """Garantit le schema dont ce module depend. Idempotent.
 
@@ -155,7 +171,7 @@ class OSAccount:
             os_group=GROUP_BY_ZONE.get(zone),
             zone=zone,
             set_by=set_by,
-            set_at=_dt.datetime.utcnow().isoformat(timespec="seconds") + "Z",
+            set_at=_horodatage_utc(),
         )
 
 
@@ -255,7 +271,7 @@ def set_mapping(
             os_group=os_group if os_group is not None else old_acc.os_group,
             zone=zone if zone is not None else old_acc.zone,
             set_by=actor,
-            set_at=_dt.datetime.utcnow().isoformat(timespec="seconds") + "Z",
+            set_at=_horodatage_utc(),
         )
 
         # Validation cohérence : zone détermine user+group
@@ -274,7 +290,7 @@ def set_mapping(
         c.execute("UPDATE forge_entities SET os_account=? WHERE entity_id=?", (new_acc.to_json(), entity_id))
         c.execute(
             "INSERT INTO rbac_mapping_audit(ts,entity_id,actor,old_value,new_value,reason) VALUES(?,?,?,?,?,?)",
-            (_dt.datetime.utcnow().timestamp(), entity_id, actor, old_acc.to_json(), new_acc.to_json(), reason[:300]),
+            (_ts_epoch_utc(), entity_id, actor, old_acc.to_json(), new_acc.to_json(), reason[:300]),
         )
         c.commit()
     finally:
@@ -351,7 +367,7 @@ def create_mapping(
             raise ValueError("entity_id existe deja : %s" % eid)
         acc = OSAccount.derive(ring_level)
         acc.set_by = actor
-        acc.set_at = _dt.datetime.utcnow().isoformat(timespec="seconds") + "Z"
+        acc.set_at = _horodatage_utc()
         c.execute(
             "INSERT INTO forge_entities(entity_id, entity_type, display_name, "
             "ring_level, os_account) VALUES(?,?,?,?,?)",
@@ -360,7 +376,7 @@ def create_mapping(
         c.execute(
             "INSERT INTO rbac_mapping_audit(ts,entity_id,actor,old_value,new_value,reason) "
             "VALUES(?,?,?,?,?,?)",
-            (_dt.datetime.utcnow().timestamp(), eid, actor, None, acc.to_json(),
+            (_ts_epoch_utc(), eid, actor, None, acc.to_json(),
              (reason or "creation")[:300]),
         )
         c.commit()

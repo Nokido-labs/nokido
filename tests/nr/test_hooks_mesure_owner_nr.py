@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import hook_integrity_check as hic  # noqa: E402
 
-SECRET = "sk-NE-DOIT-JAMAIS-SORTIR-0123456789"
+SECRET = "sk-NE-DOIT-JAMAIS-SORTIR-0123456789"  # gitleaks:allow
 
 
 @pytest.fixture

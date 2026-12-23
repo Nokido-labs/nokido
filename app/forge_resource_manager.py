@@ -110,6 +110,12 @@ _SAMPLE_INTERVAL_S = 3.0
 # Seuil VITAL sous lequel plus AUCUNE protection (meme cognitive) ne tient :
 # en dessous, l'OOM est plus proche que la fin de la pensee en cours.
 _EVICT_SEUIL_VITAL_GB = float(os.environ.get("LAFORGE_EVICT_SEUIL_VITAL_GB", "1.0"))
+# Garde de boot (consigne 26/11 embedder_endormi_au_boot) : dans les N minutes suivant
+# le demarrage, une capacite critique ne devient pas « candidat rechargeable », meme si
+# aucune chaine n'est encore active (l'intention n'a pas eu le temps de se declarer).
+# _BOOT_TS = instant de chargement du module (proxy de boot du processus regulateur).
+_BOOT_TS: float = time.time()
+_EVICT_BOOT_GRACE_S = float(os.environ.get("LAFORGE_EVICT_BOOT_GRACE_S", "300"))
 _TDR_CHECK_INTERVAL_S = 60.0
 _TDR_WINDOW_MIN = 5
 _last_tdr_check_ts: float = 0.0
@@ -822,7 +828,7 @@ def _identites_corps(procs: dict) -> dict:
         except Exception:  # noqa: BLE001 - creation illisible : None, aucune preuve temporelle possible
             cree = None
         vivants[pid] = {"nom": (p.info or {}).get("name"), "ppid": (p.info or {}).get("ppid"), "cree": cree}
-    return _inv.identifier_processus(vivants, {}, _IDENT_JOBS_CACHE["val"], _inv._battements_par_pid())[0]
+    return _inv.identifier_processus(vivants, {}, _IDENT_JOBS_CACHE["val"], _inv._battements_par_pid(vivants_seuls=True))[0]
 
 
 def attribuer_pression(force: bool = False) -> dict:
@@ -836,8 +842,8 @@ def attribuer_pression(force: bool = False) -> dict:
     if not force and _ATTRIB_CACHE["val"] is not None and now - _ATTRIB_CACHE["ts"] < _ATTRIB_TTL_S:
         return _ATTRIB_CACHE["val"]
     out: dict = {"verdict": "INCERTAIN", "soi_gb": 0.0, "non_soi_gb": 0.0, "incertain_gb": 0.0,
-                 "illisibles": 0, "top_non_soi": [], "top_soi": [], "top_handles": [], "raison": "",
-                 "fuyards": [], "mesure_ts": now}
+                 "illisibles": 0, "top_non_soi": [], "top_soi": [], "top_handles": [], "pouls_perimes": [],
+                 "raison": "", "fuyards": [], "mesure_ts": now}
     out.update(_perf_systeme() or {})
     # 30/11 (zero zone d'ombre) : DETAIL du noyau par tag de pool (cache 5 min), None = illisible et DIT
     out["pool_tags"] = tags_pool_noyau()
@@ -870,6 +876,16 @@ def attribuer_pression(force: bool = False) -> dict:
     except Exception as e:  # noqa: BLE001
         ids = {}
         out["identification_illisible"] = type(e).__name__
+    try:
+        try:
+            from nokido_agent.tools import forge_process_inventory as _inv
+        except ImportError:
+            import forge_process_inventory as _inv
+        if hasattr(_inv, "_battements_par_pid_avec_perimes"):
+            out["pouls_perimes"] = _inv._battements_par_pid_avec_perimes()[1]
+    except Exception as e:  # noqa: BLE001
+        # ILLISIBLE n'est pas « aucun pouls perime » : on le dit.
+        out["pouls_perimes_illisible"] = type(e).__name__
 
     def _du_corps(pid: int) -> bool:
         vus, cur = set(), pid
@@ -994,6 +1010,8 @@ def resume_attribution(a: dict | None) -> str:
     # 9/11 : les organes du CORPS les plus lourds en tete -- c'est l'entree de l'autoregulation (qui delester).
     if a.get("top_soi"):
         s += " | soi: " + ", ".join("%s %.1f Go" % (t["organe"], t["gb"]) for t in a["top_soi"])
+    if a.get("pouls_perimes"):
+        s += " | pouls perime: " + ", ".join(str(p.get("identite") or p) for p in a["pouls_perimes"])
     # Les detenteurs de handles AVANT le hors-corps : l'audit tronque vers 200 caracteres et le 19/10 la ligne
     # finissait sur « | handles: » -- audiodg.exe (690 705 handles) etait coupe, le remede invisible.
     if a.get("top_handles"):
@@ -2099,11 +2117,13 @@ def _heartbeat_keeper() -> dict:
     finissent toujours par diverger, et le cliquet de clones aurait raison de
     le signaler.
     """
+    # E-003 (16/12) : le parse passe par le LECTEUR UNIQUE (forge_heartbeat.lire_pouls) ; politique inchangee.
     try:
-        import json as _j
-
-        _p = Path(__file__).resolve().parent.parent / "sandbox" / "llama_keeper.heartbeat"
-        d = _j.loads(_p.read_text(encoding="utf-8"))
+        try:
+            from nokido_agent.app import forge_heartbeat as _fhb
+        except ImportError:  # repli checkout : app/ dans sys.path
+            import forge_heartbeat as _fhb
+        d = _fhb.lire_pouls("llama_keeper").get("contenu")
         return d if isinstance(d, dict) else {}
     except Exception:  # noqa: BLE001 - illisible = vide, l'appelant decide
         return {}
@@ -2610,6 +2630,29 @@ def stats_tick() -> dict:
     return out
 
 
+# SINGLE-FLIGHT des regulateurs periodiques (revue externe 18/12, mesure job_cadea7246b71 sur alpha) :
+# le sampler lancait Hamilton, disque, llama, baux, arbitrage... sur simple CADENCE, sans savoir si
+# l'execution precedente etait finie. Un tick plus long que sa cadence tournait alors en DOUBLE (deux
+# delestages concurrents) : la regulation ajoutait la charge qu'elle devait retirer. Meme interface que
+# threading.Thread ; start() ne demarre rien si un thread VIVANT porte deja ce nom, et le compte.
+_SINGLE_FLIGHT_SAUTES: dict = {}
+
+
+class _ThreadUnique:
+    def __init__(self, target, name: str, daemon: bool = True):
+        self._target, self.name, self._daemon = target, name, daemon
+
+    def start(self) -> bool:
+        if any(t.name == self.name and t.is_alive() for t in threading.enumerate()):
+            _SINGLE_FLIGHT_SAUTES[self.name] = _SINGLE_FLIGHT_SAUTES.get(self.name, 0) + 1
+            logging.getLogger(__name__).info(
+                "[single-flight] %s encore en vol : declenchement saute (%d)",
+                self.name, _SINGLE_FLIGHT_SAUTES[self.name])
+            return False
+        threading.Thread(target=self._target, name=self.name, daemon=self._daemon).start()
+        return True
+
+
 def _sampler_loop() -> None:
     """Daemon thread loop. Refreshes _SNAPSHOT every _SAMPLE_INTERVAL_S."""
     global _last_evict_ts, _last_supervisor_sleep_ts, _last_supervisor_wake_ts
@@ -2761,7 +2804,7 @@ def _sampler_loop() -> None:
                 global _LMSTUDIO_IDLE_DERNIER
                 if time.time() - _LMSTUDIO_IDLE_DERNIER >= 60.0:
                     _LMSTUDIO_IDLE_DERNIER = time.time()
-                    threading.Thread(target=lmstudio_arret_si_inactif,
+                    _ThreadUnique(target=lmstudio_arret_si_inactif,
                                      name="forge_lmstudio_idle", daemon=True).start()
             except Exception as _e:  # noqa: BLE001
                 logging.getLogger(__name__).debug(
@@ -2776,7 +2819,7 @@ def _sampler_loop() -> None:
                 global _ARBITRAGE_DERNIER
                 if time.time() - _ARBITRAGE_DERNIER >= _ARBITRAGE_CADENCE_S:
                     _ARBITRAGE_DERNIER = time.time()
-                    threading.Thread(target=_arbitrage_consolidation_tick,
+                    _ThreadUnique(target=_arbitrage_consolidation_tick,
                                      name="forge_arbitrage", daemon=True).start()
             except Exception as _e:  # noqa: BLE001
                 logging.getLogger(__name__).debug(
@@ -2788,7 +2831,7 @@ def _sampler_loop() -> None:
                 global _LLAMA_REGULE_DERNIER
                 if time.time() - _LLAMA_REGULE_DERNIER >= _LLAMA_REGULE_CADENCE_S:
                     _LLAMA_REGULE_DERNIER = time.time()
-                    threading.Thread(target=tick_llama_non_justifies, name="forge_llama_regule",
+                    _ThreadUnique(target=tick_llama_non_justifies, name="forge_llama_regule",
                                      daemon=True).start()
             except Exception as _e:  # noqa: BLE001
                 logging.getLogger(__name__).debug(
@@ -2801,7 +2844,7 @@ def _sampler_loop() -> None:
                 global _BAUX_DERNIER
                 if time.time() - _BAUX_DERNIER >= 60.0:
                     _BAUX_DERNIER = time.time()
-                    threading.Thread(target=expirer_baux, name="forge_baux_expiration",
+                    _ThreadUnique(target=expirer_baux, name="forge_baux_expiration",
                                      daemon=True).start()
             except Exception as _e:  # noqa: BLE001
                 logging.getLogger(__name__).debug(
@@ -2815,7 +2858,7 @@ def _sampler_loop() -> None:
                 global _REGULATION_DISQUE_DERNIER
                 if time.time() - _REGULATION_DISQUE_DERNIER >= 60.0:
                     _REGULATION_DISQUE_DERNIER = time.time()
-                    threading.Thread(target=_regulation_disque_tick,
+                    _ThreadUnique(target=_regulation_disque_tick,
                                      name="forge_regulation_disque", daemon=True).start()
             except Exception as _e:  # noqa: BLE001
                 logging.getLogger(__name__).debug(
@@ -2827,7 +2870,7 @@ def _sampler_loop() -> None:
                 global _REGULATION_HAMILTON_DERNIER
                 if _hamilton_arme() and time.time() - _REGULATION_HAMILTON_DERNIER >= 60.0:
                     _REGULATION_HAMILTON_DERNIER = time.time()
-                    threading.Thread(target=_regulation_hamilton_tick,
+                    _ThreadUnique(target=_regulation_hamilton_tick,
                                      name="forge_hamilton_arme", daemon=True).start()
             except Exception as _e:  # noqa: BLE001
                 logging.getLogger(__name__).debug(
@@ -2837,7 +2880,7 @@ def _sampler_loop() -> None:
                 global _ALERTE_GONFLE_DERNIER
                 if time.time() - _ALERTE_GONFLE_DERNIER >= 300.0:
                     _ALERTE_GONFLE_DERNIER = time.time()
-                    threading.Thread(target=lambda: _alerter_organe_gonfle(),
+                    _ThreadUnique(target=lambda: _alerter_organe_gonfle(),
                                      name="forge_organe_gonfle", daemon=True).start()
             except Exception as _e:  # noqa: BLE001
                 logging.getLogger(__name__).debug(
@@ -2897,8 +2940,11 @@ def _sampler_loop() -> None:
             if (ram_pct < _SUPERVISOR_WAKE_RAM_THRESHOLD
                     and (now - _REVEIL_EVINCES_TS["t"]) > 120.0):
                 _REVEIL_EVINCES_TS["t"] = now
+                # 19/12 (ruff B023) : `args=` fige la RAM qui a motive le reveil ; la lambda lisait la variable de
+                # boucle au moment ou le thread s'executait.
                 threading.Thread(
-                    target=lambda: _reveiller_les_evinces(ram_pct),
+                    target=_reveiller_les_evinces,
+                    args=(ram_pct,),
                     name="forge_reveil_evinces",
                     daemon=True,
                 ).start()
@@ -2907,7 +2953,8 @@ def _sampler_loop() -> None:
             if (now - _REVEIL_RECLAMES_TS["t"]) > 120.0:
                 _REVEIL_RECLAMES_TS["t"] = now
                 threading.Thread(
-                    target=lambda: _reveiller_dormeurs_reclames(ram_pct),
+                    target=_reveiller_dormeurs_reclames,
+                    args=(ram_pct,),
                     name="forge_reveil_reclames",
                     daemon=True,
                 ).start()
@@ -2915,7 +2962,8 @@ def _sampler_loop() -> None:
             if (now - _DEMANDES_CIRCA_TS["t"]) > 60.0:
                 _DEMANDES_CIRCA_TS["t"] = now
                 threading.Thread(
-                    target=lambda: _honorer_demandes_circadiennes(ram_pct),
+                    target=_honorer_demandes_circadiennes,
+                    args=(ram_pct,),
                     name="forge_demandes_circadiennes",
                     daemon=True,
                 ).start()
@@ -3244,10 +3292,12 @@ class ResourceManager:
             return s.connect_ex(("127.0.0.1", port)) == 0
 
     def is_docker_running(self) -> bool:
+        import shlex
+
+        cmd = shlex.split(self.docker_cmd) if isinstance(self.docker_cmd, str) else self.docker_cmd
         try:
             subprocess.run(
-                self.docker_cmd,
-                shell=True,
+                cmd,
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -4845,6 +4895,25 @@ def _heavy_evictable_services(min_ram_gb: float = 1.0) -> list[dict]:
                 from nokido_agent.app.forge_service_capabilities import is_critical, why_critical
 
                 if is_critical(svc):
+                    # GARDE DE BOOT (consigne 26/11) : dans les N minutes suivant le
+                    # demarrage, une capacite critique n'est PAS un « candidat
+                    # rechargeable », meme si aucune chaine n'est encore active ni
+                    # aucune connexion etablie (l'intention n'a pas eu le temps de se
+                    # declarer). C'est le trou qui a endormi NokidoLlamaEmbed le
+                    # 26/11 a 10:36 (2 min apres le boot) -> alertes « embedder absent ».
+                    try:
+                        _depuis_boot = time.time() - float(_BOOT_TS)
+                        if _depuis_boot < _EVICT_BOOT_GRACE_S:
+                            _audit_lifecycle("evict_skipped", "service",
+                                             why_critical(svc)
+                                             + " — grace de boot (%.0fs restantes)"
+                                             % (_EVICT_BOOT_GRACE_S - _depuis_boot),
+                                             target=svc)
+                            continue
+                    except Exception:  # noqa: BLE001 -- mesure illisible -> prudence, on protege
+                        logging.getLogger(__name__).debug("[evict] grace de boot illisible pour %s -> protege", svc,
+                                                          exc_info=True)
+                        continue
                     # EXEMPTION COGNITIVE (owner 2026-08-20 : « sous condition
                     # cognitive du corps »). Une capacite critique ne se protege
                     # plus parce qu'elle porte une ETIQUETTE, mais parce qu'elle
@@ -5115,6 +5184,12 @@ def _sleep_service_verdict(service: str) -> tuple[bool, str]:
     RESOURCE_UNAVAILABLE : le refus se nomme. Accepte != atteint : l'appelant remesure."""
     import urllib.error as _ue
     import urllib.request as _ur
+
+    # E-007 / BUS-C02 : garde GLOBALE -- toute voie de delestage passe ici ; un organe vital ne dort jamais, meme en
+    # urgence vitale (la conduction du corps ne s'endort pas). Lue a chaque appel (est_vital, sans cache).
+    if est_vital(service):
+        _audit_lifecycle("evict_skipped", "service", "organe VITAL (BUS-C02)", target=service)
+        return False, "VITAL(jamais endormi)"
 
     _vol = _travail_en_vol(service)
     if _vol:
@@ -7510,6 +7585,34 @@ def _rendre_runners_ollama_orphelins(min_ram_gb: float = 1.0, refresh=None) -> l
     return actions
 
 
+# E-007 / BUS-C02 : tronc du bus (hub, executeur de taches de base, journal du corps), jamais endormi.
+_TRONC_BUS_VITAL = frozenset({"NokidoMCP", "NokidoWebHub", "NokidoTaskExecutor", "NokidoHubBlackbox"})
+
+
+def est_vital(nom: str) -> bool:
+    """SEULE source de verite du vital, lue a CHAQUE delestage (pas de cache).
+
+    Vital = tronc du bus OU essential/neverSleep au TOML. services.toml illisible ou declaration
+    illisible = VITAL (liste blanche : le doute protege)."""
+    if nom in _TRONC_BUS_VITAL:
+        return True
+    toml = _services_du_toml()
+    if toml is None:
+        return True
+    decl = toml.get(nom)
+    if decl is None:
+        return False
+    if not isinstance(decl, dict):
+        return True
+    return decl.get("essential") is True or bool(decl.get("neverSleep"))
+
+
+def organes_vitaux() -> frozenset:
+    """Ensemble des organes vitaux connus (TOML + tronc). TOML illisible : le tronc seul, est_vital() protege le reste."""
+    toml = _services_du_toml() or {}
+    return frozenset(_TRONC_BUS_VITAL | {n for n in toml if est_vital(n)})
+
+
 def endormir_executeurs_inactifs(needed: float, refresh=None, min_mb: float = 512.0) -> list[str]:
     """Voie liberer_ram : endort les NokidoTaskExecutor OISIFS (aucune tache en vol NI en attente) jusqu'au besoin.
 
@@ -7521,7 +7624,7 @@ def endormir_executeurs_inactifs(needed: float, refresh=None, min_mb: float = 51
         return ["sleep_executeurs:REGISTRE_ILLISIBLE"]
     cands = []
     for nom, pid in registre.items():
-        if str(nom).startswith("NokidoTaskExecutor"):
+        if str(nom).startswith("NokidoTaskExecutor") and not est_vital(nom):
             mb = _memoire_privee_mb(pid)
             if mb is not None and mb >= min_mb:
                 cands.append((nom, mb))
@@ -8104,7 +8207,16 @@ def request_resources(
                         _det_ws = _res_ws[1] if isinstance(_res_ws, tuple) and len(_res_ws) > 1 else ""
                         actions.append(f"ws_trim_refuse:{_pid}({str(_det_ws)[:60]})")
                         continue
-                    _gain_ws = round(_refresh_free() - _avant_ws, 2)
+                    try:
+                        _gain_ws = round(_refresh_free() - _avant_ws, 2)
+                    except (TypeError, ValueError, OverflowError) as _e_ws:
+                        # Mesure illisible = ILLISIBLE, pas un gain : tracee, sans audit ws_trim.
+                        actions.append(f"ws_trim_mesure_illisible:{_pid}({type(_e_ws).__name__})")
+                        continue
+                    if isinstance(_gain_ws, bool) or not isinstance(_gain_ws, (int, float)):
+                        continue
+                    if not (_gain_ws > 0) or _gain_ws in (float("inf"), float("-inf")):
+                        continue
                     actions.append(f"ws_trim:{_pid}({_gain_ws}GB)")
                     _audit_lifecycle("ws_trim", "process", "reclaim RAM (soi inactif, gain mesure)",
                                      target=str(_pid), ram_gb=_gain_ws, pid=_pid)

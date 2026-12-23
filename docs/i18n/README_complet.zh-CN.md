@@ -1095,8 +1095,6 @@ Nokido 采用**双重许可模式**。
 * 白标分发；
 * 专有嵌入式部署。
 
-参阅 [`COMMERCIAL.md`](../archive/COMMERCIAL.md)。
-
 仅在 AGPL 下私人或内部使用 Nokido，**不需要**商业许可证。
 
 ## 第三方软件与模型
@@ -1249,7 +1247,6 @@ continuous neural substrate
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1271,7 +1268,7 @@ Nokido 并非要成为另一个聊天机器人。
 
 **AGPLv3-or-later** · 提供商业许可
 
-参阅 [`LICENSE`](../../LICENSE) 与 [`COMMERCIAL.md`](../archive/COMMERCIAL.md)。
+参阅 [`LICENSE`](../../LICENSE)。
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

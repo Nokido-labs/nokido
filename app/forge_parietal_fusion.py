@@ -178,6 +178,24 @@ def _fuse_calcule() -> dict:
     except Exception:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_parietal_fusion.py', 178, exc_info=True)
 
+    montes_porte = []
+    try:  # porte thalamique (BUS-C03) : une panne ne casse jamais le percept
+        from nokido_agent.app import forge_critical_events as _fce
+        try:  # l'emetteur de sommeil ne casse jamais la porte : panne = ILLISIBLE = aucune attenuation
+            from nokido_agent.app import forge_circadian as _circ
+            _sommeil = _circ.etat_sommeil() == "SOMMEIL"
+        except Exception:  # noqa: BLE001
+            _sommeil = False
+        _fce.monter_vers_cognition(sommeil=_sommeil)  # la porte avance (une fois, quel que soit le lecteur)
+        montes_porte = _fce.montes_recents()      # tous les lecteurs voient ce qui est monte dans la fenetre
+    except Exception:
+        montes_porte = []
+    lignes_porte = []
+    for m in montes_porte[:8]:
+        lignes_porte.append("%s@%s (%s)" % (m.get("kind"), m.get("producer"), m.get("seq")))
+        salience = round(max(salience, float(m.get("saillance") or 0.0)), 3)
+    concerns = lignes_porte + list(concerns)
+
     priority = 3 if salience >= 0.75 else 2 if salience >= 0.5 else 1 if salience >= 0.25 else 0
     return {
         "ts": datetime.datetime.now().isoformat(timespec="seconds"),

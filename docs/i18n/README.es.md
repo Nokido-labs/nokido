@@ -82,7 +82,7 @@ Solo cliente (habla con un hub existente): `pip install nokido-agent==0.23.1`.
 | Requisito | Medido |
 | --------- | ------ |
 | **Python 3.12+** | 78 of the 108 declared services, and the package itself |
-| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** ([protocol](../../docs/enquetes/profil_client_ssot_protocole_20261030.md)) |
+| **RAM — 24 GB host recommended** | measured 2026-10-19 on the reference host: the full organism holds **~12 GB of private memory** (hub, services, local embedder, llama-server) and the RAG cold start adds ~2 GB for ~10 min; the **client + SSoT profile** measured 2026-10-30 in a clean venv, median of 3: **~100 MB RSS at rest**, **297 MB** of venv, install **157 s**, hub ready in **1.6 s** |
 | **Disk — ~60 GB free** | the RAG memory alone is **~53 GB** (`embeddings.db`, 1.58 M embedded chunks); the package itself needs ~2 GB |
 
 **Desde un clon** — la ruta que utiliza el propio CI:
@@ -105,6 +105,14 @@ docker compose -f docker/nokido/docker-compose.yml --profile core up -d
 ```
 
 Luego `curl http://localhost:8766/health` debería responder. `pyproject.toml` declara **17 extras** (además de los paquetes `all` y `full`). Requisitos, rutas Docker / nativas y verificación: [instalación](../../docs/README_complet.md#-installation) · [verificación](../../docs/README_complet.md#-verify-the-installation) · [primer uso](../../docs/README_complet.md#-first-use).
+
+## 📊 Estadísticas públicas
+
+<p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Estadísticas públicas" width="1200"></p>
+
+Réplicas de solo lectura de este repositorio: [Codeberg](https://codeberg.org/Naarob/nokido-public) ·
+[GitLab](https://gitlab.com/naarobb/nokido) · [SourceForge](https://sourceforge.net/projects/nokido/) —
+incidencias y contribuciones en GitHub. Cada plataforma se mide en su propia unidad; las cifras nunca se suman.
 
 ## 🔌 Conectar un cliente
 
@@ -175,7 +183,7 @@ Los secretos residen en el almacén de la máquina (DPAPI · Keychain · libsecr
 
 ## Licencia
 
-**AGPLv3-or-later** · licencias comerciales disponibles — consulte [`LICENSE`](../../LICENSE) y [`COMMERCIAL.md`](../../docs/archive/COMMERCIAL.md).
+**AGPLv3-or-later** · licencias comerciales disponibles — consulte [`LICENSE`](../../LICENSE).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

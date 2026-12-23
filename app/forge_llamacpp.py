@@ -176,6 +176,111 @@ def _server_call(messages: list, max_tokens: int = 512, temperature: float = 0.7
                 __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_llamacpp.py', 175, exc_info=True)
 
 
+def _server_stream(
+    messages: list,
+    on_token: Callable[[str], None],
+    on_done: Callable[[], None],
+    max_tokens: int = 512,
+    temperature: float = 0.7,
+    stop: Optional[List[str]] = None,
+) -> str:
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    payload = {
+        "model": "local",
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": True,
+    }
+    if stop:
+        payload["stop"] = stop
+
+    req = urllib.request.Request(
+        f"{_server_url()}/v1/chat/completions",
+        data=_json.dumps(payload).encode("utf-8"),
+        headers=_server_headers(),
+    )
+
+    _bail = None
+    try:
+        from nokido_agent.app.forge_organ_demand import acquerir as _acq
+
+        _bail = _acq(
+            "llama",
+            issuer="forge_llamacpp._server_stream",
+            reason="inference",
+            duree_s=90.0,
+            priority=70,
+        )
+    except Exception:
+        _bail = None
+
+    full_tokens: List[str] = []
+    terminal = False
+    try:
+        try:
+            response = urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(
+                f"HTTP SSE llama-server: erreur {exc.code}"
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"stream SSE llama-server indisponible: {exc}") from exc
+
+        with response:
+            if getattr(response, "status", 200) not in (200,):
+                raise RuntimeError(
+                    f"HTTP SSE llama-server: statut {response.status}"
+                )
+
+            while True:
+                raw_line = response.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                if not line.startswith("data:"):
+                    continue
+
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    terminal = True
+                    break
+
+                try:
+                    chunk = _json.loads(data)
+                    choice = (chunk.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or {}
+                    token = delta.get("content") or ""
+                    if token:
+                        full_tokens.append(token)
+                        on_token(token)
+                    if choice.get("finish_reason"):
+                        terminal = True
+                        break
+                except (_json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
+                    raise RuntimeError(f"SSE llama-server invalide: {exc}") from exc
+
+        if not terminal:
+            raise RuntimeError(
+                "stream SSE llama-server coupe avant [DONE] ou finish_reason"
+            )
+        on_done()
+        return "".join(full_tokens)
+    finally:
+        if _bail:
+            try:
+                from nokido_agent.app.forge_organ_demand import liberer as _lib
+
+                _lib(_bail)
+            except Exception:
+                logger.debug("liberation du bail llama impossible", exc_info=True)
+
+
 # ── Singleton pip ─────────────────────────────────────────────────────────────
 
 _llm = None
@@ -305,12 +410,15 @@ async def llamacpp_stream(
         llm = get_llm()
         if llm is None:
             if _server_available():
-                logger.info("[llamacpp] stream pip absent → HTTP non-stream fallback")
-                text = _server_call(msgs, _max_tokens, _temperature)
-                for tok in text:
-                    on_token(tok)
-                on_done()
-                return text
+                logger.info("[llamacpp] stream pip absent → HTTP SSE fallback")
+                return _server_stream(
+                    msgs,
+                    on_token,
+                    on_done,
+                    _max_tokens,
+                    _temperature,
+                    stop=stop,
+                )
             raise RuntimeError("llama-cpp-python et llama-server indisponibles")
         stream: Generator = llm.create_chat_completion(
             messages=msgs,

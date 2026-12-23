@@ -123,19 +123,37 @@ def _lire_queue(path, n: int) -> list:
         try:
             out.append(json.loads(brut.decode("utf-8", "replace")))
         except ValueError:
-            log.warning("ligne de journal illisible ignoree dans %s", path)
+            log.warning("ligne de journal illisible ignoree dans %s", str(path).replace("\r", "\\r").replace("\n", "\\n"))
     return out[-n:]
 
 
+# Audit CF19C F-48de4f996b : /api/acp/sessions recomptait chaque journal jusqu'a EOF a chaque requete.
+# Cache par chemin : (octets deja comptes, mtime_ns, lignes). Journal append-only : on ne relit que la suite ;
+# un journal plus court que la part comptee (tronque, remplace) est recompte depuis le debut.
+_CACHE_COMPTE: dict = {}
+_CACHE_COMPTE_MAX = 512
+
+
 def _compter_lignes(path) -> int:
-    """Comptage par blocs de 64 Ko : memoire constante."""
-    total = 0
+    """Comptage incremental par blocs de 64 Ko : memoire constante, seuls les octets ajoutes sont relus."""
+    cle = str(path)
+    st = Path(path).stat()
+    prec = _CACHE_COMPTE.get(cle)
+    if prec and prec[0] == st.st_size and prec[1] == st.st_mtime_ns:
+        return prec[2]
+    decalage, total = (prec[0], prec[2]) if prec and prec[0] <= st.st_size else (0, 0)
     with open(path, "rb") as f:
+        f.seek(decalage)
         while True:
             bloc = f.read(_BLOC)
             if not bloc:
-                return total
+                break
             total += bloc.count(b"\n")
+            decalage += len(bloc)
+    if len(_CACHE_COMPTE) >= _CACHE_COMPTE_MAX and cle not in _CACHE_COMPTE:
+        _CACHE_COMPTE.clear()
+    _CACHE_COMPTE[cle] = (decalage, st.st_mtime_ns, total)
+    return total
 
 
 def _etat_session(queue: list) -> str:
@@ -179,7 +197,8 @@ def _pouls_worker() -> dict:
     except FileNotFoundError:
         return {"lisible": False, "raison": "pouls absent (%s) : worker jamais lance ici" % WORKER_HEARTBEAT.name}
     except (OSError, ValueError, TypeError) as e:
-        return {"lisible": False, "raison": "pouls illisible : %s" % type(e).__name__}
+        from app.web_hub import erreur_publique
+        return {"lisible": False, "raison": erreur_publique(e, "pouls illisible")}
     return {"lisible": True, "source": str(WORKER_HEARTBEAT.name), "ts": j.get("ts"), "age_s": round(age, 1),
             "vivant": age <= WORKER_VIVANT_S, "sessions": j.get("sessions"), "jobs_en_vol": j.get("jobs_en_vol"),
             "pid": j.get("pid")}
@@ -307,9 +326,11 @@ async def api_decider(pid: str, request: Request):
         decision = R.decider(pid, option=None if refuser else option, refuser=refuser,
                              dossier=PERMISSIONS_DIR, signer=signer)
     except ValueError as e:
-        return JSONResponse({"erreur": str(e)}, status_code=409)
+        from app.web_hub import erreur_publique
+        return JSONResponse({"erreur": erreur_publique(e, "Requête invalide")}, status_code=409)
     except RuntimeError as e:  # cle privee du hub illisible depuis ce compte : decision NON ecrite
-        return JSONResponse({"erreur": f"signature impossible : {e}"}, status_code=503)
+        from app.web_hub import erreur_publique
+        return JSONResponse({"erreur": erreur_publique(e, "Signature impossible")}, status_code=503)
     return JSONResponse({"ok": True, "decision": decision})
 
 

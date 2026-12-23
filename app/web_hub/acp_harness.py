@@ -151,7 +151,8 @@ def session_agy(sid: str, n: int = 200):
         finally:
             con.close()
     except (sqlite3.Error, OSError) as e:
-        return _illisible(sid, e)
+        from app.web_hub import erreur_publique
+        return _illisible(sid, erreur_publique(e, "Base tasks.db illisible"))
     s = _lignes(r)
     s["lignes"] = s["lignes"][-n:]
     s["permissions"] = "aucune : AGY n'emet pas de permission"

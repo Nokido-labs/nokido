@@ -27,7 +27,6 @@ on:
 # Allow the action to update PR status, post comments, and push to the
 # signatures file in a dedicated branch.
 permissions:
-  actions: write
   contents: write
   pull-requests: write
   statuses: write

@@ -102,6 +102,10 @@ def banc(tmp_path, monkeypatch):
         return types.SimpleNamespace(returncode=1, stdout="", stderr="factice")
 
     monkeypatch.setattr(subprocess, "run", _faux_run)
+    # 15/12 statebus : chemin par defaut = stream-json lu par _executer_agy_flux ; le faux agy y est branche.
+    monkeypatch.setattr(T, "_executer_agy_flux",
+                        lambda cmd, timeout_s, env, cwd, task_id, modele: _faux_run(cmd, timeout=timeout_s, env=env,
+                                                                                   cwd=cwd))
     clos = []
     monkeypatch.setattr(
         T, "_clore_delegation",

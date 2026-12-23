@@ -303,3 +303,98 @@ tests/nr/test_ollama_sortie_coupee_nr.py  # vise un service local par son port, 
 tests/nr/test_page_clients_oauth_nr.py  # routes du hub en TestClient, emetteur a port fixe, lit tools/nokido_hub.py (marqueur statique) : a reclasser apres essai sur la suite pure
 tests/nr/test_propagation_acl_idempotente_nr.py  # suppose Windows : icacls et ACL du poste (13/12)
 tests/nr/test_qdrant_cle_nr.py  # vise un service local par son port
+# 20/12 : garde-pure RED sur b9eea094b5e9 (CI de reference refusee, job_5f4087be7d63) ; marqueurs officiels forge_suite_pure_triage._marqueurs (job_155fe329efe5)
+tests/nr/test_acp_un_tour_et_fermeture_nr.py  # sort sur le reseau
+tests/nr/test_actions_epinglees_par_sha_nr.py  # pilote docker ou un service Windows
+tests/nr/test_appelants_spawn_environ_explicite_nr.py  # lance un sous-processus
+tests/nr/test_audit_acl_coffre_demarrage_nr.py  # lance un sous-processus
+tests/nr/test_b023_fichiers_assainis_nr.py  # lance un sous-processus
+tests/nr/test_banc_b5_ci_non_modifiable_nr.py  # lance un sous-processus
+tests/nr/test_banc_b8_gate_indisponible_nr.py  # lance un sous-processus
+tests/nr/test_bash_guard_blocage_secret_sans_echo_nr.py  # lance un sous-processus
+tests/nr/test_bilan_rendu_automatique_nr.py  # lance un sous-processus
+tests/nr/test_brain_worker_5557_auth_nr.py  # vise un service local par son port
+tests/nr/test_brain_worker_refuse_demarrage_si_desactive_nr.py  # vise un service local par son port
+tests/nr/test_brain_worker_respecte_desactivation_nr.py  # vise un service local par son port
+tests/nr/test_check_zmq_loopback_nr.py  # vise un service local par son port
+tests/nr/test_cla_permissions_minimales_nr.py  # sort sur le reseau
+tests/nr/test_clawhub_audit_ast_nr.py  # lance un sous-processus
+tests/nr/test_clawhub_blocs_shell_nr.py  # sort sur le reseau
+tests/nr/test_cle_api_hors_url_nr.py  # sort sur le reseau
+tests/nr/test_codex_mcp_connecte_nr.py  # vise un service local par son port
+tests/nr/test_compose_durci_nr.py  # pilote docker ou un service Windows, sollicite un backend LLM
+tests/nr/test_dependabot_couvre_compose_nr.py  # lance un sous-processus, pilote docker ou un service Windows
+tests/nr/test_dist_public_docs_liste_blanche_nr.py  # lance un sous-processus
+tests/nr/test_docker_broker_options_reductrices_nr.py  # pilote docker ou un service Windows
+tests/nr/test_docker_relache_autre_processus_pas_externe_nr.py  # pilote docker ou un service Windows
+tests/nr/test_ecriture_fichier_prive_nr.py  # pilote docker ou un service Windows
+tests/nr/test_ecrivain_unique_pouls_nr.py  # vise un service local par son port
+tests/nr/test_embedder_critique_pas_endormi_au_boot_nr.py  # vise un service local par son port
+tests/nr/test_executeur_copilot_oauth_nr.py  # sort sur le reseau
+tests/nr/test_f821_fichiers_exclus_assainis_nr.py  # lance un sous-processus
+tests/nr/test_famille_etat_illisible_nr.py  # lit la vraie base RAG
+tests/nr/test_firewall_audit_famille3_nr.py  # sollicite un backend LLM
+tests/nr/test_firewall_b64_action_nr.py  # sort sur le reseau
+tests/nr/test_frugal_cascade_ferme_sans_routeur_nr.py  # sort sur le reseau
+tests/nr/test_garde_critique_llm_router_nr.py  # sollicite un backend LLM
+tests/nr/test_gate_caviardage_bloquant_nr.py  # vise un service local par son port
+tests/nr/test_gemini_poll_daemon_env_illisible_nr.py  # vise un service local par son port
+tests/nr/test_generisation_sens_preserve_nr.py  # lit la vraie base RAG
+tests/nr/test_heritage_environnement_enfant_nr.py  # vise un service local par son port, lance un sous-processus
+tests/nr/test_homeostasis_phases_etat_nr.py  # lance un sous-processus
+tests/nr/test_hub_contention_fils_de_fond_nr.py  # lance un sous-processus
+tests/nr/test_hub_garde_navigateur_globale_nr.py  # vise un service local par son port
+tests/nr/test_integration_reporte_intent_nr.py  # lance un sous-processus
+tests/nr/test_integrite_client_lotB_nr.py  # vise un service local par son port
+tests/nr/test_job_watch_commande_nr.py  # lance un sous-processus
+tests/nr/test_llamacpp_stream_http_sse_nr.py  # sollicite un backend LLM
+tests/nr/test_lot3_appelants_frugal_nr.py  # sort sur le reseau
+tests/nr/test_m2m_point_ecriture_unique_nr.py  # lance un sous-processus
+tests/nr/test_membrane_c30_migration_alias_nr.py  # lance un sous-processus
+tests/nr/test_membrane_c5b_restore_egress_nr.py  # lit la vraie base RAG
+tests/nr/test_merge_gate_ignore_negation_nr.py  # lance un sous-processus
+tests/nr/test_merge_gate_remise_verifiee_nr.py  # lance un sous-processus
+tests/nr/test_modal_verif_contrat_nr.py  # lance un sous-processus
+tests/nr/test_opencode_limite_hors_pool_sans_boucle_nr.py  # sollicite un backend LLM
+tests/nr/test_opencode_repli_absent_de_session_nr.py  # sollicite un backend LLM
+tests/nr/test_promotion_interim_journal_nr.py  # lance un sous-processus
+tests/nr/test_ps_sandbox_sortie_bornee_nr.py  # lance un sous-processus
+tests/nr/test_publication_par_pr_nr.py  # lance un sous-processus
+tests/nr/test_pyproject_extras_coherence_nr.py  # pilote docker ou un service Windows
+tests/nr/test_r9_sql_interpolation_nr.py  # lit la vraie base RAG
+tests/nr/test_rag_chunks_ddl_unique_nr.py  # lit la vraie base RAG
+tests/nr/test_rag_graph_edges_cablage_nr.py  # lit la vraie base RAG
+tests/nr/test_rag_graph_edges_module_nr.py  # lit la vraie base RAG
+tests/nr/test_rag_index_app_sans_balayage_nr.py  # lit la vraie base RAG
+tests/nr/test_rag_index_app_schema_neuf_nr.py  # lit la vraie base RAG
+tests/nr/test_rag_store_notify_par_nudge_nr.py  # vise un service local par son port
+tests/nr/test_readme_affirmations_ci_nr.py  # pilote docker ou un service Windows
+tests/nr/test_reaffectation_reprise_nr.py  # sort sur le reseau
+tests/nr/test_recensement_exposition_principaux_nr.py  # pilote docker ou un service Windows
+tests/nr/test_rechargement_code_declare_au_flap_nr.py  # vise un service local par son port
+tests/nr/test_refus_pare_feu_pas_panne_fournisseur_nr.py  # sort sur le reseau
+tests/nr/test_registre_indispo_politique_slot_nr.py  # lance un sous-processus
+tests/nr/test_reprise_resource_manager_ws_gain_nr.py  # sollicite un backend LLM
+tests/nr/test_rescue_sans_nssm_rss_nr.py  # pilote docker ou un service Windows
+tests/nr/test_retention_immune_antibodies_nr.py  # lit la vraie base RAG
+tests/nr/test_route_deplace_equivalent_nr.py  # sollicite un backend LLM
+tests/nr/test_route_with_dt_garde_critique_nr.py  # sollicite un backend LLM
+tests/nr/test_rss_watcher_sans_repli_statique_nr.py  # sort sur le reseau
+tests/nr/test_sandbox_ressources_lotA_nr.py  # lance un sous-processus, pilote docker ou un service Windows
+tests/nr/test_searxng_settings_prive_nr.py  # pilote docker ou un service Windows
+tests/nr/test_secret_guard_outbound_au_dela_borne_nr.py  # sollicite un backend LLM
+tests/nr/test_select_provider_deplace_equivalent_nr.py  # sollicite un backend LLM
+tests/nr/test_shell_true_residuels_nr.py  # lance un sous-processus, pilote docker ou un service Windows
+tests/nr/test_signature_livraison_c3_nr.py  # lance un sous-processus
+tests/nr/test_sonde_ui_url_absolue_nr.py  # vise un service local par son port
+tests/nr/test_sql_a_corriger_moyens_nr.py  # lit la vraie base RAG
+tests/nr/test_sql_lie_outils_mcp_nr.py  # lit la vraie base RAG
+tests/nr/test_task_router_garde_critique_nr.py  # sollicite un backend LLM
+tests/nr/test_taux_autonomie_locale_nr.py  # lit la vraie base RAG, sollicite un backend LLM
+tests/nr/test_taux_autonomie_locale_perimetre_routeur_nr.py  # sollicite un backend LLM
+tests/nr/test_threads_rendus_nr.py  # lance un sous-processus
+tests/nr/test_url_hote_pas_sous_chaine_nr.py  # sollicite un backend LLM
+tests/nr/test_verdict_mission_sante_nr.py  # sort sur le reseau
+tests/nr/test_vex_openvex_generation_nr.py  # sort sur le reseau
+tests/nr/test_wasm_embedded_genere_au_build_nr.py  # lance un sous-processus
+tests/nr/test_web_hub_routes_lotC_nr.py  # sort sur le reseau, vise un service local par son port

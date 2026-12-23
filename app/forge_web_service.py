@@ -359,7 +359,9 @@ def ssh_exec(command: str, timeout: int = 15) -> dict:
         import paramiko
 
         client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        from nokido_agent.app.forge_core_models import ssh_configurer_paramiko
+
+        ssh_configurer_paramiko(client)  # cle d'hote epinglee (TOFU), plus d'AutoAddPolicy (owner 19/12)
         pkey = None
         if cfg.ssh_key_path and os.path.exists(cfg.ssh_key_path):
             try:

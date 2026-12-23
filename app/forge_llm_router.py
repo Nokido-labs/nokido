@@ -744,8 +744,9 @@ def injoignables_prouves(chemin=None, maintenant=None, ttl_j: float = _PREUVE_TT
     chemin = _P(chemin) if chemin else _P(__file__).resolve().parent.parent / "sandbox" / "free_tier_census.json"
     try:
         verdicts = _verdicts_census(chemin)
-        verdicts.items  # muet-ok : un recensement dont `verdicts` n'est pas un dictionnaire = incertitude
     except (OSError, ValueError, AttributeError):
+        return set()
+    if not hasattr(verdicts, "items"):  # un recensement dont `verdicts` n'est pas un dictionnaire = incertitude
         return set()
     maintenant = _time.time() if maintenant is None else maintenant
     prouves = set()
@@ -1473,6 +1474,13 @@ class ProviderSlot:
 # ── Routeur principal ─────────────────────────────────────────────────────────
 
 
+def _appliquer_force(chain: list, forced_provider: str) -> list:
+    """Met `forced_provider` en tete de `chain` s'il y figure DEJA ; sinon chaine inchangee (B90-1 etape 2)."""
+    if forced_provider and forced_provider in chain:
+        return [forced_provider] + [s for s in chain if s != forced_provider]
+    return list(chain)
+
+
 class LLMRouter:
     """
     Routeur LLM Ring 8 — cascade multi-providers via LiteLLM.
@@ -1531,6 +1539,7 @@ class LLMRouter:
         session_id: str = "",
         turn: int = 0,
         force_local: bool = False,
+        forced_provider: str = "",
     ) -> dict:
         """Cascade reelle : itere sur la chain entiere jusqu'a une reussite.
 
@@ -1560,12 +1569,26 @@ class LLMRouter:
                 use_case = "general"
 
         chain = list(chaine_active(use_case))
+        # B90-1 lot 2 P0 (16/12) : un use_case CRITIQUE ne tente que des slots qualifies ; aucun -> refus dit.
+        _qualifies = _chaine_critique(use_case, chain)
+        if _qualifies is not chain:
+            if not _qualifies:
+                return {"ok": False, "text": "", "provider": None, "attempts": [],
+                        "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                        "error": "tache critique %r : aucun slot qualifie dans ce routeur (garde anti-Goodhart, "
+                                 "forge_route_solver) -- refus, jamais un repli non qualifie" % use_case}
+            chain = _qualifies
+
+        # B90-1 etape 2 (16/12, d'apres AGY b22520aac) : slot prefere en tete, APRES le filtrage critique --
+        # un slot exclu ne rentre jamais par le forcage. NR test_call_cascade_forced_provider_nr.py.
+        chain = _appliquer_force(chain, forced_provider)
+        _force_actif = bool(forced_provider) and forced_provider in chain
 
         # ── Priority FREE (Lot Gemini 2026-06-16) ──────────────────────────────────────
         # Si on a des slots gratuits disponibles, on peut les remonter en tête de chain
         # pour économiser les quotas Cloud payants sur les tâches courantes.
         # Bypassé si use_case=reasoning/complex ou force_local.
-        if use_case not in ("reasoning", "complex", "conseil") and not force_local:
+        if use_case not in ("reasoning", "complex", "conseil") and not force_local and not _force_actif:
             try:
                 free_slots = self.usable_free()
                 if free_slots:
@@ -2384,25 +2407,22 @@ class LLMRouter:
     def add_key(self, provider_name: str, api_key: str, persist: bool = True) -> bool:
         """
         Ajoute une clé API à chaud — sans redémarrage.
-        persist=True : écrit dans Nokido.env.
+        persist=True : la VALEUR va au coffre DPAPI (forge_secrets.set_secret), jamais dans Nokido.env
+        (decision owner 2026-10-01 : NOMS dans Nokido.env, VALEURS au coffre). CodeQL
+        py/clear-text-storage-sensitive-data (public, 19/12) : la cle etait ecrite EN CLAIR dans Nokido.env.
+        Coffre indisponible = False, sans repli en clair (echec ferme).
         """
         slot = self._slots.get(provider_name)
         if not slot or not slot.env_key_name:
             return False
-        os.environ[slot.env_key_name] = api_key
         if persist:
-            env_path = ROOT / "Nokido.env"
-            src = env_path.read_text()
-            key_line = slot.env_key_name + "="
-            if key_line in src:
-                lines = src.splitlines()
-                new_lines = []
-                for line in lines:
-                    if line.startswith(key_line) and "=" in line and not line.split("=", 1)[1].strip():
-                        new_lines.append(f"{slot.env_key_name}={api_key}")
-                    else:
-                        new_lines.append(line)
-                env_path.write_text("\n".join(new_lines))
+            try:
+                from nokido_agent.app.forge_secrets import set_secret
+            except ImportError:
+                from forge_secrets import set_secret  # type: ignore[no-redef]
+            if not set_secret(slot.env_key_name, api_key):
+                return False
+        os.environ[slot.env_key_name] = api_key
         return True
 
 
@@ -2411,6 +2431,54 @@ class LLMRouter:
 _router: Optional[LLMRouter] = None
 
 # Context:
+
+
+def garde_tache_critique(task_type, disponibles):
+    """B90-1 lot 2 (choix owner 15/12 « garde d'abord, puis lot 2 ») : la garde anti-Goodhart du routage, appliquee
+    AVANT toute migration d'appelant. Source unique du set-point : tools/forge_route_solver (CRITICAL_TASKS,
+    critical_capable_providers) -- appliquee ici, jamais recopiee.
+
+    Tache non critique -> None (routage normal). Critique -> 1er provider de l'allowlist DISPONIBLE, sinon « claude »
+    (terminal critical-capable) : jamais retrogradee vers un provider non capable. Garde en panne -> « claude » et
+    WARNING (fail-closed : le Core peut se degrader, jamais sa securite)."""
+    import logging as _lg
+    t = str(task_type or "").strip().lower()
+    try:
+        from nokido_agent.tools import forge_route_solver as _rs
+        if t not in {str(c).lower() for c in _rs.CRITICAL_TASKS}:
+            return None
+        dispo = {str(p).lower() for p in (disponibles or ())}
+        for p in _rs.critical_capable_providers():
+            if str(p).lower() in dispo:
+                return p
+        return "claude"
+    except Exception as e:  # noqa: BLE001
+        _lg.getLogger(__name__).warning(
+            "garde anti-Goodhart en panne (%s: %s) : tache %r routee vers claude (fail-closed)",
+            type(e).__name__, str(e)[:80], t)
+        return "claude"
+
+
+# B90-1 lot 2 P0 (16/12) : slots de CE routeur equivalents aux familles de l'allowlist critique (forge_route_solver :
+# gemini, claude). Mesure job_c4b0c36e14b0 : pas de champ famille dans la config, aucun slot claude ici ; gemini_gemma
+# est Gemma (pas Gemini), gemini_flash_lite exclu par prudence (plancher de qualite 0,8).
+_SLOTS_CRITIQUES = ("gemini_flash", "gemini_pro")
+
+
+def _chaine_critique(use_case, chain: list) -> list:
+    """`chain` INCHANGEE (meme objet) si use_case n'est pas critique ; sinon ses seuls slots qualifies (eventuellement
+    vide : l'appelant refuse). Allowlist illisible -> traitee comme critique (fail-closed)."""
+    try:
+        from nokido_agent.tools.forge_route_solver import CRITICAL_TASKS  # noqa: PLC0415
+
+        critique = str(use_case or "").lower() in CRITICAL_TASKS
+    except Exception as exc:  # noqa: BLE001
+        __import__("logging").getLogger("Nokido.LLMRouter").warning(
+            "[garde-critique] allowlist illisible (%s) : chaine restreinte (fail-closed)", type(exc).__name__)
+        critique = True
+    if not critique:
+        return chain
+    return [s for s in chain if s in _SLOTS_CRITIQUES]
 
 
 def get_router() -> LLMRouter:
@@ -2619,3 +2687,428 @@ def reset_circuit_breaker(provider_name: str) -> bool:
         return True
     except Exception:
         return False
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# B90-1 lot 2 étape 1 : routage statique par famille (déplacé depuis forge_task_router)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _family_gs(k: str) -> str:
+    """Secure secret access — WCM > .env > os.environ."""
+    try:
+        from nokido_agent.app.forge_secrets import get_secret
+        return get_secret(k) or ""
+    except Exception:
+        return os.environ.get(k, "")
+
+
+def _family_ping(url: str) -> bool:
+    import urllib.request
+    try:
+        urllib.request.urlopen(url, timeout=1)
+        return True
+    except Exception:
+        return False
+
+
+def _family_has_codex_cli() -> bool:
+    try:
+        from nokido_agent.app.forge_agent_proxy import CodexCLI
+        return CodexCLI().is_available()
+    except Exception:
+        return False
+
+
+_FAMILY_PROVIDERS = {
+    "llamacpp": {
+        "cost": 0,
+        "speed": "fast",
+        "ctx": 8192,
+        "models": ["gemma-4-E4B-it-Q4_K_M", "qwen2.5-coder-7b"],
+        "best_for": ["code", "complete", "analyze", "local_fast", "classify"],
+        "unavailable_if": lambda: not __import__("forge_llamacpp").is_available(),
+    },
+    "ollama": {
+        "cost": 0,
+        "speed": "medium",
+        "ctx": 32000,
+        "models": ["qwen2.5-coder:32b", "qwen2.5-coder:7b"],
+        "best_for": ["code", "queries", "filter", "analyze", "classify"],
+        "unavailable_if": lambda: not _family_ping("http://127.0.0.1:11434"),
+    },
+    "gemini": {
+        "cost": 0,
+        "speed": "fast",
+        "ctx": 1000000,
+        "models": ["gemini-2.5-flash"],
+        "best_for": ["analyze_large", "report", "benchmark", "docs", "summarize"],
+        "unavailable_if": lambda: not _family_gs("GEMINI_API_KEY"),
+    },
+    "groq": {
+        "cost": 0,
+        "speed": "ultra",
+        "ctx": 131000,
+        "models": ["llama-3.3-70b-versatile", "llama-4-scout-17b-16e-instruct"],
+        "best_for": ["synthesis", "classify", "filter", "review_light", "summarize"],
+        "unavailable_if": lambda: not _family_gs("GROQ_API_KEY"),
+    },
+    "hf": {
+        "cost": 0,
+        "speed": "medium",
+        "ctx": 131000,
+        "models": ["meta-llama/Llama-3.3-70B-Instruct"],
+        "best_for": ["queries", "filter", "classify"],
+        "unavailable_if": lambda: not _family_gs("HF_TOKEN"),
+    },
+    "openrouter_free": {
+        "cost": 0,
+        "speed": "medium",
+        "ctx": 262000,
+        "models": ["qwen/qwen3-coder:free", "nvidia/nemotron-3-super-120b-a12b:free"],
+        "best_for": ["code", "analyze_large", "docs"],
+        "unavailable_if": lambda: not _family_gs("OPENROUTER_API_KEY"),
+    },
+    "perplexity": {
+        "cost": 1,
+        "speed": "fast",
+        "ctx": 128000,
+        "models": ["llama-3.1-sonar-large-128k-online"],
+        "best_for": ["web_search_llm", "fact_check", "current_events"],
+        "unavailable_if": lambda: not _family_gs("PERPLEXITY_API_KEY"),
+    },
+    "deepseek": {
+        "cost": 1,
+        "speed": "fast",
+        "ctx": 64000,
+        "models": ["deepseek-chat"],
+        "best_for": ["code", "analyze", "report"],
+        "unavailable_if": lambda: not _family_gs("DEEPSEEK_API_KEY"),
+    },
+    "claude": {
+        "cost": 3,
+        "speed": "fast",
+        "ctx": 200000,
+        "models": ["claude-sonnet-4"],
+        "best_for": ["architecture", "critical_code", "security"],
+        "unavailable_if": lambda: False,
+    },
+    "codex_cli": {
+        "cost": 0,
+        "speed": "fast",
+        "ctx": 128000,
+        "models": ["gpt-5.5"],
+        "best_for": ["code", "complete"],
+        "unavailable_if": lambda: not _family_has_codex_cli(),
+    },
+}
+
+ROUTING = {
+    "vectorize": ["ollama"],
+    "py_compile": ["local"],
+    "rag_search": ["local"],
+    "generate_queries": ["groq", "llamacpp", "ollama", "hf"],
+    "filter_results": ["groq", "ollama", "hf"],
+    "classify_domain": ["groq", "llamacpp", "ollama"],
+    "synthesize_short": ["groq", "gemini", "ollama"],
+    "summarize_log": ["groq", "gemini"],
+    "summarize_long": ["gemini"],
+    "write_tests": ["llamacpp", "ollama", "openrouter_free"],
+    "write_docs": ["gemini", "ollama"],
+    "analyze_code": ["llamacpp", "ollama", "openrouter_free"],
+    "code_review": ["groq", "openrouter_free"],
+    "analyze_large": ["gemini"],
+    "write_report": ["gemini", "groq"],
+    "benchmark_eval": ["gemini", "groq"],
+    "write_orphans": ["gemini", "ollama"],
+    "write_changelog": ["groq", "ollama"],
+    "web_search_agent": ["perplexity"],
+    "research": ["groq", "gemini"],
+    "architecture": ["claude"],
+    "critical_code": ["claude"],
+    "security_audit": ["claude"],
+    "design_decision": ["claude"],
+}
+
+
+def status() -> dict:
+    """Etat de tous les providers (disponibilité par famille)."""
+    result = {}
+    for name, info in _FAMILY_PROVIDERS.items():
+        unavail_fn = info.get("unavailable_if")
+        try:
+            unavail = unavail_fn() if unavail_fn else False
+        except Exception:
+            unavail = True
+        result[name] = {
+            "available": not unavail,
+            "cost": info["cost"],
+            "speed": info["speed"],
+            "models": info["models"],
+            "best_for": info["best_for"][:3],
+        }
+    return result
+
+
+def _keystone_pool_provider(task_type):
+    # KEYSTONE Ph2 efferent: map forge_pool_registry.best() -> route_task provider.
+    try:
+        import sys as _sys
+        _root = Path(__file__).resolve().parent.parent
+        _sys.path.insert(0, str(_root / "tools"))
+        from nokido_agent.tools.forge_pool_registry import best as _best
+    except Exception:
+        return None
+    member = _best(task_type)
+    if not member:
+        return None
+    m = str(member).lower()
+    if m == "cli:codex":
+        return "codex_cli"
+    if m == "cli:gemini":
+        return "gemini"
+    if m.startswith("cli:"):
+        return None
+    for prov in ("llamacpp", "ollama", "groq", "gemini", "hf", "codex_cli"):
+        if prov in m:
+            return prov
+    return None
+
+
+def select_provider_statique(task_type: str) -> str:
+    """Selectionne le meilleur provider disponible pour la tache (fallback statique)."""
+    try:
+        import sys as _sys
+        _root = Path(__file__).resolve().parent.parent
+        _sys.path.insert(0, str(_root / "tools"))
+        from nokido_agent.tools.forge_route_solver import CRITICAL_TASKS, critical_capable_providers
+        if (task_type or "").lower() in CRITICAL_TASKS:
+            _s = status()
+            for _p in critical_capable_providers():
+                if _p in _s and _s[_p].get("available"):
+                    return _p
+            return "claude"
+    except Exception:
+        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", "app/forge_llm_router.py", 0, exc_info=True)
+    if os.getenv("LAFORGE_KEYSTONE_PH2") == "1":
+        try:
+            _kp = _keystone_pool_provider(task_type)
+            if _kp:
+                _s = status()
+                if _kp in _s and _s[_kp].get("available"):
+                    return _kp
+        except Exception:
+            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", "app/forge_llm_router.py", 0, exc_info=True)
+    candidates = ROUTING.get(task_type, ["groq", "ollama", "gemini"])
+    if candidates == ["local"]:
+        return "local"
+    s = status()
+    for name in candidates:
+        if name in s and s[name]["available"]:
+            return name
+    for name in ["groq", "gemini", "ollama", "hf"]:
+        if name in s and s[name]["available"]:
+            return name
+    return "claude"
+
+
+# ── B90-1 lot 2 étape 2 : route_taches et _local déplacés depuis forge_task_router ──
+
+
+_FAMILLE_VERS_SLOTS: dict[str, list[str]] = {
+    "llamacpp": ["llamacpp_local"],
+    "ollama": ["ollama_local", "ollama_mimo_v2"],
+    "gemini": ["gemini_flash", "gemini_pro", "gemini_flash_lite", "gemini_gemma"],
+    "groq": ["groq_fast", "groq_gpt_oss_120b"],
+    "hf": ["hf_kimi_k2", "hf_deepseek_v3"],
+    "openrouter_free": ["openrouter_free"],
+    "deepseek": ["deepseek"],
+    "claude": ["claude_cli", "claude_agent_sdk"],
+}
+
+
+async def route_taches(task_type: str, payload: dict) -> dict:
+    """Route une tache vers le bon provider et l'execute."""
+    import asyncio
+
+    # Couche DecisionTree : prédit depuis le contenu du prompt
+    # Fallback automatique sur routing statique si conf < 0.6
+    _prompt = payload.get("prompt") or payload.get("objective", "")
+    _dt_provider = ""
+    try:
+        from nokido_agent.app.forge_llm_router_dt import route_with_dt, log_decision as _log_dt
+
+        _dt_provider, _dt_conf, _dt_src = route_with_dt(task_type, _prompt)
+        if _dt_src == "dt":
+            import logging as _log
+
+            _log.getLogger("Nokido.TaskRouter").debug(f"[DT] {task_type} -> {_dt_provider} conf={_dt_conf:.2f}")
+    except Exception:
+        __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_llm_router.py', 310, exc_info=True)
+    prompt = payload.get("prompt") or payload.get("objective", "")
+    if not prompt:
+        return {"ok": False, "error": "payload.prompt requis"}
+
+    # Court-circuit local deterministe (py_compile, vectorize, provider="local")
+    _forced = payload.get("provider", "")
+    if _forced == "local" or ROUTING.get(task_type, [None])[0] == "local":
+        return await _local(task_type, payload)
+
+    # ── AXE 2 : CAPACITÉ (TRANSPORT ≠ APPLICATIF) ──────────────────────────
+    # Une tâche (même triviale) qui exige un PAT ou un accès réseau authentifié
+    # (ex: github) n'est pas "locale". Elle doit être exécutée par un agent avec le profil owner (Claude/Antigravity).
+    import re
+    _axe2_cloud = bool(re.search(r"\b(gh_run|github|gh api|pull request|pr|issue|pat)\b", prompt, re.IGNORECASE))
+    if _axe2_cloud:
+        payload["force_local"] = False
+        import logging
+        logging.getLogger("Nokido.TaskRouter").info("[capability] Tâche requiert réseau/PAT -> force_local ignoré, escalade vers agent cloud (claude/antigravity)")
+
+    # ── GARDE ANTI-GOODHART (B90-1 lot 2 etape 2, 16/12) ─────────────────────
+    # Source unique : forge_route_solver. Criticité illisible -> traitée comme critique (fail-closed).
+    try:
+        from nokido_agent.tools.forge_route_solver import CRITICAL_TASKS, critical_capable_providers
+
+        _critique = str(task_type or "").lower() in CRITICAL_TASKS
+        _capables = set(critical_capable_providers())
+    except Exception as _ge:  # noqa: BLE001
+        __import__("logging").getLogger("Nokido.TaskRouter").warning(
+            "[garde-critique] allowlist illisible (%s) : claude seul (fail-closed)", type(_ge).__name__)
+        _critique, _capables = True, {"claude"}
+    if _critique:
+        if bool(payload.get("force_local")):
+            return {"ok": False, "task_type": task_type,
+                    "error": "tache critique : routage local refuse (garde anti-Goodhart, forge_route_solver)"}
+
+    # Délégation vers LLMRouter.call_cascade pour les familles dotées de slots (B90-1 étape 3)
+    _famille = _forced or _dt_provider or (ROUTING.get(task_type, ["groq"])[0])
+    if _axe2_cloud and _famille not in _capables:
+        _famille = "claude"
+    # Revue 16/12 : call_cascade juge la criticite sur use_case (autre vocabulaire que CRITICAL_TASKS) ;
+    # une tache critique ne part donc JAMAIS forcee sur une famille non capable (groq, ollama...).
+    if _critique and _famille not in _capables:
+        _famille = next((f for f in _capables if f in _FAMILLE_VERS_SLOTS), "claude")
+    if _famille in _FAMILLE_VERS_SLOTS:
+        _slots = _FAMILLE_VERS_SLOTS[_famille]
+        _forced_slot = _slots[0] if _slots else ""
+        _res = await asyncio.to_thread(
+            get_router().call_cascade,
+            prompt=prompt,
+            use_case=task_type,
+            max_tokens=payload.get("max_tokens", 500),
+            timeout=int(payload.get("timeout", 45)),
+            force_local=bool(payload.get("force_local")),
+            forced_provider=_forced_slot,
+        )
+        if _res and _res.get("ok"):
+            _selected = _res.get("provider", _forced_slot)
+            _res["task_type"] = task_type
+            _res["selected_provider"] = _selected
+            try:
+                from nokido_agent.app.forge_llm_router_dt import log_decision as _log_dt
+
+                _log_dt(_prompt, task_type, _selected, _res.get("elapsed_ms", 0), True)
+            except Exception:
+                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_llm_router.py', 389, exc_info=True)
+            return _res
+        _attempts = (_res or {}).get("attempts") or []
+        _tried = [a[0] if isinstance(a, (list, tuple)) else str(a) for a in _attempts] or ([_forced_slot] if _forced_slot else [])
+        return {"ok": False, "error": (_res or {}).get("error", "cascade épuisée"), "task_type": task_type, "tried": _tried}
+
+    # Familles sans slot (perplexity, codex_cli) : repli explicite par forge_agent_proxy.ask
+    # (firewall + SecretGuard depuis efa94386f), puis call_cascade sans forced_provider si indisponible/echec.
+    _tried: list[str] = []
+    _avail = status()
+    if _avail.get(_famille, {}).get("available", False):
+        _tried.append(_famille)
+        _per_call = int(payload.get("timeout", 45))
+        from nokido_agent.app.forge_agent_proxy import ask as _ask
+
+        _ask_res = None
+        try:
+            _ask_res = await asyncio.wait_for(
+                _ask(
+                    provider_name=_famille,
+                    message=prompt,
+                    rag_context=payload.get("rag_context", False),
+                    max_tokens=payload.get("max_tokens", 500),
+                ),
+                timeout=_per_call,
+            )
+        except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+            _ask_res = None
+        if _ask_res and _ask_res.get("ok"):
+            _ask_res["task_type"] = task_type
+            _ask_res["selected_provider"] = _famille
+            try:
+                from nokido_agent.app.forge_llm_router_dt import log_decision as _log_dt
+
+                _log_dt(_prompt, task_type, _famille, _ask_res.get("latency_ms", 0), True)
+            except Exception:
+                __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_llm_router.py', 389, exc_info=True)
+            return _ask_res
+
+    _res = await asyncio.to_thread(
+        get_router().call_cascade,
+        prompt=prompt,
+        use_case=task_type,
+        max_tokens=payload.get("max_tokens", 500),
+        timeout=int(payload.get("timeout", 45)),
+        force_local=bool(payload.get("force_local")),
+    )
+    if _res and _res.get("ok"):
+        _selected = _res.get("provider", "")
+        _res["task_type"] = task_type
+        _res["selected_provider"] = _selected
+        try:
+            from nokido_agent.app.forge_llm_router_dt import log_decision as _log_dt
+
+            _log_dt(_prompt, task_type, _selected, _res.get("elapsed_ms", 0), True)
+        except Exception:
+            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'app/forge_llm_router.py', 389, exc_info=True)
+        return _res
+    _attempts = (_res or {}).get("attempts") or []
+    _cascade_tried = [a[0] if isinstance(a, (list, tuple)) else str(a) for a in _attempts]
+    return {"ok": False, "error": (_res or {}).get("error", "cascade épuisée"), "task_type": task_type, "tried": _tried + _cascade_tried}
+
+
+async def _local(task_type: str, payload: dict) -> dict:
+    _root = Path(__file__).resolve().parent.parent
+    if task_type == "py_compile":
+        import py_compile
+
+        path = str(_root / payload.get("filepath", ""))
+        try:
+            py_compile.compile(path, doraise=True)
+            return {"ok": True, "filepath": payload.get("filepath")}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+    if task_type == "vectorize":
+        try:
+            from sentence_transformers import SentenceTransformer
+            import sqlite3, numpy as np
+
+            db = _root / "RAG" / "embeddings.db"
+            conn = sqlite3.connect(str(db))
+            limit = payload.get("limit", 200)
+            domain = payload.get("domain")
+            q = "SELECT id,text FROM rag_chunks WHERE embedding IS NULL"
+            params = []
+            if domain:
+                q += " AND domain=?"
+                params.append(domain)
+            q += " LIMIT ?"  # payload de route_task (MCP ring 3) : borne liee et entiere (audit SQL 16/12)
+            params.append(max(1, int(limit)))
+            rows = conn.execute(q, params).fetchall()
+            if not rows:
+                conn.close()
+                return {"ok": True, "vectorized": 0}
+            model = SentenceTransformer("BAAI/bge-small-en-v1.5")
+            vecs = model.encode([r[1][:512] for r in rows], normalize_embeddings=True, show_progress_bar=False)
+            for (uid, _), vec in zip(rows, vecs):
+                conn.execute("UPDATE rag_chunks SET embedding=? WHERE id=?", (vec.astype(np.float32).tobytes(), uid))
+            conn.commit()
+            conn.close()
+            return {"ok": True, "vectorized": len(rows), "domain": domain}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+    return {"ok": False, "error": f"local task inconnu: {task_type}"}

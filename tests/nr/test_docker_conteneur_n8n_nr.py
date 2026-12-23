@@ -1,4 +1,5 @@
-"""NR 03/12 (choix owner « Ajouter n8n a la liste ») : le conteneur n8n existant (image docker.n8n.io/n8nio/n8n,
+"""NR 03/12 (choix owner « Ajouter n8n a la liste ») : le conteneur n8n existant (image n8nio/n8n -- Docker Hub
+depuis le 21/12, docker.n8n.io avant : Dependabot n'y authentifiait pas, private_source_authentication_failure --
 volume n8n_data, port 5678 local) se pilote par le broker -- start/stop/restart pour le test reel de Nod fork --
 au lieu d'etre PARQUE comme conteneur hors Nokido. Seul le CYCLE DE VIE est ouvert : un `run` d'image n8n reste
 retenu, et les autres conteneurs etrangers restent parques.
@@ -30,4 +31,6 @@ def test_conteneur_etranger_reste_parque():
 
 
 def test_run_d_image_n8n_reste_retenu():
-    assert da.decide(["run", "-d", "docker.n8n.io/n8nio/n8n"])[0] != "ALLOW"
+    """Quel que soit le registre : Docker Hub (21/12) comme l'ancien docker.n8n.io."""
+    for image in ("n8nio/n8n:3.4.3", "docker.n8n.io/n8nio/n8n"):
+        assert da.decide(["run", "-d", image])[0] != "ALLOW", image

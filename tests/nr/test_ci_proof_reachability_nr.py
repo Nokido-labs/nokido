@@ -222,7 +222,8 @@ def test_le_juge_ecrit_une_preuve_NEGATIVE_quand_le_proof_manque(monkeypatch, tm
     cible = tmp_path / "ci_proof.json"
     assert cible.is_file(), "aucune preuve ecrite sur le chemin PROOF_SETUP_FAILURE"
     m = json.loads(cible.read_text(encoding="utf-8"))
-    assert m["schema_version"] == 2
+    assert m["schema_version"] == fcp.SCHEMA  # 3 depuis le lot C2 (execution_id requis)
+    assert m["execution_id"], "lot C2 : ci_local genere l'identifiant si NOKIDO_EXECUTION_ID manque"
     assert m["process_state"] == "NO_CAPTURE"
     assert "PROOF_SETUP_FAILURE" in (m["failure_stage"] or "")
     assert m["observed_head"] is None, \

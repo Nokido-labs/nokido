@@ -146,3 +146,52 @@ def test_roles_bornes_et_dedoublonnes(monkeypatch):
     assert [a["role"] for a in out["roles"]].count(LENSES[0]) == 1
     assert len(out["roles"]) == lr.CONSEIL_ROLES_MAX and out["roles_ignores"]
     assert len(r.appels) == 1
+
+
+def _handler(monkeypatch):
+    """`handle_conseiller` du registre MCP (chemin reel d'une surface), executeur remplace par un faux qui note."""
+    import asyncio
+    import json
+    import forge_mcp_registry as reg
+    vus = []
+
+    def faux_conseil(agent, question, task_id="", consigne="", **kw):
+        vus.append(dict(agent=agent, question=question, **kw))
+        return {"ok": True, "avis": "x"}
+    faux = types.ModuleType("forge_task_executor")
+    faux.conseil_en_cours = faux_conseil
+    monkeypatch.setitem(sys.modules, "nokido_agent.tools.forge_task_executor", faux)
+    monkeypatch.setitem(sys.modules, "tools.forge_task_executor", faux)
+    cls = next(c for c in vars(reg).values() if isinstance(c, type) and "handle_conseiller" in vars(c))
+
+    def appeler(args):
+        return json.loads(asyncio.run(cls.handle_conseiller(None, args, "AGY", 3)))
+    return appeler, vus
+
+
+def test_ex_adv_04_le_handler_mcp_transmet_les_roles(monkeypatch):
+    """Table EX-ADV §3 « ce qui manque : parametre roles » : une surface MCP obtient le conseil multi-roles."""
+    appeler, vus = _handler(monkeypatch)
+    assert appeler({"question": "bloque", "roles": ["a", "b"]})["ok"] is True
+    assert vus[-1]["roles"] == ["a", "b"]
+    appeler({"question": "bloque", "roles": "a, b"})  # forme texte d'un client sans tableau
+    assert vus[-1]["roles"] == ["a", "b"]
+
+
+def test_ex_adv_04_handler_sans_roles_inchange_et_roles_malformes_refuses(monkeypatch):
+    appeler, vus = _handler(monkeypatch)
+    appeler({"question": "bloque"})
+    assert "roles" not in vus[-1]  # appel historique : aucun parametre ajoute
+    n = len(vus)
+    out = appeler({"question": "bloque", "roles": [3, {"x": 1}]})
+    assert out["ok"] is False and "roles" in out["erreur"] and len(vus) == n  # refus DIT, conseiller pas appele
+
+
+def test_ex_adv_01_les_roles_ignores_remontent_a_l_appelant(monkeypatch):
+    """Un role inconnu est refuse EXPLICITEMENT (EX-ADV-01) : le refus du routeur atteint la surface."""
+    def faux(tache, etape, contexte, roles=None):
+        return {"roles": [{"role": "a", "avis": "x", "fournisseur": "s1", "erreur": None}],
+                "roles_ignores": ["inconnu"]}
+    m = _executeur(monkeypatch, faux)
+    out = m.conseil_en_cours("AGY", "bloque", task_id="job_nr_roles_ign", roles=["a", "inconnu"])
+    assert out["roles_ignores"] == ["inconnu"]

@@ -1102,8 +1102,6 @@ AGPL の条項に基づいて、Nokido を実行、研究、改変、および�
 * ホワイトラベル配布；
 * プロプライエタリな組み込みデプロイ。
 
-[`COMMERCIAL.md`](../archive/COMMERCIAL.md) を参照してください。
-
 AGPL に基づいて Nokido を個人利用または内部利用するだけであれば、商用ライセンスは**不要**です。
 
 ## サードパーティソフトウェアおよびモデル
@@ -1256,7 +1254,6 @@ continuous neural substrate
 * [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)
 * [`SECURITY.md`](../../SECURITY.md)
 * [`docs/CLA.md`](../../docs/CLA.md)
-* [`COMMERCIAL.md`](../archive/COMMERCIAL.md)
 
 ---
 
@@ -1278,7 +1275,7 @@ Nokido は、単なるもうひとつのチャットボットになろうとし�
 
 **AGPLv3-or-later** · 商用ライセンスも利用可能
 
-[`LICENSE`](../../LICENSE) および [`COMMERCIAL.md`](../archive/COMMERCIAL.md) を参照してください。
+[`LICENSE`](../../LICENSE) を参照してください。
 
 <p align="center"><img src="https://raw.githubusercontent.com/Nokido-labs/nokido/stats/stats.svg" alt="Public statistics: GitHub traffic, PyPI downloads, organism size" width="640"></p>
 

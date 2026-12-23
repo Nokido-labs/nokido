@@ -32,7 +32,6 @@ Complete inventory of the 196 `forge_*.py` modules in `app/`. Load when the user
 | `forge_ollama_memory` | 10.5 | Ollama context/KV cache management |
 | `forge_llamacpp` | 10.6 | llama.cpp local server client |
 | `forge_cognitive_router` | 14.7 | Task-type → cascade mapping |
-| `forge_ghost_router` | 16.2 | Hot-plug router. 1 exclusive persistent model, lock |
 | `forge_hybrid_bridge` | 11.9 | Local+cloud blend |
 | `forge_litellm_connector` | 9.0 | LiteLLM connector init |
 | `forge_hot_load_manager` | 15.3 | **Ollama keep-alive + cloud quota tracking per provider** |

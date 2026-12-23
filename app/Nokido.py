@@ -1137,12 +1137,14 @@ if HAS_TEXTUAL:
             if self._connected:
                 return True
             try:
+                from nokido_agent.app.forge_core_models import ssh_known_hosts_epingle as _ssh_epingle
+
                 self._connection = await asyncssh.connect(
                     settings.ssh_host,
                     port=settings.ssh_port,
                     username=settings.ssh_user,
                     client_keys=[str(settings.private_key_path)],
-                    known_hosts=None,
+                    known_hosts=await _ssh_epingle(settings.ssh_host, settings.ssh_port),
                 )
                 self._channel = await self._connection.create_process(
                     term_type="xterm-256color", term_size=(self._cols, self._rows), request_pty=True

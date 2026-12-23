@@ -37,6 +37,12 @@ sys.path.insert(0, str(RACINE / "tools"))
 import forge_dup_detector as d  # noqa: E402
 
 
+import pytest  # noqa: E402
+
+# Timeout 180 s (CI b466f5329 du 20/12) : 26 s mesures, au-dela de 30 s sous charge un depassement tue le bloc entier.
+pytestmark = pytest.mark.timeout(180)
+
+
 def test_la_portee_reste_BORNEE_sur_le_depot_reel():
     """Garde anti-elargissement : mesure 2026-09-12 = 2 fonctions, exactement.
 
