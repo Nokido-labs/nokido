@@ -146,6 +146,21 @@ def _taille(p: Path):
         return None, type(exc).__name__
 
 
+# Poste du profil -> budget qui le juge. `mesurer()` n'en lit que la TAILLE : c'est le seul fait par lequel ce fichier
+# peut faire basculer un verdict (PROV-CTX-FAIT-001).
+JUGES_PROFIL = {"MEMORY.md": "memoire"}
+
+
+def faits_juges_profil() -> dict:
+    """{poste: fait juge} de RESIDENT_PROFIL ; None = non mesure ou sans juge declare, donc reprise de preuve refusee."""
+    faits = {}
+    for nom, p in RESIDENT_PROFIL:
+        budget = JUGES_PROFIL.get(nom)
+        taille = _taille(p)[0] if budget else None
+        faits[nom] = None if taille is None else "%s:%s" % (budget, "depasse" if taille > BUDGETS[budget] else "tenu")
+    return faits
+
+
 def _description_de(fichier: Path):
     """Longueur de la seule `description` du frontmatter, ou None si illisible."""
     try:

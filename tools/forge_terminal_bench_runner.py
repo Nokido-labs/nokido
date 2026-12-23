@@ -683,10 +683,11 @@ def _exec_command(cmd: str, cwd: str, timeout: int = 15) -> str:
     # Replace bare 'python' with LAFORGE_PYTHON
     cmd = re.sub(r"\bpython(?:3)?\b", LAFORGE_PYTHON.replace("\\", "/"), cmd)
 
+    import shlex
+
     try:
         r = subprocess.run(
-            cmd,
-            shell=True,
+            shlex.split(cmd),
             cwd=cwd,
             capture_output=True,
             text=True,

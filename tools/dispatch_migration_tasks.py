@@ -223,12 +223,16 @@ def dispatch_task(task_id: str) -> bool:
     )
     try:
         conn = sqlite3.connect(str(DB))
-        conn.execute(
-            "INSERT INTO agent_messages (id, from_agent, to_agent, method, payload, status) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (msg_id, "agt_naarob", task["to_agent"], "task.assign", payload, "pending"),
+        from nokido_agent.app import forge_m2m_protocol
+        forge_m2m_protocol.ecrire_message(
+            conn,
+            id=msg_id,
+            from_agent="agt_naarob",
+            to_agent=task["to_agent"],
+            method="task.assign",
+            payload=payload,
+            status="pending",
         )
-        conn.commit()
         conn.close()
         print(f"  [✓] {task_id} → {task['to_agent']} ({task['complexity']})")
         return True

@@ -92,35 +92,29 @@ test_swarm_full_cycle()
 
 
 # ── 4. Sequence_id monotone + logging events.db ───────────────────────────────
-def test_event_log():
-    try:
-        from forge_swarm import _log_event
-        db = ROOT / "sandbox" / "events.db"
-        conn = sqlite3.connect(str(db), timeout=5)
-        last_seq = conn.execute("SELECT MAX(sequence_id) FROM event_log").fetchone()[0] or 0
-        conn.close()
+def test_event_log(monkeypatch, tmp_path):
+    # CI-HERM-ETAT-001 (17/12) : base ISOLEE (jamais le vrai sandbox/events.db), et l'echec n'est plus avale.
+    import forge_swarm as S
+    monkeypatch.setattr(S, "DB_PATH", tmp_path / "events.db")
+    last_seq = S._log_event("NR_TEST", "nr_test", payload={"run": 0})
 
-        seq1 = _log_event("NR_TEST", "nr_test", payload={"run": 1})
-        seq2 = _log_event("NR_TEST", "nr_test", payload={"run": 2})
+    seq1 = S._log_event("NR_TEST", "nr_test", payload={"run": 1})
+    seq2 = S._log_event("NR_TEST", "nr_test", payload={"run": 2})
 
-        assert seq2 == seq1 + 1, f"seq non monotone: {seq1} {seq2}"
-        assert seq1 > last_seq,  f"seq non croissant"
+    assert seq2 == seq1 + 1, f"seq non monotone: {seq1} {seq2}"
+    assert seq1 > last_seq,  f"seq non croissant"
 
-        conn = sqlite3.connect(str(db), timeout=5)
-        rows = conn.execute(
-            "SELECT sequence_id, prev_hash, new_hash FROM event_log "
-            "WHERE sequence_id IN (?,?)", (seq1, seq2)
-        ).fetchall()
-        conn.close()
-        assert len(rows) == 2
-        h1  = next(r[2] for r in rows if r[0] == seq1)
-        ph2 = next(r[1] for r in rows if r[0] == seq2)
-        assert h1 == ph2, f"hash chaîné cassé: {h1} != {ph2}"
-        ok(f"event_log seq monotone ({seq1},{seq2}) + hash chaîné")
-    except Exception as e:
-        fail("event_log", e)
-
-test_event_log()
+    conn = sqlite3.connect(str(S.DB_PATH), timeout=5)
+    rows = conn.execute(
+        "SELECT sequence_id, prev_hash, new_hash FROM event_log "
+        "WHERE sequence_id IN (?,?)", (seq1, seq2)
+    ).fetchall()
+    conn.close()
+    assert len(rows) == 2
+    h1  = next(r[2] for r in rows if r[0] == seq1)
+    ph2 = next(r[1] for r in rows if r[0] == seq2)
+    assert h1 == ph2, f"hash chaîné cassé: {h1} != {ph2}"
+    ok(f"event_log seq monotone ({seq1},{seq2}) + hash chaîné")
 
 
 # ── 5. SwarmQueue — priorité ──────────────────────────────────────────────────
@@ -210,31 +204,28 @@ test_team_serialization()
 
 
 # ── 8. LeadOrchestrator — inject events.db ───────────────────────────────────
-def test_orchestrator_inject():
-    try:
-        from forge_swarm_team import _default_team
-        import sqlite3
-        db = ROOT / "sandbox" / "events.db"
+def test_orchestrator_inject(monkeypatch, tmp_path):
+    # CI-HERM-ETAT-001 (17/12) : base ISOLEE (jamais le vrai sandbox/events.db), et l'echec n'est plus avale.
+    import forge_swarm_team as T
+    monkeypatch.setattr(T, "DB_PATH", tmp_path / "events.db")
+    # _default_team -> _ollama_distant_url : sans cette variable, lirait sandbox/reseau.local.json (non suivi).
+    monkeypatch.setenv("NOKIDO_OLLAMA_REMOTE_URL", "http://127.0.0.1:1")
 
-        tm  = _default_team()
-        tm.activate("laforge")
-        seq = tm.inject_to_events_db()
-        assert seq > 0
+    tm  = T._default_team()
+    tm.activate("laforge")
+    seq = tm.inject_to_events_db()
+    assert seq > 0
 
-        conn = sqlite3.connect(str(db), timeout=5)
-        row  = conn.execute(
-            "SELECT event_type, payload FROM event_log WHERE sequence_id=?", (seq,)
-        ).fetchone()
-        conn.close()
-        assert row is not None
-        assert row[0] == "team_config"
-        payload = json.loads(row[1])
-        assert "participants" in payload
-        ok(f"inject_to_events_db seq={seq} event_type=team_config")
-    except Exception as e:
-        fail("orchestrator inject", e)
-
-test_orchestrator_inject()
+    conn = sqlite3.connect(str(T.DB_PATH), timeout=5)
+    row  = conn.execute(
+        "SELECT event_type, payload FROM event_log WHERE sequence_id=?", (seq,)
+    ).fetchone()
+    conn.close()
+    assert row is not None
+    assert row[0] == "team_config"
+    payload = json.loads(row[1])
+    assert "participants" in payload
+    ok(f"inject_to_events_db seq={seq} event_type=team_config")
 
 
 # ── 9. Watchdog — ne tue pas IDLE ────────────────────────────────────────────

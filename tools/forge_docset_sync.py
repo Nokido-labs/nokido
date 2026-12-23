@@ -123,7 +123,7 @@ class DocsetAutoSync:
                         f.write(chunk)
             
             with tarfile.open(target_path, "r:gz") as tar:
-                tar.extractall(path=self.dest_dir)
+                tar.extractall(path=self.dest_dir, filter="data")  # tarslip (CodeQL py/tarslip, 19/12)
             os.remove(target_path)
             logging.info(f"[+] {docset_name} installé.")
         except Exception as e:

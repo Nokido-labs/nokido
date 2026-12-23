@@ -61,7 +61,7 @@ def faux_coffre_ok(monkeypatch, tmp_path):
     persist = tmp_path / "persist"
     persist.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("LAFORGE_PERSIST_DIR", str(persist))
-    monkeypatch.setattr(V, "_protect", lambda b, portee_machine=True: b"CIPHER:" + b)
+    monkeypatch.setattr(V, "_protect", lambda b, portee_machine=True, **_k: b"CIPHER:" + b)
 
     def _unprotect(blob: bytes) -> bytes:
         if not blob.startswith(b"CIPHER:"):

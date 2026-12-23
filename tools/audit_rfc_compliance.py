@@ -25,6 +25,7 @@ CRITICAL_RFCS = {
         "RFC 6454",  # Web Origin Concept (origine EXACTE des vues ACP : app/web_hub/acp_views.py)
         "RFC 5234",  # ABNF (grammaires des protocoles)
         "RFC 8785",  # JSON Canonicalization Scheme (signature de payloads)
+        "RFC 5869",  # HKDF (derivation de cles : app/forge_sovereign_membrane.py)
     ],
     "Authentification & Délégation (OAuth)": [
         "RFC 6749",  # OAuth 2.0 Authorization Framework

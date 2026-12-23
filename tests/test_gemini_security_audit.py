@@ -36,7 +36,8 @@ def test_semantic_firewall_redact_for_log_is_deterministic():
 # ── 2. Validation forge_integrity ───────────────────────────────────────────
 
 def test_integrity_master_ttl_enforcement():
-    from forge_integrity import IntegrityManager, IntegrityRing, CapabilityToken, MASTER_TTL_S
+    from forge_integrity import IntegrityManager, IntegrityRing, CapabilityToken
+    MASTER_TTL_S = IntegrityManager.MASTER_TTL_S  # 16/12 : attribut de classe (forge_integrity.py:733), pas de module
     mgr = IntegrityManager("test_secret_for_validation")
     
     # Emission
@@ -67,14 +68,15 @@ def test_integrity_master_ttl_enforcement():
 def test_membrane_encryption_at_rest():
     from forge_sovereign_membrane import SovereignMembrane
     # Note: SovereignMembrane needs forge_machine_vault which might require DPAPI on Windows
-    membrane = SovereignMembrane(mission_id="test_audit_session")
+    # 16/12 : _enc_original/_dec_original sont statiques ; instancier ouvrait une base reelle (non hermetique,
+    # « unable to open database file » sous un compte de job).
     original = "very_sensitive_ip_10.0.0.5"
-    encrypted = membrane._enc_original(original)
+    encrypted = SovereignMembrane._enc_original(original)
     
     assert encrypted.startswith("ENC:")
     assert original not in encrypted
     
-    decrypted = membrane._dec_original(encrypted)
+    decrypted = SovereignMembrane._dec_original(encrypted)
     assert decrypted == original
 
 # ── 4. Validation forge_prompt_guard ─────────────────────────────────────────

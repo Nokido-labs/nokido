@@ -1018,8 +1018,9 @@ def _get_public(ip: str, hote: str, chemin: str, timeout: float) -> int:
     import socket
     import ssl
 
-    tls = ssl.create_default_context().wrap_socket(socket.create_connection((ip, 443), timeout=timeout),
-                                                   server_hostname=hote)
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # CodeQL py/insecure-protocol : plancher explicite, jamais TLSv1/1.1
+    tls = ctx.wrap_socket(socket.create_connection((ip, 443), timeout=timeout), server_hostname=hote)
     c = http.client.HTTPConnection(hote, timeout=timeout)
     c.sock = tls
     try:

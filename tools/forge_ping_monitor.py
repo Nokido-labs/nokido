@@ -59,14 +59,14 @@ PROVIDERS_CONFIG = {
     },
     "gemini/flash": {
         "key_wm": "GEMINI_API_KEY",
-        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
         "body": {
             "contents": [{"parts": [{"text": "ping"}], "role": "user"}],
             "generationConfig": {"maxOutputTokens": 2},
         },
         "ua": None,
         "timeout": 10,
-        "key_in_url": True,
+        "cle_google": True,  # en-tete x-goog-api-key, jamais la cle dans l'URL -- NR test_cle_api_hors_url_nr
     },
     "mistral/small": {
         "key_wm": "MISTRAL_API_KEY",
@@ -171,7 +171,9 @@ def ping_provider(name: str, cfg: dict) -> dict:
 
     body = json.dumps(cfg["body"]).encode()
     hdrs = {"Content-Type": "application/json"}
-    if key and not cfg.get("key_in_url"):
+    if key and cfg.get("cle_google"):
+        hdrs["x-goog-api-key"] = key
+    elif key:
         hdrs["Authorization"] = f"Bearer {key}"
     if cfg.get("ua"):
         hdrs["User-Agent"] = cfg["ua"]

@@ -68,8 +68,19 @@ def _load_state() -> dict:
     if STATE_FILE.exists():
         try:
             return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_offline_trainer.py', 71, exc_info=True)
+        except Exception as e:  # noqa: BLE001
+            # ILLISIBLE n'est pas ABSENT (revue externe 18/12) : last_trained_ts=0 declenchait un
+            # reentrainement immediat. On REPORTE d'un intervalle (dit, jamais presente comme un
+            # entrainement fait) et on garde le fichier fautif de cote.
+            motif = f"{type(e).__name__}: {str(e)[:120]}"
+            try:
+                STATE_FILE.replace(STATE_FILE.with_name(
+                    "%s.illisible.%s" % (STATE_FILE.name, time.strftime("%Y%m%dT%H%M%S"))))
+            except Exception as e2:  # noqa: BLE001
+                motif += f" ; mise de cote impossible ({type(e2).__name__})"
+            __import__("logging").getLogger(__name__).warning(
+                "etat ILLISIBLE (%s) : entrainement reporte d'un intervalle", motif)
+            return {"last_trained_ts": time.time(), "last_trace_count": 0, "etat_precedent_illisible": motif}
     return {"last_trained_ts": 0.0, "last_trace_count": 0}
 
 

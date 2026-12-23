@@ -10,6 +10,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 
 
+# Peut etre le premier du bloc a charger torch : au-dela de 30 s, bloc CI tue (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def test_ncps_available():
     import forge_lnn_monitor as lnn
     if not lnn.available():

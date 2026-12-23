@@ -223,15 +223,16 @@ class MutationClassifier:
         Returns:
             F1-score cross-validé (0.0–1.0).
         """
-        # Charger depuis le cache si disponible
+        # Charger depuis le cache si disponible (modele scikit-learn -> joblib)
         if not force and MODEL_FILE.exists():
-            with MODEL_FILE.open("rb") as f:
-                data = pickle.load(f)
-                self._model = data["model"]
-                self._f1_score = data["f1"]
-                self._trained = True
-                print(f"[CLF] Modèle chargé depuis cache — F1={self._f1_score:.3f}")
-                return self._f1_score
+            import joblib
+
+            data = joblib.load(MODEL_FILE)
+            self._model = data["model"]
+            self._f1_score = data["f1"]
+            self._trained = True
+            print(f"[CLF] Modèle chargé depuis cache — F1={self._f1_score:.3f}")
+            return self._f1_score
 
         X, y = _load_training_data()
         if len(X) < 10:

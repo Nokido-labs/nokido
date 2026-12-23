@@ -114,6 +114,9 @@ def main(argv=None) -> int:
         return 1
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(a.cert, a.key)
+    # 19/12 (crypto_pfs) : suites a confidentialite persistante seulement, TLS 1.2 minimum.
+    from forge_gen_tls_cert import durcir_contexte_pfs
+    durcir_contexte_pfs(ctx)
 
     # ProactorEventLoop = SSL fonctionnel sur Windows (≠ SelectorEventLoop du hub).
     if sys.platform == "win32":

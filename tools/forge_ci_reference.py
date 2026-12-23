@@ -88,6 +88,45 @@ def lire_verdict_preflight(lignes: list, rc: int) -> tuple:
     return verdict, ""
 
 
+LOCK_JUGE = "requirements.nokido_py314.lock"
+
+
+def _env_isole_pret(sha: str, racine=None, lire_au_sha=None, relever=None) -> tuple:
+    """(ok, motif) : l'env isole du lock AU SHA existe et reconcilie. Lecture seule, ne construit rien.
+
+    22/12 : deux CI de 1 h a 1 h 30 vertes mais non signables (job_565e3d862ae7, job_308a0bb8cc0d). Lock neuf, job sans
+    reseau : construction en ECHEC, suite jouee quand meme, `dependency_match` ILLISIBLE dans la preuve."""
+    import tempfile
+    from forge_ci_lock import cle_env, lire_lock, reconcilier, releve_env
+    remede = "construire l'env isole dans un job online (forge_ci_lock.assurer_env), puis relancer"
+    if lire_au_sha is None:
+        def lire_au_sha(s):
+            r = subprocess.run(["git", "-c", "safe.directory=*", "show", "%s:%s" % (s, LOCK_JUGE)], cwd=ROOT,
+                               capture_output=True, timeout=60)
+            return r.stdout if r.returncode == 0 else None
+    try:
+        octets = lire_au_sha(sha)
+        if not octets:
+            return False, "%s illisible au sha" % LOCK_JUGE
+        with tempfile.TemporaryDirectory(prefix="lock_sha_") as d:
+            f = Path(d) / LOCK_JUGE
+            f.write_bytes(octets)
+            lock, motif = lire_lock(f)
+        if lock is None:
+            return False, "lock illisible (%s)" % motif
+        cle = cle_env(lock, "%d.%d.%d" % sys.version_info[:3])
+        base = Path(racine) if racine else Path(ROOT) / "sandbox" / "env_lock"
+        exe = base / cle / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        if not exe.exists():
+            return False, "env isole %s ABSENT -- %s" % (cle, remede)
+        match, _det = reconcilier(lock, (relever or releve_env)(exe, subprocess.run))
+    except Exception as e:  # noqa: BLE001 - non mesure = refus, jamais un feu vert
+        return False, "env isole NON MESURE (%s)" % type(e).__name__
+    if match != "CONFORME":
+        return False, "env isole %s %s -- %s" % (cle, match, remede)
+    return True, "env isole %s CONFORME" % cle
+
+
 def preflight(sha: str, env: dict, dossier: Path, executer=subprocess.run) -> tuple:
     """Premier etage : `ci_local --preflight --reference SHA --env-lock` (lecture seule, borne courte)."""
     try:
@@ -451,12 +490,41 @@ def avec_verrou_et_traces(sha: str, dossier: Path, derouler, chemin: Path = TEMO
         retirer_temoin(chemin)
 
 
+def generer_link_intoto(step_name: str, command, materials: dict, products: dict, signataire, *,
+                        executant_id: str | None = None, signataire_id: str = "hub-control-plane",
+                        byproducts: dict | None = None, environment: dict | None = None) -> tuple:
+    """INTOTO-SEP-001 (in-toto §1.5.3) : genere et signe un link in-toto depuis le plan de controle,
+    JAMAIS par l'executant de l'etape."""
+    if not step_name or not str(step_name).strip():
+        return None, "INTOTO-SEP-001 : nom d'etape requis"
+    if executant_id is not None and str(executant_id).strip().lower() == str(signataire_id or "").strip().lower():
+        return None, ("INTOTO-SEP-001 : l'executant (%s) ne peut pas generer ni signer son propre link in-toto"
+                      % executant_id)
+    try:
+        from nokido_agent.app import forge_signature_hub as sh
+    except ImportError:
+        from app import forge_signature_hub as sh
+    link = {
+        "_type": "link",
+        "name": str(step_name),
+        "command": [str(c) for c in (command or ())],
+        "materials": dict(materials or {}),
+        "products": dict(products or {}),
+        "byproducts": dict(byproducts or {}),
+        "environment": dict(environment or {}),
+    }
+    env = sh.emettre_dsse(link, signataire, payload_type=sh.DSSE_PAYLOAD_TYPE_INTOTO)
+    return env, None
+
+
 def signer_run(preuve, run_id: str, signataire, journal: Path = JOURNAL_RUNS, racine: Path = ROOT,
                executer=subprocess.run, racine_preuves=None) -> dict:
     """PRV-001 etape 4 (spec §3 bis) : appele par le PLAN DE CONTROLE (action hub `signer_preuve_ci`, identite HUB),
     jamais par le compte de la CI. Ne croit pas la CI sur parole (INTOTO-SEP-001) : TERMINAL du run relu, arbre
     T0/T_fin INCHANGE, sha du run = target_sha, arbre git RECALCULE ici = observed_tree ; puis `forge_ci_proof.signer`
-    (certifie + lien aux octets). Ecrit `<preuve>.jws` a cote. NR : tests/nr/test_ci_reference_signer_run_nr.py"""
+    (certifie + lien aux octets). Ecrit `<preuve>.jws`, `<preuve>.dsse.json` et `<preuve>.link.dsse.json` a cote.
+    NR : tests/nr/test_ci_reference_signer_run_nr.py"""
+    import hashlib
     import json
     try:
         import forge_ci_proof as cp
@@ -511,9 +579,29 @@ def signer_run(preuve, run_id: str, signataire, journal: Path = JOURNAL_RUNS, ra
     jeton, motif = cp.signer(preuve, signataire, arbre=t["arbre"], octets=octets)
     if not jeton:
         return refus(motif)
+    env_dsse, motif_dsse = cp.signer_dsse(preuve, signataire, arbre=t["arbre"], octets=octets)
+    if not env_dsse:
+        return refus(motif_dsse)
+    link_dsse, motif_link = generer_link_intoto(
+        "ci-reference",
+        ["forge_ci_reference", "--sha", sha],
+        materials={"source": {"gitCommit": sha, "gitTree": arbre_git}},
+        products={preuve.name: {"sha256": hashlib.sha256(octets).hexdigest()}},
+        signataire=signataire,
+        executant_id="ci-runner",
+        signataire_id="hub-control-plane",
+        byproducts={"run_id": run_id, "arbre": t["arbre"]},
+    )
+    if not link_dsse:
+        return refus(motif_link)
     jws = preuve.with_suffix(".jws")
     jws.write_text(jeton + "\n", encoding="utf-8")
-    return {"ok": True, "jws": str(jws), "kid": signataire.kid, "sha": sha, "run_id": run_id}
+    dsse_path = preuve.with_suffix(".dsse.json")
+    dsse_path.write_text(json.dumps(env_dsse, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    link_path = preuve.with_suffix(".link.dsse.json")
+    link_path.write_text(json.dumps(link_dsse, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"ok": True, "jws": str(jws), "dsse": str(dsse_path), "link_dsse": str(link_path),
+            "kid": signataire.kid, "sha": sha, "run_id": run_id}
 
 
 IDENTITE = "CI_REFERENCE"
@@ -566,7 +654,52 @@ def _garde_pure(sha: str) -> dict:
                 "motif": "lecture de la garde-pure IMPOSSIBLE (%s: %s)" % (type(e).__name__, str(e)[:100])}
 
 
-def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_actif=None, garde_pure=None) -> int:
+def _pip_audit_au_sha(sha: str) -> tuple:
+    """Pre-controle : le gate pip-audit de ci_local verra-t-il une mesure FRAICHE dans le worktree AU SHA ?
+
+    CI 15c9fbbca (21/12 0 h 52) : rc=1 apres ~100 min, gate critique pip-audit NON MESURE -- le rapport frais
+    n'etait pas versionne au sha. On juge la VUE DU SHA, pas l'arbre courant : `rapport_courant()` y prefere un
+    rapport de travail non versionne de meme date (faux refus mesure 21/12, job_e92a1a25e1d3). Memes motifs que
+    `forge_deps_reconcilier.rapport_courant`, meme horloge que `ci_local._age_mesure` (date du NOM, qui survit au
+    checkout), meme seuil `ci_local._AUDIT_FRAICHEUR_J`. Un rapport sans date dans le nom est ignore (son mtime
+    de worktree serait « maintenant ») : au pire un refus prudent, jamais un faux OK. Lecture impossible = refus.
+    """
+    import re as _re  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    try:
+        for d in (ROOT, ROOT / "tools"):
+            if str(d) not in sys.path:
+                sys.path.insert(0, str(d))
+        import ci_local
+        from nokido_agent.tools.forge_deps_reconcilier import date_du_nom
+        limite = ci_local._AUDIT_FRAICHEUR_J
+    except Exception as e:  # noqa: BLE001
+        return False, "lecteurs pip-audit ILLISIBLES (%s) -- refus" % type(e).__name__
+    try:
+        r = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(ROOT), "ls-tree", "-r", "--name-only", sha,
+                            "--", "sandbox/"], capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, "arbre du sha ILLISIBLE (%s) -- refus" % type(e).__name__
+    if r.returncode != 0:
+        return False, "sha %s ILLISIBLE pour git : %s -- refus" % (sha[:12], (r.stderr or "").strip()[:120])
+    motif = _re.compile(r"^sandbox/(pip_audit[^/]*\.json|pip_audit_history/pip_audit_[^/]*\.json)$")
+    datees = sorted(((date_du_nom(n), n) for n in (r.stdout or "").splitlines() if motif.match(n.strip())),
+                    key=lambda x: x[0] or 0, reverse=True)
+    datees = [x for x in datees if x[0] is not None]
+    if not datees:
+        return False, ("aucun rapport pip-audit DATE versionne au sha %s : le worktree de la reference n'en verra "
+                       "aucun -- committer la mesure sous sandbox/pip_audit_history" % sha[:12])
+    depuis, nom = datees[0]
+    age_j = (time.time() - depuis) / 86400.0
+    if age_j > limite:
+        return False, "rapport %s au sha vieux de %.1f j (> %d j) : perime -- remesurer puis committer" % (
+            nom, age_j, limite)
+    return True, "rapport %s versionne au sha, %.1f j (< %d j, date du nom)" % (nom, age_j, limite)
+
+
+def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_actif=None, garde_pure=None,
+         pip_audit=None, env_isole=None) -> int:
     ap = argparse.ArgumentParser(description="CI de reference d'un sha (un etage par defaut)")
     ap.add_argument("--sha", required=True, help="sha a certifier (celui qu'on poussera)")
     ap.add_argument("--deux-etages", action="store_true",
@@ -584,11 +717,12 @@ def main(argv=None, executer=subprocess.run, bail=None, audit=None, preflight_ac
         # Lot 0a : verrou + traces autour de TOUT le deroule (pre-controles compris) ; un executeur simule n'en pose pas.
         # Un pre-vol n'est pas un run : ni verrou ni trace (NR tests/nr/test_ci_reference_pre_vol_nr.py).
         return avec_verrou_et_traces(sha, Path(a.dossier),
-                                     lambda: _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure))
-    return _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure)
+                                     lambda: _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure,
+                                                       pip_audit, env_isole))
+    return _derouler(a, sha, executer, bail, audit, preflight_actif, garde_pure, pip_audit, env_isole)
 
 
-def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure) -> int:
+def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure, pip_audit=None, env_isole=None) -> int:
     dossier = Path(a.dossier)
     # Un test qui simule l'executeur ne lit pas l'audit reel du depot (comme le temoin et le bail).
     if audit is None and executer is subprocess.run:
@@ -600,6 +734,19 @@ def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure) -
                   "(la porte du tag la refuserait apres ~3 h) : %s" % motif, flush=True)
             return 3
         print("audit manifestes : %s" % motif, flush=True)
+    # 21/12 : la mesure pip-audit que la reference lira AU SHA (meme patron d'injection que `audit`).
+    if pip_audit is None and executer is subprocess.run:
+        pip_audit = _pip_audit_au_sha
+    if pip_audit is not None:
+        try:
+            ok_pip, motif_pip = pip_audit(sha)
+        except Exception as e:  # noqa: BLE001
+            ok_pip, motif_pip = False, "lecture IMPOSSIBLE (%s)" % type(e).__name__
+        if not ok_pip:
+            print("REFUS : mesure pip-audit non lisible AU SHA -- CI de reference NON lancee (le gate critique "
+                  "rendrait GATE_NON_MESURE apres la suite) : %s" % motif_pip, flush=True)
+            return 10
+        print("pip-audit au sha : %s" % motif_pip, flush=True)
     # Garde-pure du push, jouee AVANT toute certification (rejeu 7 : 0b0398f09 certifie 45 min puis refuse au push,
     # 56 NR absents de PURE_TESTS). Meme patron d'injection que `audit` : un executeur simule ne lit pas le depot reel.
     if garde_pure is None and executer is subprocess.run:
@@ -640,6 +787,15 @@ def _derouler(a, sha: str, executer, bail, audit, preflight_actif, garde_pure) -
             print("REFUS : preflight %s -- CI de reference NON lancee, aucun etage joue. %s" % (verdict, motif),
                   flush=True)
             return 5
+        if env_isole is None and reelle:
+            env_isole = _env_isole_pret
+        if env_isole is not None and verdict == "REJEU_CERTIFIABLE_SI_ENV_LOCK_CONFORME":
+            ok_env, motif_env = env_isole(sha)
+            if not ok_env:
+                print("REFUS : %s -- CI de reference NON lancee (la preuve ne serait pas signable)" % motif_env,
+                      flush=True)
+                return 11
+            print("env isole : %s" % motif_env, flush=True)
     if getattr(a, "pre_vol", False):
         print("PRE-VOL OK : toutes les gardes passent pour %s -- aucun etage lance ; la CI peut demarrer sur GO"
               % sha[:12], flush=True)

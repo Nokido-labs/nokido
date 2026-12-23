@@ -507,21 +507,56 @@ class TestForgeSourceDiscovery:
         results = disc.search("transformer architecture", max_results=2, backend="arxiv")
         assert isinstance(results, list)
 
-    def test_extract_content_trafilatura(self):
-        """extract_content(use_crawl4ai=False) utilise trafilatura."""
-        import socket
-        import pytest
+    def test_extract_content_trafilatura(self, monkeypatch):
+        """extract_content(use_crawl4ai=False) utilise trafilatura.
+
+        CI-HERM-ETAT-001 (17/12) : page HTML servie par une doublure de httpx.get (plus de reseau vers pypi.org).
+        Si trafilatura est installe, il s'execute VRAIMENT sur cette page et l'espion prouve que c'est lui qui a
+        extrait ; sinon (mesure 17/12 : absent de l'interpreteur de la CI locale) c'est le repli BeautifulSoup qui est
+        eprouve, comme l'etait deja l'ancienne version reseau."""
         try:
-            socket.create_connection(("pypi.org", 443), timeout=3).close()
-        except OSError as e:
-            pytest.skip("pypi.org injoignable (%s) : reseau INCONNU, ce n'est pas un echec du module" % type(e).__name__)
+            import trafilatura
+        except ImportError:
+            trafilatura = None
+        import forge_source_discovery as SD
         from forge_source_discovery import ForgeSourceDiscovery
+
+        phrase = "msgspec est une bibliotheque de serialisation rapide pour Python, avec validation de schema. "
+        page = ("<html><head><title>msgspec</title></head><body><nav>menu</nav><article><h1>msgspec</h1>"
+                + "".join("<p>%s Paragraphe %d.</p>" % (phrase, i) for i in range(8))
+                + "</article><footer>pied</footer></body></html>")
+        demandes = []
+
+        class _Reponse:
+            status_code = 200
+            text = page
+
+        def _get(url, **kw):
+            demandes.append(url)
+            return _Reponse()
+
+        appels = []
+        monkeypatch.setattr(SD.httpx, "get", _get)
+        if trafilatura is not None:
+            vrai_extract = trafilatura.extract
+
+            def _espion(*a, **kw):
+                r = vrai_extract(*a, **kw)
+                appels.append(r)
+                return r
+
+            monkeypatch.setattr(trafilatura, "extract", _espion)
         disc    = ForgeSourceDiscovery()
         content = disc.extract_content(
             "https://pypi.org/project/msgspec/",
             max_chars=500, use_crawl4ai=False
         )
-        assert content is not None and len(content) > 50
+        assert demandes == ["https://pypi.org/project/msgspec/"]
+        if trafilatura is not None:
+            assert appels and appels[0] and content == appels[0][:500], (
+                "trafilatura n'a pas extrait : le repli BeautifulSoup a servi")
+        assert content is not None and len(content) > 50 and "serialisation rapide" in content
+        assert "menu" not in content, "le repli doit retirer la navigation"
 
     def test_cache_set_and_check(self, monkeypatch, tmp_path):
         """_cache_url + _is_cached fonctionnent (cache ISOLE : le vrai shadow_mutation/ n'est jamais ecrit)."""

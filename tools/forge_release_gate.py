@@ -575,6 +575,43 @@ CONTROLES_PUBLICS = [
 ]
 
 
+def ctrl_preuves_canal(canal: str = "stable_public", preuves: dict | None = None, jwks: dict | None = None):
+    """DIST-GATE-001 : aucune version installable sur un canal tant que SLSA, in-toto, TUF et ci_proof
+    ne sont pas toutes verifiees (reutilise `forge_dist_publish.verifier_preuves_canal`)."""
+    try:
+        sys.path.insert(0, str(ROOT / "tools"))
+        import forge_dist_publish as _fdp
+        v = _fdp.verifier_preuves_canal(canal, preuves, jwks=jwks)
+    except Exception as e:  # noqa: BLE001
+        return ILLISIBLE, "DIST-GATE-001 indisponible (%s: %s)" % (type(e).__name__, str(e)[:80])
+    if v["ok"]:
+        return VERT, "canal %s installable (%s)" % (canal, ", ".join(v["verifiees"]))
+    return ROUGE, v["motif"]
+
+
+def ctrl_signatures_miroir(depot: str = "Nokido-labs/nokido", branche: str = "main", limite: int = 30, api=None):
+    """REL-SIGN : verifie que les `limite` derniers commits de `branche` sur le miroir ont verification.verified=true."""
+    try:
+        sys.path.insert(0, str(ROOT / "app"))
+        import forge_github_app as _gha
+        res = _gha.verifier_signatures_miroir(depot, branche=branche, limite=limite, api=api)
+    except Exception as e:  # noqa: BLE001
+        return ILLISIBLE, "REL-SIGN indisponible (%s: %s)" % (type(e).__name__, str(e)[:80])
+    if res.get("ok"):
+        return VERT, "%d/%d commits verifies sur %s/%s" % (res["verifies"], res["total"], depot, branche)
+    return ROUGE, "REL-SIGN : %d/%d commits non verifies sur %s/%s (ex. %s)" % (
+        len(res.get("non_verifies") or ()), res.get("total", 0), depot, branche,
+        (res.get("non_verifies") or ("?",))[0][:12])
+
+
+def gate_canal(canal: str, preuves: dict | None, jwks: dict | None = None) -> tuple[int, dict]:
+    """Point d'entree gate pour promouvoir un canal vers installable (DIST-GATE-001)."""
+    etat, detail = ctrl_preuves_canal(canal, preuves, jwks=jwks)
+    code = 0 if etat == VERT else (2 if etat == ILLISIBLE else 1)
+    verdict = {0: "GO", 1: "NO-GO", 2: "INDETERMINE"}[code]
+    return code, {"verdict": verdict, "code": code, "canal": canal, "detail": detail}
+
+
 def gate(public: bool = False):
     resultats = []
     for nom, fn in CONTROLES + (CONTROLES_PUBLICS if public else []):

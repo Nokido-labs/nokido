@@ -1,0 +1,165 @@
+{
+ "source": "github.com/google/A2UI",
+ "commit": "9b695fb3d894fa4bb66870813ffcdb72686234d8",
+ "racine": "specification/v1_0",
+ "fichiers": [
+  {
+   "chemin": "json/agent_capabilities.json",
+   "octets": 1260,
+   "sha256": "6a4282dfb26af95a73d960572a31b91c5d5c89d1f9e54cbb8d24c599afcbc3a2"
+  },
+  {
+   "chemin": "json/agent_to_renderer.json",
+   "octets": 8820,
+   "sha256": "d15e9233bffd8a73f7e5b043a2b095eb5418d5779364b45db30a2f9ce70c3b61"
+  },
+  {
+   "chemin": "json/agent_to_renderer_list.json",
+   "octets": 368,
+   "sha256": "3d3fef882fe5cc22932d3a91713defaeeb329126200954c06bf9f2c56df51c56"
+  },
+  {
+   "chemin": "json/agent_to_renderer_list_wrapper.json",
+   "octets": 549,
+   "sha256": "e306af2521e731db673415115d55b3d0e66453945c071e34298b4cb1dff88014"
+  },
+  {
+   "chemin": "json/catalog_definition.json",
+   "octets": 10340,
+   "sha256": "3c5b18ba73249b8bfbf7c92bfd18f13b88eec367bc3164905ee4d9639ba982cc"
+  },
+  {
+   "chemin": "json/common_types.json",
+   "octets": 13881,
+   "sha256": "005b46ec8df59b99f0c60b3c04cb1bfcddc985bf08aee83686a0a6b3a949975a"
+  },
+  {
+   "chemin": "json/renderer_capabilities.json",
+   "octets": 1436,
+   "sha256": "2a47c1220216840eef5424b1876ce1341a26d8b0525e5e6f86ee1a3fbcc09921"
+  },
+  {
+   "chemin": "json/renderer_data_model.json",
+   "octets": 803,
+   "sha256": "16f7d6a9aa31fed6fd3a1deb924db14a759ff6514bfe386a0dca8c48389cdbc8"
+  },
+  {
+   "chemin": "json/renderer_to_agent.json",
+   "octets": 6345,
+   "sha256": "37943270bac2435bf3c571ce88bf22d0905c0e3fd4a4bea7e5a1387759828931"
+  },
+  {
+   "chemin": "json/renderer_to_agent_list.json",
+   "octets": 368,
+   "sha256": "98899d7d16222207af3bfd9aab12aa7b8f68dc8b5267dcf76d867236235ec5d8"
+  },
+  {
+   "chemin": "json/renderer_to_agent_list_wrapper.json",
+   "octets": 549,
+   "sha256": "a0dbcaf2340def4485c287c19888aa81041ddee75e5717129457d4a39fbcc593"
+  },
+  {
+   "chemin": "json/sample.json",
+   "octets": 753,
+   "sha256": "7df58a955dfcd5241bfd5631df8fd291eb02d66f2f9a12304d5395517d64202f"
+  },
+  {
+   "chemin": "test/cases/agent_capabilities.json",
+   "octets": 823,
+   "sha256": "9154ec096b868e627a00df2ef9178a261a06b9ec1c1776a2120abba46c60de31"
+  },
+  {
+   "chemin": "test/cases/button_checks.json",
+   "octets": 8097,
+   "sha256": "1fafaab78eaca43beab1c2b5193a6378dc0c5098b37b2f4b5145867e7ccc752d"
+  },
+  {
+   "chemin": "test/cases/call_agent_function_message.json",
+   "octets": 3076,
+   "sha256": "9dfa8c75c78dda402dd09bb5a95cea90dbbe2bef2524f3873503d88b3aea81ce"
+  },
+  {
+   "chemin": "test/cases/call_function_message.json",
+   "octets": 3727,
+   "sha256": "9854d2b3c75638f228d398cd77ff1fd4a837889dedb2ce333818569bc36e9fba"
+  },
+  {
+   "chemin": "test/cases/catalog_schema_relaxation.json",
+   "octets": 8083,
+   "sha256": "071692c76e2c21e8b11bdd4208b95a7896ec46359a5e7a7ec6c767a7eb2170be"
+  },
+  {
+   "chemin": "test/cases/checkable_components.json",
+   "octets": 15012,
+   "sha256": "ac34b896ba215368a528d6ca37adaae19795dcbf872bb0b33e2df0348bd667d2"
+  },
+  {
+   "chemin": "test/cases/composition_constraints.json",
+   "octets": 2542,
+   "sha256": "469ede847664c349d2801ae19e09a5f417b53f96c4a165804e8c4a8b5b7b05a4"
+  },
+  {
+   "chemin": "test/cases/contact_form_example_test.json",
+   "octets": 4359,
+   "sha256": "212c4ba0d21b7747c91470749b70df5d21e21bbaec638d287c50b0c3d550da82"
+  },
+  {
+   "chemin": "test/cases/dynamic_value_validation.json",
+   "octets": 5719,
+   "sha256": "7b6ebaae9257c66b624cc5c79312f88154bd3c8b2b1e8af512556fc6a58ad065"
+  },
+  {
+   "chemin": "test/cases/function_catalog_validation.json",
+   "octets": 33347,
+   "sha256": "15d75ad403435c500b4521841b458d2a391218beac5c8fdbcd89b5300b3c28b9"
+  },
+  {
+   "chemin": "test/cases/function_definitions.json",
+   "octets": 6462,
+   "sha256": "c19223bf12c88bbd46eeb53d3298f235611265146e74b4b4422ba86284e9f288"
+  },
+  {
+   "chemin": "test/cases/function_response.json",
+   "octets": 3182,
+   "sha256": "d3784912a406e5626530583d5a1698b1ec265e33bc3d6965df5933710c99131d"
+  },
+  {
+   "chemin": "test/cases/icon_checks.json",
+   "octets": 2937,
+   "sha256": "1c26b1f353212fec66e9482c0f9a17db9051edf19f63237bc29fc829dbe3d58f"
+  },
+  {
+   "chemin": "test/cases/initial_state_validation.json",
+   "octets": 11122,
+   "sha256": "5f5daeaf0dafeafc1d6f1fb54905256d5b85f9a8205488461f7b9a5383323e1e"
+  },
+  {
+   "chemin": "test/cases/renderer_messages.json",
+   "octets": 4599,
+   "sha256": "a5947e13e6b9fd99a33d5c8e4dd1410aa11bc2b0df4e29d9df22a074a54365ac"
+  },
+  {
+   "chemin": "test/cases/tabs_checks.json",
+   "octets": 1072,
+   "sha256": "390e42fab63f9c2918f094177b32d88c2d50661d71737abe77a03969618f451b"
+  },
+  {
+   "chemin": "test/cases/text_variants.json",
+   "octets": 1345,
+   "sha256": "c104f9ffd0ea02225d247ee50fd77f2b9b00eeb9c297e69a82d297237f39bf80"
+  },
+  {
+   "chemin": "test/testing_catalog.json",
+   "octets": 2241,
+   "sha256": "12a5f4dc96b7973596035f92ab5af2d6cd6be1045d32a71a72e55426a4d54807"
+  },
+  {
+   "chemin": "catalogs/basic/v1/catalog.json",
+   "octets": 42522,
+   "sha256": "8212520aec0378ea421ec1d362453fad6c380a806bfa2d4aaf9a8e76cf238389",
+   "blob_git": "3f4625e606387ad3f6ac76e13f58c7c7b609eeba",
+   "source": "github.com/a2ui-project/a2ui (ex google/A2UI), chemin amont catalogs/basic/v1/catalog.json (racine du depot, hors specification/v1_0)",
+   "provenance": "recupere le 2026-12-16 par gh api git/blobs (blob epingle) ; dernier commit amont du fichier 747940b4 (2026-12-15) ; ordre vis-a-vis de 9b695fb3 NON PROUVE ; compose par le runner officiel specification/v1_0/test/run_tests.py (setup_catalog_alias)"
+  }
+ ]
+}

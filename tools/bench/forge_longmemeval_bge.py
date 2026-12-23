@@ -75,7 +75,13 @@ class CorpusCache:
     def __init__(self):
         t0 = time.perf_counter()
         print("  [Cache] Chargement corpus_bge_m3.npz...", end=" ", flush=True)
-        raw = np.load(str(CACHE_PATH), allow_pickle=True)
+        # Jamais de pickle (OSPS-QA-05.02, 19/12) : un cache altere executerait du code. Un cache ancien a tableaux
+        # d'objets est REFUSE avec la consigne de le regenerer en dtype str, jamais rouvert au pickle.
+        try:
+            raw = np.load(str(CACHE_PATH), allow_pickle=False)
+        except ValueError as e:
+            raise SystemExit(f"[Cache] {CACHE_PATH} porte des tableaux d'objets (pickle refuse) : le regenerer avec "
+                             f"sids/dates en np.array(..., dtype=str). ({e})") from e
         self.vecs: np.ndarray = raw["vecs"].astype(np.float32)  # [N, 1024]
         self.sids: np.ndarray = raw["sids"]  # [N] str
         self.dates: np.ndarray = raw["dates"]  # [N] str

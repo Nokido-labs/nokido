@@ -159,9 +159,13 @@ def arm() -> str:
     mgr = _manager()
     token = mgr.create_manifest("dev-mode", IntegrityRing.DEV, duration_s=TTL_S)
     TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        TOKEN_FILE.write_text(token, encoding="utf-8")
-    except PermissionError:
+    # 20/12 (famille clear-text-storage) : le jeton etait ECRIT puis restreint ; entre les deux, un process sandboxe
+    # pouvait le lire -- exactement ce que l'ACL doit empecher. ecrire_fichier_prive pose l'ACL SYSTEM+Administrateurs
+    # sur le fichier VIDE, la relit, puis ecrit. La console est admin (verifie ci-dessus) : elle garde l'ecriture.
+    from tools.forge_sandbox_setup import LECTEURS_PRIVES_BASE, ecrire_fichier_prive
+
+    ok_prive, motif_prive = ecrire_fichier_prive(TOKEN_FILE, token, LECTEURS_PRIVES_BASE)
+    if not ok_prive and motif_prive.startswith("PermissionError"):
         # Un jeton PROTEGE existe deja : son ACL interdit l'ecriture a ce compte.
         # C'est le garde qui fonctionne, pas une panne -- on le DIT au lieu de
         # laisser remonter une trace Python que personne ne sait interpreter.
@@ -182,12 +186,9 @@ def arm() -> str:
     # Effet de bord VOULU : un appelant non-admin ne peut plus armer, parce qu'il
     # est incapable de poser la protection -- borne par ce que ca FAIT, jamais par
     # un test d'identite qui se contourne. Un admin arme normalement.
-    pose, motif = _restrict_acl()
-    if not pose:
-        try:
-            TOKEN_FILE.unlink()
-        except OSError:
-            __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_dev_mode.py', 167, exc_info=True)
+    if not ok_prive:
+        # ecrire_fichier_prive a deja retire le fichier : rien d'ouvert ne reste.
+        motif = motif_prive
         raise SystemExit(
             "dev-mode REFUSE : le jeton ne peut pas etre protege (%s).\n"
             "  Sans ACL SYSTEM+Administrateurs, un process sandboxe le lirait --\n"

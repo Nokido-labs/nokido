@@ -268,13 +268,12 @@ def _op_notifier(args: dict, charge: dict) -> tuple:
     try:
         conn = ddp.open_writer(path=str(bus))
         try:
-            conn.execute(
-                "INSERT INTO agent_messages (id, from_agent, to_agent, "
-                "correlation_id, method, payload, status, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (identifiant, sujet, destinataire, identifiant, "notify",
-                 json.dumps(charge_utile, ensure_ascii=False), "pending",
-                 time.strftime("%Y-%m-%d %H:%M:%S")))
+            from nokido_agent.app import forge_m2m_protocol
+            forge_m2m_protocol.ecrire_message(
+                conn, id=identifiant, from_agent=sujet, to_agent=destinataire,
+                correlation_id=identifiant, method="notify",
+                payload=json.dumps(charge_utile, ensure_ascii=False), status="pending",
+                created_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001

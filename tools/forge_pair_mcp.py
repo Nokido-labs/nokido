@@ -203,16 +203,18 @@ def rechercher_rag(q: str, limite: int = 5, client: str | None = None) -> dict:
     try:
         con = sqlite3.connect("file:%s?mode=ro" % Path(chemin_rag()).as_posix(), uri=True, timeout=5)
         try:
+            # ORDER BY bm25 (17/12) : sans lui, LIMIT rendait les N premiers INSERES, pas les N meilleurs.
+            # FTS seul (index inverse), jamais de lecture de rag_chunks.
             lignes = con.execute(
                 "SELECT chunk_id, source, snippet(rag_fts, 1, '', '', ' ... ', 24) FROM rag_fts "
-                "WHERE rag_fts MATCH ? AND (%s) LIMIT ?" % clause, params).fetchall()
+                "WHERE rag_fts MATCH ? AND (%s) ORDER BY bm25(rag_fts) LIMIT ?" % clause, params).fetchall()
         finally:
             con.close()
     except sqlite3.Error as e:
         return {"ok": False, "etat": "ILLISIBLE", "motif": type(e).__name__}
     # Defense en profondeur : le filtre SQL est RE-verifie ici, ligne par ligne.
     res, retires = [], 0
-    for (_c, s, x) in lignes:
+    for (cid, s, x) in lignes:
         if not (isinstance(s, str) and s.startswith(sources)):
             continue
         # Source interne : le garde des sujets prives juge chaque extrait AVANT l'envoi externe (incident 20/11).
@@ -220,7 +222,8 @@ def rechercher_rag(q: str, limite: int = 5, client: str | None = None) -> dict:
                                                                        outil="recherche_rag"):
             retires += 1
             continue
-        res.append({"source": s, "extrait": x})
+        # chunk_id = pointeur de la preuve : le pair peut relire ou citer l'extrait exact (avant : lu, jamais rendu).
+        res.append({"source": s, "extrait": x, "chunk_id": cid})
         if len(res) >= limite:
             break
     out = {"ok": True, "resultats": res, "sources_exposables": list(sources)}
@@ -302,12 +305,13 @@ def lire_journal_commits(n: int = 10, branche: str = "alpha") -> dict:
             p_note = _git_pair(["notes", "--ref=laforge-agent", "show", sha])
             note_brute = p_note.stdout.strip() if p_note.returncode == 0 and p_note.stdout.strip() else ""
             if note_brute:
-                provenance = note_brute
+                # GRC-004 : la session (|session=...) reste LOCALE, jamais servie a un pair externe.
+                provenance = note_brute.split("|session=")[0]
             elif len(parents) > 1:
                 sha2 = parents[1]
                 p_note2 = _git_pair(["notes", "--ref=laforge-agent", "show", sha2])
                 note2 = p_note2.stdout.strip() if p_note2.returncode == 0 and p_note2.stdout.strip() else "ILLISIBLE"
-                provenance = f"MERGE de {sha2[:7]} : {note2}"
+                provenance = f"MERGE de {sha2[:7]} : {note2.split('|session=')[0]}"
             else:
                 provenance = "ILLISIBLE"
             if len(parents) > 1:
@@ -1182,11 +1186,11 @@ def deposer(client: str, methode: str, intent: str, objectif: str, texte: str,
             charge = estampiller_phase(charge)
         except Exception:  # noqa: BLE001
             pass  # muet-ok : l'estampille ne coute jamais le depot
-        con.execute("INSERT INTO agent_messages (id, from_agent, to_agent, correlation_id, method, payload, "
-                    "status, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                    (ident, de, BOITE_APPROBATION, ident, "pair." + methode,
-                     json.dumps(charge, ensure_ascii=False), STATUT_QUARANTAINE, _maintenant()))
-        con.commit()
+        from nokido_agent.app import forge_m2m_protocol
+        forge_m2m_protocol.ecrire_message(
+            con, id=ident, from_agent=de, to_agent=BOITE_APPROBATION, correlation_id=ident,
+            method="pair." + methode, payload=json.dumps(charge, ensure_ascii=False),
+            status=STATUT_QUARANTAINE, created_at=_maintenant())
     except sqlite3.Error as e:
         return {"ok": False, "etat": "ECRITURE_REFUSEE", "motif": type(e).__name__}
     finally:

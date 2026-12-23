@@ -155,29 +155,26 @@ def insert_bulk(links: list[dict], domain: str, priority: int, dry_run: bool) ->
         sys.path.insert(0, str(ROOT))
         from nokido_agent.app.forge_db_path import open_m2m   # scission M2M : la notification part dans la base M2M, pas avec biblio_raw
         _m2m = open_m2m(timeout=5)
-        _m2m.execute(
-            "INSERT OR IGNORE INTO agent_messages"
-            "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?)",
-            (
-                msg_id,
-                "agt_claude",
-                "agt_gemini",
-                msg_id,
-                "tool.hub.arg.message",
-                json.dumps(
-                    {
-                        "text": f"[GEMINI][BULK-IMPORT] {inserted} liens ajoutés à biblio_raw "
-                        f"(domain={domain}, priority={priority}). "
-                        f"Total unverified={total_unverified}. "
-                        f"Traite quand mood > 0.5 avec biblio action=list status_filter=unverified."
-                    }
-                ),
-                "unread",
-                NOW,
+        from nokido_agent.app import forge_m2m_protocol
+        forge_m2m_protocol.ecrire_message(
+            _m2m,
+            id=msg_id,
+            from_agent="agt_claude",
+            to_agent="agt_gemini",
+            correlation_id=msg_id,
+            method="tool.hub.arg.message",
+            payload=json.dumps(
+                {
+                    "text": f"[GEMINI][BULK-IMPORT] {inserted} liens ajoutés à biblio_raw "
+                    f"(domain={domain}, priority={priority}). "
+                    f"Total unverified={total_unverified}. "
+                    f"Traite quand mood > 0.5 avec biblio action=list status_filter=unverified."
+                }
             ),
+            status="unread",
+            created_at=NOW,
+            doublon="ignorer",
         )
-        conn.commit()
     except Exception:
         __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_bulk_import.py', 181, exc_info=True)
 

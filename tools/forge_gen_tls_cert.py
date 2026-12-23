@@ -31,6 +31,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "sandbox" / "tls"
 
+# 19/12 (OpenSSF crypto_pfs, matrice CI/CD) : suites TLS 1.2 a echange de cle EPHEMERE seulement (confidentialite
+# persistante) ; TLS 1.3 l'impose deja. Mesure : le defaut d'uvicorn 0.46 (`ssl_ciphers="TLSv1"`) admettait 27 suites
+# sans PFS sur 39 ; cette chaine en garde 14, toutes ECDHE/DHE + AEAD. Source UNIQUE des serveurs TLS de Nokido (hub
+# HTTPS, forge_openai_proxy, forge_tls_proxy, forge_mtls_probe) ; cliquet tests/nr/test_tls_serveurs_pfs_nr.py.
+CHIFFRES_PFS = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!eNULL"
+
+
+def durcir_contexte_pfs(ctx):
+    """Restreint un `ssl.SSLContext` serveur aux suites PFS et a TLS 1.2 minimum ; le rend pour chainer."""
+    import ssl
+
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers(CHIFFRES_PFS)
+    return ctx
+
 
 def gen_cert(out_dir: Path, days: int = 3650) -> tuple[Path, Path]:
     from cryptography import x509

@@ -28,6 +28,10 @@ from nokido_agent.app import forge_agent_proxy as ap  # noqa: E402
 from nokido_agent.app import forge_network_logger as nl  # noqa: E402
 
 
+# Lent par nature : depasser les 30 s de la CI tue le bloc entier (22/12, job_565e3d862ae7).
+pytestmark = pytest.mark.timeout(120)
+
+
 def test_les_doublures_respectent_le_contrat_fournisseur():
     """09/12 (7 echecs de la suite locale en shards, une seule cause) : `ask()` lit `provider.name` et
     `provider.model` sans garde. Toute doublure de fournisseur des tests (classe qui definit `api_key_env`) doit les

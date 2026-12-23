@@ -430,8 +430,10 @@ def plan_refuse(details: list) -> bool:
     return any(d.startswith("SCAN rag_chunks") and "idx_embedding_null" not in d for d in details)
 
 
-def _selectionner(conn, curseur: str, n: int) -> list:
+def _selectionner(conn, curseur: str, n: int, trace: list = None) -> list:
     plan = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + SQL_LOT, (curseur, n))]
+    if trace is not None:
+        trace[:] = plan
     if plan_refuse(plan):
         raise sqlite3.OperationalError("plan refuse (idx_embedding_null non utilise) : %s" % plan)
     return conn.execute(SQL_LOT, (curseur, n)).fetchall()
@@ -559,12 +561,13 @@ def _quota_gpu_s():
         return None
 
 
-def _importer_porte(dossier: Path) -> tuple:
-    """(rc, sortie) de l'import gate : 0 ecrit, 3 porte rouge, 2 abstention."""
+def _importer_porte(dossier: Path, lot: Path = None) -> tuple:
+    """(rc, sortie) de l'import gate : 0 ecrit, 3 porte rouge, 2 abstention. Avec `lot` : porte en MESURE SEULE."""
     import subprocess
 
+    mesure = ["--mesure-seule", "--lot", str(lot)] if lot else []
     p = subprocess.run([sys.executable, str(LAFORGE_ROOT / "tools" / "forge_kaggle_embed_import.py"),
-                        "--in-dir", str(dossier)], capture_output=True, text=True, encoding="utf-8",
+                        "--in-dir", str(dossier), *mesure], capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=3600)
     return p.returncode, p.stdout + p.stderr[-2000:]
 
@@ -611,8 +614,11 @@ def _battre_campagne(fini: bool, **champs) -> None:
 
 
 def campagne_kaggle(base=None, calcul=None, importer=None, quota=None, ordre=None, pre_flight=None,
-                    ids_sortie=None) -> dict:
-    """UNE campagne : selection, membrane, push, calcul, porte, import. Rend le bilan, aussi ecrit sur disque."""
+                    ids_sortie=None, mesure_seule: bool = False, curseur_depart: str = None) -> dict:
+    """UNE campagne : selection, membrane, push, calcul, porte, import. Rend le bilan, aussi ecrit sur disque.
+
+    `mesure_seule` : lot <= KAGGLE_LOT_REDUIT, porte jouee sur les textes du lot, AUCUN import, aucun ordre tray,
+    etat.json intact (ni curseur ni pause)."""
     import gzip
     import os
     import threading
@@ -643,20 +649,21 @@ def campagne_kaggle(base=None, calcul=None, importer=None, quota=None, ordre=Non
     try:
         reste = (quota or _quota_gpu_s)()
         n = int(os.environ.get("KAGGLE_BATCH") or KAGGLE_LOT_DEFAUT)
-        if reste is None:
+        if reste is None or mesure_seule:
             n = min(n, KAGGLE_LOT_REDUIT)
         bilan["quota"] = "ILLISIBLE" if reste is None else reste
         if reste is not None and reste < QUOTA_MIN_S:
             bilan.update(statut="QUOTA_EPUISE", motif="quota GPU restant %.0f s" % reste)
             return bilan
 
-        curseur = str(_lire_etat().get("curseur") or "")
+        curseur = str(_lire_etat().get("curseur") or "") if curseur_depart is None else curseur_depart
+        plan = []
         try:
             conn = sqlite3.connect("file:%s?mode=ro" % base.as_posix(), uri=True, timeout=60)
             try:
-                rows = _selectionner(conn, curseur, n)
+                rows = _selectionner(conn, curseur, n, plan)
                 if not rows and curseur:  # fin d'index : on reprend au debut
-                    rows = _selectionner(conn, "", n)
+                    rows = _selectionner(conn, "", n, plan)
             finally:
                 conn.close()
         except sqlite3.OperationalError as e:
@@ -664,7 +671,8 @@ def campagne_kaggle(base=None, calcul=None, importer=None, quota=None, ordre=Non
             _journal("selection", refus=bilan["motif"])
             return bilan
         curseur_suivant = str(rows[-1][0]) if rows else ""
-        _journal("selection", lus=len(rows), taille_max=n, quota=bilan["quota"])
+        bilan.update(plan=plan, curseur_suivant=curseur_suivant)
+        _journal("selection", lus=len(rows), taille_max=n, quota=bilan["quota"], plan=plan)
 
         lot, bilan["exclus_membrane"], bilan["hors_tier"] = _filtrer_membrane(rows, pre_flight or _pare_feu())
         _journal("membrane", admis=len(lot), exclus_membrane=bilan["exclus_membrane"], hors_tier=bilan["hors_tier"])
@@ -681,13 +689,29 @@ def campagne_kaggle(base=None, calcul=None, importer=None, quota=None, ordre=Non
         bilan["avant_non_vectorises"] = _encore_vides(base, ids)
         sortie = dossier / "out"
         _journal("push", fragments=len(lot))
+        debut = time.time()
         (calcul or _calcul_kaggle)(chemin_lot, sortie)
+        bilan.update(fragments=len(lot), duree_calcul_s=round(time.time() - debut, 1))
         if not list(sortie.glob("vecs_*.npz")):
             raise RuntimeError("aucun vecs_*.npz rapatrie")
         etrangers = set((ids_sortie or _ids_des_vecteurs)(sortie)) - set(ids)
         if etrangers:
             raise RuntimeError("%d vecteur(s) hors du lot (sortie d'une autre session ?)" % len(etrangers))
         _journal("calcul", sortie=str(sortie))
+
+        if mesure_seule:
+            import re
+
+            rc, texte = (importer or _importer_porte)(sortie, chemin_lot)
+            if rc not in (0, 2, 3):
+                raise RuntimeError("porte rc=%s : %s" % (rc, texte[-500:]))
+            gate = re.search(r"GATE: n=(\d+) cos mean=(-?[\d.]+) min=(-?[\d.]+)", texte)
+            if gate:
+                bilan.update(n=int(gate[1]), cos_mean=float(gate[2]), cos_min=float(gate[3]))
+            bilan.update(statut="MESURE", porte={0: "VERTE", 2: "ILLISIBLE", 3: "ROUGE"}[rc],
+                         motif=texte[-500:], apres_non_vectorises=_encore_vides(base, ids))
+            _journal("porte", verdict=bilan["porte"], mesure_seule=True)
+            return bilan
 
         rc, texte = (importer or _importer_porte)(sortie)
         if rc in (2, 3):
@@ -727,7 +751,8 @@ def campagne_kaggle(base=None, calcul=None, importer=None, quota=None, ordre=Non
         if curseur_suivant is not None and bilan["statut"] in ("COMPLETE", "VIDE", "QUARANTAINE"):
             etat["curseur"] = curseur_suivant
         etat["pas_avant"] = time.time() + PAUSES_S.get(bilan["statut"], 3600)
-        (Path(DOSSIER_CAMPAGNES) / "etat.json").write_text(json.dumps(etat), encoding="utf-8")
+        if not mesure_seule:
+            (Path(DOSSIER_CAMPAGNES) / "etat.json").write_text(json.dumps(etat), encoding="utf-8")
         (dossier / "bilan_campagne.json").write_text(json.dumps(bilan, ensure_ascii=False), encoding="utf-8")
         _battre_campagne(True, campagne=stamp, statut=bilan["statut"])
 

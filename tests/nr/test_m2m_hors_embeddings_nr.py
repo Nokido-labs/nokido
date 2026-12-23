@@ -179,5 +179,13 @@ def test_aucun_fichier_vivant_n_ouvre_la_table_sur_la_grosse_base():
     douteux = sorted((mixtes & VIVANTS_REDIRIGES) - MIXTES_LEGITIMES_2026_09_06)
     assert not douteux, f"vivants lus MIXTE sans lecture qui le justifie : {douteux}"
     redir = set(a["par_etat"].get("REDIRIGE", []))
-    perdus = sorted(VIVANTS_REDIRIGES - redir - mixtes)
+    # Un vivant qui ne NOMME plus la table mais ecrit par le point unique (forge_m2m_protocol.ecrire_message,
+    # IDN-M2M-009, migrations 16/12) sort du perimetre de l'audit : c'est la cible, pas une perte.
+    def _delegue(rel):
+        try:
+            src = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        return "agent_messages" not in src and "ecrire_message(" in src
+    perdus = sorted(f for f in VIVANTS_REDIRIGES - redir - mixtes if not _delegue(f))
     assert not perdus, f"vivants declares rediriges que l'audit ne lit plus REDIRIGE/MIXTE : {perdus}"

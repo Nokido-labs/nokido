@@ -43,7 +43,9 @@ def test_version_suit_le_contenu_pas_l_age(tmp_path):
 
 
 def test_autorisation_par_uri():
-    assert [r["uri"] for r in res.lister(ring=1)["resources"]] == [
+    uris = [r["uri"] for r in res.lister(ring=1)["resources"]]
+    assert "nokido://body/delegation-context" in uris  # 17/12 DLG-010 (lot 2 Claude API)
+    assert [u for u in uris if u != "nokido://body/delegation-context"] == [
         "nokido://besoins", "nokido://moltbook/reponses", "nokido://taches", "nokido://jobs",
         "nokido://abonnements", "nokido://corps"]
     assert res.lister(ring=3)["resources"] == []

@@ -32,6 +32,7 @@ def test_les_modes_correspondent_a_des_comptes_dedies_jamais_root():
     assert m.utilisateur_posix("interactive", {"NOKIDO_UTILISATEUR": "alice"}) == "alice"
     assert m.utilisateur_posix("interactive", {"NOKIDO_UTILISATEUR": "root"}) is None
     assert m.utilisateur_posix("interactive", {}) is None
+    assert m.utilisateur_posix("trusted", {}) == "nokido-trusted"  # SEC-COF-016 : POSIX_TRUSTED du provisionnement
 
 
 def test_hors_root_le_lanceur_refuse_et_le_dit(monkeypatch, capsys):

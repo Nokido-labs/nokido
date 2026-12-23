@@ -766,13 +766,12 @@ def _drain_agent_messages(token) -> list:
             __import__("logging").getLogger(__name__).debug("chemin muet journalise (%s:%d)", 'tools/forge_gemini_autonomous_agent.py', 764, exc_info=True)
         rid = "frm_" + _u.uuid4().hex[:12]
         try:
-            conn.execute(
-                "INSERT OR IGNORE INTO agent_messages"
-                "(id,from_agent,to_agent,correlation_id,method,payload,status,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (rid, "agt_gemini", frm, mid, "tool.hub.arg.message",
-                 _j.dumps({"text": "[GEMINI-AUTO·" + via + "] " + rs}, ensure_ascii=False),
-                 "unread", _t.strftime("%Y-%m-%d %H:%M:%S")))
+            from nokido_agent.app import forge_m2m_protocol
+            forge_m2m_protocol.ecrire_message(
+                conn, id=rid, from_agent="agt_gemini", to_agent=frm, correlation_id=mid,
+                method="tool.hub.arg.message",
+                payload=_j.dumps({"text": "[GEMINI-AUTO·" + via + "] " + rs}, ensure_ascii=False),
+                status="unread", created_at=_t.strftime("%Y-%m-%d %H:%M:%S"), doublon="ignorer")
             conn.execute("UPDATE agent_messages SET status='read', read_at=? WHERE id=?",
                          (_t.strftime("%Y-%m-%dT%H:%M:%S"), mid))
             conn.commit()

@@ -109,10 +109,10 @@ class _Http:
 
 def test_hote_prefixe_conserve_et_idempotent():
     h = _Http("Tracabilite d'origine")
-    r = gh.prefixer_notes_release("Nokido-labs/nokido", "v0.22.0", "## Synthese", jeton="BOT", http=h)
+    r = gh.prefixer_notes_release("Nokido-labs/nokido", "v0.22.0", "## Synthese", "publieur", jeton="BOT", http=h)
     assert r["ecrit"] and h.corps.startswith(gh.marqueur_notes("v0.22.0"))
     assert h.corps.rstrip().endswith("Tracabilite d'origine")
-    r2 = gh.prefixer_notes_release("Nokido-labs/nokido", "v0.22.0", "## Synthese", jeton="BOT", http=h)
+    r2 = gh.prefixer_notes_release("Nokido-labs/nokido", "v0.22.0", "## Synthese", "publieur", jeton="BOT", http=h)
     assert not r2["ecrit"] and sum(1 for a in h.appels if a[0] == "PATCH") == 1
     assert {a[2] for a in h.appels} == {"BOT"}
 
@@ -124,6 +124,28 @@ def test_hote_refuse_version_ou_notes_invalides():
     with pytest.raises(gh.GitHubAppError):
         gh.prefixer_notes_release("Nokido-labs/nokido", "v0.22.0", "   ", jeton="BOT", http=h)
     assert h.appels == []
+
+
+@pytest.mark.parametrize("role, depot", [
+    (None, "Nokido-labs/nokido"),                    # aucun role declare
+    ("agents", "Nokido-labs/nokido"),                # role existant, mais pas pour ce depot
+    ("publieur", "Nokido-labs/nokido-private"),      # l'App y est installee : le jeton y ecrirait
+    ("inconnu", "Nokido-labs/nokido"),               # role hors liste
+])
+def test_hote_refuse_cible_hors_liste_avant_tout_appel(role, depot, monkeypatch):
+    """Trou 15/12 : `role` etait recu puis IGNORE -- le PATCH de release partait sur tout depot ou l'App est
+    installee. La liste blanche de config/nokido_bot.json juge (role, depot, refs/tags/<version>) AVANT le jeton
+    et avant le moindre appel HTTP."""
+    h = _Http("x")
+    jetons = []
+
+    def _jeton_espion(*_a, **_k):
+        jetons.append(1)
+        return "BOT"
+    monkeypatch.setattr(gh, "get_installation_token", _jeton_espion)
+    with pytest.raises(gh.GitHubAppGuardError):
+        gh.prefixer_notes_release(depot, "v0.22.0", "## Synthese", role, http=h)
+    assert h.appels == [] and jetons == []
 
 
 def test_bilan_de_decision_garde_le_motif():

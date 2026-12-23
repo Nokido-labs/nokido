@@ -217,7 +217,8 @@ async def sse_stream_generator(response: httpx.Response):
 @app.post("/v1/chat/completions", tags=["OpenAI Compatibility"])
 async def chat_completions_endpoint(payload: ChatCompletionRequest, _: str = Depends(verify_token)):
     local_model = MODEL_EXTERNAL_TO_LOCAL_MAP.get(payload.model, LOCAL_LLM_MODEL_DEFAULT)
-    logging.info(f"Requête pour '{payload.model}', mappé vers '{local_model}'")
+    logging.info("Requête pour %r, mappé vers %r",  # py/log-injection : modele fourni par le client
+             str(payload.model).replace("\r", "\\r").replace("\n", "\\n"), local_model)
 
     ollama_payload = {
         "model": local_model,

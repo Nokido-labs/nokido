@@ -146,7 +146,70 @@ def _texte_assistant(ev: dict) -> str:
     return str(contenu or "")
 
 
-def construire(dossier: Path) -> dict:
+def _indexer_fiches_memoire(fiches_dir: Path | None) -> dict[str, list[str]]:
+    """Indexe les fiches memory:*.md par prefixe de session (originSessionId)."""
+    if fiches_dir is None or not fiches_dir.exists():
+        return {}
+    par_session: dict[str, list[str]] = {}
+    for p in sorted(fiches_dir.glob("*.md")):
+        try:
+            entete = "\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:30])
+        except OSError as e:  # une fiche illisible ne vaut pas « sans session », et cela se dit
+            print("[symptom-index] fiche illisible %s : %s" % (p.name, type(e).__name__), file=sys.stderr)
+            continue
+        m = re.search(r'originSessionId\s*:\s*["\']?([A-Za-z0-9_-]+)["\']?', entete)
+        if m:
+            sid = m.group(1)[:8]
+            par_session.setdefault(sid, []).append(f"memory:{p.stem}")
+    return par_session
+
+
+# GRC-006 (spec grille cognitive) : arete fiche -> chemin. Reprise de la livraison AGY (branche 5896ef2a4,
+# job_cfc97fe2) corrigee a la relecture : plafond `>=` (plafond 0 non tenu), point final de phrase retire du chemin,
+# CACHE (1753 fiches relues a chaque introspect ne tiennent pas dans un plafond de requete).
+MAX_INDEX_CHEMIN_S = 3.0
+_TTL_INDEX_CHEMIN_S = 300.0
+_RE_CHEMIN_FICHE = re.compile(r"(?:app|tools|tests|proxy_deno|config)/[\w./-]*\w")
+_CACHE_INDEX_CHEMIN: dict = {}
+
+
+def index_inverse_chemin(fiches_dir: Path | None, plafond_s: float = MAX_INDEX_CHEMIN_S,
+                         non_consulte: list | None = None) -> dict[str, list[str]]:
+    """Index inverse `chemin -> [memory:<stem>]` des fiches *.md citant ce chemin. Index PARTIEL au plafond : dit
+    dans non_consulte, jamais mis en cache (le prochain appel recommence)."""
+    if fiches_dir is None or not Path(fiches_dir).is_dir():
+        return {}
+    cle = str(fiches_dir)
+    vu = _CACHE_INDEX_CHEMIN.get(cle)
+    if vu and time.monotonic() - vu[0] < _TTL_INDEX_CHEMIN_S:
+        return vu[1]
+    debut = time.monotonic()
+    index: dict[str, dict[str, float]] = {}  # chemin -> {fiche: mtime}
+    complet = True
+    for p in sorted(Path(fiches_dir).glob("*.md")):
+        if time.monotonic() - debut >= plafond_s:
+            complet = False
+            if non_consulte is not None:
+                non_consulte.append({"organe": "index_inverse_chemin",
+                                     "raison": "plafond %.1f s atteint : index partiel" % plafond_s})
+            break
+        try:
+            texte = p.read_text(encoding="utf-8", errors="replace")
+            mtime = p.stat().st_mtime
+        except OSError as e:
+            print("[symptom-index] fiche illisible %s : %s" % (p.name, type(e).__name__), file=sys.stderr)
+            continue
+        for m in _RE_CHEMIN_FICHE.finditer(texte):
+            index.setdefault(m.group(0), {})["memory:%s" % p.stem] = mtime
+    # 16/12 (hub pid 23900) : trie par ordre alphabetique, un chemin cite par des dizaines de fiches servait les 3
+    # premieres du dictionnaire (agy_..., decision_...) et jamais la fiche du jour. Plus recente d'abord.
+    rendu = {k: [f for f, _ in sorted(v.items(), key=lambda kv: (-kv[1], kv[0]))] for k, v in index.items()}
+    if complet:
+        _CACHE_INDEX_CHEMIN[cle] = (time.monotonic(), rendu)
+    return rendu
+
+
+def construire(dossier: Path, fiches_dir: Path | None = None) -> dict:
     if not dossier.exists():
         return {"etat": "ILLISIBLE", "raison": f"dossier absent/interdit: {dossier}"}
     # Accepte la racine des projets OU un projet unique. `*/*.jsonl` couvre tous
@@ -156,6 +219,16 @@ def construire(dossier: Path) -> dict:
     if not fichiers:
         return {"etat": "ILLISIBLE", "raison": f"aucun .jsonl sous {dossier}"}
 
+    if fiches_dir is not None:
+        fiches_par_session = _indexer_fiches_memoire(fiches_dir)
+    else:
+        # GRC-005 cablage (15/12) : l'arete etait INERTE, aucun appelant ne passait fiches_dir. Les fiches vivent dans
+        # <projet>/memory (1731/1753 portent originSessionId, job_090c86e40b1e) : celles du projet indexe, ou de
+        # chacun des projets quand `dossier` est leur racine.
+        fiches_par_session = {}
+        for mem in [dossier / "memory", *sorted(dossier.glob("*/memory"))]:
+            for sid, fs in _indexer_fiches_memoire(mem).items():
+                fiches_par_session.setdefault(sid, []).extend(fs)
     sessions: list[dict] = []
     illisibles: list[dict] = []
     ignorees: list[dict] = []
@@ -219,14 +292,15 @@ def construire(dossier: Path) -> dict:
         # index ; les jeter avec une session courte supprimait exactement ce qu'on
         # vient y chercher. Et jamais en silence : une session ecartee sans trace
         # est une couverture surestimee (la session du 27-04 disparaissait ici).
-        if not jetons and not uniques:
+        fiches_session = fiches_par_session.get(f.stem[:8], [])
+        if not jetons and not uniques and not fiches_session:
             ignorees.append({"session": f.stem[:8], "projet": f.parent.name,
                              "date": date, "raison": "ni jeton recurrent ni aveu"})
             continue
         sessions.append({
             "session": f.stem[:8], "fichier": f.name, "projet": f.parent.name,
             "date": date, "jetons": jetons, "pieges": uniques[:40],
-            "n_pieges": len(uniques),
+            "n_pieges": len(uniques), "fiches": fiches_session,
         })
     # Les transcripts locaux ne couvrent pas tout : la periode anterieure vit en RAG.
     depuis_rag = construire_rag(ROOT / "RAG" / "embeddings.db")

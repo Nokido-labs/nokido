@@ -684,24 +684,72 @@ def cle_doublon(script: str, cmd: str | None, service: str | None) -> str:
     return "%s@%s" % (script, m.group(1).upper()) if m else script
 
 
-def _battements_par_pid() -> dict:
-    """pid -> {identite, ts, ...} depuis sandbox/*.heartbeat (JSON avec pid) ; ts = date d'ecriture du fichier."""
-    out = {}
+def _battement_est_vivant(pid: int, d: dict, psutil_mod, mtime: float | None = None) -> bool:
+    """Vérifie qu'un pid de heartbeat est vivant et non recyclé.
+
+    Avec create_time dans le pouls : comparaison directe. Sans (cas reel 15/12, les pouls n'en ecrivent pas) :
+    un process NE APRES la derniere ecriture du pouls ne peut pas en etre l'auteur -> pid recycle. Ne avant :
+    vivant (sans preuve d'usurpation, pas de NON)."""
+    if psutil_mod is None:
+        return True
+    if not psutil_mod.pid_exists(pid):
+        return False
+    stored_ct = d.get("create_time") if d.get("create_time") is not None else d.get("cree")
+    try:
+        actual_ct = float(psutil_mod.Process(pid).create_time())
+    except Exception as e:  # noqa: BLE001
+        # Seul « plus de process » prouve la mort ; un acces refuse est ILLISIBLE, pas un pouls perime.
+        nsp = getattr(psutil_mod, "NoSuchProcess", None)
+        return not (nsp is not None and isinstance(e, nsp))
+    if stored_ct is not None:
+        return abs(actual_ct - float(stored_ct)) <= 2.0
+    if mtime is not None and actual_ct > float(mtime) + 2.0:
+        return False
+    return True
+
+
+def _battements_par_pid_avec_perimes() -> tuple[dict, list]:
+    """(vivants {pid: {...}}, pouls_perimes [{identite, pid, ...}]) depuis sandbox/*.heartbeat."""
+    try:
+        import psutil as _psutil
+    except ImportError:
+        _psutil = None
+    out, perimes = {}, []
     for f in (_donnees() / "sandbox").glob("*.heartbeat"):
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
             pid = int(d["pid"])
             enfants = [int(x) for x in d.get("enfants") or [] if isinstance(x, int) or (isinstance(x, str) and str(x).lstrip("-").isdigit())]
-            out[pid] = {
+            entry = {
                 "identite": f.name,
+                "pid": pid,
                 "ts": f.stat().st_mtime,
                 "payload_ts": d.get("ts"),
                 "agent": d.get("agent"),
                 "enfants": enfants,
             }
+            if _battement_est_vivant(pid, d, _psutil, entry["ts"]):
+                out[pid] = entry
+            else:
+                perimes.append(entry)
         except (OSError, ValueError, KeyError, TypeError):
             continue  # muet-ok : battement non JSON ou sans pid, il n'identifie personne
-    return out
+    return out, perimes
+
+
+def _battements_par_pid(vivants_seuls: bool = False) -> dict:
+    """pid -> {identite, ts, ...} depuis sandbox/*.heartbeat (JSON avec pid) ; ts = date d'ecriture du fichier.
+
+    Par defaut TOUS les pouls : l'orphelin se prouve justement par le pouls d'un parent MORT (regression vue
+    15/12). `vivants_seuls` ecarte les pouls perimes (pid mort ou recycle) : reserve a l'ATTRIBUTION RAM, ou un
+    pid recycle compte comme vivant fausserait « soi » (SIGNAL != PREUVE DE VIE)."""
+    vivants, perimes = _battements_par_pid_avec_perimes()
+    if vivants_seuls:
+        return vivants
+    tous = dict(vivants)
+    for p in perimes:
+        tous.setdefault(p["pid"], p)
+    return tous
 
 
 def _orphelins_prouves(vivants: dict, battements: dict) -> list[dict]:

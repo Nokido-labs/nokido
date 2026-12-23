@@ -137,10 +137,11 @@ def _depot(con, ident):
 
 def _livrer(con, correlation, vers, methode, charge) -> str:
     ident = "apr_" + secrets.token_hex(8)
-    con.execute("INSERT INTO agent_messages (id, from_agent, to_agent, correlation_id, method, payload, "
-                "status, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (ident, BOITE, vers, correlation, methode, json.dumps(charge, ensure_ascii=False),
-                 "unread", _maintenant()))
+    from nokido_agent.app import forge_m2m_protocol
+    forge_m2m_protocol.ecrire_message(
+        con, id=ident, from_agent=BOITE, to_agent=vers, correlation_id=correlation, method=methode,
+        payload=json.dumps(charge, ensure_ascii=False), status="unread", created_at=_maintenant(),
+        valider=False)  # livrer + marquer le depot = UNE transaction, validee par l'appelant (anti double livraison)
     return ident
 
 

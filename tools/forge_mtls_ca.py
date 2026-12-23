@@ -78,12 +78,14 @@ def _crypto():
 
 def _ecrire_prive(chemin: Path, data: bytes) -> None:
     """Ecrit une cle privee en restreignant l'acces des la creation."""
-    chemin.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
+    # 20/12 : `os.open(..., 0o600)` ne pose AUCUNE ACL sous Windows -- la cle heritait de l'ACL du dossier.
+    # Lecteurs etablis (docs/ci/LECTEURS_FICHIERS_PRIVES_20dec.md) : la CA n'est lue que par `--issue` (owner, CLI),
+    # aucun service ne lit ces cles (Caddy ne lit que le certificat public) -> lecteurs par defaut.
+    from tools.forge_sandbox_setup import ecrire_fichier_prive
+
+    ok, motif = ecrire_fichier_prive(chemin, data)
+    if not ok:
+        raise RuntimeError(f"ecriture privee refusee sur {chemin} : {motif}")
 
 
 def init_ca(force: bool = False) -> int:

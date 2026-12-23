@@ -51,11 +51,32 @@ def test_le_module_expose_une_enveloppe_nommant_l_interpreteur():
 
 
 def test_l_interpreteur_est_celui_qui_a_REELLEMENT_audite():
-    """Pas un chemin ecrit a la main : celui de l'execution en cours."""
+    """Pas un chemin ecrit a la main : celui de l'execution en cours (forme portable)."""
     m = _mod()
-    assert m.enveloppe_meta([])["interpreteur"] == sys.executable, (
+    assert m.enveloppe_meta([])["interpreteur"] == m.chemin_portable(sys.executable), (
         "l'enveloppe annonce un interpreteur qui n'est pas celui qui mesure"
     )
+
+
+def test_le_rapport_versionne_ne_porte_pas_le_nom_du_compte():
+    """CI 6953d6ad6 : le rapport commite citait C:\\Users\\<compte>\\... (cliquet profil 279 > 278)."""
+    m = _mod()
+    assert m.chemin_portable(r"C:\Users\Quelquun\miniforge3\envs\x\python.exe") == (
+        r"%USERPROFILE%\miniforge3\envs\x\python.exe"
+    )
+    assert m.chemin_portable("c:/users/Quelquun/miniforge3/python.exe") == (
+        "%USERPROFILE%/miniforge3/python.exe"
+    )
+    interp = m.enveloppe_meta([])["interpreteur"]
+    assert "\\users\\" not in interp.lower() and "/users/" not in interp.lower(), interp
+
+
+def test_un_chemin_hors_profil_reste_intact():
+    """Negatif : rien a taire hors profil, et un dossier `Users` imbrique n'est pas un profil."""
+    m = _mod()
+    for p in (r"D:\outils\python.exe", r"C:\Program Files\Python\python.exe",
+              r"D:\data\Users\x\python.exe", r"C:\UsersX\y\python.exe", ""):
+        assert m.chemin_portable(p) == p, p
 
 
 def test_les_comptes_sont_ceux_des_donnees_et_non_declares():

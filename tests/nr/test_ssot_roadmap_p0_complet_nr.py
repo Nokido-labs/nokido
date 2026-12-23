@@ -156,7 +156,7 @@ def test_roadmap_item_zone_roadmap_prio_p0_est_publie(bac):
 def test_cle_p0_d_une_autre_categorie_est_publiee(bac):
     """Cas 2 : une cle P0_* d'une categorie AUTRE que roadmap etait comptee, jamais publiee."""
     bac({"architecture_rules": [
-        {"key": "P0_partiel_autre_categorie", "value": "[PARTIEL] moitie faite",
+        {"key": "P0_partiel_autre_categorie", "value": "[PARTIEL] moitie faite",  # gitleaks:allow
          "category": "moteur"},
     ]})
     doc = M._roadmap_build_doc()

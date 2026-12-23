@@ -645,7 +645,8 @@ def _nssm_state() -> dict:
         "NokidoHebbian",
         "NokidoLlamaNative",
         "NokidoLlamaRouter",
-        "NokidoRSSWatcher",
+        # NokidoRSSWatcher retire 17/12 : service NSSM desinstalle (decision owner), il vit sous le superviseur
+        # (services.toml, runAs sandbox-online) -- `nssm status` y lirait une panne fictive.
         "NokidoGeminiDaemon",
     ]
     out = {}

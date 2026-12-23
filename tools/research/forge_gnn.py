@@ -415,7 +415,9 @@ class GNNTrainer:
 
     @staticmethod
     def load(model, path) -> GNNTrainer:
-        ck = torch.load(str(path), map_location="cpu", weights_only=False)
+        # weights_only=True (18/12) : model_state + history (int/float arrondis) + model_class (str) ; schema
+        # eprouve par tests/nr/test_deserialisation_gouvernee_nr.py::test_le_schema_gnn_se_charge_en_restreint.
+        ck = torch.load(str(path), map_location="cpu", weights_only=True)
         model.load_state_dict(ck["model_state"])
         t = GNNTrainer(model)
         t.history = ck.get("history", [])

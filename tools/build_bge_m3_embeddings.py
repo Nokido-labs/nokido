@@ -78,31 +78,40 @@ def fetch_chunks(
     (ex: MiniLM 384d → à re-encoder en BGE-M3 1024d).
     Détection via json_array_length(embedding) != 1024.
     """
+    if isinstance(limit, bool):
+        raise ValueError(f"limit invalide : {limit!r}")
+    limit_val = int(limit)
+    if limit_val < 0:
+        raise ValueError(f"limit negatif refuse : {limit_val}")
     con = sqlite3.connect(str(RAG_DB))
-    ph = ",".join("?" * len(domains))
-    if recode_old:
-        # Binary float32: 384d=1536 bytes, 768d=3072 bytes — both need recode to 1024d
-        # Binary 1024d=4096 bytes → keep. JSON 1024d (>8000 bytes, starts '[') → keep.
-        sql = f"""
-            SELECT id, text FROM rag_chunks
-            WHERE domain IN ({ph})
-              AND (
-                embedding IS NULL OR embedding = ''
-                OR length(embedding) IN (1536, 3072)
-              )
-            ORDER BY domain, rowid
-        """
-    else:
-        sql = f"""
-            SELECT id, text FROM rag_chunks
-            WHERE domain IN ({ph})
-              AND (embedding IS NULL OR embedding = '')
-            ORDER BY domain, rowid
-        """
-    if limit > 0:
-        sql += f" LIMIT {limit}"
-    rows = con.execute(sql, domains).fetchall()
-    con.close()
+    try:
+        ph = ",".join("?" * len(domains))
+        if recode_old:
+            # Binary float32: 384d=1536 bytes, 768d=3072 bytes — both need recode to 1024d
+            # Binary 1024d=4096 bytes → keep. JSON 1024d (>8000 bytes, starts '[') → keep.
+            sql = f"""
+                SELECT id, text FROM rag_chunks
+                WHERE domain IN ({ph})
+                  AND (
+                    embedding IS NULL OR embedding = ''
+                    OR length(embedding) IN (1536, 3072)
+                  )
+                ORDER BY domain, rowid
+            """
+        else:
+            sql = f"""
+                SELECT id, text FROM rag_chunks
+                WHERE domain IN ({ph})
+                  AND (embedding IS NULL OR embedding = '')
+                ORDER BY domain, rowid
+            """
+        params: list[object] = list(domains)
+        if limit_val > 0:
+            sql += " LIMIT ?"
+            params.append(limit_val)
+        rows = con.execute(sql, params).fetchall()
+    finally:
+        con.close()
     label = "à recoder (dim!=1024 incl.)" if recode_old else "sans embedding"
     log.info("Chunks %s: %d (domaines: %s)", label, len(rows), ", ".join(domains))
     return rows

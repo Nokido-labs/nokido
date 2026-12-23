@@ -54,8 +54,9 @@ def test_cibles_admises():
     assert rc.analyser_cible("release-pieces@v10.0.12") == ("release-pieces", "v10.0.12")
     assert rc.analyser_cible("wiki-pousser") == ("wiki-pousser", "")
     # 12/12 (owner) : release-notes@vX ajoute -- synthese en tete du corps, par nokido-agent[bot].
-    assert set(rc.EXECUTEURS) == {"dist-pousser", "release-brouillon", "release-pieces", "release-notes",
-                                  "wiki-pousser"}
+    # 15/12 (owner, REL-ORDER-001) : dist-taguer@vX -- le tag attend la Suite pure verte sur le SHA exact de main.
+    assert set(rc.EXECUTEURS) == {"dist-pousser", "dist-taguer", "release-brouillon", "release-pieces",
+                                  "release-notes", "wiki-pousser"}
 
 
 def _decideur_espion(appels):
@@ -150,20 +151,28 @@ def test_pousser_dist_pousse_sans_force_et_sans_jeton_en_argument(tmp_path, monk
     (art / "ci_proof.jws").write_text("jeton", encoding="utf-8")
     emp = {f: hashlib.sha256((art / f).read_bytes()).hexdigest() for f in ("ci_proof.json", "ci_proof.jws")}
     monkeypatch.setattr(rc, "_certifications_promotion", lambda sha, racine: [art])
+    monkeypatch.setattr(rc, "_racine_preuves", lambda: str(tmp_path / "preuves"))
     (tmp_path / "v0.21.0").mkdir()
     (tmp_path / "v0.21.0" / "dist-manifest.json").write_text(json.dumps(
         {"dist": {"commit": "aaa"}, "certification": {"verdict_preuve": {
-            "ok": True, "sha_preuve": "a" * 40, "chemin": str(art.resolve()), "empreintes": emp}}}), encoding="utf-8")
+            "ok": True, "sha_preuve": "a" * 40, "preuve": "ci-reference-x/artefacts", "empreintes": emp}}}),
+        encoding="utf-8")
+    monkeypatch.setattr(rc, "_refus_brouillon", lambda version, jeton, lot, api=None: "")  # NR brouillon : dedie
+    # REL-SIGN-001 (15/12) : plus de git push jeton owner ; le bot publie (doublure), puis pose un tag LEGER
+    bot = {"arbre": [], "ref": []}
+    monkeypatch.setattr(rc, "_bot_publieur", lambda: (
+        lambda *a, **kw: bot["arbre"].append(a) or {"verdict": True, "oid_final": "b" * 40, "verified": True},
+        lambda *a, **kw: bot["ref"].append(a)))
+    # Mode DIRECT declare ici : la politique vivante (active depuis le 22/12) ne decide pas de ce NR.
+    monkeypatch.setattr(rc, "_release_par_pr", lambda: (
+        lambda: {"actif": False, "controles_requis": [], "merge_method": "merge"}, None,
+        lambda *a, **k: None, lambda *a, **k: None))
     r = rc.pousser_dist("v0.21.0", lancer=git, jeton="JETON-FACTICE", lot=tmp_path)
-    assert r.get("ok") is True
-    pousses = [a for a in git.appels if "push" in a[0]]
-    assert len(pousses) == 1
-    argv, env = pousses[0]
-    assert "HEAD:main" in argv and "refs/tags/v0.21.0" in argv
-    assert not any(x.startswith("--force") or x == "-f" or x.startswith("+") for x in argv)
-    assert all("JETON-FACTICE" not in x for x in argv)          # jamais en argument
-    assert all("JETON-FACTICE" not in v for v in env.values())  # l'environnement ne porte qu'une forme encodee
-    assert "GIT_CONFIG_COUNT" in env
+    assert r.get("ok") is True and r.get("signe_par") == "nokido-agent[bot]"
+    assert not [a for a in git.appels if "push" in a[0]]            # aucun push, donc aucun --force possible
+    # REL-ORDER-001 (15/12) : main seul ; le tag part par dist-taguer apres la Suite pure verte
+    assert len(bot["arbre"]) == 1 and bot["ref"] == []
+    assert all("JETON-FACTICE" not in str(x) for a in git.appels for x in a[0])  # jamais en argument
 
 
 def test_le_hub_enregistre_le_decideur_et_le_tray_connait_la_decision():

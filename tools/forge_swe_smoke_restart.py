@@ -7,9 +7,9 @@ import time
 subprocess.run(["taskkill", "/PID", "10672", "/T", "/F"], capture_output=True, text=True, errors="replace")
 # tue tout python lingering qui execute le runner
 subprocess.run(
-    'wmic process where "name=\'python.exe\' and commandline like \'%forge_swebench_runner%\'" call terminate',
-    shell=True, capture_output=True, text=True,
-errors="replace")
+    ["wmic", "process", "where", "name='python.exe' and commandline like '%forge_swebench_runner%'", "call", "terminate"],
+    capture_output=True, text=True,
+    errors="replace")
 time.sleep(2)
 
 LAFORGE_PY = __import__("os").path.expanduser(r"~/miniforge3/python.exe")

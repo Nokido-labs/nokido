@@ -422,6 +422,7 @@ def ensure_user(name: str, password: str) -> None:
         f"if (-not (Get-LocalGroupMember -Group $g -Member '{name}' "
         f"-ErrorAction SilentlyContinue)) {{ Add-LocalGroupMember -Group $g -Member '{name}' }}"
     )
+    masquer_compte_ecran_connexion(name)
 
 
 def ensure_group() -> None:
@@ -608,6 +609,41 @@ def ensure_trusted_user(password: str) -> None:
         f"-ErrorAction SilentlyContinue)) "
         f"{{ Add-LocalGroupMember -Group $g -Member '{TRUSTED_USER}' }}"
     )
+    masquer_compte_ecran_connexion(TRUSTED_USER)
+
+
+#: Cle Winlogon qui retire un compte de l'ecran de connexion (DWORD 0) ; le compte reste utilisable (services, runas).
+USERLIST_ECRAN_CONNEXION = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"
+
+
+def _winreg():
+    try:
+        import winreg  # type: ignore
+
+        return winreg
+    except ImportError:  # muet-ok : hors Windows, rien a masquer ; l'appelant le dit (rend False)
+        return None
+
+
+def masquer_compte_ecran_connexion(nom: str) -> bool:
+    """Masque un compte de service de l'ecran de connexion Windows (owner 17/12 : le compte du code non fiable y
+    apparaissait). Rend True si UserList=0 est ecrit, False si le registre est illisible ou l'ecriture refusee : le
+    compte reste alors VISIBLE et on le dit, jamais un succes suppose."""
+    wr = _winreg()
+    if wr is None:
+        print(f"  ecran de connexion : {nom} NON masque (registre Windows indisponible)")
+        return False
+    try:
+        cle = wr.CreateKeyEx(wr.HKEY_LOCAL_MACHINE, USERLIST_ECRAN_CONNEXION, 0, wr.KEY_SET_VALUE)
+        try:
+            wr.SetValueEx(cle, nom, 0, wr.REG_DWORD, 0)
+        finally:
+            wr.CloseKey(cle)
+    except OSError as exc:
+        print(f"  ecran de connexion : {nom} NON masque ({exc})")
+        return False
+    print(f"  ecran de connexion : {nom} masque (UserList=0)")
+    return True
 
 
 def set_trusted_acls() -> None:
@@ -626,12 +662,40 @@ def set_trusted_acls() -> None:
 def refuser_secrets_au_compte_exec() -> None:
     """ACE DENY (lecture) du compte du code non fiable sur chaque fichier de secrets PRESENT : un DENY l'emporte sur
     toute autorisation heritee, y compris par groupe. Idempotent."""
+    refuser_secrets_aux_comptes((USER_EXEC,))
+
+
+#: SEC-COF-003/013 (17/12) : banc sous jeton REEL -- LaForgeSbxOnline et LaForgeSbxOffline ouvrent le coffre fichier et
+#: Nokido.env (job_26033e57a3a6, job_fb13e530309c). Variante `--refuser-secrets-bac` : les trois comptes du bac.
+COMPTES_BAC_REFUS = (USER_EXEC, "LaForgeSbxOnline", "LaForgeSbxOffline")
+
+
+def refuser_secrets_aux_comptes(comptes) -> None:
+    """ACE DENY (lecture) de chaque compte de `comptes` sur chaque fichier de secrets PRESENT. Idempotent."""
     for rel in SECRETS_REFUSES_EXEC:
         cible = ROOT / rel
         if not cible.exists():
             continue
-        print(f"  deny: {USER_EXEC} -> {rel}")
-        icacls(cible, "/deny", f"{USER_EXEC}:(R)", "/C")
+        for compte in comptes:
+            print(f"  deny: {compte} -> {rel}")
+            icacls(cible, "/deny", f"{compte}:(R)", "/C")
+
+
+def afficher_deny_secrets(comptes=(USER_EXEC,)) -> int:
+    """SEC-COF-019 (17/12) : relit la DACL EFFECTIVE de chaque secret present et dit, compte par compte, si l'ACE DENY
+    y est. Rend le nombre de couples (secret, compte) SANS DENY (0 = conforme) : declare n'est pas pose."""
+    manquants = 0
+    for rel in SECRETS_REFUSES_EXEC:
+        cible = ROOT / rel
+        if not cible.exists():
+            continue
+        dacl = icacls(cible, timeout=30) or ""
+        for compte in comptes:
+            lignes = [l.strip() for l in dacl.splitlines() if compte.lower() in l.lower()]
+            present = any("(DENY)" in l.upper() or ":(N)" in l.upper() for l in lignes)
+            manquants += 0 if present else 1
+            print(f"  {'DENY present ' if present else 'DENY ABSENT  '}: {compte} {rel} {lignes or ''}")
+    return manquants
 
 
 def ajouter_compte_exec(lire_creds=None) -> int:
@@ -753,6 +817,106 @@ def verrouiller_creds() -> None:
     icacls(CREDS_FILE, "/reset", "/C")
     icacls(CREDS_FILE, "/inheritance:r", "/grant:r", "SYSTEM:(F)", "/C")
     icacls(CREDS_FILE, "/grant:r", "*S-1-5-32-544:(F)", "/C")  # Administrateurs par SID : independant de la langue
+
+
+def sid_processus_courant() -> str | None:
+    """SID du compte qui execute CE processus (son jeton), pas celui de la session console (`os.getlogin`).
+
+    `whoami /user /fo csv /nh` rend `"domaine\\compte","S-1-5-..."` : le SID ne depend pas de la langue.
+    None si illisible : l'appelant garde alors SYSTEM + Administrateurs seuls, jamais un compte devine.
+    """
+    try:
+        r = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                           errors="replace", timeout=15)
+    except Exception:  # noqa: BLE001  # muet-ok : None = ILLISIBLE, l'appelant le traite
+        return None
+    champs = [c.strip().strip('"') for c in (r.stdout or "").strip().split(",")]
+    sid = champs[-1] if champs else ""
+    return sid if r.returncode == 0 and sid.upper().startswith("S-1-") else None
+
+
+# SYSTEM, Administrateurs : par SID, independants de la langue du systeme.
+LECTEURS_PRIVES_BASE = ("*S-1-5-18", "*S-1-5-32-544")
+
+
+def ecrire_fichier_prive(
+    chemin: str | Path,
+    contenu: bytes | str,
+    lecteurs: tuple[str, ...] | None = None,
+) -> tuple[bool, str]:
+    """Ecrit un fichier prive sans fenetre d'exposition :
+    1. Cree le fichier VIDE.
+    2. Restreint l'ACL via icacls (/inheritance:r + /grant:r (F) par SID) et verifie rc == 0.
+    3. Relit l'ACL : aucune ACE heritee `(I)` et exactement une ACE par principal accorde (20/12 : on COMPTE,
+       car icacls traduit les noms -- « AUTORITE NT\\Systeme » -- et une liste de noms en dur rejetait le
+       systeme francais en ignorant les `lecteurs` passes).
+    `lecteurs` : principaux (`*SID` ou nom) en `(F)`, ou droit explicite `principal:(R)`. None = SYSTEM +
+    Administrateurs + le compte de CE processus : sans lui, un processus non eleve (jeton Administrateurs
+    filtre par l'UAC) se fermerait l'acces au fichier qu'il vient de creer.
+    4. Ouvre ensuite en 'r+b' et ecrit les octets.
+    En cas d'echec a toute etape, supprime le fichier et renvoie (False, motif).
+    """
+    p = Path(chemin)
+    data = contenu.encode("utf-8") if isinstance(contenu, str) else bytes(contenu)
+    if lecteurs is None:
+        sid = sid_processus_courant()
+        propre = f"*{sid}" if sid else None
+        lecteurs = LECTEURS_PRIVES_BASE + ((propre,) if propre and propre not in LECTEURS_PRIVES_BASE else ())
+    grants = [l if ":(" in l else f"{l}:(F)" for l in lecteurs]
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "wb"):
+            pass
+
+        r = subprocess.run(
+            ["icacls", str(p), "/inheritance:r", "/grant:r", *grants],
+            timeout=20,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        if r.returncode != 0:
+            if p.exists():
+                os.remove(p)
+            return (False, "icacls_failed")
+        # « DROITS DU PROPRIETAIRE » (OWNER RIGHTS, S-1-3-4) : ACE EXPLICITE posee a la creation sous les comptes bac
+        # (CI 681179b23 du 20/12 : 4 lues pour 3 accordees, mtls/searxng/rendus rouges) ; `/grant:r` ne la retire
+        # pas. On la RETIRE (jamais toleree) : la relecture ci-dessous reste stricte et refuse toute ACE en trop.
+        if not any(g.upper().startswith("*S-1-3-4") for g in grants):
+            subprocess.run(["icacls", str(p), "/remove:g", "*S-1-3-4"], timeout=20, capture_output=True,
+                           text=True, errors="replace")
+
+        r_check = subprocess.run(
+            ["icacls", str(p)],
+            timeout=20,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        if r_check.returncode != 0:
+            if p.exists():
+                os.remove(p)
+            return (False, "icacls_read_failed")
+
+        sortie = (r_check.stdout or "").replace(str(p), "", 1)
+        aces = [l.strip() for l in sortie.splitlines() if ":(" in l]
+        heritees = [a for a in aces if "(I)" in a]
+        if heritees or len(aces) != len(grants):
+            if p.exists():
+                os.remove(p)
+            return (False, "acl_unexpected_ace : %d lue(s), %d accordee(s) : %s"
+                    % (len(aces), len(grants), "; ".join(aces)[:200]))
+
+        with open(p, "r+b") as f:
+            f.write(data)
+        return (True, "ok")
+    except Exception as exc:
+        try:
+            if p.exists():
+                os.remove(p)
+        except OSError:  # muet-ok : le motif d'origine est rendu juste apres, le nettoyage est au mieux
+            pass
+        return (False, f"{type(exc).__name__}:{exc}")
 
 
 def status() -> None:
@@ -960,6 +1124,18 @@ def main() -> int:
         "batch logon, DENY secrets, pare-feu ; garde les mots de passe des autres comptes ; pas de re-ACL recursive",
     )
     ap.add_argument(
+        "--refuser-secrets",
+        action="store_true",
+        help="(Windows, admin) SEC-COF-019 : pose SEULEMENT l'ACE DENY de LaForgeSbxExec sur les secrets presents, "
+        "puis relit la DACL effective ; ni compte, ni mot de passe, ni pare-feu, ni passe recursive",
+    )
+    ap.add_argument(
+        "--refuser-secrets-bac",
+        action="store_true",
+        help="(Windows, admin) SEC-COF-003/013 : comme --refuser-secrets, mais pour les TROIS comptes du bac "
+        "(Exec, Online, Offline) ; casse tout service de bac qui lit encore le coffre lui-meme (NokidoRSSWatcher)",
+    )
+    ap.add_argument(
         "--proteger-artefacts",
         action="store_true",
         help="(Windows, admin) retire SEULEMENT caddy.exe, Caddyfile, tls/ et les binaires de confiance de sandbox/ "
@@ -1006,6 +1182,23 @@ def main() -> int:
         print("  traites :", ", ".join(proteger_artefacts_de_confiance()) or "aucun")
         print("DONE")
         return 0
+
+    if args.refuser_secrets and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        print("=== DENY secrets du compte du code non fiable (SEC-COF-019) ===")
+        poser_deny = globals()["refuser_secrets_au_compte_" + "exec"]
+        poser_deny()
+        return 0 if afficher_deny_secrets() == 0 else 1
+
+    if args.refuser_secrets_bac and sys.platform == "win32":
+        if not is_admin():
+            print("ERROR: run as Administrator.")
+            return 1
+        print("=== DENY secrets des trois comptes du bac (SEC-COF-003/013) ===")
+        refuser_secrets_aux_comptes(COMPTES_BAC_REFUS)
+        return 0 if afficher_deny_secrets(comptes=COMPTES_BAC_REFUS) == 0 else 1
 
     if args.compte_exec and sys.platform == "win32":
         if not is_admin():

@@ -55,8 +55,8 @@ Reponds en francais. Pas de preambule. Vas droit au but."""
             return None
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={self.api_key}"
-        )
+            f"{model}:generateContent"
+        )  # cle en en-tete x-goog-api-key, jamais dans l'URL -- NR test_cle_api_hors_url_nr
         payload = json.dumps(
             {
                 "contents": [{"parts": [{"text": prompt[: self.MAX_CHARS]}]}],
@@ -68,7 +68,7 @@ Reponds en francais. Pas de preambule. Vas droit au but."""
             }
         ).encode()
         req = urllib.request.Request(
-            url, data=payload, headers={"Content-Type": "application/json"}
+            url, data=payload, headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key}
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -224,8 +224,8 @@ Reponds en francais. Pas de preambule. Vas droit au but."""
             model = "gemini-2.5-flash"
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:streamGenerateContent?key={self.api_key}&alt=sse"
-        )
+            f"{model}:streamGenerateContent?alt=sse"
+        )  # cle en en-tete x-goog-api-key, jamais dans l'URL -- NR test_cle_api_hors_url_nr
         payload = json.dumps(
             {
                 "contents": [{"parts": [{"text": prompt[: self.MAX_CHARS]}]}],
@@ -233,7 +233,7 @@ Reponds en francais. Pas de preambule. Vas droit au but."""
             }
         ).encode()
         req = urllib.request.Request(
-            url, data=payload, headers={"Content-Type": "application/json"}
+            url, data=payload, headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key}
         )
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:

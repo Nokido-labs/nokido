@@ -54,11 +54,18 @@ def main():
     )
     print(f"[batch] {len(files)} fichiers restants")
 
+    from nokido_agent.app.forge_rag_index_app import DDL_RAG_CHUNKS
+
     con = sqlite3.connect(str(DB_PATH))
-    con.execute("""CREATE TABLE IF NOT EXISTS rag_chunks
-        (id TEXT PRIMARY KEY, text TEXT, source TEXT,
-         domain TEXT DEFAULT 'code', role_hint TEXT,
-         ingested_at REAL)""")
+    con.executescript(DDL_RAG_CHUNKS)
+    for col_ddl in (
+        "ALTER TABLE rag_chunks ADD COLUMN role_hint TEXT",
+        "ALTER TABLE rag_chunks ADD COLUMN ingested_at REAL",
+    ):
+        try:
+            con.execute(col_ddl)
+        except sqlite3.OperationalError:
+            pass
     total = 0
     t0 = time.time()
 

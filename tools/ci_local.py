@@ -86,6 +86,8 @@ EXCLUDE = "Nokido.py,legacy,_attic,sandbox,inspirations,_mcp_repos,tmp_*.py"
 # L'ecart est sans effet tant que ci.yml reste manuel, mais la phrase, elle, envoyait
 # chercher la liste au mauvais endroit. Un commentaire perime coute une enquete.
 PURE_TESTS = [
+    # 16/12 gate workflows (actionlint + zizmor) dans la CI primaire : ILLISIBLE bloquant, cible .github, diagnostics. Pur : mocks, aucun binaire reel.
+    "tests/nr/test_ci_gate_workflows_nr.py",
     # 13/12 Lot 1 CI ressources (EXG-12, EXG-13) : bail unique renouvelable, shards bornes, Job Object rss_cap_mb. Pur : horloge/RAM/Job Object simules, aucun reseau ni sous-processus reel.
     "tests/nr/test_ci_lot1_ressources_nr.py",
     # 13/12 lot membrane P0 : 4 fuites fail-closed (MEM-CRYPTO-001, MEM-EGRESS-001/002, MEM-RESTORE-001). Pur : tmp_path + faux DPAPI.
@@ -620,6 +622,18 @@ PURE_TESTS = [
     # Verse le 2026-10-17 : suite pure PORTABLE sur runner GitHub heberge (meme liste lue par AST,
     # ecarts « poste » nommes, observation). Pur : tmp_path, aucun reseau, aucun service.
     "tests/nr/test_suite_pure_portable_nr.py",
+    "tests/nr/test_suite_pure_retraits_publication_nr.py",
+    # 19/12 : cliquets de la premiere analyse CodeQL publique (docs/ci/TRIAGE_CODEQL_PUBLIC_2026-12-19.md)
+    "tests/nr/test_web_hub_relais_hub_ssrf_nr.py",
+    "tests/nr/test_extraction_archives_filtree_nr.py",
+    "tests/nr/test_regex_sans_redos_nr.py",
+    "tests/nr/test_logboot_journal_prive_nr.py",
+    "tests/nr/test_provision_clients_emission_explicite_nr.py",
+    "tests/nr/test_aucun_fragment_de_secret_affiche_nr.py",
+    "tests/nr/test_ordre_ci_lancer_depot_prefixe_nr.py",
+    "tests/nr/test_deno_reponses_sans_trace_nr.py",
+    "tests/nr/test_reponse_ok_sans_message_exception_nr.py",
+    "tests/nr/test_journal_sans_injection_nr.py",
     # Verse le 2026-10-17 : l'outillage du reseau de l'owner (forge_vm_dns, forge_swarm_team,
     # nokido_netmap) lit ses adresses depuis la config, jamais en dur (P1 dist sans IP). Pur : AST.
     "tests/nr/test_reseau_owner_lu_depuis_config_nr.py",
@@ -4761,6 +4775,7 @@ PURE_TESTS = [
     "tests/nr/test_ci_reference_preflight_nr.py",  # 10/12 : ci_local factice, zero service externe
     # P0-3a (10/12) : NR du jour hors plan, cables (preuve : test_nr_du_10_12_dans_le_plan_certifiant).
     "tests/nr/test_ci_lock_hashes_nr.py",
+    "tests/nr/test_ci_hygiene_c10_nr.py",  # lot C10 (17/12) : AST/YAML + lanceur factice, zero service externe
     "tests/nr/test_claude_headless_advisor_trace_nr.py",
     "tests/nr/test_audit_paquet_saute_nr.py",  # lot trous avant GO : paquet saute = ILLISIBLE, faux executeur
     "tests/nr/test_changelog_voie_officielle_nr.py",  # forme de la CI de reference, depot git temporaire
@@ -5113,6 +5128,10 @@ PURE_TESTS = [
     "tests/nr/test_ci_proof_jwks_versionne_nr.py",
     "tests/nr/test_ci_proof_signee_nr.py",
     "tests/nr/test_ci_reference_pre_vol_nr.py",
+    "tests/nr/test_ci_reference_prevol_pip_audit_nr.py",
+    "tests/nr/test_etage0_basetemp_preuve_nr.py",
+    "tests/nr/test_sdist_reproductible_nr.py",
+    "tests/nr/test_ordre_ci_run_actions_nr.py",
     "tests/nr/test_ci_reference_signer_run_nr.py",
     "tests/nr/test_etat_arbre_sous_compte_job_nr.py",
     "tests/nr/test_hub_signer_preuve_ci_nr.py",
@@ -5133,6 +5152,252 @@ PURE_TESTS = [
     "tests/nr/test_dist_public_sandbox_liste_blanche_nr.py",
     "tests/nr/test_correspondance_mltrl_niveaux_sources_nr.py",
     "tests/nr/test_niveau_ntp_nr.py",
+    "tests/nr/test_ps_sandbox_confinement_nr.py",
+    # Gate capacites : `fichier.py:7474` est une reference de ligne, pas un port (CI b2c7efa81, 20/12).
+    "tests/nr/test_capability_ports_ref_ligne_nr.py",
+    # 20/12 : garde-pure RED sur b9eea094b5e9 (CI de reference refusee, job_5f4087be7d63). Triage officiel
+    # forge_suite_pure_triage (_marqueurs + valider, chacun SEUL hors ligne, job_155fe329efe5) : 233 verts.
+    "tests/nr/test_a2ui_validateur_v1_0_nr.py",
+    "tests/nr/test_acp_client_env_liste_blanche_nr.py",
+    "tests/nr/test_acp_resultats_acl_fermee_nr.py",
+    "tests/nr/test_acp_router_erreurs_dites_nr.py",
+    "tests/nr/test_acp_set_mode_et_init_nr.py",
+    "tests/nr/test_acp_tour_stopreason_nr.py",
+    "tests/nr/test_acp_worker_fichiers_hostiles_nr.py",
+    "tests/nr/test_acp_ws_identite_du_credential_nr.py",
+    "tests/nr/test_admission_bus_central_nr.py",
+    "tests/nr/test_admission_par_slot_nr.py",
+    "tests/nr/test_agy_mode_orchestrator_nr.py",
+    "tests/nr/test_agy_trois_orchestrateurs_nr.py",
+    "tests/nr/test_amygdale_rejeu_seuils_nr.py",
+    "tests/nr/test_ancres_invariants_routeur_nr.py",
+    "tests/nr/test_arbitre_porte_signal_additif_nr.py",
+    "tests/nr/test_artefact_local_sans_revendication_l3_nr.py",
+    "tests/nr/test_assign_rend_fiche_decision_nr.py",
+    "tests/nr/test_aucun_chemin_personnel_en_dur_nr.py",
+    "tests/nr/test_authz_matrice_illisible_nr.py",
+    "tests/nr/test_authz_shadow_temps2_nr.py",
+    "tests/nr/test_bac_ne_tente_plus_le_coffre_nr.py",
+    "tests/nr/test_backup_manifeste_illisible_dit_nr.py",
+    "tests/nr/test_bot_publier_signature_prouvee_nr.py",
+    "tests/nr/test_bridge_launch_mediation_bac_nr.py",
+    "tests/nr/test_bus_l4_edge_nr.py",
+    "tests/nr/test_bus_t03_kind_fiable_datagramme_nr.py",
+    "tests/nr/test_bus_t09_pas_d_injection_stdin_agy_nr.py",
+    "tests/nr/test_call_cascade_forced_provider_nr.py",
+    "tests/nr/test_call_cascade_garde_critique_nr.py",
+    "tests/nr/test_cf19c_acp_comptage_nr.py",
+    "tests/nr/test_cf19c_echappements_web_nr.py",
+    "tests/nr/test_changelog_ligne_provenance_nr.py",
+    "tests/nr/test_ci_lancer_depot_nr.py",
+    "tests/nr/test_cli_harness_env_liste_blanche_nr.py",
+    "tests/nr/test_code_genere_compte_non_fiable_nr.py",
+    "tests/nr/test_codeql_bad_tag_filter_nr.py",
+    "tests/nr/test_codex_bac_windows_nr.py",
+    "tests/nr/test_codex_harness_vivant_nr.py",
+    "tests/nr/test_coeur_muet_detecte_nr.py",
+    "tests/nr/test_coffre_enveloppe_hors_windows_nr.py",
+    "tests/nr/test_coffre_obsidian_conformite_c11_nr.py",
+    "tests/nr/test_coffre_reserve_audit_mammouth_nr.py",
+    "tests/nr/test_coffre_reserves_hors_commun_nr.py",
+    "tests/nr/test_coffre_test_isolation_totale_nr.py",
+    "tests/nr/test_commit_session_provenance_nr.py",
+    "tests/nr/test_comptes_bac_masques_ecran_connexion_nr.py",
+    "tests/nr/test_conformite_decompte_nr.py",
+    "tests/nr/test_conformite_decompte_vocabulaire_niveau_nr.py",
+    "tests/nr/test_contexte_cite_entre_parentheses_nr.py",
+    "tests/nr/test_contexte_cite_non_suivi_servi_depuis_root_nr.py",
+    "tests/nr/test_contexte_rendu_liste_nr.py",
+    "tests/nr/test_copilot_consigne_par_fichier_nr.py",
+    "tests/nr/test_coupe_circuit_partiel_livre_nr.py",
+    "tests/nr/test_delegation_coupee_si_remplacee_nr.py",
+    "tests/nr/test_delegation_owner_directed_nr.py",
+    "tests/nr/test_deny_coffre_comptes_bac_nr.py",
+    "tests/nr/test_dep_mcp_bornee_v1_nr.py",
+    "tests/nr/test_dispatch_intent_capacite_nr.py",
+    "tests/nr/test_dispatchers_exec_dans_le_bac_nr.py",
+    "tests/nr/test_dist_codeql_embarque_nr.py",
+    "tests/nr/test_release_joint_un_sbom_nr.py",
+    "tests/nr/test_dist_exclut_tests_de_modules_prives_nr.py",
+    "tests/nr/test_dist_sans_test_orphelin_nr.py",
+    "tests/nr/test_dist_url_publiques_nr.py",
+    "tests/nr/test_dist_vendored_intact_nr.py",
+    "tests/nr/test_dlg034_rendu_preserve_fin_de_voie_nr.py",
+    "tests/nr/test_echappements_valides_nr.py",
+    "tests/nr/test_effort_transmis_journalise_nr.py",
+    "tests/nr/test_embed_router_politique_vs_panne_nr.py",
+    "tests/nr/test_encode_1024_compteurs_repli_nr.py",
+    "tests/nr/test_env_delegue_liste_blanche_nr.py",
+    "tests/nr/test_essai_rsi_hors_essai_motive_nr.py",
+    "tests/nr/test_etat_sommeil_emetteur_nr.py",
+    "tests/nr/test_event_hub_admission_bus_nr.py",
+    "tests/nr/test_event_hub_champs_transport_nr.py",
+    "tests/nr/test_eventbus_trusted_nr.py",
+    "tests/nr/test_fiche_vers_chemins_nr.py",
+    "tests/nr/test_firewall_pre_fail_open_visible_nr.py",
+    "tests/nr/test_frugal_cascade_sans_code_mort_nr.py",
+    "tests/nr/test_gate_binaire_nouveau_refuse_nr.py",
+    "tests/nr/test_gate_lock_de_build_legitime_nr.py",
+    "tests/nr/test_gate_matrice_sync_nr.py",
+    "tests/nr/test_gui_switch_conf_transfer_nr.py",
+    "tests/nr/test_harness_stdin_rompu_nr.py",
+    "tests/nr/test_hooks_muets_sans_perte_nr.py",
+    "tests/nr/test_hub_handlers_do_ci_defini_nr.py",
+    "tests/nr/test_identifiants_profil_garde_nr.py",
+    "tests/nr/test_identite_claude_api_oauth_provenance_nr.py",
+    "tests/nr/test_idn_rbac_001_refus_par_defaut_nr.py",
+    "tests/nr/test_idn_rbac_002_observation_routes_nr.py",
+    "tests/nr/test_idn_rbac_003_observation_nr.py",
+    "tests/nr/test_idn_rbac_004_forge_deep_explore_nr.py",
+    "tests/nr/test_idn_rbac_004_gate_alias_nr.py",
+    "tests/nr/test_idn_rbac_005_borne_maitre_par_defaut_nr.py",
+    "tests/nr/test_idn_rbac_006_ring_unique_nr.py",
+    "tests/nr/test_immunite_apprend_du_journal_reel_nr.py",
+    "tests/nr/test_inbox_tick_horloge_nr.py",
+    "tests/nr/test_integrite_master_revocation_scope_nr.py",
+    "tests/nr/test_intention_au_stade_message_nr.py",
+    "tests/nr/test_intention_creation_armee_nr.py",
+    "tests/nr/test_intention_creation_observation_nr.py",
+    "tests/nr/test_intoto_verif_c7_nr.py",
+    "tests/nr/test_introspect_fiches_sans_doublon_nr.py",
+    "tests/nr/test_jeton_pour_sans_repli_statique_bac_nr.py",
+    "tests/nr/test_journal_corps_nr.py",
+    "tests/nr/test_journal_identites_delegation_nr.py",
+    "tests/nr/test_juge_premiere_requete_nr.py",
+    "tests/nr/test_lecteur_unique_pouls_nr.py",
+    "tests/nr/test_ledger_sha_change_emis_nr.py",
+    "tests/nr/test_llm_endpoint_liste_blanche_nr.py",
+    "tests/nr/test_lot_final_sans_chemin_local_nr.py",
+    "tests/nr/test_m2m_cles_dupliquees_nr.py",
+    "tests/nr/test_m2m_ecriture_transaction_appelant_nr.py",
+    "tests/nr/test_m2m_enveloppe_transaction_nr.py",
+    "tests/nr/test_m2m_migration_lot1_nr.py",
+    "tests/nr/test_m2m_migration_lot2_nr.py",
+    "tests/nr/test_m2m_mode_error_par_emetteur_nr.py",
+    "tests/nr/test_m2m_mode_origine_alias_nr.py",
+    "tests/nr/test_m2m_origine_signee_nr.py",
+    "tests/nr/test_magasin_state_nr.py",
+    "tests/nr/test_mammouth_journal_veilleur_nr.py",
+    "tests/nr/test_mcp_resources_read_code_2026_nr.py",
+    "tests/nr/test_mcp_server_journal_illisible_nr.py",
+    "tests/nr/test_membrane_aead_mission_nr.py",
+    "tests/nr/test_membrane_audit_famille3_nr.py",
+    "tests/nr/test_membrane_b64_outil_nr.py",
+    "tests/nr/test_membrane_c5a_dpapi_token_nr.py",
+    "tests/nr/test_membrane_cle_mission_nr.py",
+    "tests/nr/test_membrane_contenu_opaque_bytes_nr.py",
+    "tests/nr/test_membrane_contenu_opaque_nr.py",
+    "tests/nr/test_membrane_master_key_coffre_nr.py",
+    "tests/nr/test_membrane_motifs_sans_sujets_nr.py",
+    "tests/nr/test_membrane_srv_prefixe_nr.py",
+    "tests/nr/test_merge_gate_rouge_nomme_nr.py",
+    "tests/nr/test_metier_pool_personas_nr.py",
+    "tests/nr/test_miroir_verified_illisible_refuse_nr.py",
+    "tests/nr/test_modeles_pickle_verifies_nr.py",
+    "tests/nr/test_mypy_cible_version_minimale_nr.py",
+    "tests/nr/test_naissance_ligne_corrompue_journalisee_nr.py",
+    "tests/nr/test_need_clarify_jamais_reaffecte_nr.py",
+    "tests/nr/test_npz_sans_pickle_nr.py",
+    "tests/nr/test_nr_paramiko_tofu.py",
+    "tests/nr/test_organes_vitaux_jamais_endormis_nr.py",
+    "tests/nr/test_organisme_vivant_blocked_alerte_nr.py",
+    "tests/nr/test_pair_rag_classement_bm25_nr.py",
+    "tests/nr/test_palier_effort_drapeaux_mesures_nr.py",
+    "tests/nr/test_paquet_premiere_requete_motif_nr.py",
+    "tests/nr/test_path_injection_restants_nr.py",
+    "tests/nr/test_personas_sante_intrusion_nr.py",
+    "tests/nr/test_pipeline_veille_motif_watch_nr.py",
+    "tests/nr/test_pipeline_veille_pas_veilleur_nr.py",
+    "tests/nr/test_pipelines_point_entree_options_reelles_nr.py",
+    "tests/nr/test_plateforme_build_declaree_nr.py",
+    "tests/nr/test_portail_cle_agent_es256_nr.py",
+    "tests/nr/test_porte_sommeil_nr.py",
+    "tests/nr/test_pouls_clients_du_lecteur_unique_nr.py",
+    "tests/nr/test_pouls_porte_capacite_nr.py",
+    "tests/nr/test_process_user_input_contrat_appel_nr.py",
+    "tests/nr/test_profil_communautaire_public_nr.py",
+    "tests/nr/test_promo_next_tray_nr.py",
+    "tests/nr/test_provider_ask_secret_guard_nr.py",
+    "tests/nr/test_proxy_refus_pare_feu_pas_auth_nr.py",
+    "tests/nr/test_ps_sandbox_env_liste_blanche_nr.py",
+    "tests/nr/test_ps_sandbox_jea_non_retrograde_nr.py",
+    "tests/nr/test_publication_depuis_runner_heberge_nr.py",
+    "tests/nr/test_pytest_warnings_actifs_nr.py",
+    "tests/nr/test_quality_gate_affichage_score_brut_nr.py",
+    "tests/nr/test_quality_gate_fatal_illisible_nr.py",
+    "tests/nr/test_ram_soi_exclut_pouls_perime_nr.py",
+    "tests/nr/test_rbac_audit_horodatage_utc_nr.py",
+    "tests/nr/test_rbac_list_entities_sql_lie_nr.py",
+    "tests/nr/test_readme_inventaire_observation_nr.py",
+    "tests/nr/test_readme_inventaire_preuves_nr.py",
+    "tests/nr/test_reaffectation_surface_respecte_capacite_nr.py",
+    "tests/nr/test_reference_interface_a_jour_nr.py",
+    "tests/nr/test_registre_route_task_sans_task_router_nr.py",
+    "tests/nr/test_regulateurs_single_flight_nr.py",
+    "tests/nr/test_rejeu_red_basetemp_nr.py",
+    "tests/nr/test_release_brouillon_avant_tag_nr.py",
+    "tests/nr/test_release_chaine_pousse_par_le_bot_nr.py",
+    "tests/nr/test_release_manifeste_licence_par_artefact_nr.py",
+    "tests/nr/test_release_par_pr_politique_nr.py",
+    "tests/nr/test_release_refus_brouillon_nr.py",
+    "tests/nr/test_releve_reglages_github_nr.py",
+    "tests/nr/test_remediation_pouls_sur_le_coeur_nr.py",
+    "tests/nr/test_repartiteur_exclut_executeur_defaillant_nr.py",
+    "tests/nr/test_reprise_prompt_guard_descriptor_bool_nr.py",
+    "tests/nr/test_reprise_ui_moulinette_cible_resultat_nr.py",
+    "tests/nr/test_ressource_delegation_context_nr.py",
+    "tests/nr/test_rien_produit_sous_contrat_nr.py",
+    "tests/nr/test_rotation_echec_ecriture_nr.py",
+    "tests/nr/test_route_taches_via_cascade_nr.py",
+    "tests/nr/test_router_add_key_au_coffre_nr.py",
+    "tests/nr/test_rsp_decision_par_action_nr.py",
+    "tests/nr/test_rsp_ring4_exec_refuse_nr.py",
+    "tests/nr/test_runas_mode_confiance_nr.py",
+    "tests/nr/test_runner_selfhosted_non_reutilise_pour_publier_nr.py",
+    "tests/nr/test_scan_securite_ci_bloquant_nr.py",
+    "tests/nr/test_sec_cmp_003_intention_gate_dispatch_nr.py",
+    "tests/nr/test_secret_egress_saisie_echo_nr.py",
+    "tests/nr/test_secrets_set_saisie_masquee_nr.py",
+    "tests/nr/test_sequestre_cle_backup_prive_nr.py",
+    "tests/nr/test_session_fiche_cablage_nr.py",
+    "tests/nr/test_session_vers_fiche_nr.py",
+    "tests/nr/test_snn_selftest_zero_epoch_nr.py",
+    "tests/nr/test_spatial_cache_json_nr.py",
+    "tests/nr/test_sqlcipher_cle_passphrase_nr.py",
+    "tests/nr/test_ssh_cle_hote_epinglee_nr.py",
+    "tests/nr/test_stack_trace_next_nr.py",
+    "tests/nr/test_statebus_agy_lancement_nr.py",
+    "tests/nr/test_statebus_agy_stream_nr.py",
+    "tests/nr/test_statebus_agy_usage_reel_nr.py",
+    "tests/nr/test_statusline_sans_fenetre_nr.py",
+    "tests/nr/test_suite_pure_sur_pr_nr.py",
+    "tests/nr/test_swarm_sse_borne_nr.py",
+    "tests/nr/test_task_router_deprecie_nr.py",
+    "tests/nr/test_task_status_reaff_inconnu_nr.py",
+    "tests/nr/test_tirage_rsi_previol_quota_nr.py",
+    "tests/nr/test_tls_serveurs_pfs_nr.py",
+    "tests/nr/test_tmp_drafts_non_purgeable_nr.py",
+    "tests/nr/test_trame_identique_transports_nr.py",
+    "tests/nr/test_transitions_taches_au_journal_nr.py",
+    "tests/nr/test_transitoires_jamais_livres_nr.py",
+    "tests/nr/test_tunnel_launch_ressource_absente_nr.py",
+    "tests/nr/test_ui_generate_meta_echappee_nr.py",
+    "tests/nr/test_vitrine_coherente_nr.py",
+    "tests/nr/test_web_hub_famille4_xss_nr.py",
+    "tests/nr/test_web_hub_pas_de_trace_exposee_nr.py",
+    "tests/nr/test_whoami_trois_etats_nr.py",
+    "tests/nr/test_workflows_sans_injection_nr.py",
+    "tests/nr/test_xss_dom_web_hub_nr.py",
+    "tests/nr/test_zmq_enveloppe_v1_nr.py",
+    # 20/12 : les 6 rouges du meme triage, corriges en 8f6b1a354 (rejeu 107 verts job_a25808b4ab04) ; pre-vol RED
+    # sans eux (job_07915c2947a0).
+    "tests/nr/test_aucune_lecture_secret_hors_coffre_nr.py",
+    "tests/nr/test_bac_refus_hors_windows_nr.py",
+    "tests/nr/test_docs_controle_source_nr.py",
+    "tests/nr/test_pas_de_tempfile_mktemp_nr.py",
+    "tests/nr/test_porte_thalamique_nr.py",
+    "tests/nr/test_tag_refuse_sans_suite_pure_verte_nr.py",
+    # 20/12 : cliquet de couverture (etage 0 FAIL, job_57e4a0d0b48c) -- forge_banc_superviseur_cycle_vie sans NR.
 ]
 
 # ── tests d'APPUI generes ────────────────────────────────────────────────────
@@ -5359,7 +5624,8 @@ def _anergie_detail(cle: str) -> str:
 
 _DOMAINES_CRITIQUES = ("gitleaks", "pip-audit", "archi-lint", "golden-rules",
                        "duplication", "license", "capacites",
-                       "ui-acceptance", "integration", "ast-bunker")
+                       "ui-acceptance", "integration", "ast-bunker",
+                       "workflows")
 _SUPPLEANTS = {
     "gitleaks": "pre-commit secret-guard (hook Nokido, scanne chaque commit)",
     # `forge_golden_rules_ast` a ete ecrit POUR remplacer semgrep, devenu aveugle
@@ -6234,19 +6500,29 @@ class _GestionnaireBailPriorite:
         global _BAIL_ACTIF
         if not self._est_proprietaire:
             return False
+        # ruff B012 (19/12) : le `return` place dans `finally` avalait EN SILENCE toute exception de l'arret du
+        # battement. Meme comportement (la sortie du contexte reste prioritaire), mais l'erreur est journalisee.
+        erreur = None
         try:
             if self._stop is not None:
                 self._stop.set()
             if self._thread is not None and self._thread.is_alive():
                 self._thread.join(timeout=2.0)
+        except BaseException as exc:  # noqa: BLE001 -- repropagee plus bas si aucun contexte ne la prend
+            erreur = exc
+        try:
+            if self._ctx is not None:
+                if erreur is not None:
+                    __import__("logging").getLogger(__name__).warning(
+                        "arret du battement du bail en echec (%s) : sortie du contexte prioritaire",
+                        type(erreur).__name__)
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
         finally:
-            try:
-                if self._ctx is not None:
-                    return self._ctx.__exit__(exc_type, exc_val, exc_tb)
-            finally:
-                with _BAIL_VERROU:
-                    if _BAIL_ACTIF is not None and _BAIL_ACTIF.get("gestionnaire") is self:
-                        _BAIL_ACTIF = None
+            with _BAIL_VERROU:
+                if _BAIL_ACTIF is not None and _BAIL_ACTIF.get("gestionnaire") is self:
+                    _BAIL_ACTIF = None
+        if erreur is not None:
+            raise erreur
         return False
 
 
@@ -7309,6 +7585,26 @@ def _reserver_ram_suite(shards: int, reserver=None, *,
     return n, res
 
 
+def _jouer_suite_pure_sous_ram(shards: int, resa: dict | None, *, lancer, rendre, inconclus: list,
+                               results: list) -> tuple:
+    """CI-RAM-SHARD-002 : decision de `_main_impl` apres `_reserver_ram_suite` -> (verdict, nom, res_blocs|None).
+
+    0 shard accorde : la suite n'est PAS lancee, ni verte ni rouge ; l'inconclus est BLOQUANT (le juge le rend
+    `GATE_NON_MESURE`) et rien n'est rendu (rien n'a ete pris). Sinon `lancer(shards)` puis la reservation est
+    TOUJOURS rendue, meme si le lancement leve. NR tests/nr/test_ci_hygiene_c10_nr.py."""
+    if not shards:
+        etat = (resa or {}).get("etat") or "INTERRUPTED_LOW_RAM"
+        print("  ⚠ %s : RAM insuffisante meme pour 1 shard (libre=%s Go < %.1f Go), suite NON lancee"
+              % (etat, (resa or {}).get("libre_go"), _SHARD_BUDGET_GO + _SHARD_MARGE_GO), flush=True)
+        inconclus.append(("pytest (suite pure)", True, None))
+        results.append(("pytest (suite pure) [%s — RAM]" % etat, False))
+        return True, "", None
+    try:
+        return None, None, lancer(shards)
+    finally:
+        rendre(resa)
+
+
 def _demander_reservation_hub(besoin: float, mini: float) -> dict:
     """La reservation s'execute DANS LE HUB. Hub injoignable ou refus : aucun levier, mais la RAM libre se mesure
     quand meme (et c'est DIT) ; illisible -> pas ok."""
@@ -8132,7 +8428,9 @@ _ETAT_SUITE = None
 # distincte de « qu'est-ce qui devait tourner ? » (le plan). Mesure 2026-09-19 :
 # une seule entree de PURE_TESTS separe un sha certifie d'un sha publie.
 _CONTRAT_CI = ("tools/ci_local.py", "tools/forge_ci_selection.py",
-               "tools/forge_ci_proof.py")
+               "tools/forge_ci_proof.py",
+               # PROV-REGLE-001 (lot C2) : le juge du lock et celui de la promotion jugent aussi la preuve.
+               "tools/forge_ci_lock.py", "tools/dist_promotion.py")
 
 
 # D — TELEMETRIE DE BLOC. Bornee : une preuve ne grossit pas sans fin.
@@ -8404,12 +8702,19 @@ def empreinte_contexte(entrees=None) -> dict:
     sans lui, une entree du contexte se relit comme une verrue et se supprime au
     premier menage."""
     import hashlib as _hashlib
-    entrees = _contexte_defaut() if entrees is None else list(entrees)
+    faits = {}
+    if entrees is None:
+        entrees = _contexte_defaut()
+        if entrees:
+            import importlib  # noqa: PLC0415
+            faits = importlib.import_module("forge_context_budget").faits_juges_profil()
     postes = {}
     for nom, chemin, motif in entrees:
         emp = _empreinte_fichier(chemin)
         postes[nom] = {"empreinte": emp, "etat": _etat_empreinte(emp),
                        "motif": motif}
+        if nom in faits:
+            postes[nom]["fait_juge"] = faits[nom]  # compare par `contexte_reprise` a la place des octets
     return {
         "postes": postes,
         # Deux runs du meme sha sous des comptes differents ne voient pas les
@@ -9015,8 +9320,12 @@ def etage0(worktree, sha: str, env: dict, proof_dir, base: str = "", executer=su
                        "motif": "registre %s illisible (%s)" % (REGISTRE_CLIQUETS, type(e).__name__)})
         verdict = "FAIL"
     if prevus:
+        # 21/12 : sans --basetemp, pytest prend le Temp PARTAGE du profil ; son lien `pytest-current` peut appartenir
+        # a un autre compte -> PermissionError, FAIL en session owner pour un sha PASS sous le bac. Le dossier
+        # temporaire vit dans la preuve du run (NR tests/nr/test_etage0_basetemp_preuve_nr.py).
+        _bt = ["--basetemp=%s" % (Path(proof_dir) / "pytest_etage0_cliquets")] if proof_dir else []
         r = _jouer("cliquets (%d nodeids)" % len(prevus),
-                   ["-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", *prevus], True, _reste())
+                   ["-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", *_bt, *prevus], True, _reste())
         if r is not None:
             passes, autres = _nodeids_joues((r.stdout or "") + "\n" + (r.stderr or ""))
             if passes is None:
@@ -9110,12 +9419,13 @@ def _attendu_reprise(ref: str = "HEAD") -> tuple:
     attendu["tree"] = _out_t.split()[0] if _rc_t == 0 and _out_t else None
     details = None
     try:
-        from forge_ci_lock import fermeture, hash_lock, lire_lock, reconcilier
+        from forge_ci_lock import fermeture, hash_lock, hash_lock_v2, lire_lock, reconcilier
         _lock, _motif = lire_lock(_lock_juge())
         if _lock is None:
             details = _motif
         else:
             attendu["lock"] = hash_lock(_lock)
+            attendu["lock_v2"] = hash_lock_v2(_lock)  # PROV-LOCKH-001 : --hash= et index compris
             if _ENV_LOCK is not None and _ENV_LOCK.get("etat") != "ECHEC":
                 attendu["match"], details = _ENV_LOCK["match"], _ENV_LOCK.get("details")
             else:
@@ -9431,7 +9741,7 @@ def _trouver_binaire(nom: str, env_map: dict[str, str]) -> str | None:
 
 
 def run_workflows_gate(root: Path | None = None, env: dict[str, str] | None = None) -> int:
-    """Gate workflows : actionlint + zizmor --offline sur .github/workflows."""
+    """Gate workflows : actionlint + zizmor --offline sur .github."""
     base = Path(root) if root is not None else ROOT
     env_map = dict(os.environ)
     if env is not None:
@@ -9440,51 +9750,72 @@ def run_workflows_gate(root: Path | None = None, env: dict[str, str] | None = No
     try:
         actionlint_bin = _trouver_binaire("actionlint", env_map)
         zizmor_bin = _trouver_binaire("zizmor", env_map)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, OSError) as exc:
         print(f"ILLISIBLE : binaire absent ({exc})", flush=True)
         return RC_ILLISIBLE
-    if not actionlint_bin or not zizmor_bin:
-        manquants = [n for n, b in (("actionlint", actionlint_bin), ("zizmor", zizmor_bin)) if not b]
-        print(f"ILLISIBLE : binaire(s) absent(s) (NOKIDO_BIN/PATH) : {', '.join(manquants)}", flush=True)
+    manquants = [
+        n for n, b in (("actionlint", actionlint_bin), ("zizmor", zizmor_bin)) if not b
+    ]
+    if manquants:
+        details = ", ".join(f"{n} absent" for n in manquants)
+        print(f"ILLISIBLE : {details} (NOKIDO_BIN/PATH)", flush=True)
         return RC_ILLISIBLE
 
-    wf_dir = base / ".github" / "workflows"
-    yml_files = sorted(str(p) for p in wf_dir.glob("*.yml")) + sorted(str(p) for p in wf_dir.glob("*.yaml"))
+    dot_github = base / ".github"
+    wf_dir = dot_github / "workflows"
+    yml_files = sorted(str(p) for p in wf_dir.glob("*.yml")) + sorted(
+        str(p) for p in wf_dir.glob("*.yaml")
+    )
     if not yml_files:
         print("ILLISIBLE : aucun workflow dans .github/workflows", flush=True)
         return RC_ILLISIBLE
 
-    al_proc = subprocess.run(
-        [actionlint_bin, *yml_files],
-        cwd=str(base),
-        env=env_map,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=60,
-    )
+    try:
+        al_proc = subprocess.run(
+            [actionlint_bin, *yml_files],
+            cwd=str(base),
+            env=env_map,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"ILLISIBLE : actionlint inexecutable ({exc})", flush=True)
+        return RC_ILLISIBLE
+
     al_lines = [ln for ln in (al_proc.stdout or "").splitlines() if ln.strip()]
+    al_err_lines = [ln for ln in (al_proc.stderr or "").splitlines() if ln.strip()]
     if al_proc.returncode != 0 or al_lines:
-        print(f"actionlint : {len(al_lines)} constat(s) (rc={al_proc.returncode})", flush=True)
-        if al_proc.stdout:
-            print(al_proc.stdout.strip(), flush=True)
-        if al_proc.stderr:
-            print(al_proc.stderr.strip(), flush=True)
+        print(
+            f"actionlint : {len(al_lines)} constat(s) (rc={al_proc.returncode})",
+            flush=True,
+        )
+        for ln in al_lines[:20]:
+            print(f"  {ln}", flush=True)
+        for ln in al_err_lines[:10]:
+            print(f"  {ln}", flush=True)
 
     zm_cmd = [zizmor_bin, "--offline", "--format=json"]
-    zm_conf = base / ".github" / "zizmor.yml"
+    zm_conf = dot_github / "zizmor.yml"
     if zm_conf.exists():
         zm_cmd += ["--config", str(zm_conf)]
-    zm_proc = subprocess.run(
-        [*zm_cmd, str(wf_dir)],
-        cwd=str(base),
-        env=env_map,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=60,
-    )
+    try:
+        zm_proc = subprocess.run(
+            [*zm_cmd, str(dot_github)],
+            cwd=str(base),
+            env=env_map,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"ILLISIBLE : zizmor inexecutable ({exc})", flush=True)
+        return RC_ILLISIBLE
+
     zm_bloquants = 0
+    zm_diags: list[str] = []
     raw_json = (zm_proc.stdout or "").strip()
     if raw_json:
         try:
@@ -9495,23 +9826,45 @@ def run_workflows_gate(root: Path | None = None, env: dict[str, str] | None = No
                         continue
                     if item.get("suppressed"):
                         continue
-                    # Format reel zizmor 1.33.1 : determinations.severity (mesure 02/12). Liste BLANCHE :
-                    # une severite illisible n'est jamais comptee saine.
-                    sev = str((item.get("determinations") or {}).get("severity") or "").strip().lower()
+                    # Format reel zizmor 1.33.1 : determinations.severity (mesure 02/12).
+                    # Liste BLANCHE : une severite illisible n'est jamais comptee saine.
+                    sev = str(
+                        (item.get("determinations") or {}).get("severity") or ""
+                    ).strip().lower()
                     if not sev:
-                        print(f"ILLISIBLE : severite zizmor absente ({item.get('ident')})", flush=True)
+                        print(
+                            f"ILLISIBLE : severite zizmor absente ({item.get('ident')})",
+                            flush=True,
+                        )
                         return RC_ILLISIBLE
                     if sev in _ZIZMOR_SEVERITIES_BLOQUANTES:
                         zm_bloquants += 1
+                        ident = str(item.get("ident") or "?").strip()
+                        desc = str(item.get("desc") or "").strip()
+                        msg = f"[{sev}] {ident}: {desc}" if desc else f"[{sev}] {ident}"
+                        zm_diags.append(msg)
         except json.JSONDecodeError:
             print("ILLISIBLE : sortie JSON zizmor invalide", flush=True)
+            for ln in raw_json.splitlines()[:5]:
+                print(f"  {ln}", flush=True)
+            for ln in (zm_proc.stderr or "").splitlines()[:5]:
+                if ln.strip():
+                    print(f"  {ln}", flush=True)
             return RC_ILLISIBLE
     elif zm_proc.returncode != 0:
-        print(f"ILLISIBLE : zizmor rc={zm_proc.returncode} sans sortie JSON", flush=True)
+        print(
+            f"ILLISIBLE : zizmor rc={zm_proc.returncode} sans sortie JSON",
+            flush=True,
+        )
+        for ln in (zm_proc.stderr or "").splitlines()[:5]:
+            if ln.strip():
+                print(f"  {ln}", flush=True)
         return RC_ILLISIBLE
 
     if zm_bloquants > 0:
         print(f"zizmor : {zm_bloquants} constat(s) >= medium", flush=True)
+        for diag in zm_diags[:10]:
+            print(f"  {diag}", flush=True)
 
     if al_proc.returncode != 0 or al_lines or zm_bloquants > 0:
         return 1
@@ -10481,32 +10834,27 @@ def _main_impl() -> int:
                               % (len(_paralleles), len(_blocs_purs), _taille_bloc()),
                               flush=True)
                         _shards, _resa = _reserver_ram_suite(_shards_suite_pure(_turbo), attente_max_s=15.0)
+                        if _shards > 1:
+                            print("  [shards] %d bloc(s) en %d processus pytest isoles (JUnit et basetemp par bloc)"
+                                  % (len(_blocs_purs), _shards), flush=True)
+                        # CI-RAM-SHARD-002 : meme 1 shard ne tient pas -> NON lancee, BLOQUANT ; sinon lancee puis
+                        # la reservation est rendue (decision isolee pour etre jouee par un NR).
+                        _v_ram, _n_ram, _res_blocs = _jouer_suite_pure_sous_ram(
+                            _shards, _resa,
+                            lancer=lambda _n: _lancer_blocs_suite_pure(
+                                ROOT, _blocs_purs, _btmp.parent, _btmp, plug,
+                                {"PYTHONPATH": str(ROOT / "app"),
+                                 "LAFORGE_SQLITE_BUSY_MS": "9000",
+                                 "NOKIDO_FAULTHANDLER_DIR": str(_fh_dir),
+                                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **_impacte_env},
+                                nom=_nom, timeout=30, args_extra=_impacte_args,
+                                veilleur=(300, lambda _d=_fh_dir: _diag_worker_mort(_d)),
+                                fusion=_xml, paralleles=_n,
+                                collecter=_collecter_attendus),
+                            rendre=_rendre_ram_suite, inconclus=_INCONCLUS, results=results)
                         if not _shards:
-                            # Meme 1 shard ne tient pas : on ne lance pas. Ni vert ni rouge, et BLOQUANT.
-                            _etat_ram = (_resa or {}).get("etat") or "INTERRUPTED_LOW_RAM"
-                            print("  ⚠ %s : RAM insuffisante meme pour 1 shard (libre=%s Go < %.1f Go), suite NON lancee"
-                                  % (_etat_ram, (_resa or {}).get("libre_go"), _SHARD_BUDGET_GO + _SHARD_MARGE_GO),
-                                  flush=True)
-                            _INCONCLUS.append(("pytest (suite pure)", True, None))
-                            results.append(("pytest (suite pure) [%s — RAM]" % _etat_ram, False))
-                            _verdict, _nom = True, ""
+                            _verdict, _nom = _v_ram, _n_ram
                         else:
-                            if _shards > 1:
-                                print("  [shards] %d bloc(s) en %d processus pytest isoles (JUnit et basetemp par bloc)"
-                                      % (len(_blocs_purs), _shards), flush=True)
-                            try:
-                                _res_blocs = _lancer_blocs_suite_pure(
-                                    ROOT, _blocs_purs, _btmp.parent, _btmp, plug,
-                                    {"PYTHONPATH": str(ROOT / "app"),
-                                     "LAFORGE_SQLITE_BUSY_MS": "9000",
-                                     "NOKIDO_FAULTHANDLER_DIR": str(_fh_dir),
-                                     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", **_impacte_env},
-                                    nom=_nom, timeout=30, args_extra=_impacte_args,
-                                    veilleur=(300, lambda _d=_fh_dir: _diag_worker_mort(_d)),
-                                    fusion=_xml, paralleles=_shards,
-                                    collecter=_collecter_attendus)
-                            finally:
-                                _rendre_ram_suite(_resa)
                             _PREUVE_TESTS.clear()
                             _PREUVE_TESTS.update(_res_blocs)
                             _blocs = dict(_res_blocs["blocs"])
@@ -11303,6 +11651,9 @@ def capture_depuis_worktree(proof_root, target_sha=None, execution_id=None) -> t
     # Illisible -> None, et la reprise ne se fera alors que par le sha.
     _arbre = _g(["rev-parse", "HEAD^{tree}"])
     ctx["tree"] = _arbre.stdout.strip() if _arbre.returncode == 0 else None
+    # PROV-GIT-001 : les parents du commit juge voyagent avec la preuve. [] = commit racine MESURE ; illisible -> None.
+    _par = _g(["rev-parse", "HEAD^@"])
+    ctx["parents"] = _par.stdout.split() if _par.returncode == 0 else None
     ctx["detached"] = _g(["symbolic-ref", "-q", "HEAD"]).returncode != 0
 
     if target_sha and not ctx["head"].startswith(str(target_sha).strip()):
@@ -11364,6 +11715,21 @@ def _gates_fautifs(noms, etat: str) -> list:
             for n in (noms or [])]
 
 
+_EXECUTION_ID_LOCAL = None
+
+
+def _execution_id_local() -> str:
+    """PROV-EXEC-001 (lot C2, correctif 17/12) : identifiant d'execution d'une CI locale lancee SANS
+    NOKIDO_EXECUTION_ID. Sans lui la preuve (schema 3, `execution_id` requis) ne serait jamais certifiable. uuid4,
+    UN par process (un run = un identifiant). Jamais ecrit dans os.environ : la variable bascule `basetemp_reference`
+    et `basetemp_exclusif` en mode preuve."""
+    global _EXECUTION_ID_LOCAL
+    if not _EXECUTION_ID_LOCAL:
+        import uuid as _uuid
+        _EXECUTION_ID_LOCAL = str(_uuid.uuid4())
+    return _EXECUTION_ID_LOCAL
+
+
 def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
                      target_sha=None, execution_id=None, gates_fautifs=None) -> None:
     """A3 — le verdict devient un ARTEFACT PORTABLE, sur TOUS les chemins de sortie.
@@ -11385,7 +11751,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
     import os as _os
     ctx = ctx or {}
     target_sha = target_sha or _os.environ.get("NOKIDO_TARGET_SHA")
-    execution_id = execution_id or _os.environ.get("NOKIDO_EXECUTION_ID")
+    execution_id = execution_id or _os.environ.get("NOKIDO_EXECUTION_ID") or _execution_id_local()
     try:
         from forge_ci_proof import (certifie, ecrire, hash_canonique, hash_contrat,
                                     hash_plan, manifeste)
@@ -11432,13 +11798,13 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
     # y correspond. Sans elle, `dependency_lock_hash` affirmerait quelque chose
     # sur un FICHIER. Avec un laforge_py314 PERMANENT partage avec le hub vivant,
     # c'est exactement l'ecart a mesurer.
-    _lock_hash, _match = None, None
+    _lock_hash, _lock_hash_v2, _match = None, None, None
     # Le DETAIL voyage avec la preuve (2026-10-14) : le runner du poste sortait DIVERGENT sans qu'on puisse dire
     # pourquoi -- l'ecart n'etait qu'imprime, et le journal GitHub n'est lisible qu'apres coup, tronque. Un verdict
     # qui ne nomme pas son ecart oblige a le re-mesurer ailleurs, sous un autre compte, donc a cote.
     _dependances = None
     try:
-        from forge_ci_lock import fermeture, hash_lock, lire_lock, reconcilier
+        from forge_ci_lock import fermeture, hash_lock, hash_lock_v2, lire_lock, reconcilier
         _lock, _motif_lock = lire_lock(_lock_juge())
         if _lock is None:
             _match = "ILLISIBLE"
@@ -11446,6 +11812,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
                   % _motif_lock)
         else:
             _lock_hash = hash_lock(_lock)
+            _lock_hash_v2 = hash_lock_v2(_lock)  # PROV-LOCKH-001 : v1 gelee, v2 couvre --hash= et index
             if _ENV_LOCK is not None:
                 # CI-ENV-PREUVE-003 : on reconcilie l'env QUI A SERVI, pas celui du process.
                 _match, _det = _ENV_LOCK["match"], _ENV_LOCK["details"]
@@ -11493,6 +11860,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         target_sha=target_sha,
         observed_head=ctx.get("head"),
         observed_tree=ctx.get("tree"),
+        observed_parents=ctx.get("parents"),
         process_state=process_state,
         certification_state=_cert_state,
         failure_stage=failure_stage,
@@ -11505,6 +11873,7 @@ def _ecrire_ci_proof(process_state, failure_stage=None, ctx=None,
         contexte_reprise_hash=_contexte_reprise(_ctx_env),
         proof_root=ctx.get("proof_root"), execution_id=execution_id,
         dependency_lock_hash=_lock_hash, dependency_match=_match,
+        dependency_lock_hash_v2=_lock_hash_v2,
         contrat_illisible=illisibles,
         # D : la telemetrie VOYAGE avec la preuve. Un journal affiche puis perdu
         # ne permet pas de comparer deux runs du meme sha — c'est exactement ce

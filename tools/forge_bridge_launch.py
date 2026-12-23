@@ -28,8 +28,20 @@ versionne, et le depot passe en public).
 
 CE FICHIER N'AGIT PAS A L'IMPORT.
 
+MEDIATION (17/12, SEC-COF-022, choix owner « Médier »). Quand CE lanceur tourne sous le principal de CONFIANCE
+(runAs `trusted`, `LaForgeTrusted`), il lit les SEULS secrets du profil, puis lance le SERVEUR sous un compte de BAC
+(`--compte-bac`, defaut : github -> sandbox-online, pair -> sandbox-offline) par `spawn_as_sandbox_jobbed`
+(primitive existante), environnement de l'enfant = liste blanche non secrete + valeurs du profil. Identifiants du
+bac absents ou illisibles, principal illisible, spawn en echec, compte effectif inattendu -> REFUS nomme, JAMAIS de
+repli (le serveur ne tourne jamais sous le compte de confiance). Hors principal de confiance : comportement inchange.
+
 API ajoutee depuis le 2026-09-22 (premiere ligne de la docstring de chaque symbole) :
 - `valeurs_pair` — Les secrets du connecteur des pairs, lus au coffre sous LEURS noms, poses sous ceux du serveur.
+- `compte_courant` — Nom du compte du JETON de ce processus (jamais USERNAME : l'environnement ment sous runAs).
+- `CompteBacIndisponible` — SEC-COF-022 : identifiants du compte de bac absents ou illisibles ; serveur REFUSE.
+- `compte_bac` — Le compte de bac du serveur, ou CompteBacIndisponible. Illisible n'est pas absent.
+- `environnement_mediee` — Environnement de l'enfant en mode medie : liste blanche NON secrete + valeurs du profil.
+- `lancer_dans_le_bac` — Lance le serveur sous le compte de bac et attend sa fin ; rend son code de sortie.
 """
 from __future__ import annotations
 
@@ -169,6 +181,180 @@ def commande(port: int = PORT_PAR_DEFAUT, passerelle: str = "github") -> list:
             "--transport", "http", "--port", str(port)]
 
 
+# --- MEDIATION SOUS LE PRINCIPAL DE CONFIANCE (17/12, SEC-COF-022) ----------------------------------------------------
+#
+# USER_TRUSTED de app/forge_sandbox_exec.py (Windows) et POSIX_TRUSTED de forge_sandbox_setup (NR : egalite verifiee).
+COMPTES_DE_CONFIANCE = ("LaForgeTrusted", "nokido-trusted")
+COMPTES_BAC = {"sandbox-online": True, "sandbox-offline": False}  # mode runAs -> online
+# Seul ce qui n'est PAS un secret traverse vers l'enfant (liste BLANCHE : une liste noire laisserait passer tout nom
+# inconnu -- jeton court du lanceur, cle posee par le superviseur). Le bloc d'environnement du compte de bac (TEMP,
+# USERPROFILE...) est pose par spawn_as_sandbox_jobbed lui-meme.
+# Reglages NON secrets lus par les serveurs (grep environ des 4 modules serveur, 17/12) : sans eux le serveur
+# demarrerait sans revocations, sans filtre IP, sans URL publique. NOKIDO_BRIDGE_HABILITATION (borne stdio) n'en est
+# PAS : c'est une habilitation, pas un reglage.
+_ENV_ADMIS = frozenset({
+    "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "NOKIDO_BRIDGE_OAUTH_CLIENTS", "NOKIDO_PAIR_PUBLIC_URL", "NOKIDO_BRIDGE_PUBLIC_URL",
+    "NOKIDO_PAIR_JOURNAL_CONSENTEMENT", "NOKIDO_PAIR_ETAT_DEMANDES", "NOKIDO_OAUTH_PASSERELLE",
+    "NOKIDO_BRIDGE_OAUTH", "NOKIDO_BRIDGE_OAUTH_DUREE_S", "NOKIDO_BRIDGE_OAUTH_DUREE_SUITE_S",
+    "NOKIDO_BRIDGE_REVOKED", "NOKIDO_BRIDGE_IP_FILTER", "NOKIDO_BRIDGE_ALLOWED_IPS",
+    "NOKIDO_BRIDGE_TRUSTED_PROXIES", "NOKIDO_BRIDGE_EXIGER_HABILITATION", "NOKIDO_BRIDGE_TRANSPORT",
+    "NOKIDO_BRIDGE_HTTP_PORT",
+})
+_ENV_ADMIS_PREFIXES = ("PYTHON",)
+
+
+def _sandbox_exec():
+    """app/forge_sandbox_exec, importe a la demande (branche medie seulement)."""
+    if str(racine()) not in sys.path:
+        sys.path.insert(0, str(racine()))
+    from nokido_agent.app import forge_sandbox_exec
+    return forge_sandbox_exec
+
+
+#: Choix owner 17/12 « superviseur SYSTEM » : LaForge-Master (supervisor.ts) est un service NSSM LocalSystem (registre
+#: ObjectName, job_16dae46d5136) ; un service SANS runAs est lance par lui sous ce compte. SYSTEM lit .sandbox_creds et
+#: detient les privileges de CreateProcessAsUser, ce que LaForgeTrusted n'a pas : il est donc principal mediateur.
+SID_SYSTEME = "S-1-5-18"
+
+
+def jeton_systeme() -> bool:
+    """Le JETON de ce processus est-il LocalSystem ? Compare le SID, jamais le nom (localise : « Systeme » sur un
+    Windows francais -- une comparaison par nom laisserait le serveur expose sous SYSTEM). Hors Windows : False (aucune
+    mediation sous root). Leve si illisible."""
+    if os.name != "nt":
+        return False
+    import win32api
+    import win32security
+    jeton = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    try:
+        sid = win32security.GetTokenInformation(jeton, win32security.TokenUser)[0]
+    finally:
+        jeton.Close()
+    return win32security.ConvertSidToStringSid(sid) == SID_SYSTEME
+
+
+def compte_courant() -> str:
+    """Nom du compte du JETON de ce processus (jamais USERNAME : l'environnement ment sous runAs).
+
+    Le lanceur runAs replie l'environnement du superviseur (SYSTEM) par-dessus celui du compte lance : `USERNAME` et
+    `getpass.getuser()` nommeraient le mauvais principal. Leve si illisible."""
+    if os.name == "nt":
+        import win32api
+        return str(win32api.GetUserName())
+    import pwd
+    return pwd.getpwuid(os.geteuid()).pw_name
+
+
+def _identifiants_bac() -> dict:
+    return _sandbox_exec()._load_creds()
+
+
+def _purger_creds() -> None:
+    """Phase 23A (forge_sandbox_exec l.185) : identifiants dechiffres purges apres usage -- ce lanceur vit aussi
+    longtemps que le serveur ; le mot de passe de LaForgeTrusted ne doit pas y rester en memoire."""
+    try:
+        _sandbox_exec().purge_creds_cache()
+    except Exception:  # noqa: BLE001 — muet-ok : purge best-effort, le cache expire de lui-meme (TTL 30 s)
+        pass
+
+
+class CompteBacIndisponible(RuntimeError):
+    """SEC-COF-022 : identifiants du compte de bac absents ou illisibles ; serveur REFUSE.
+
+    Jamais de repli : lancer le serveur sous le compte de confiance lui donnerait le coffre."""
+
+
+def compte_bac(online: bool) -> str:
+    """Le compte de bac du serveur, ou CompteBacIndisponible. Illisible n'est pas absent."""
+    fse = _sandbox_exec()
+    compte = fse.USER_ONLINE if online else fse.USER_OFFLINE
+    try:
+        connus = _identifiants_bac()
+        present = bool(connus.get(compte))
+    except Exception as exc:  # noqa: BLE001 -- illisible : refus DIT illisible (UNKNOWN != NO)
+        raise CompteBacIndisponible(
+            f"MEDIATION_BAC_ILLISIBLE : identifiants du bac illisibles depuis ce processus ({type(exc).__name__}) -- "
+            f"presence de {compte} INCONNUE ; serveur REFUSE (aucun repli sous le compte de confiance)") from None
+    finally:
+        _purger_creds()
+    if not present:
+        raise CompteBacIndisponible(
+            f"MEDIATION_BAC_ABSENT : {compte} non provisionne ; serveur REFUSE (aucun repli sous le compte de "
+            f"confiance) -- geste owner : tools/forge_sandbox_setup.py en console admin")
+    return compte
+
+
+def environnement_mediee(valeurs: dict, base=None, registre=REGISTRE_PAR_DEFAUT) -> dict:
+    """Environnement de l'enfant en mode medie : liste blanche NON secrete + valeurs du profil."""
+    source = os.environ if base is None else base
+    admis = {k: v for k, v in source.items()
+             if k.upper() in _ENV_ADMIS or k.upper().startswith(_ENV_ADMIS_PREFIXES)}
+    return environnement(valeurs, base=admis, registre=registre)
+
+
+class _EnvironSeul:
+    """`os.environ` remplace par `env` le temps du spawn : spawn_as_sandbox_jobbed replie os.environ dans l'enfant
+    (forge_sandbox_exec, bloc d'environnement) ; ce processus ne fait que lancer et attendre. Restaure a la sortie."""
+
+    def __init__(self, env: dict):
+        self.env, self.avant = env, None
+
+    def __enter__(self):
+        self.avant = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.env)
+
+    def __exit__(self, *_exc):
+        os.environ.clear()
+        os.environ.update(self.avant)
+
+
+def _spawn_bac(commande: str, online: bool = False, cwd=None, user=None) -> dict:
+    return _sandbox_exec().spawn_as_sandbox_jobbed(commande, online=online, cwd=cwd, user=user,
+                                                   environ=os.environ)  # explicite : celui pose par _EnvironSeul
+
+
+def _attendre_enfant(spawned: dict) -> int:
+    import win32event
+    import win32process
+    win32event.WaitForSingleObject(spawned["_proc"], win32event.INFINITE)
+    return int(win32process.GetExitCodeProcess(spawned["_proc"]))
+
+
+def _abandonner(spawned: dict) -> None:
+    """Ferme le job (KILL_ON_JOB_CLOSE) : l'enfant lance sous un compte inattendu meurt."""
+    job = (spawned or {}).get("_job")
+    if job is not None:
+        try:
+            import win32api
+            win32api.CloseHandle(job)
+        except Exception:  # noqa: BLE001 — muet-ok : le refus est dit par l'appelant
+            pass
+
+
+def lancer_dans_le_bac(cmd: list, env: dict, online: bool, attendu: str) -> int:
+    """Lance le serveur sous le compte de bac et attend sa fin ; rend son code de sortie.
+
+    Leve CompteBacIndisponible si le spawn echoue ou si le compte effectif differe de `attendu` (aucun repli)."""
+    commande_txt = subprocess.list2cmdline([str(c) for c in cmd])
+    try:
+        with _EnvironSeul(env):
+            spawned = _spawn_bac(commande_txt, online=online, cwd=str(racine()))
+    except Exception as exc:  # noqa: BLE001 -- motif sans valeur : le type et le message de la primitive
+        raise CompteBacIndisponible(f"MEDIATION_SPAWN_ECHEC sous {attendu} : {type(exc).__name__}: {exc}") from None
+    finally:
+        _purger_creds()
+    effectif = str((spawned or {}).get("sandbox_user") or "")
+    if effectif != attendu:
+        _abandonner(spawned)
+        raise CompteBacIndisponible(f"MEDIATION_COMPTE_INATTENDU : serveur sous {effectif or '?'} au lieu de "
+                                    f"{attendu} ; enfant abandonne (job ferme)")
+    print(f"serveur lance sous {effectif} (pid {spawned.get('pid')})", file=sys.stderr)
+    return _attendre_enfant(spawned)
+
+
 def valeurs_pair() -> dict:
     """Les secrets du connecteur des pairs, lus au coffre sous LEURS noms, poses sous ceux du serveur."""
     attendu, au_coffre = PROFIL_PAIR["exigee"]
@@ -186,7 +372,41 @@ def main(argv=None) -> int:
                     help="github (defaut, inchange) ou pair (connecteur des pairs cloud)")
     ap.add_argument("--dry-run", action="store_true",
                     help="verifie les secrets et imprime la commande, sans lancer")
+    ap.add_argument("--compte-bac", choices=tuple(COMPTES_BAC), default=None,
+                    help="mode medie (lanceur sous le compte de confiance) : compte de bac du serveur ; defaut "
+                         "github -> sandbox-online, pair -> sandbox-offline")
     a = ap.parse_args(argv)
+
+    # SEC-COF-022 : le principal est lu dans le JETON, AVANT toute lecture du coffre. Illisible -> refus (on ne sait
+    # pas si l'on est le compte de confiance : lancer en direct pourrait mettre le serveur sous ce compte).
+    try:
+        principal = compte_courant()
+        systeme = jeton_systeme()
+    except Exception as exc:  # noqa: BLE001
+        print(f"REFUS : MEDIATION_PRINCIPAL_ILLISIBLE ({type(exc).__name__}) -- compte de ce lanceur inconnu ; "
+              f"serveur non lance (aucun repli)", file=sys.stderr)
+        return 1
+    medie = systeme or principal.lower() in {c.lower() for c in COMPTES_DE_CONFIANCE}
+    online = COMPTES_BAC[a.compte_bac] if a.compte_bac else (a.passerelle == "github")
+    # Nom distinct : la boucle des alias du profil github rebinde `attendu` plus bas (defaut vu au NR, 17/12).
+    compte_serveur = None
+    if medie:
+        try:
+            compte_serveur = compte_bac(online)  # AVANT le coffre : aucun secret lu pour un lancement refuse
+        except CompteBacIndisponible as exc:
+            print(f"REFUS : {exc}", file=sys.stderr)
+            return 1
+        print(f"mediation : lanceur sous {principal}, serveur sous {compte_serveur}", file=sys.stderr)
+
+    def _lancer(cmd, valeurs, registre):
+        if not medie:
+            return subprocess.call(cmd, env=environnement(valeurs, registre=registre), cwd=str(racine()))
+        try:
+            return lancer_dans_le_bac(cmd, environnement_mediee(valeurs, registre=registre), online,
+                                      compte_serveur)
+        except CompteBacIndisponible as exc:
+            print(f"REFUS : {exc}", file=sys.stderr)
+            return 1
 
     if a.passerelle == "pair":
         valeurs = valeurs_pair()
@@ -208,7 +428,7 @@ def main(argv=None) -> int:
         if a.dry_run:
             print("DRY-RUN : rien n'a ete lance", file=sys.stderr)
             return 0
-        return subprocess.call(cmd, env=env, cwd=str(racine()))
+        return _lancer(cmd, valeurs, PROFIL_PAIR["registre"])
 
     a.port = a.port or PORT_PAR_DEFAUT
     valeurs = {nom: lire(nom) for nom in (EXIGEE,) + OPTIONNELLES}
@@ -236,7 +456,7 @@ def main(argv=None) -> int:
     if a.dry_run:
         print("DRY-RUN : rien n'a ete lance", file=sys.stderr)
         return 0
-    return subprocess.call(cmd, env=env, cwd=str(racine()))
+    return _lancer(cmd, valeurs, REGISTRE_PAR_DEFAUT)
 
 
 if __name__ == "__main__":
