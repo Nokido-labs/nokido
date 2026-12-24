@@ -486,15 +486,141 @@
    "inconnus": 0,
    "jour": "2026-12-15",
    "workflow": "installation-complete.yml"
+  },
+  "51388702102": {
+   "comptes": {
+    "netcfg-agent": 4,
+    "netcfg-agent-mcp": 4,
+    "pack": 2
+   },
+   "inconnus": 0,
+   "jour": "2026-12-23",
+   "workflow": "installation-complete.yml"
+  },
+  "51535325290": {
+   "comptes": {
+    "netcfg-agent": 3,
+    "netcfg-agent-mcp": 3
+   },
+   "inconnus": 0,
+   "jour": "2026-12-24",
+   "workflow": "installation-complete.yml"
   }
  },
  "dernier": {
-  "ci_runs": {},
-  "date": "2026-12-23",
+  "ci_runs": {
+   "51388702102": {
+    "comptes": {
+     "netcfg-agent": 4,
+     "netcfg-agent-mcp": 4,
+     "pack": 2
+    },
+    "inconnus": 0,
+    "jour": "2026-12-23",
+    "workflow": "installation-complete.yml"
+   },
+   "51535325290": {
+    "comptes": {
+     "netcfg-agent": 3,
+     "netcfg-agent-mcp": 3
+    },
+    "inconnus": 0,
+    "jour": "2026-12-24",
+    "workflow": "installation-complete.yml"
+   }
+  },
+  "codeberg": {
+   "archives_par_tag": {
+    "v0.20.10": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.11": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.12": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.14": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.15": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.16": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.17": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.4": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.5": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.7": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.8": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.20.9": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.21.0": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.22.0": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.23.0": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "v0.23.1": {
+     "tar_gz": 0,
+     "zip": 0
+    }
+   },
+   "archives_par_type": {
+    "tar_gz": 0,
+    "zip": 0
+   },
+   "assets": {},
+   "assets_total": 0,
+   "depot": "Naarob/nokido-public",
+   "etats": {
+    "archives": "MESUREE",
+    "archives_tar_gz": "MESUREE",
+    "archives_zip": "MESUREE",
+    "assets": "MESUREE",
+    "etoiles": "MESUREE",
+    "forks": "MESUREE",
+    "watchers": "MESUREE"
+   },
+   "etoiles": 0,
+   "forks": 0,
+   "manques": {},
+   "watchers": 1
+  },
+  "date": "2026-12-24",
+  "depot": "Nokido-labs/nokido",
   "etoiles": 1,
   "manques": {
-   "pypi:netcfg-agent": "HTTPError: HTTP Error 429: Too Many Requests",
-   "pypi:netcfg-agent-mcp": "HTTPError: HTTP Error 429: Too Many Requests",
    "trafic": "pas de jeton STATS_TOKEN : trafic NON mesure"
   },
   "organisme": {
@@ -505,7 +631,9 @@
    "sha": "0690e3a84"
   },
   "pypi_30j": {
-   "nokido-agent": 347
+   "netcfg-agent": 78,
+   "netcfg-agent-mcp": 113,
+   "nokido-agent": 352
   },
   "pypi_jours": {
    "netcfg-agent": {
@@ -542,7 +670,8 @@
     "2026-12-15": 6,
     "2026-12-16": 2,
     "2026-12-21": 3,
-    "2026-12-22": 1
+    "2026-12-22": 1,
+    "2026-12-23": 6
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 17,
@@ -578,7 +707,8 @@
     "2026-12-15": 6,
     "2026-12-16": 2,
     "2026-12-21": 3,
-    "2026-12-22": 1
+    "2026-12-22": 1,
+    "2026-12-23": 6
    },
    "nokido-agent": {
     "2026-10-04": 14,
@@ -662,7 +792,8 @@
     "2026-12-18": 1,
     "2026-12-19": 1,
     "2026-12-21": 3,
-    "2026-12-22": 2
+    "2026-12-22": 2,
+    "2026-12-23": 3
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 94,
@@ -722,7 +853,8 @@
     "2026-12-19": 1,
     "2026-12-20": 3,
     "2026-12-21": 4,
-    "2026-12-22": 3
+    "2026-12-22": 3,
+    "2026-12-23": 4
    },
    "nokido-agent": {
     "2026-10-04": 1742,
@@ -799,16 +931,37 @@
     "2026-12-19": 7,
     "2026-12-20": 2,
     "2026-12-21": 8,
-    "2026-12-22": 15
+    "2026-12-22": 15,
+    "2026-12-23": 8
    }
   },
   "releases": {
    "n": 16,
-   "total": 764
+   "par_version": {
+    "v0.20.10": 26,
+    "v0.20.11": 18,
+    "v0.20.12": 41,
+    "v0.20.14": 132,
+    "v0.20.15": 66,
+    "v0.20.16": 38,
+    "v0.20.17": 44,
+    "v0.20.4": 16,
+    "v0.20.5": 16,
+    "v0.20.8": 8,
+    "v0.20.9": 41,
+    "v0.21.0": 90,
+    "v0.22.0": 110,
+    "v0.23.0": 0,
+    "v0.23.1": 120,
+    "v0.23.2": 1
+   },
+   "total": 767
   },
   "runs_ci": {
    "2026-12-11": 1,
-   "2026-12-15": 1
+   "2026-12-15": 1,
+   "2026-12-23": 1,
+   "2026-12-24": 1
   }
  },
  "jours": {
@@ -1519,6 +1672,109 @@
     "netcfg-agent-mcp": 3,
     "nokido-agent": 15
    }
+  },
+  "2026-12-23": {
+   "pypi": {
+    "netcfg-agent": 6,
+    "netcfg-agent-mcp": 6
+   },
+   "pypi_robots": {
+    "netcfg-agent": 3,
+    "netcfg-agent-mcp": 4,
+    "nokido-agent": 8
+   },
+   "runs_ci": 1
+  },
+  "2026-12-24": {
+   "codeberg": {
+    "archives_par_tag": {
+     "v0.20.10": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.11": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.12": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.14": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.15": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.16": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.17": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.4": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.5": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.7": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.8": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.9": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.21.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.22.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.23.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.23.1": {
+      "tar_gz": 0,
+      "zip": 0
+     }
+    },
+    "archives_par_type": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "assets": {},
+    "assets_total": 0,
+    "depot": "Naarob/nokido-public",
+    "etats": {
+     "archives": "MESUREE",
+     "archives_tar_gz": "MESUREE",
+     "archives_zip": "MESUREE",
+     "assets": "MESUREE",
+     "etoiles": "MESUREE",
+     "forks": "MESUREE",
+     "watchers": "MESUREE"
+    },
+    "etoiles": 0,
+    "forks": 0,
+    "manques": {},
+    "watchers": 1
+   },
+   "runs_ci": 1
   }
  }
 }
