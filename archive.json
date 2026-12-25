@@ -508,27 +508,7 @@
   }
  },
  "dernier": {
-  "ci_runs": {
-   "51388702102": {
-    "comptes": {
-     "netcfg-agent": 4,
-     "netcfg-agent-mcp": 4,
-     "pack": 2
-    },
-    "inconnus": 0,
-    "jour": "2026-12-23",
-    "workflow": "installation-complete.yml"
-   },
-   "51535325290": {
-    "comptes": {
-     "netcfg-agent": 3,
-     "netcfg-agent-mcp": 3
-    },
-    "inconnus": 0,
-    "jour": "2026-12-24",
-    "workflow": "installation-complete.yml"
-   }
-  },
+  "ci_runs": {},
   "codeberg": {
    "archives_par_tag": {
     "v0.20.10": {
@@ -617,7 +597,7 @@
    "manques": {},
    "watchers": 1
   },
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "depot": "Nokido-labs/nokido",
   "etoiles": 1,
   "manques": {
@@ -631,9 +611,9 @@
    "sha": "0690e3a84"
   },
   "pypi_30j": {
-   "netcfg-agent": 78,
-   "netcfg-agent-mcp": 113,
-   "nokido-agent": 352
+   "netcfg-agent": 74,
+   "netcfg-agent-mcp": 111,
+   "nokido-agent": 345
   },
   "pypi_jours": {
    "netcfg-agent": {
@@ -671,7 +651,8 @@
     "2026-12-16": 2,
     "2026-12-21": 3,
     "2026-12-22": 1,
-    "2026-12-23": 6
+    "2026-12-23": 6,
+    "2026-12-24": 3
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 17,
@@ -708,7 +689,8 @@
     "2026-12-16": 2,
     "2026-12-21": 3,
     "2026-12-22": 1,
-    "2026-12-23": 6
+    "2026-12-23": 6,
+    "2026-12-24": 3
    },
    "nokido-agent": {
     "2026-10-04": 14,
@@ -793,7 +775,8 @@
     "2026-12-19": 1,
     "2026-12-21": 3,
     "2026-12-22": 2,
-    "2026-12-23": 3
+    "2026-12-23": 3,
+    "2026-12-24": 3
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 94,
@@ -932,7 +915,8 @@
     "2026-12-20": 2,
     "2026-12-21": 8,
     "2026-12-22": 15,
-    "2026-12-23": 8
+    "2026-12-23": 8,
+    "2026-12-24": 4
    }
   },
   "releases": {
@@ -1774,7 +1758,105 @@
     "manques": {},
     "watchers": 1
    },
+   "pypi": {
+    "netcfg-agent": 3,
+    "netcfg-agent-mcp": 3
+   },
+   "pypi_robots": {
+    "netcfg-agent": 3,
+    "nokido-agent": 4
+   },
    "runs_ci": 1
+  },
+  "2026-12-25": {
+   "codeberg": {
+    "archives_par_tag": {
+     "v0.20.10": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.11": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.12": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.14": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.15": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.16": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.17": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.4": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.5": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.7": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.8": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.9": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.21.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.22.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.23.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.23.1": {
+      "tar_gz": 0,
+      "zip": 0
+     }
+    },
+    "archives_par_type": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "assets": {},
+    "assets_total": 0,
+    "depot": "Naarob/nokido-public",
+    "etats": {
+     "archives": "MESUREE",
+     "archives_tar_gz": "MESUREE",
+     "archives_zip": "MESUREE",
+     "assets": "MESUREE",
+     "etoiles": "MESUREE",
+     "forks": "MESUREE",
+     "watchers": "MESUREE"
+    },
+    "etoiles": 0,
+    "forks": 0,
+    "manques": {},
+    "watchers": 1
+   }
   }
  }
 }
