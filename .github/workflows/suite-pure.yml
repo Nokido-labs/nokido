@@ -28,7 +28,7 @@ jobs:
   suite-pure:
     name: Suite pure ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -46,11 +46,13 @@ jobs:
         env:
           PYTHONUTF8: "1"
           PYTHONNOUSERSITE: "1"
-          # Bloquant sur main (rc reel) ; observation ailleurs (essai/**, dispatch d'une autre branche).
+          # Bloquant sur main ET sur une PR (rc reel) ; observation ailleurs (essai/**, dispatch d'une autre branche).
+          # 23/12 : la PR #16 etait verte alors que la suite echouait ; elle a rougi main une fois fusionnee.
           REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
         shell: bash
         run: |
-          if [ "$REF_NAME" = "main" ]; then
+          if [ "$REF_NAME" = "main" ] || [ "$EVENT_NAME" = "pull_request" ]; then
             python tools/forge_suite_pure_portable.py --sortie _suite_pure
           else
             python tools/forge_suite_pure_portable.py --sortie _suite_pure --observation

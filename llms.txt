@@ -12,4 +12,3 @@ Hub MCP central, routage par cas d'usage, fallback local, suivi de quota.
 - [README.md](README.md)
 - [docs/wiki/Home.md](docs/wiki/Home.md)
 - [docs/GLOSSAIRE.md](docs/GLOSSAIRE.md)
-- [docs/INDEX.md](docs/INDEX.md)

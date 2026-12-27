@@ -194,6 +194,16 @@ def test_un_venv_hors_miniforge_temoigne_par_son_interpreteur_de_base(monkeypatc
     assert hd._interpreteur_laforge_present() is True
 
 
+def test_une_installation_sans_miniforge_n_est_pas_declaree_sans_interpreteur(monkeypatch, tmp_path):
+    """Runner public et installations hors miniforge3 (23/12) : l'interpreteur qui porte ce code est present."""
+    courant = tmp_path / "Python314" / "python.exe"
+    monkeypatch.setattr(sys, "executable", str(courant))
+    monkeypatch.setattr(sys, "_base_executable", str(courant), raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "profil"))
+    assert hd._interpreteur_laforge_present() is True
+    assert hd._interpreteur_laforge_present(str(tmp_path / "absent.exe")) is False   # la declaration fait autorite
+
+
 def test_une_declaration_qui_pointe_dans_le_vide_est_signalee(tmp_path):
     """Une declaration explicite fait AUTORITE : on repond sur elle. Enchainer sur un
     candidat de repli masquerait le defaut de configuration qu'on veut lever."""

@@ -239,6 +239,9 @@ _ALLOWED_TOOLS = {
 
 MAX_PAYLOAD_BYTES = 512_000  # 512 KB max
 MAX_STRING_LEN = 16_000  # 16 KB max par string
+# Champs dont la valeur est ECRITE ou EXECUTEE : les couper corrompt un fichier ou un script (23/12 : governed_edit a
+# ecrit 16 000 octets sur 29 500 et repondu ok). Trop long = REFUSE et nomme ; les autres champs gardent la borne.
+_CHAMPS_JAMAIS_COUPES = frozenset({"content", "contenu", "blocks", "code", "command", "commande", "script_args", "texte"})
 
 
 # ── Validateurs ───────────────────────────────────────────────────────────────
@@ -271,6 +274,10 @@ def sanitize_string(value: str, field: str = "?", research_mode: bool = False) -
     if not isinstance(value, str):
         return True, str(value)
     if len(value) > MAX_STRING_LEN:
+        if field in _CHAMPS_JAMAIS_COUPES:
+            logger.warning("STRING_REFUSED field=%s len=%d", field, len(value))
+            return False, (f"champ '{field}' : {len(value)} caracteres, maximum {MAX_STRING_LEN}. Rien n'a ete ecrit "
+                           "ni execute : decouper en plusieurs appels (governed_edit : plusieurs `blocks`).")
         logger.warning("STRING_TRUNCATED field=%s len=%d", field, len(value))
         value = value[:MAX_STRING_LEN]
     patterns = _INJECTION_PATTERNS if research_mode else (_INJECTION_PATTERNS + _HEURISTIC_PATTERNS)

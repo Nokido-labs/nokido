@@ -1,6 +1,6 @@
 # Règles Nokido — socle commun à tous les agents clients
 
-Sections « DEPORTEE » : résumés d'avant resserrement dans [`docs/RULES_RESUMES_DEPORTES.md`](docs/RULES_RESUMES_DEPORTES.md).
+Sections « DEPORTEE » : résumés d'avant resserrement dans `docs/RULES_RESUMES_DEPORTES.md` (non publié).
 
 Source unique. Importé par `CLAUDE.md` (Claude Code) et `GEMINI.md` (AGY CLI)
 via `@import`. NE PAS dupliquer ce contenu dans les fichiers agents — éditer ICI.
@@ -10,7 +10,7 @@ Hub `:8766` avant tout fichier Read. GitHub sidecar `:9200` pour repos RAM.
 
 ## Vision partagée du corps de Nokido — SSoT anatomie (2026-07-14) — DEPORTEE
 
-[`docs/RULES_ANATOMIE_DU_CORPS.md`](docs/RULES_ANATOMIE_DU_CORPS.md)
+`docs/RULES_ANATOMIE_DU_CORPS.md` (non publié)
 
 - Carte organe -> module = census sandbox/workspace/organ_map_full.json (skill forge-anatomy) : la consulter AVANT d'affirmer qu'un module n'existe pas ou d'en créer un ; tout nouveau forge_*.py déclare __FORGE_COLOR__ = 'organe/role' (tools/forge_organ_declare.py).
 
@@ -95,7 +95,7 @@ explicite = destructif. Demander avant.
 
 ## Avant d'AGIR sur un diagnostic — 5 questions (2026-07-16) — DEPORTEE
 
-[`docs/RULES_AVANT_D_AGIR.md`](docs/RULES_AVANT_D_AGIR.md)
+`docs/RULES_AVANT_D_AGIR.md` (non publié)
 
 - Capteur neuf = SUSPECT : croiser avec le LOG de l'organe AVANT d'agir ; sonde de même dimension que l'affirmation (un fait temporel se réfute par un log) ; doute = S'ABSTENIR ; la propriété se DEMANDE à l'organe ; un garde peut être bon et son diagnostic faux — corriger le diagnostic, jamais contourner le garde.
 - Owner 28-31/10 : origine d'un processus PROUVÉE (parents → superviseur → journal, sinon ILLISIBLE) ; geste owner = commande déposée AU TRAY (`demander_ordre ordre=commande-deposer`), retirée dès qu'elle a tourné (`commande-faite`) ; décision owner = CHOIX MULTIPLE (`AskUserQuestion`, recommandée en premier) ; délégation cadrée à l'ENTRÉE (`docs/gabarits/CONSIGNE_DELEGATION_ENQUETE.md`) ; hygiène : ce qu'on réveille, on le rend ; pas de constat d'échec sans réparation.
@@ -106,31 +106,31 @@ explicite = destructif. Demander avant.
 
 ## Ne jamais conclure d'une source qui se tait (2026-07-30) — DEPORTEE
 
-[`docs/RULES_SOURCE_QUI_SE_TAIT.md`](docs/RULES_SOURCE_QUI_SE_TAIT.md)
+`docs/RULES_SOURCE_QUI_SE_TAIT.md` (non publié)
 
 - Trois états, jamais deux : vrai · faux · ILLISIBLE. Une IMPOSSIBILITÉ s'énonce APRÈS mesure, et aucune conclusion ne se tire d'un silence (findstr vide, ligne absente, rc seul) : chercher l'ARTEFACT qui prouve. Avant une enquête : forge_symptom_index --ask <symptome>.
 
 ## Une sonde unique ne décide pas — contradiction par les observateurs (2026-09-01) — DEPORTEE
 
-[`docs/RULES_SONDE_UNIQUE.md`](docs/RULES_SONDE_UNIQUE.md)
+`docs/RULES_SONDE_UNIQUE.md` (non publié)
 
 - Aucune décision coûteuse ou irréversible sur un signal UNIQUE quand plusieurs observateurs existent : chercher ce qui CONTREDIT (CPU, WAL, PID, progression) ; embedding IS NULL n'est jamais FAILED.
 
 ## Un garde branché sur un signal que PERSONNE n'émet (2026-07-30) — DEPORTEE
 
-[`docs/RULES_GARDE_SANS_EMETTEUR.md`](docs/RULES_GARDE_SANS_EMETTEUR.md)
+`docs/RULES_GARDE_SANS_EMETTEUR.md` (non publié)
 
 - Avant de brancher un garde sur un signal, vérifier QUI L'ÉMET (valeur non nulle lue en conditions réelles) ; un débit se mesure par comptage sur une fenêtre, jamais par une moyenne all-time.
 
 ## Réflexes de développement — ils vivent dans le corps, pas dans l'agent (owner 2026-09-06) — DEPORTEE
 
-[`docs/RULES_REFLEXES_DEV.md`](docs/RULES_REFLEXES_DEV.md)
+`docs/RULES_REFLEXES_DEV.md` (non publié)
 
 - Chaque bonne pratique a une forme EXÉCUTABLE dans le corps : interrupteur global lu à chaque appel (jamais site par site) ; NR par le chemin réel (point d'entrée, drapeau CLI) ; un instrument ne lit pas son propre vocabulaire ; gate neuf non bloquant le temps de mesurer son bruit.
 
 ## Coordination multi-agents — claim avant édition (anti-clobber) — DEPORTEE
 
-[`docs/RULES_COORDINATION_MULTI_AGENTS.md`](docs/RULES_COORDINATION_MULTI_AGENTS.md)
+`docs/RULES_COORDINATION_MULTI_AGENTS.md` (non publié)
 
 - Avant d'éditer un fichier tracké : `blackboard_read_zone zone_name=tree_locks`, puis publier son claim ; commit tôt et petit, JAMAIS `git add -A` ; restart hub/service annoncé ; un agent autonome travaille dans SON worktree (en créer un = geste owner), distingué par écrivain, jamais par protocole.
 - Un worktree PAR PROVENANCE (owner 9/11, traçabilité/observabilité) : seul l'owner prouvé écrit dans l'arbre partagé ; toute autre surface (CLI, headless, OAuth, pair) écrit dans SON worktree, qui porte son ring, et la revue de sa livraison se gradue sur ce ring (visibilité de l'auteur sur le code). Porté par `forge_worktree.cible_ecriture`.
@@ -166,32 +166,32 @@ existant > le réinventer étape par étape (anti-dup).
 
 ## Routes gouvernées — UTILISER, jamais bricoler (2026-06-20) — DEPORTEE
 
-[`docs/RULES_ROUTES_GOUVERNEES.md`](docs/RULES_ROUTES_GOUVERNEES.md)
+`docs/RULES_ROUTES_GOUVERNEES.md` (non publié)
 
 - Recon code = `forge_deep_explore` ; service = `nokido_ensure_service` ; travail déporté = `run action=run_job` (JAMAIS un sous-agent Claude sans accord explicite de l'owner ; sous-agents sur LLM gratuits dès que possible) ; écriture dans le dépôt = `governed_edit`, jamais Write/Edit natif.
 
 ## Gouvernance des clients SANS hooks — MCP-only (garde-fou par émanation) — DEPORTEE
 
-[`docs/RULES_CLIENTS_SANS_HOOKS.md`](docs/RULES_CLIENTS_SANS_HOOKS.md)
+`docs/RULES_CLIENTS_SANS_HOOKS.md` (non publié)
 
 - Clients SANS hooks (Antigravity agy, certains IDE) : MCP-only -- tout passe par le hub run (videur, firewall, exec_tier), aucun shell natif, lecture fenetree ; sans hook, la discipline EST le controle. Regles completes importees par AGENTS.md et GEMINI.md, pas par Claude Code (qui a ses hooks).
 
 ## Capacités d'exécution — formes qui MARCHENT (mesuré 2026-07-22) — DEPORTEE
 
-[`docs/RULES_CAPACITES_EXECUTION.md`](docs/RULES_CAPACITES_EXECUTION.md)
+`docs/RULES_CAPACITES_EXECUTION.md` (non publié)
 
 - Un outil qui refuse n'est presque jamais une capacité absente : c'est la mauvaise FORME. La table est EXÉCUTÉE par tools/hook_capability_gate.py ; tout nouveau piège payé s'y câble.
 
 ## DÉJÀ EN PLACE — vérifier ICI avant de coder ou d'affirmer (2026-07-22) — DEPORTEE
 
-[`docs/RULES_DEJA_EN_PLACE.md`](docs/RULES_DEJA_EN_PLACE.md)
+`docs/RULES_DEJA_EN_PLACE.md` (non publié)
 
 - Vérifier l'existant avant de coder : agent = forge_auth_tokens.login_agent ; secret = forge_secrets.get_secret ; file d'attente = forge_bounded_queue ; point sur un domaine = forge_ssot.point(query).
 - Catalogue Docker MCP (owner 16/11, « dès que c'est utile ») : `docker_<outil>` PAR NOM via le hub, masqués de tools/list ; liste = sandbox/docker_mcp_catalog.json (doc, arXiv, CVE, analyse de code) ; filtre egress en amont, jamais de code privé vers semgrep distant.
 
 ## Consulter la cognition AVANT d'agir — mesure, puis CABLE (owner 2026-09-13) — DEPORTEE
 
-[`docs/RULES_CONSULTER_LA_COGNITION.md`](docs/RULES_CONSULTER_LA_COGNITION.md)
+`docs/RULES_CONSULTER_LA_COGNITION.md` (non publié)
 
 - Consulter avant d'agir, dans l'ordre : introspect, tools/forge_retrieval_sweep.py <terme> (outils par leur NOM), forge_symptom_index --ask, fiches mémoire ; hook_recon_first refuse une fois sans consultation fraîche (TTL 1 h).
 - Doc d'un CLI (owner 5/11) : déjà ingérée, `rag action=search topic=<réglage> limit=3` AVANT tout WebFetch (claude_code_docs, openai_docs, anomalyco_opencode) ; une page entière coûte des dizaines de milliers de caractères, `forge_tool_gate` le rappelle.

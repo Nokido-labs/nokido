@@ -62,6 +62,12 @@ def _envs_depuis_services_toml() -> tuple[dict, str]:
     manquants = [k for k, v in couples.items() if not v]
     if manquants:
         return {}, "variables absentes de services.toml : %s" % ",".join(manquants)
+    # 23/12 : la copie publiee porte `%USERPROFILE%/...` ; le superviseur le developpe (service_loader.ts), pas ce
+    # lecteur, qui rendait un chemin litteral. Variable sans valeur = repli DIT, jamais un chemin a moitie resolu.
+    import re
+    couples = {k: re.sub(r"%(\w+)%", lambda m: os.environ.get(m.group(1)) or m.group(0), v) for k, v in couples.items()}
+    if any("%" in v for v in couples.values()):
+        return {}, "variable %NOM% de services.toml sans valeur dans cet environnement"
     return {k: str(Path(v)) for k, v in couples.items()}, "services.toml [vars]"
 
 

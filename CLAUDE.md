@@ -23,7 +23,7 @@ existant plutot que d'en creer un second.
 
 ## 2. Carte des capacites Nokido (a connaitre par coeur) — DEPORTEE
 
-Autorite : census `sandbox/workspace/organ_map_full.json`. Detail : [`docs/CLAUDE_CARTE_CAPACITES.md`](docs/CLAUDE_CARTE_CAPACITES.md). Resumes des sections DEPORTEE : [`docs/CLAUDE_RESUMES_DEPORTES.md`](docs/CLAUDE_RESUMES_DEPORTES.md).
+Autorite : census `sandbox/workspace/organ_map_full.json`. Detail : `docs/CLAUDE_CARTE_CAPACITES.md` (non publié). Resumes des sections DEPORTEE : `docs/CLAUDE_RESUMES_DEPORTES.md` (non publié).
 
 ## 3. Anti-duplication checklist
 
@@ -72,7 +72,7 @@ Les deux fonctions font automatiquement :
 
 ## 5. Protocole cadrage des LLMs externes — DEPORTEE
 
-`pre_flight` est un garde BINAIRE (DLP mord : `safe_task` VIDE) ; le redacteur est `redact_text` / `redact_tool_output`. Detail : [`docs/CLAUDE_CADRAGE_LLM_EXTERNES.md`](docs/CLAUDE_CADRAGE_LLM_EXTERNES.md).
+`pre_flight` est un garde BINAIRE (DLP mord : `safe_task` VIDE) ; le redacteur est `redact_text` / `redact_tool_output`. Detail : `docs/CLAUDE_CADRAGE_LLM_EXTERNES.md` (non publié).
 
 ## 6. Fin de session
 
@@ -83,7 +83,7 @@ ce qui reste a publier : `git log --oneline origin/alpha..alpha`.
 
 ## 6.bis Planning Mode + <think> Gate — regle d engagement — DEPORTEE
 
-Intent ambigu ou action irreversible : reconnaissance ciblee, plan en 1-3 phrases, validation si irreversible ; sinon executer. Detail : [`docs/CLAUDE_PLANNING_MODE.md`](docs/CLAUDE_PLANNING_MODE.md).
+Intent ambigu ou action irreversible : reconnaissance ciblee, plan en 1-3 phrases, validation si irreversible ; sinon executer. Detail : `docs/CLAUDE_PLANNING_MODE.md` (non publié).
 
 ## 6.ter Consignes owner PERMANENTES (inscrites le 2026-08-12)
 
@@ -146,15 +146,15 @@ nulle part n'existe pas — elle est gravee ici pour cesser de se reperdre.
 
 ## 8. Stack services active (au 2026-05-07) — DEPORTEE
 
-Etat reel d un service : `proxy_deno/core/services.toml` et hub `whoami` (la table deportee est HISTORIQUE). Detail : [`docs/CLAUDE_STACK_SERVICES_HISTORIQUE.md`](docs/CLAUDE_STACK_SERVICES_HISTORIQUE.md).
+Etat reel d un service : `proxy_deno/core/services.toml` et hub `whoami` (la table deportee est HISTORIQUE). Detail : `docs/CLAUDE_STACK_SERVICES_HISTORIQUE.md` (non publié).
 
 ## 10. Cartographie anatomique (biomimetisme structurel) — DEPORTEE
 
-Tout nouveau `forge_*.py` declare son organe (`__FORGE_COLOR__`) ; diagnostic = skill `forge-anatomy`. Detail : [`docs/CLAUDE_CARTOGRAPHIE_ANATOMIQUE.md`](docs/CLAUDE_CARTOGRAPHIE_ANATOMIQUE.md).
+Tout nouveau `forge_*.py` declare son organe (`__FORGE_COLOR__`) ; diagnostic = skill `forge-anatomy`. Detail : `docs/CLAUDE_CARTOGRAPHIE_ANATOMIQUE.md` (non publié).
 
 ## 11. Contrainte d execution Python (LAFORGE_PYTHON) — DEPORTEE
 
-`LAFORGE_PYTHON = ~/miniforge3/python.exe`, jamais `python` brut ; pytest avec `PYTHONNOUSERSITE=1`. Detail : [`docs/CLAUDE_CONTRAINTE_PYTHON.md`](docs/CLAUDE_CONTRAINTE_PYTHON.md).
+`LAFORGE_PYTHON = ~/miniforge3/python.exe`, jamais `python` brut ; pytest avec `PYTHONNOUSERSITE=1`. Detail : `docs/CLAUDE_CONTRAINTE_PYTHON.md` (non publié).
 
 ## 12. Economie de tokens
 
@@ -165,13 +165,13 @@ caveman, providers par use-case, signaux d alarme).
 
 ## 13. Protocole ZMQ brain_worker :5557 — DEPORTEE
 
-:5557 est DISABLED ; embedder vivant :8099 (`forge_embed_router`), ne pas rebrancher :5557 en croyant reparer. Archive : [`docs/CLAUDE_PROTOCOLE_ZMQ_5557.md`](docs/CLAUDE_PROTOCOLE_ZMQ_5557.md).
+:5557 est DISABLED ; embedder vivant :8099 (`forge_embed_router`), ne pas rebrancher :5557 en croyant reparer. Archive : `docs/CLAUDE_PROTOCOLE_ZMQ_5557.md` (non publié).
 
 ## 16. CHANTIER EN COURS (Septembre 2026) : L'EPISTEMIC DRIVE — DEPORTEE
 
-Paradigme a NE PAS coder sans ordre explicite, a integrer dans toute reflexion sur le RAG, le Swarm, l'endocrinien. Detail : [`docs/CLAUDE_EPISTEMIC_DRIVE.md`](docs/CLAUDE_EPISTEMIC_DRIVE.md).
+Paradigme a NE PAS coder sans ordre explicite, a integrer dans toute reflexion sur le RAG, le Swarm, l'endocrinien. Detail : `docs/CLAUDE_EPISTEMIC_DRIVE.md` (non publié).
 
 ## 17. STRATÉGIE BUSINESS & BENCHMARKS (Septembre 2026) — DEPORTEE
 
-Vehicule de benchmark PUBLIC (tokens, latence, cout, resilience, energie). Detail : [`docs/CLAUDE_STRATEGIE_BENCHMARKS.md`](docs/CLAUDE_STRATEGIE_BENCHMARKS.md).
+Vehicule de benchmark PUBLIC (tokens, latence, cout, resilience, energie). Detail : `docs/CLAUDE_STRATEGIE_BENCHMARKS.md` (non publié).
 

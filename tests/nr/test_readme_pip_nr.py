@@ -143,7 +143,8 @@ def test_le_promoteur_refuse_une_negation_AVANT_toute_mutation(monkeypatch):
         if "ls-tree" in cmd:
             return sp.CompletedProcess(cmd, 0, "\n".join(fichiers), "")
         # la revision `sha:chemin` n'est plus le dernier argument : `--` la suit (chemin long, CI 13/12)
-        rev = next(a for a in cmd if isinstance(a, str) and ":" in a and not a.startswith(("-", "C:", "c:")))
+        # reconnue par sa forme : le runner public travaille sur D:, un chemin de disque n'est pas une revision
+        rev = next(a for a in cmd if isinstance(a, str) and a.startswith("a" * 40 + ":"))
         assert cmd[-1] == "--", cmd
         return sp.CompletedProcess(cmd, 0, fichiers[rev.split(":", 1)[1]], "")
     monkeypatch.setattr(p, "run", faux_run)

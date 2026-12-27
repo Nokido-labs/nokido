@@ -554,6 +554,35 @@ def _chaines_json_texte(t: str):
         return None
 
 
+_GEN_MARQUEUR = re.compile(r"(?<!%)%[A-Z][A-Z_]{3,}%(?!%)")
+
+
+def _format_casse(src: str):
+    """Premier format `"..." % x` d'un source Python ou un marqueur `%NOM%` casse la substitution (« %N » n'est pas
+    un format), ou None. Couvre le litteral, la concatenation et la constante nommee du meme fichier."""
+    def _texte(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            return n.value
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            g, d = _texte(n.left), _texte(n.right)
+            return None if g is None or d is None else g + d
+        return None
+
+    try:
+        noeuds = list(ast.walk(ast.parse(src)))
+    except (SyntaxError, ValueError):
+        return None
+    constantes = {c.id: _texte(n.value) for n in noeuds if isinstance(n, ast.Assign)
+                  for c in n.targets if isinstance(c, ast.Name)}
+    for n in noeuds:
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod):
+            t = constantes.get(n.left.id) if isinstance(n.left, ast.Name) else _texte(n.left)
+            m = _GEN_MARQUEUR.search(t or "")
+            if m:
+                return "ligne %d : %s" % (n.lineno, m.group(0))
+    return None
+
+
 def _controle_generisation(suffixe: str, avant: str, apres: str):
     """None si la generisation n'a change le SENS d'aucune chaine (constante Python, valeur JSON), sinon le motif.
 
@@ -573,6 +602,10 @@ def _controle_generisation(suffixe: str, avant: str, apres: str):
     if b != attendu:
         diff = next(((x, y) for x, y in zip(attendu, b) if x != y), (len(attendu), len(b)))
         return "sens change : %r au lieu de %r" % (diff[1], diff[0])
+    if suffixe == ".py" and not _format_casse(avant):
+        casse = _format_casse(apres)
+        if casse:
+            return "format Python casse par le marqueur insere (%s) : sortir le chemin du format" % casse
     return None
 
 
@@ -2802,6 +2835,53 @@ def _adapter_cartouches(dist: Path) -> int:
     return n
 
 
+def _regenerer_derives_dist(dist: Path) -> None:
+    """Fichiers DERIVES de l'arbre publie, regeneres dans le dist apres sa derniere reecriture (23/12 : llms-full.txt
+    recopiait le README de la source au lieu du README public). Un derive ecarte par la politique publique
+    (docs/INDEX.md) n'est JAMAIS recree ici. Generateur en echec = promotion refusee."""
+    dist = Path(dist)
+    if (dist / ".git").exists():
+        # forge_docs_index ne liste que les docs SUIVIS : l'index git doit deja etre celui du snapshot (meme `add`
+        # que commit_version, idempotent).
+        run([*_GIT_DIST, "add", "-A", "--force"], cwd=dist)
+    sorties = {"llms_txt": "llms.txt", "docs_index": "docs/INDEX.md"}
+    retenus = tuple((c, rel) for c, rel in VERIFICATIONS_AUXILIAIRES if (dist / sorties[c]).is_file())
+    # l'index des docs d'abord : llms.txt ne cite que des fichiers presents
+    for _cle, rel in sorted(retenus):
+        script = dist / rel
+        if not script.is_file():
+            print("[derives] %s absent du dist, regeneration sautee" % script.name)
+            continue
+        r = subprocess.run([sys.executable, str(script)], cwd=str(dist), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        if r.returncode != 0:
+            raise SystemExit("[derives] REFUS : %s a echoue dans le dist (rc=%s)\n%s"
+                             % (script.name, r.returncode, (r.stderr or r.stdout or "").strip()[-500:]))
+    verifier_fraicheur_auxiliaire(racine=dist, scripts=retenus)
+
+
+_RE_LIEN_MD = re.compile(r"(?<!!)\[([^\[\]\n]+)\]\((?!https?:|mailto:|#)([^)\s#]+)(?:#[^)\s]*)?\)")
+
+
+def _delier_documents_non_publies(dist: Path) -> int:
+    """Documents d'entree (*.md a la racine) : un lien vers un fichier ecarte par la politique devient son texte
+    suivi de « (non publie) » -- mesure 23/12 : 17 liens morts dans RULES_SHARED, SECURITY et CONTRIBUTING publics.
+    README exclu : forge_readme_conformite le juge deja et REFUSE. Rend le nombre de liens delies."""
+    total = 0
+    for p in sorted(Path(dist).glob("*.md")):
+        if p.name.startswith("README"):
+            continue
+        texte = p.read_text(encoding="utf-8")
+        neuf, n = _RE_LIEN_MD.subn(
+            lambda m: m.group(0) if (p.parent / m.group(2)).exists() else m.group(1) + " (non publié)", texte)
+        n = sum(1 for m in _RE_LIEN_MD.finditer(texte) if not (p.parent / m.group(2)).exists())
+        if n:
+            p.write_text(neuf, encoding="utf-8")
+            total += n
+            print("[liens] %s : %d lien(s) vers un document non publie delie(s)" % (p.name, n))
+    return total
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default=None,
@@ -2904,6 +2984,8 @@ def main() -> int:
     _actualiser_frontmatter_wiki_dist(dist, source_sha)
     _aligner_bloc_pip(dist, paquet, pypi_servie)
     _adapter_cartouches(dist)
+    _delier_documents_non_publies(dist)
+    _regenerer_derives_dist(dist)
     mettre_a_jour_sources(dist, args.version, source_sha)
     committed = commit_version(dist, args.version, source_sha)
     tagged = tag_version(dist, args.version)

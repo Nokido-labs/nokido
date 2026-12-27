@@ -4356,6 +4356,7 @@ PURE_TESTS = [
     "tests/nr/test_mem_watchdog_etat_hors_tests_nr.py",
     "tests/nr/test_mem_watchdog_paliers_nr.py",
     "tests/nr/test_middleware_outils_docker_du_catalogue_nr.py",
+    "tests/nr/test_middleware_refuse_au_lieu_de_couper_nr.py",
     "tests/nr/test_non_livre_pointeur_sans_artefact_nr.py",
     "tests/nr/test_nvidia_nim_aligne_routeur_nr.py",
     "tests/nr/test_observer_clients_mcp_nr.py",

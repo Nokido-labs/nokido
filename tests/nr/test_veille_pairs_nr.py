@@ -114,7 +114,7 @@ def _garde(commande: str) -> int:
     ("--pair a; whoami", 2),                          # pas de second ordre
 ])
 def test_bash_guard_accepte_la_forme_pair_et_rien_d_autre(suffixe, attendu):
-    cmd = '"%USERPROFILE%/miniforge3/python.exe" "%s" %s' % (RACINE / "tools" / "forge_job_watch_cli.py", suffixe)
+    cmd = '"%USERPROFILE%/miniforge3/python.exe"' + ' "%s" %s' % (RACINE / "tools" / "forge_job_watch_cli.py", suffixe)
     assert _garde(cmd) == attendu, cmd
 
 

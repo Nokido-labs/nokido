@@ -59,3 +59,57 @@ def test_sid_owner_illisible_rien_n_est_ecrit(monkeypatch, tmp_path):
     r = M.rotate_secret()
     assert r["ok"] is False and "lecteurs" not in capt
     assert f.read_text(encoding="utf-8") == avant
+
+
+# 23/12 (suite publique) : un depot hors de tout profil (D:\\nokido, C:\\tmp) rendait None -> settings.yml jamais ecrit,
+# SearXNG impossible a demarrer sur une installation neuve hors de C:\\Users.
+SID_DOSSIER = "S-1-5-21-1111-2222-3333-1002"
+SID_PROCESSUS = "S-1-5-21-1111-2222-3333-1003"
+
+
+def _sources_sid(monkeypatch, profil, dossier, processus):
+    import importlib
+
+    for module, attribut, valeur in (("forge_pair_quarantaine", "_sid_owner", profil),
+                                     ("forge_runas_launcher", "_proprietaire", dossier),
+                                     ("forge_sandbox_setup", "sid_processus_courant", processus)):
+        poses = 0
+        for paquet in ("nokido_agent.tools.", "tools."):
+            try:
+                mod = importlib.import_module(paquet + module)
+            except ImportError:
+                continue
+            monkeypatch.setattr(mod, attribut, lambda *_a, _v=valeur: _v)
+            poses += 1
+        assert poses, f"{module} non importable : le NR ne prouverait rien"
+
+
+def test_le_profil_qui_contient_le_depot_reste_prioritaire(monkeypatch):
+    _sources_sid(monkeypatch, SID, SID_DOSSIER, SID_PROCESSUS)
+    assert M._sid_owner_settings() == SID
+
+
+def test_depot_hors_profil_prend_le_proprietaire_du_dossier(monkeypatch):
+    _sources_sid(monkeypatch, None, SID_DOSSIER, "S-1-5-18")
+    assert M._sid_owner_settings() == SID_DOSSIER
+
+
+def test_dossier_aux_administrateurs_prend_le_compte_du_processus(monkeypatch):
+    _sources_sid(monkeypatch, None, "S-1-5-32-544", SID_PROCESSUS)
+    assert M._sid_owner_settings() == SID_PROCESSUS
+
+
+def test_aucun_compte_utilisateur_reste_un_refus(monkeypatch):
+    for dossier, processus in (("S-1-5-32-544", "S-1-5-18"), ("", None), ("S-1-1-0", "S-1-5-20")):
+        _sources_sid(monkeypatch, None, dossier, processus)
+        assert M._sid_owner_settings() is None, (dossier, processus)
+
+
+def test_la_quarantaine_garde_son_refus_ferme(monkeypatch, tmp_path):
+    """Le repli ne vaut que pour la lecture de settings.yml : approuver un pair exige toujours le profil."""
+    import pytest
+    if sys.platform != "win32":
+        pytest.skip("ProfileList est un registre Windows")
+    import tools.forge_pair_quarantaine as Q
+    monkeypatch.setattr(Q, "ROOT", Path("Q:/hors/de/tout/profil"))
+    assert Q._sid_owner() is None

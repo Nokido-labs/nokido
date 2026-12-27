@@ -3,7 +3,7 @@ type: guide
 title: 16 — FAQ
 status: deprecated
 resource: repo://docs/wiki/16-FAQ.fr.md
-generated: {by: forge_wiki_modules@9aa578552fadcc2cd04d06146e21f100ed5811f8, at: 2026-09-22T13:02:47+00:00}
+generated: {by: forge_wiki_modules@f689933669eaadc37548dd305317cf438dc0299e, at: 2026-09-22T13:02:47+00:00}
 empreinte: 4efa2aa1865d3cca
 ---
 
