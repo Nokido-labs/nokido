@@ -125,7 +125,7 @@ What narrows that gap, and what it is **not**:
   deny them (`LAFORGE_THIN_CLIENT_ENFORCE`). Hooks live in a settings file that
   you control. They are defense in depth, not a boundary.
 - Clients without hooks are held to the same rules by discipline only
-  ([`docs/RULES_CLIENTS_SANS_HOOKS.md`](docs/RULES_CLIENTS_SANS_HOOKS.md)).
+  (`docs/RULES_CLIENTS_SANS_HOOKS.md` (non publié)).
 - Autonomous executors write natively in **their own git worktree**.
   `governed_edit` refuses them on the shared tree. Their work reaches the main
   branch only as a commit that is reviewed and integrated.
@@ -163,7 +163,7 @@ header (scripts, curl) are admitted on their session or token alone.
   a master-token endpoint over the network without TLS + mTLS.
 - Some dependencies carry advisories with **no upstream fix available**. They are
   not silently ignored: each one is recorded in
-  [`docs/cve_sans_correctif.md`](docs/cve_sans_correctif.md) with its exploitation
+  `docs/cve_sans_correctif.md` (non publié) with its exploitation
   precondition, its actual usage in this codebase, and the mechanically checkable
   condition under which the decision must be reopened. A vulnerability with no
   released fix is not a vulnerability that disappears.

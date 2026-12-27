@@ -286,12 +286,17 @@ if ($rtInstall) {
     Warn "  * NOT bundled by default -- installing it is your explicit choice."
     $consent = Read-Host "  Type EXACTLY 'I-UNDERSTAND' to install laforge-redteam"
     if ($consent -ceq "I-UNDERSTAND") {
-        $repo = if ($env:LAFORGE_REDTEAM_REPO) { $env:LAFORGE_REDTEAM_REPO } else { "git@github.com:user/laforge-redteam.git" }
+        # Private repository: no default address (publication would rewrite it and break this file's published sha256).
+        $repo = $env:LAFORGE_REDTEAM_REPO
         $dest = Join-Path (Split-Path $NokidoDir -Parent) "laforge-redteam"
-        Write-Host "  Cloning $repo -> $dest (private; needs your git access)..."
-        git clone $repo $dest
-        if ($LASTEXITCODE -eq 0) { Ok "laforge-redteam cloned. Finish: cd $dest; .\install.ps1 (wires its dedicated MCP + token)." }
-        else { Warn "Clone failed (access? URL?). Set LAFORGE_REDTEAM_REPO and retry, or clone manually." }
+        if (-not $repo) {
+            Warn "LAFORGE_REDTEAM_REPO is not set: set it to the repository address you were given, then retry."
+        } else {
+            Write-Host "  Cloning $repo -> $dest (private; needs your git access)..."
+            git clone $repo $dest
+            if ($LASTEXITCODE -eq 0) { Ok "laforge-redteam cloned. Finish: cd $dest; .\install.ps1 (wires its dedicated MCP + token)." }
+            else { Warn "Clone failed (access? URL?). Check LAFORGE_REDTEAM_REPO and retry, or clone manually." }
+        }
     } else {
         Write-Host "  laforge-redteam skipped (no consent)."
     }

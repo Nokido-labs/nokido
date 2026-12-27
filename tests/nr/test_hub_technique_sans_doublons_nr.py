@@ -67,6 +67,6 @@ def test_accueil_hub_technique_et_lien_retour_portail(hub_client: TestClient) ->
         'href="/forge/postal"',
         'href="/forge/graph"',
         "/forge/feed",
-        "/providers",
+        'href="/providers"',  # la page en double du hub ; le lien vers celle du portail (:7400/providers) est voulu
     ):
         assert portal_route not in html

@@ -4,7 +4,7 @@
 
 ## Current state, stated plainly
 
-Nokido has **one maintainer** (the founder, see `.github/CODEOWNERS`). The bus factor is 1. The project is open to
+Nokido has **one maintainer** (the founder). The bus factor is 1. The project is open to
 contribution and actively looking for a second maintainer.
 
 ## Roles
@@ -40,7 +40,7 @@ A maintainer or reviewer without activity for 12 months becomes emeritus and can
 - Anyone who runs a modified Nokido as a network service must offer its users the corresponding source (AGPLv3 §13).
 - Contributions are accepted under the [CLA](docs/CLA.md) described in [`CONTRIBUTING.md`](CONTRIBUTING.md): the
   contributor keeps copyright, the code stays AGPLv3-or-later upstream, and the CLA additionally lets the project
-  offer the [commercial license](docs/archive/COMMERCIAL.md). Becoming a reviewer or maintainer requires a signed CLA.
+  offer the commercial license (non publié). Becoming a reviewer or maintainer requires a signed CLA.
 - Maintainers never merge code whose license is incompatible with AGPLv3, and keep license notices intact.
 
 ## Security

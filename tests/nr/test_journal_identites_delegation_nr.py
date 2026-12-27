@@ -44,9 +44,13 @@ def test_cause_nulle_sans_ecart(tmp_path, monkeypatch):
 
 
 def test_dlg004_version_chargee_deux_bras(tmp_path):
+    import datetime
+
     j = tmp_path / "e.jsonl"
+    # heure FIXEE dans la fenetre de l'essai : avec l'horloge du poste, ce test tombait a sa cloture (24/12, 00 h)
     ag, aff, err = rsi.tirer_affectation_prospective(
-        "c", {}, journal=j, classe_de=lambda d: rsi.ESSAI_PROSPECTIF["classe"], alea=0, suspendu=lambda b: False)
+        "c", {}, journal=j, classe_de=lambda d: rsi.ESSAI_PROSPECTIF["classe"], alea=0, suspendu=lambda b: False,
+        maintenant=datetime.datetime(2026, 12, 10, 12, 0))
     assert aff["essai"] == rsi.ESSAI_PROSPECTIF["id"] and len(aff["bras"]) == 2
     assert abs(sum(aff["probs"].values()) - 1.0) < 1e-9
     assert all(abs(p - 1 / 3) > 1e-6 for p in aff["probs"].values())

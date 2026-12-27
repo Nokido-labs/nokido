@@ -407,13 +407,15 @@ if $WITH_REDTEAM; then
   printf "  Type EXACTLY 'I-UNDERSTAND' to install laforge-redteam: "
   read -r _consent
   if [ "$_consent" = "I-UNDERSTAND" ]; then
-    REPO="${LAFORGE_REDTEAM_REPO:-git@github.com:user/laforge-redteam.git}"
+    # Private repository: no default address (publication would rewrite it and break this file's published sha256).
+    REPO="${LAFORGE_REDTEAM_REPO:-}"
     DEST="$(dirname "$LAFORGE_DIR")/laforge-redteam"
-    info "Cloning $REPO -> $DEST (private; needs your git access)..."
-    if git clone "$REPO" "$DEST"; then
+    if [ -z "$REPO" ]; then
+      warn "LAFORGE_REDTEAM_REPO is not set: set it to the repository address you were given, then retry."
+    elif info "Cloning $REPO -> $DEST (private; needs your git access)..." && git clone "$REPO" "$DEST"; then
       ok "laforge-redteam cloned. Finish: cd $DEST && ./install.sh (wires its dedicated MCP + token)."
     else
-      warn "Clone failed (access? URL?). Set LAFORGE_REDTEAM_REPO and retry, or clone manually."
+      warn "Clone failed (access? URL?). Check LAFORGE_REDTEAM_REPO and retry, or clone manually."
     fi
   else
     info "laforge-redteam skipped (no consent)."

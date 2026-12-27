@@ -267,6 +267,32 @@ def test_le_manifeste_ne_porte_pas_le_chemin_de_la_certification(tmp_path):
     assert str(tmp_path) not in str(cert)
 
 
+def test_un_marqueur_insere_dans_un_format_python_est_refuse():
+    """23/12 (repetition publique, run 51388702801) : `"... %NOKIDO_DATA%/x ... %s" % y` devenait `"... %NOKIDO_DATA%/x ... %s"`,
+    donc ValueError a l'execution dans la copie publique (forge_epistemic_daemon, 5 NR rouges)."""
+    v = "V" + ":/embeddings.db"
+    casses = (
+        'm = "lis ' + v + ' puis %s" % 1\n',
+        'm = ("lis ' + v + ' "\n     "puis %s") % 1\n',
+        'm = ("lis ' + v + ' " + "puis %s") % 1\n',
+        'M = "lis ' + v + ' puis %s"\nm = M % 1\n',
+    )
+    for avant in casses:
+        apres, k = D.generiser_texte(avant)
+        assert k == 1, avant
+        assert "format" in (D._controle_generisation(".py", avant, apres) or ""), avant
+    for sain in ('m = "lis ' + v + '"\n', 'm = "%s %s" % ("' + v + '", 1)\n', 'm = "lis ' + v + ' {}".format(1)\n'):
+        assert D._controle_generisation(".py", sain, D.generiser_texte(sain)[0]) is None, sain
+
+
+@pytest.mark.parametrize("nom", ["install.ps1", "install.sh"])
+def test_l_anonymisation_ne_touche_pas_un_installeur_a_empreinte_publiee(nom):
+    """23/12 : `user/` devenait `user/` dans l'installeur, dont distribution/platforms/*.toml publie le sha256 et la
+    taille : l'empreinte annoncee au public etait fausse, et l'adresse par defaut aussi."""
+    texte = (Path(__file__).resolve().parents[2] / nom).read_text(encoding="utf-8")
+    assert D.generiser_texte(texte) == (texte, 0)
+
+
 def test_les_remplacants_tailnet_et_ddns_passent_la_defense(tmp_path):
     dist = tmp_path / "dist"
     dist.mkdir()

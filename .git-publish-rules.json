@@ -50,6 +50,7 @@
         "config/sujets_prives.txt",
         ".github/workflows/ci-selfhosted.yml",
         ".github/dependabot.yml",
+        ".github/CODEOWNERS",
         ".agents/auditor_m5/**",
         ".agents/explorer_m1/**",
         ".agents/reviewer_1/**",

@@ -20,6 +20,14 @@ def test_les_traductions_ne_vont_pas_dans_le_pack():
         assert K.classe_natif(p) is None, p
 
 
+def test_le_banc_d_acceptation_ne_repond_pas_a_sa_propre_question():
+    """23/12, Installation complete rouge sur Linux ET Windows : a « How do I install Nokido with pip? », le pack
+    servait en tete le code du banc, qui porte la question et l'ancien nom du paquet. Un instrument de mesure ne doit
+    pas etre dans la matiere qu'il mesure."""
+    assert K.classe_natif("tools/forge_install_acceptance.py") is None
+    assert K.classe_natif("tools/forge_composants.py") is not None, "les outils du produit restent dans le pack"
+
+
 def test_l_anglais_et_la_doc_d_installation_restent():
     assert K.classe_natif("docs/README_complet.md") == "doc"
     assert K.classe_natif("docs/wiki/01-Installation.md") is not None   # classe « wiki »

@@ -20,6 +20,7 @@ import ast
 import importlib.util
 import re
 import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -226,6 +227,87 @@ def test_auxiliaires_scripts_presents_ok_et_echec(tmp_path):
     assert "forge_docs_index.py" in str(exc.value)
 
 
+def _dist_avec_llms(tmp_path):
+    """Dist factice portant le VRAI générateur, à jour, avant réécriture de son README."""
+    dist = tmp_path / "dist"
+    (dist / "tools").mkdir(parents=True)
+    (dist / "tools" / "forge_llms_txt.py").write_text(
+        (ROOT / "tools" / "forge_llms_txt.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (dist / "README.md").write_text(
+        "# Nokido\n\n[![Branch](https://img.shields.io/badge/branch-alpha-orange)](https://example.org)\n\nRésumé.\n",
+        encoding="utf-8")
+    subprocess.run([sys.executable, str(dist / "tools" / "forge_llms_txt.py")], check=True, capture_output=True)
+    return dist
+
+
+def test_llms_regeneres_apres_reecriture_du_readme_du_dist(tmp_path):
+    """23/12 : cartouches et bloc pip réécrivaient le README du dist, llms-full.txt publié restait celui de la source."""
+    dp = _charger("forge_dist_publish")
+    dist = _dist_avec_llms(tmp_path)
+    seul = (("llms_txt", "tools/forge_llms_txt.py"),)
+    assert dp._adapter_cartouches(dist) == 1
+    with pytest.raises(SystemExit):
+        dp.verifier_fraicheur_auxiliaire(racine=dist, scripts=seul)
+    dp._regenerer_derives_dist(dist)
+    assert dp.verifier_fraicheur_auxiliaire(racine=dist, scripts=seul) == {"llms_txt": "OK"}
+    assert "branch-main-" in (dist / "llms-full.txt").read_text(encoding="utf-8")
+
+
+def test_index_des_docs_du_dist_ne_liste_que_les_docs_publies(tmp_path):
+    """S'il est publié, docs/INDEX.md ne pointe aucun document écarté de la publication."""
+    dp = _charger("forge_dist_publish")
+    dist = tmp_path / "dist"
+    (dist / "tools").mkdir(parents=True)
+    (dist / "docs").mkdir()
+    (dist / "tools" / "forge_docs_index.py").write_text(
+        (ROOT / "tools" / "forge_docs_index.py").read_text(encoding="utf-8"), encoding="utf-8")
+    for nom in ("ANCIEN.md", "INDEX.md"):
+        (dist / "docs" / nom).write_text("- [PRIVE.md](PRIVE.md)\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(dist)], check=True, capture_output=True)
+    _git(dist, "add", "-A")
+    (dist / "docs" / "NEUF.md").write_text("# Neuf\n", encoding="utf-8")  # snapshot posé, pas encore indexé par git
+    dp._regenerer_derives_dist(dist)
+    index = (dist / "docs" / "INDEX.md").read_text(encoding="utf-8")
+    assert "(ANCIEN.md)" in index and "(NEUF.md)" in index and "PRIVE.md" not in index
+
+
+def test_un_derive_ecarte_par_la_politique_n_est_pas_recree(tmp_path):
+    """docs/INDEX.md écarté de la publication : ni recréé dans le dist, ni cité par llms.txt."""
+    dp = _charger("forge_dist_publish")
+    dist = _dist_avec_llms(tmp_path)
+    (dist / "tools" / "forge_docs_index.py").write_text(
+        (ROOT / "tools" / "forge_docs_index.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (dist / "llms.txt").write_text("- [docs/INDEX.md](docs/INDEX.md)\n", encoding="utf-8")
+    dp._regenerer_derives_dist(dist)
+    assert not (dist / "docs" / "INDEX.md").exists()
+    llms = (dist / "llms.txt").read_text(encoding="utf-8")
+    assert "INDEX.md" not in llms and "(README.md)" in llms
+
+
+def test_liens_vers_documents_non_publies_delies(tmp_path):
+    dp = _charger("forge_dist_publish")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "LA.md").write_text("x\n", encoding="utf-8")
+    (tmp_path / "RULES_SHARED.md").write_text(
+        "[`docs/ABSENT.md`](docs/ABSENT.md) [la](docs/LA.md#x) [web](https://example.org) [ici](#titre)\n",
+        encoding="utf-8")
+    (tmp_path / "README.md").write_text("[mort](docs/ABSENT.md)\n", encoding="utf-8")
+    assert dp._delier_documents_non_publies(tmp_path) == 1
+    assert (tmp_path / "RULES_SHARED.md").read_text(encoding="utf-8") == (
+        "`docs/ABSENT.md` (non publié) [la](docs/LA.md#x) [web](https://example.org) [ici](#titre)\n")
+    assert "](docs/ABSENT.md)" in (tmp_path / "README.md").read_text(encoding="utf-8")
+
+
+def test_generateur_llms_en_echec_refuse_la_promotion(tmp_path):
+    dp = _charger("forge_dist_publish")
+    (tmp_path / "llms.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "forge_llms_txt.py").write_text("import sys; sys.exit(3)\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        dp._regenerer_derives_dist(tmp_path)
+    assert "forge_llms_txt.py" in str(exc.value)
+
+
 # ---------------------------------------------------------------------------
 # 4. A7 — Frontmatter wiki (forge_wiki_modules) + docs/GUIDE_SURVIE.md
 # ---------------------------------------------------------------------------
@@ -324,6 +406,10 @@ def test_pipeline_cablage_ordre_dans_main():
         "verifier_fraicheur_auxiliaire",
         "sync_snapshot",
         "_actualiser_frontmatter_wiki_dist",
+        "_aligner_bloc_pip",
+        "_adapter_cartouches",
+        "_delier_documents_non_publies",
+        "_regenerer_derives_dist",
         "mettre_a_jour_sources",
         "commit_version",
     }
@@ -336,3 +422,6 @@ def test_pipeline_cablage_ordre_dans_main():
     assert appels["verifier_fraicheur_auxiliaire"] < appels["sync_snapshot"]
     assert appels["sync_snapshot"] < appels["_actualiser_frontmatter_wiki_dist"] < appels["commit_version"]
     assert appels["sync_snapshot"] < appels["mettre_a_jour_sources"] < appels["commit_version"]
+    # llms-full.txt recopie le README : il se régénère APRÈS sa dernière réécriture, AVANT le commit
+    assert max(appels["_aligner_bloc_pip"], appels["_adapter_cartouches"]) < appels["_regenerer_derives_dist"]
+    assert appels["_delier_documents_non_publies"] < appels["_regenerer_derives_dist"] < appels["commit_version"]
