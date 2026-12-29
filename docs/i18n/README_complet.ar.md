@@ -84,17 +84,17 @@ Nokido هو **بيئة تشغيل محلية أولًا لكائن اصطناع�
 
 ## 🚀 بدء سريع
 
-<!-- PIP:BEGIN nokido-agent version=0.23.1 -->
-**من PyPI** — [`nokido-agent 0.23.1`](https://pypi.org/project/nokido-agent/0.23.1/), نُشر بعد إثبات التثبيت على Linux وWindows وmacOS. الكائن الكامل ومكوّناته المثبّتة (مع التحقق من المجاميع الاختبارية)، ثم الـ hub:
+<!-- PIP:BEGIN nokido-agent version=0.23.3 -->
+**من PyPI** — [`nokido-agent 0.23.3`](https://pypi.org/project/nokido-agent/0.23.3/), نُشر بعد إثبات التثبيت على Linux وWindows وmacOS. الكائن الكامل ومكوّناته المثبّتة (مع التحقق من المجاميع الاختبارية)، ثم الـ hub:
 
 ```bash
-pip install "nokido-agent[organisme]==0.23.1"
+pip install "nokido-agent[organisme]==0.23.3"
 nokido-composants --tout          # deno، llama.cpp، النماذج، حزمة المعرفة، الرمز المحلي
 nokido-doctor                     # ما لدى هذا الجهاز وما ينقصه وما لا يستطيع قراءته
 nokido-hub                        # ثم: curl http://localhost:8766/health
 ```
 
-عميل فقط (يتصل بـ hub موجود): `pip install nokido-agent==0.23.1`.
+عميل فقط (يتصل بـ hub موجود): `pip install nokido-agent==0.23.3`.
 <!-- PIP:END -->
 
 **من نسخة مستنسخة** — المسار الذي تستخدمه CI نفسها ([التفاصيل](#-التثبيت)):

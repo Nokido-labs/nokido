@@ -66,17 +66,17 @@ Cada módulo declara seu órgão (`__FORGE_COLOR__`) e o censo `forge_module_cen
 
 <!-- DIST:nokido-agent -->
 
-<!-- PIP:BEGIN nokido-agent version=0.23.1 -->
-**Pelo PyPI** — [`nokido-agent 0.23.1`](https://pypi.org/project/nokido-agent/0.23.1/), publicado após a prova de instalação em Linux, Windows e macOS. O organismo completo, seus componentes fixados (somas de verificação conferidas) e depois o hub:
+<!-- PIP:BEGIN nokido-agent version=0.23.3 -->
+**Pelo PyPI** — [`nokido-agent 0.23.3`](https://pypi.org/project/nokido-agent/0.23.3/), publicado após a prova de instalação em Linux, Windows e macOS. O organismo completo, seus componentes fixados (somas de verificação conferidas) e depois o hub:
 
 ```bash
-pip install "nokido-agent[organisme]==0.23.1"
+pip install "nokido-agent[organisme]==0.23.3"
 nokido-composants --tout          # deno, llama.cpp, modelos, knowledge pack, token local
 nokido-doctor                     # o que esta máquina tem, não tem ou não consegue ler
 nokido-hub                        # depois: curl http://localhost:8766/health
 ```
 
-Somente cliente (fala com um hub existente): `pip install nokido-agent==0.23.1`.
+Somente cliente (fala com um hub existente): `pip install nokido-agent==0.23.3`.
 <!-- PIP:END -->
 
 | Requisito | Medido |
