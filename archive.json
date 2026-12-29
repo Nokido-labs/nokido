@@ -527,27 +527,7 @@
   }
  },
  "dernier": {
-  "ci_runs": {
-   "52149436306": {
-    "comptes": {
-     "nokido-agent": 1
-    },
-    "inconnus": 0,
-    "jour": "2026-12-27",
-    "workflow": "release.yml"
-   },
-   "52158832911": {
-    "comptes": {
-     "netcfg-agent": 5,
-     "netcfg-agent-mcp": 5,
-     "nokido-agent": 2,
-     "pack": 3
-    },
-    "inconnus": 0,
-    "jour": "2026-12-27",
-    "workflow": "installation-complete.yml"
-   }
-  },
+  "ci_runs": {},
   "codeberg": {
    "archives_par_tag": {
     "v0.20.10": {
@@ -636,7 +616,7 @@
    "manques": {},
    "watchers": 1
   },
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "depot": "Nokido-labs/nokido",
   "etoiles": 1,
   "manques": {
@@ -650,9 +630,9 @@
    "sha": "0690e3a84"
   },
   "pypi_30j": {
-   "netcfg-agent": 84,
-   "netcfg-agent-mcp": 119,
-   "nokido-agent": 561
+   "netcfg-agent": 85,
+   "netcfg-agent-mcp": 120,
+   "nokido-agent": 569
   },
   "pypi_jours": {
    "netcfg-agent": {
@@ -693,7 +673,8 @@
     "2026-12-23": 6,
     "2026-12-24": 3,
     "2026-12-26": 1,
-    "2026-12-27": 5
+    "2026-12-27": 5,
+    "2026-12-28": 1
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 17,
@@ -733,7 +714,8 @@
     "2026-12-23": 6,
     "2026-12-24": 3,
     "2026-12-26": 1,
-    "2026-12-27": 5
+    "2026-12-27": 5,
+    "2026-12-28": 1
    },
    "nokido-agent": {
     "2026-10-04": 14,
@@ -763,7 +745,8 @@
     "2026-12-12": 1,
     "2026-12-15": 14,
     "2026-12-17": 1,
-    "2026-12-27": 18
+    "2026-12-27": 18,
+    "2026-12-28": 1
    }
   },
   "pypi_robots": {
@@ -823,7 +806,8 @@
     "2026-12-24": 3,
     "2026-12-25": 3,
     "2026-12-26": 6,
-    "2026-12-27": 1
+    "2026-12-27": 1,
+    "2026-12-28": 1
    },
    "netcfg-agent-mcp": {
     "2026-10-11": 94,
@@ -887,7 +871,8 @@
     "2026-12-23": 4,
     "2026-12-25": 2,
     "2026-12-26": 9,
-    "2026-12-27": 1
+    "2026-12-27": 1,
+    "2026-12-28": 1
    },
    "nokido-agent": {
     "2026-10-04": 1742,
@@ -969,7 +954,8 @@
     "2026-12-24": 4,
     "2026-12-25": 24,
     "2026-12-26": 111,
-    "2026-12-27": 75
+    "2026-12-27": 75,
+    "2026-12-28": 7
    }
   },
   "releases": {
@@ -991,9 +977,9 @@
     "v0.23.0": 0,
     "v0.23.1": 120,
     "v0.23.2": 1,
-    "v0.23.3": 88
+    "v0.23.3": 93
    },
-   "total": 855
+   "total": 860
   },
   "runs_ci": {
    "2026-12-15": 1,
@@ -2118,6 +2104,106 @@
    "runs_ci": 1
   },
   "2026-12-28": {
+   "codeberg": {
+    "archives_par_tag": {
+     "v0.20.10": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.11": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.12": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.14": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.15": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.16": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.17": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.4": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.5": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.7": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.8": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.20.9": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.21.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.22.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.23.0": {
+      "tar_gz": 0,
+      "zip": 0
+     },
+     "v0.23.1": {
+      "tar_gz": 0,
+      "zip": 0
+     }
+    },
+    "archives_par_type": {
+     "tar_gz": 0,
+     "zip": 0
+    },
+    "assets": {},
+    "assets_total": 0,
+    "depot": "Naarob/nokido-public",
+    "etats": {
+     "archives": "MESUREE",
+     "archives_tar_gz": "MESUREE",
+     "archives_zip": "MESUREE",
+     "assets": "MESUREE",
+     "etoiles": "MESUREE",
+     "forks": "MESUREE",
+     "watchers": "MESUREE"
+    },
+    "etoiles": 0,
+    "forks": 0,
+    "manques": {},
+    "watchers": 1
+   },
+   "pypi": {
+    "netcfg-agent": 1,
+    "netcfg-agent-mcp": 1,
+    "nokido-agent": 1
+   },
+   "pypi_robots": {
+    "netcfg-agent": 1,
+    "netcfg-agent-mcp": 1,
+    "nokido-agent": 7
+   }
+  },
+  "2026-12-29": {
    "codeberg": {
     "archives_par_tag": {
      "v0.20.10": {
